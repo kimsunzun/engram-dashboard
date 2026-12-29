@@ -255,6 +255,60 @@ fn an_agents_address_edit_and_removal_apply() {
     );
 }
 
+/// ADR-0394 d1: the name a PC has already is no rename — with an address the call is an address edit, alone it changes nothing, and neither
+///   asks. A person's edit that repeats the name keeps succeeding (the edit dialog sends an applied name again).
+#[test]
+fn an_agents_edit_to_the_listed_name_is_no_rename() {
+    let rig = rig();
+    office(&rig);
+    let edited = run(
+        &rig,
+        EDIT,
+        json!({ "name": "office", "new_name": " office ", "address": "10.0.0.9:5000" }),
+        &agent(),
+    )
+    .unwrap();
+    assert_eq!(edited["outcome"], "applied");
+    let same = json!({ "id": id_text(0x11), "new_name": "office" });
+    let refused = run(&rig, EDIT, same.clone(), &agent()).unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::InvalidArgument);
+    assert!(
+        refused.message().starts_with("nothing to change"),
+        "{}",
+        refused.message()
+    );
+    assert_eq!(
+        run(&rig, EDIT, same, &human()).unwrap()["outcome"],
+        "applied"
+    );
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    assert_eq!(listed["requests"], json!([]));
+    assert_eq!(listed["pcs"][0]["address"], "10.0.0.9:5000");
+    // Another letter case is another name.
+    let cased = json!({ "id": id_text(0x11), "new_name": "Office" });
+    let asked = run(&rig, EDIT, cased, &agent()).unwrap();
+    assert_eq!(asked["outcome"], "requested");
+}
+
+/// ADR-0394 d1: a person renames the PC after the gate let the agent's edit through and before the handler ran — the agent's old name must not
+///   come back without a question.
+#[test]
+fn an_agents_edit_let_through_does_not_undo_a_rename_made_meanwhile() {
+    let rig = rig();
+    office(&rig);
+    let mut args = json!({ "id": id_text(0x11), "new_name": "office", "address": "10.0.0.9:5000" });
+    let PeerCall::Run(handler) = rig.commands.call(EDIT, &mut args, &agent()).unwrap() else {
+        panic!("answered without the handler");
+    };
+    rig.ops
+        .with(|state| state.peers[0].name = "work".to_string());
+    let edited = handler.now_or_never().expect("one poll").unwrap();
+    assert_eq!(edited["outcome"], "applied");
+    let listed = run(&rig, LIST, json!({}), &human()).unwrap();
+    assert_eq!(listed["pcs"][0]["name"], "work");
+    assert_eq!(listed["pcs"][0]["address"], "10.0.0.9:5000");
+}
+
 /// ADR-0394 d1 · d7: approving and denying are human-only.
 #[test]
 fn an_agent_cannot_approve_or_deny() {
@@ -1633,7 +1687,7 @@ fn an_agents_turn_on_is_an_enable_request() {
     );
 }
 
-/// ADR-0548 d5: the switch going on turns Same network on, whatever methods are on — for the page and for an agent's request alike,
+/// ADR-0548 d5: the switch going on turns Local network on, whatever methods are on — for the page and for an agent's request alike,
 ///   whose question shows it — unless the call names `lan` or the switch was on already.
 #[test]
 fn turning_the_switch_on_turns_same_network_on_for_every_caller() {
@@ -1681,7 +1735,7 @@ fn turning_the_switch_on_turns_same_network_on_for_every_caller() {
             .unwrap()
             .iter()
             .any(|change| {
-                change["label"] == "Same network"
+                change["label"] == "Local network"
                     && change["to"].as_str().unwrap().starts_with("on")
             });
         assert_eq!(shows_it, lan, "the question for {args} over {before:?}");
@@ -1696,7 +1750,7 @@ fn turning_the_switch_on_turns_same_network_on_for_every_caller() {
     }
 }
 
-/// Phones that could connect without Same network are cut when it goes on with the switch for PCs, and the answer says so — only then.
+/// Phones that could connect without Local network are cut when it goes on with the switch for PCs, and the answer says so — only then.
 #[test]
 fn turning_the_switch_on_says_when_the_phones_connections_restart() {
     for (args, phone_access, relay_on, lan, told) in [

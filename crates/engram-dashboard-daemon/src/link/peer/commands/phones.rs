@@ -236,8 +236,8 @@ fn set_access(
             && !before.lan
             && after.network.as_ref().is_some_and(|network| network.lan)
         {
-            message.push_str("; Same network was turned on with it, so this PC's name and ID are visible on the same network");
-            // One endpoint serves both, and it is built anew when Same network goes on.
+            message.push_str("; Local network was turned on with it, so this PC's name and ID are visible on the local network");
+            // One endpoint serves both, and it is built anew when Local network goes on.
             if before.endpoint_runs() {
                 message.push_str("; the links to other PCs restart");
             }

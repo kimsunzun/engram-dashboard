@@ -77,7 +77,7 @@ impl KeptPc {
 /// How the phone finds its PC. All off at first, as on a PC.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Methods {
-    /// Same network.
+    /// Local network.
     #[serde(default)]
     pub(super) lan: bool,
     #[serde(default)]
@@ -127,7 +127,7 @@ impl std::fmt::Debug for Key {
 /// One change of what is kept.
 #[derive(Debug, Clone)]
 pub(super) enum Edit {
-    /// Use this PC from now on. A PC that was not the stored one turns Same network on, whatever methods are on.
+    /// Use this PC from now on. A PC that was not the stored one turns Local network on, whatever methods are on.
     // ADR-0548 decision 5
     Pc(KeptPc),
     NoPc,

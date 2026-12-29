@@ -3,7 +3,7 @@ import type { ReactElement, ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TextField } from './Field'
-import { SettingsGroup, SettingsPage, SettingsRow, SettingsTabs } from './SettingsParts'
+import { SettingsField, SettingsGroup, SettingsPage, SettingsRow, SettingsTabs } from './SettingsParts'
 import { Switch } from './Switch'
 
 afterEach(cleanup)
@@ -70,6 +70,20 @@ describe('SettingsRow', () => {
     rerender(view('Engram did not answer in time.'))
     expect(screen.getByRole('alert').textContent).toBe('Engram did not answer in time.')
     expect(screen.getByRole('alert')).toBe(screen.getByTestId('row-error'))
+  })
+})
+
+describe('SettingsField', () => {
+  it('names the field by its label and describes it by its help line', () => {
+    render(
+      <SettingsField label="Server address" help="Leave empty to use the default." testId="relay">
+        {({ id, helpId }) => <TextField id={id} aria-describedby={helpId} testId="relay" />}
+      </SettingsField>,
+    )
+    const field = screen.getByRole('textbox', { name: 'Server address' })
+    expect(field).toBe(screen.getByTestId('relay'))
+    expect(field.getAttribute('aria-describedby')).toBe(screen.getByTestId('relay-help').id)
+    expect(screen.getByTestId('relay-help').textContent).toBe('Leave empty to use the default.')
   })
 })
 

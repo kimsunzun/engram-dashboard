@@ -1548,6 +1548,8 @@ mod tests {
         let kill = command_json(&AgentCommand::Kill {
             agent_id: uuid::Uuid::new_v4(),
             request_id: RequestId(uuid::Uuid::new_v4()),
+            unless_working: false,
+            epoch: None,
         });
         conn.on_text(1, &kill, &frames).await;
         assert!(
@@ -1575,6 +1577,8 @@ mod tests {
         let kill = command_json(&AgentCommand::Kill {
             agent_id: uuid::Uuid::new_v4(),
             request_id: RequestId::new(),
+            unless_working: false,
+            epoch: None,
         });
         assert_eq!(
             conn.on_inbound_saturated(1, &kill, &frames),

@@ -276,11 +276,10 @@ describe('TabBar', () => {
   })
 
   // TRD S26-window-chrome §7-1 · §7-2 — the tab bar inside the title bar.
-  it('tab row = window-drag spot (a valueless attribute — itself only) · absent on the tab bar root · head · × · +', () => {
+  it('tab row = window-drag spot (a valueless attribute — itself only) · so is the tab bar root (the empty width before the first tab) · absent on head · × · +', () => {
     renderBar('v1')
-    expect(screen.getByTestId('tab-strip-row').getAttribute('data-tauri-drag-region')).toBe('')
+    for (const id of ['tab-strip-row', 'tab-bar']) expect(screen.getByTestId(id).getAttribute('data-tauri-drag-region'), id).toBe('')
     const others = [
-      screen.getByTestId('tab-bar'),
       ...screen.getAllByTestId('tab'),
       ...screen.getAllByTestId('tab-close'),
       screen.getByTestId('tab-add'),
@@ -288,10 +287,10 @@ describe('TabBar', () => {
     for (const el of others) expect(el.hasAttribute('data-tauri-drag-region'), el.dataset.testid).toBe(false)
   })
 
-  it('the tab bar root is the side that shrinks in the title row — flex 1 1 0 · min-width 0 · height 28', () => {
+  it('the tab bar root is the side that shrinks in the title row — flex 1 1 0 · min-width 0 · height 34 · 12 px empty before the first tab', () => {
     renderBar('v1')
     const s = screen.getByTestId('tab-bar').style
-    expect([s.flexGrow, s.flexShrink, s.flexBasis, s.minWidth, s.height]).toEqual(['1', '1', '0px', '0px', '28px'])
+    expect([s.flexGrow, s.flexShrink, s.flexBasis, s.minWidth, s.height, s.paddingLeft]).toEqual(['1', '1', '0px', '0px', '34px', '12px'])
   })
 
   it('[+] click → onCreate', () => {
@@ -309,22 +308,25 @@ describe('TabBar', () => {
     expect(onSwitch).not.toHaveBeenCalled()
   })
 
-  it('close · + button = an icon inside a 22 px circle · the gap before the + circle is left padding, not margin', () => {
+  // ADR-0572: with the right padding 5 the × glyph ends 12 px from the head's edge (13 in 22; lucide draws it from 6 to 18 of 24, half the stroke outside).
+  it('close = a 13 px icon of stroke 3 in a 22 px circle, 5 px from the head end · + = a 16 px icon in a 28 px circle · the gap before the + circle is left padding, not margin', () => {
     renderBar('v1')
     const close = head('v1').querySelector<HTMLElement>('[data-testid="tab-close"]')!
     expect(close.style.width).toBe('22px')
     expect(close.style.height).toBe('22px')
     expect(close.style.borderRadius).toBe('50%')
-    expect(close.querySelector('svg')).not.toBeNull()
+    const glyph = close.querySelector('svg')!
+    expect([glyph.getAttribute('width'), glyph.getAttribute('stroke-width')]).toEqual(['13', '3'])
+    expect([close.parentElement!.style.paddingLeft, close.parentElement!.style.paddingRight]).toEqual(['12px', '5px'])
     expect(close.textContent).toBe('')
     const add = screen.getByTestId('tab-add')
     expect(add.style.paddingLeft).toBe('4px')
     expect(add.style.marginLeft).toBe('')
     const circle = screen.getByTestId('tab-add-circle')
-    expect(circle.style.width).toBe('22px')
-    expect(circle.style.height).toBe('22px')
+    expect(circle.style.width).toBe('28px')
+    expect(circle.style.height).toBe('28px')
     expect(circle.style.borderRadius).toBe('50%')
-    expect(circle.querySelector('svg')).not.toBeNull()
+    expect(circle.querySelector('svg')!.getAttribute('width')).toBe('16')
   })
 
   // jsdom does not paint :hover — we check only that the class is attached and that there is no inline background that beats it.
@@ -341,7 +343,7 @@ describe('TabBar', () => {
     expect([circle.style.background, circle.style.backgroundColor]).toEqual(['', ''])
 
     const content = close.parentElement!
-    expect([content.style.top, content.style.bottom, content.style.alignItems]).toEqual(['4px', '0px', 'center'])
+    expect([content.style.top, content.style.bottom, content.style.alignItems]).toEqual(['0px', '0px', 'center'])
     expect([add.style.top, add.style.bottom, add.style.alignItems]).toEqual([content.style.top, content.style.bottom, 'center'])
   })
 
@@ -647,8 +649,8 @@ describe('TabBar', () => {
     expect(has('b', 'tab-hover')).toBe(false)
   })
 
-  // PRD R27 · ADR-0295 decision 1 — top corner 10 · bottom wing 12 · left-right margin 2 · ADR-0298 decision 3 — divider 1×13.
-  it('active tab shape = top corner radius 10 · bottom outer wing radius 12 · divider thickness 1 · height 13 · side margin 2', () => {
+  // PRD R27 · ADR-0295 decision 1 — top corner 10 · bottom wing 12 · left-right margin 2 · ADR-0298 — divider 1×16.
+  it('active tab shape = top corner radius 10 · bottom outer wing radius 12 · divider thickness 1 · height 16 · side margin 2', () => {
     const tabs = ['a', 'b', 'c'].map(id => ({ id, name: id, named: true, expanded: false }))
     renderBar('b', tabs)
     const part = (id: string, testid: string) => head(id).querySelector<HTMLElement>(`[data-testid="${testid}"]`)!
@@ -674,7 +676,7 @@ describe('TabBar', () => {
     expect(slot.style.boxSizing).toBe('border-box')
     expect(slot.style.alignItems).toBe('center')
     const line = (slot.firstElementChild as HTMLElement).style
-    expect([line.width, line.height, line.borderRadius]).toEqual(['1px', '13px', '0.5px'])
+    expect([line.width, line.height, line.borderRadius]).toEqual(['1px', '16px', '0.5px'])
   })
 
   // Chrome `horizontal_tab_style_views.cc` `GetSeparatorOpacity` · `GetHoverInterpolatedSeparatorOpacity`.
@@ -766,8 +768,8 @@ function fakeRect(this: HTMLElement): DOMRect {
   if (id === 'tab') return rect(100 + xOf(this), 40, parseFloat(this.style.width), 28)
   // The title bar containing the tab bar — top margin 6 · a draggable blank area on the right · number marker · buttons stand, so it is wider than the tab bar row.
   if (id === 'title-row') return rect(100, 34, 1100, 34)
-  // The tab canvas — in the viewport (jsdom 1024 × 768) the area minus the maximized title bar 28.
-  if (id === 'tab-canvas') return rect(0, 28, 1024, 740)
+  // The tab canvas — in the viewport (jsdom 1024 × 768) the area minus the title bar 40.
+  if (id === 'tab-canvas') return rect(0, 40, 1024, 728)
   return rect(0, 0, 0, 0)
 }
 
@@ -929,7 +931,7 @@ describe('TabBar — tab drag (OS drag source)', () => {
   })
 
   it('narrow tab bar — draws only visible heads and an inactive head narrower than the active minimum width hides its close button', async () => {
-    rowWidth = 140 // Usable width 100 → widths 52 · 32 · 32 · 32 · visible = the first two
+    rowWidth = 140 // Usable width 100 → widths 45 · 32 · 32 · 32 · visible = the first two
     await mount('a')
     expect(headIds()).toEqual(['a', 'b'])
     expect(head('a').style.width).toBe(`${TAB_MIN_ACTIVE_W}px`)
@@ -940,7 +942,7 @@ describe('TabBar — tab drag (OS drag source)', () => {
 
   // ADR-0574
   it('a tab that one slot fills: its head keeps room for the button, also in a narrow bar; an inactive one shows it where it fits', async () => {
-    rowWidth = 140 // Usable width 100 → 80 for the active one, none fits beside it.
+    rowWidth = 140 // Usable width 100 → 73 for the active one, none fits beside it.
     const bar = await mount('a', [{ ...ABCD[0], expanded: true }, ...ABCD.slice(1)])
     const buttonOf = (id: string) => head(id).querySelector<HTMLElement>('[data-testid="tab-collapse"]')
     expect(head('a').style.width).toBe(`${TAB_EXPANDED_W}px`)
@@ -958,11 +960,23 @@ describe('TabBar — tab drag (OS drag source)', () => {
 
   // ADR-0574
   it('in a bar too full for the button to stay in sight the head of a tab that one slot fills is as without it, and has no button', async () => {
-    rowWidth = 140 // Usable width 100 → 48 and 52.
+    rowWidth = 120 // Usable width 80 → 35 and 45.
     await mount('b', [ABCD[0], { ...ABCD[1], expanded: true }])
     expect(headIds()).toEqual(['a', 'b'])
     expect(head('b').style.width).toBe(`${TAB_MIN_ACTIVE_W}px`)
     expect(screen.queryByTestId('tab-collapse')).toBeNull()
+  })
+
+  // ADR-0574, ADR-0572: a head button like the ×, which stays the last one, 5 px from the head's edge.
+  it('the button of a tab that one slot fills stands before the close button, in a circle and with an icon and stroke of the same size', async () => {
+    await mount('a', [{ ...ABCD[0], expanded: true }, ...ABCD.slice(1)])
+    const [collapse, close] = ['tab-collapse', 'tab-close'].map(id => head('a').querySelector<HTMLElement>(`[data-testid="${id}"]`)!)
+    expect(collapse.nextElementSibling).toBe(close)
+    expect(close.nextElementSibling).toBeNull()
+    expect(close.parentElement!.style.paddingRight).toBe('5px')
+    for (const { style } of [collapse, close]) expect([style.width, style.height, style.borderRadius]).toEqual(['22px', '22px', '50%'])
+    const icon = collapse.querySelector('svg')!
+    expect([icon.style.width, icon.style.height, icon.getAttribute('stroke-width')]).toEqual(['13px', '13px', close.querySelector('svg')!.getAttribute('stroke-width')])
   })
 
   // The browser gives each press of a run to what is under the pointer by then.
@@ -1006,7 +1020,7 @@ describe('TabBar — tab drag (OS drag source)', () => {
     })
 
     it('begun on the head it appears in: the double click renames the tab and shows no other slot', async () => {
-      rowWidth = 140 // Usable width 100 → a 48 of two; shown, it is 80.
+      rowWidth = 140 // Usable width 100 → a 50 of two; shown, it is 73.
       const bar = await mount('b', [{ ...ABCD[0], expanded: true }, ABCD[1]])
       expect(collapseOf('a')).toBeNull()
       mouseClick(nameOf('a'), 1)
@@ -1037,28 +1051,41 @@ describe('TabBar — tab drag (OS drag source)', () => {
     expect(screen.getByTestId('tab-bar').style.overflowX).toBe('clip')
   })
 
+  // ADR-0303: at the top edge of a maximized screen a press belongs to the tab under it, not to the window drag.
+  it('maximized — each head also takes the press in the 6 px above it · in normal state it does not', async () => {
+    const { onSwitch } = await mount('a')
+    expect(screen.queryByTestId('tab-press-above')).toBeNull()
+    emit('window:frame', { ...FRAME, maximized: true })
+    const above = (id: string) => head(id).querySelector<HTMLElement>('[data-testid="tab-press-above"]')!
+    expect(['a', 'b', 'c', 'd'].map(id => [above(id).style.top, above(id).style.height])).toEqual(Array(4).fill(['-6px', '6px']))
+    fireEvent.pointerDown(above('b'), { button: 0, pointerId: 1 })
+    expect(onSwitch).toHaveBeenCalledWith('b')
+    emit('window:frame', FRAME)
+    expect(screen.queryByTestId('tab-press-above')).toBeNull()
+  })
+
   // TRD S26-window-chrome §7-9 (T-66): only where tabs are (first tab ~ `+`) is the tab bar zone; a drop on the blank to its right · draggable blank · number marker · window buttons creates a new window.
-  it('tab bar zone background = first tab left ~ + right end × tab bar row (the title row if inside the title row — including the top margin) · 15 above and below it', async () => {
+  it('tab bar zone background = 12 px before the first tab ~ + right end × tab bar row (the title row if inside the title row — including the top margin) · 15 above and below it', async () => {
     const bar = await mount('a')
-    // Four heads 640 · + 640..680 → viewport 100..780 (the tab bar row goes to 800).
+    // Four heads 640 · + 640..680 → viewport 88..780 (the tab bar row goes to 800).
     expect(xOf(screen.getByTestId('tab-add'))).toBe(640)
-    expect(localDrag.readStripGeometry()!.zoneViewport).toEqual({ x0: 100, y0: 25, x1: 780, y1: 83 })
+    expect(localDrag.readStripGeometry()!.zoneViewport).toEqual({ x0: 88, y0: 25, x1: 780, y1: 83 })
 
     const title = document.createElement('div')
     title.dataset.testid = 'title-row'
     bar.rerender({ titleRow: { current: title } })
     expect(localDrag.readStripGeometry()).toMatchObject({ left: 100, available: 660 })
     // To the right of the + in the title bar (100..1200) is not the zone — only the vertical follows the title bar.
-    expect(localDrag.readStripGeometry()!.zoneViewport).toEqual({ x0: 100, y0: 19, x1: 780, y1: 83 })
+    expect(localDrag.readStripGeometry()!.zoneViewport).toEqual({ x0: 88, y0: 19, x1: 780, y1: 83 })
   })
 
-  it('tab bar zone — if there are hidden heads up to the visible end where + stands · with no tabs only +', async () => {
-    rowWidth = 140 // Usable width 100 → visible heads a(52) · b(32) · + 84..124
+  it('tab bar zone — if there are hidden heads up to the visible end where + stands · with no tabs only the 12 px and +', async () => {
+    rowWidth = 140 // Usable width 100 → visible heads a(45) · b(32) · + 77..117
     const bar = await mount('a')
-    expect(localDrag.readStripGeometry()!.zoneViewport).toEqual({ x0: 100, y0: 25, x1: 224, y1: 83 })
+    expect(localDrag.readStripGeometry()!.zoneViewport).toEqual({ x0: 88, y0: 25, x1: 217, y1: 83 })
 
     bar.rerender({ tabs: [], active: null })
-    expect(localDrag.readStripGeometry()!.zoneViewport).toEqual({ x0: 100, y0: 25, x1: 140, y1: 83 })
+    expect(localDrag.readStripGeometry()!.zoneViewport).toEqual({ x0: 88, y0: 25, x1: 140, y1: 83 })
   })
 
   // ADR-0580: hidden, the row measures as nothing at the window's top left; a tab dropped there goes beside the top slot.
@@ -1140,8 +1167,19 @@ describe('TabBar — tab drag (OS drag source)', () => {
     expect(label.isConnected).toBe(false)
   })
 
-  // TRD S26-window-chrome §7-6 — a maximized title bar has no top margin, and a new window is in the normal state so that margin (6) stands.
-  it('a tab released from a maximized window — the new window\'s chrome · the grabbed y counts as the normal-state title row height', async () => {
+  // The row starts 12 page px in: new window 100 − 12 − `+` 40 = 48 page px for its one head. ADR-0578: the restored size and the grab point are window px.
+  it.each([1, 1.2, 0.5])('the grab point in a narrow new window counts the empty width before its first tab — zoom %f', async zoom => {
+    invokeMock.mockImplementation(async (cmd: string) => (cmd === 'window_frame' ? { ...FRAME, restored: { w: 100 * zoom, h: 700 }, zoom } : undefined))
+    const bar = await mount('b')
+    const dt = await startA(bar)
+    const { size, grab } = valueOf(dt)
+    expect(size).toEqual({ w: 100 * zoom, h: 700 })
+    expect(grab.x).toBeCloseTo((100 + 0.5 * 48) * zoom, 6)
+    expect(grab.y).toBeCloseTo(50 * zoom, 6)
+  })
+
+  // The title row is as high maximized as it is in normal state, so nothing is added for the new window.
+  it('a tab released from a maximized window — the new window\'s chrome · the grabbed y are the source\'s own', async () => {
     invokeMock.mockImplementation(async (cmd: string) => (cmd === 'window_frame' ? { ...FRAME, maximized: true } : undefined))
     const bar = await mount('b')
     const title = document.createElement('div')
@@ -1153,10 +1191,10 @@ describe('TabBar — tab drag (OS drag source)', () => {
     bar.rerender({ active: 'a' })
     const dt = fakeDt()
     drag('dragStart', head('a'), dt)
-    // Chrome = 768 − 740 = 28 (maximized row) → new window 34 · original size = restore 1000 × (700 − 34).
+    // Chrome = 768 − 728 = 40 · original size = restore 1000 × (700 − 40).
     const value = valueOf(dt)
-    expect(typeOf(dt)).toBe(`application/x-engram-tab;app=com.engram.test;drag=${value.drag};w=1000;h=666`)
-    expect(value).toMatchObject({ size: { w: 1000, h: 700 }, grab: { x: 180, y: 56 } })
+    expect(typeOf(dt)).toBe(`application/x-engram-tab;app=com.engram.test;drag=${value.drag};w=1000;h=660`)
+    expect(value).toMatchObject({ size: { w: 1000, h: 700 }, grab: { x: 180, y: 50 } })
   })
 
   // ADR-0578 — `restored`, the insets and `screen.avail*` are window px; the viewport, the canvas and the pointer are page px.
@@ -1185,8 +1223,8 @@ describe('TabBar — tab drag (OS drag source)', () => {
       // Half of the head of 160 that begins at 100, in the new window as in this one.
       expect(grab.x).toBeCloseTo(180 * zoom, 6)
       expect(grab.y).toBeCloseTo(50 * zoom, 6)
-      // Less the chrome of 28 page px.
-      const original = [Math.round(want.w), Math.round(want.h - 28 * zoom)]
+      // Less the chrome of 40 page px.
+      const original = [Math.round(want.w), Math.round(want.h - 40 * zoom)]
       expect(typeOf(dt)).toContain(`;w=${original[0]};h=${original[1]}`)
     }
   })
@@ -1250,7 +1288,7 @@ describe('TabBar — tab drag (OS drag source)', () => {
     expect(screen.getAllByTestId('tab')).toEqual(nodes)
     expect(screen.getByTestId('tab-strip-row')).toBe(row)
     expect(localDrag.readStripGeometry()).toMatchObject({ left: 100, tabs: ['b', 'a', 'c', 'd'], available: 660 })
-    expect(localDrag.readStripGeometry()!.zoneViewport).toEqual({ x0: 100, y0: 25, x1: 780, y1: 83 })
+    expect(localDrag.readStripGeometry()!.zoneViewport).toEqual({ x0: 88, y0: 25, x1: 780, y1: 83 })
 
     // A move back within the threshold (tab width 160 → 16 px) does not change the position — only the dragged head follows.
     strip(0, 110, 290)
@@ -1643,7 +1681,7 @@ describe('TabBar — tab drag (OS drag source)', () => {
 
   // ── Name edit · narrow tab bar ──
   it('narrow tab bar — even if the second click of an inactive head double-click lands on a just-appeared close button it does not close and opens edit · a close pressed separately after that closes', () => {
-    rowWidth = 140 // Usable width 100 → a 52 · b 32 (no close button) · visible = the first two · b is at screen x 152..184
+    rowWidth = 140 // Usable width 100 → a 45 · b 32 (no close button) · visible = the first two · b is at screen x 145..177
     const bar = renderBar('a', ABCD)
     expect(head('b').querySelector('[data-testid="tab-close"]')).toBeNull()
     fireEvent.pointerDown(nameOf('b'), { button: 0, pointerId: 1, clientX: 160, clientY: 50 })
@@ -1666,7 +1704,7 @@ describe('TabBar — tab drag (OS drag source)', () => {
   })
 
   it('narrow tab bar — even an active head whose name field width is 0 opens edit by a head double-click, and the head under edit is pulled to the standard width · on top · to the row\'s left end and covers beyond the usable width (the + spot)', () => {
-    rowWidth = 140 // Active b → a 32 (x 0) · b 52 (x 32) · + x 84 · usable width 100 — while editing b is 0..160
+    rowWidth = 140 // Active b → a 32 (x 0) · b 45 (x 32) · + x 77 · usable width 100 — while editing b is 0..160
     renderBar('b', ABCD)
     expect(xOf(head('b'))).toBe(32)
     fireEvent.doubleClick(head('b'))
@@ -1716,7 +1754,7 @@ describe('TabBar — tab drag (OS drag source)', () => {
   })
 
   it('narrow tab bar — a press on a neighbour spot covered by the edit head pulled left also switches to that neighbour, and a press on the + spot with no head underneath is left as now', () => {
-    rowWidth = 140 // Active b → a 32 (x 0) · b 52 (x 32) · + x 84 — while editing b is 0..160
+    rowWidth = 140 // Active b → a 32 (x 0) · b 45 (x 32) · + x 77 — while editing b is 0..160
     const bar = renderBar('b', ABCD)
     fireEvent.doubleClick(head('b'))
     fireEvent.pointerDown(head('b'), { button: 0, pointerId: 1, clientX: 190, clientY: 50 })

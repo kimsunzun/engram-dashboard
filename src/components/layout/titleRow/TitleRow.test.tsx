@@ -143,24 +143,22 @@ describe('TitleRow — layout · drag spot', () => {
     expect(marker.style.paddingTop).toBe('0px')
   })
 
-  it('height = normal top margin 6 + tab bar 28 · maximized margin 0 · data-maximized · left margin of the chrome shape', () => {
+  it('height = top margin 6 + tab bar 34, the same when maximized · data-maximized · left margin of the chrome shape', () => {
     const f = fakeFrame()
     renderRow({ frame: f.source })
-    expect([row().style.height, row().dataset.maximized, row().style.paddingLeft]).toEqual(['34px', 'false', '0px'])
+    expect([row().style.height, row().dataset.maximized, row().style.paddingLeft]).toEqual(['40px', 'false', '0px'])
     f.set({ ...FRAME, maximized: true, caption: { ...FRAME.caption, leading_inset: 70 } })
-    expect([row().style.height, row().dataset.maximized, row().style.paddingLeft]).toEqual(['28px', 'true', '70px'])
+    expect([row().style.height, row().dataset.maximized, row().style.paddingLeft]).toEqual(['40px', 'true', '70px'])
   })
 
   // ADR-0540: an open modal's overlay starts at this value.
-  it('publishes its current height on the document element — follows maximize · restore · gone with the row', () => {
+  it('publishes its height on the document element — the same after maximize · gone with the row', () => {
     const published = () => document.documentElement.style.getPropertyValue('--title-row-height')
     const f = fakeFrame()
     const view = renderRow({ frame: f.source })
-    expect(published()).toBe('34px')
+    expect(published()).toBe('40px')
     f.set({ ...FRAME, maximized: true })
-    expect([published(), row().style.height]).toEqual(['28px', '28px'])
-    f.set({ ...FRAME, maximized: false })
-    expect([published(), row().style.height]).toEqual(['34px', '34px'])
+    expect([published(), row().style.height]).toEqual(['40px', '40px'])
     view.unmount()
     expect(published()).toBe('')
   })
@@ -172,7 +170,7 @@ describe('TitleRow — layout · drag spot', () => {
       const f = fakeFrame({ ...FRAME, maximized })
       const view = renderRow({ frame: f.source })
       const before = [row().style.display, row().style.height, published()]
-      expect(before).toEqual(['flex', maximized ? '28px' : '34px', maximized ? '28px' : '34px'])
+      expect(before).toEqual(['flex', '40px', '40px'])
       const bar = screen.getByTestId('tab-bar')
       f.set({ ...FRAME, maximized, fullscreen: true })
       expect([row().style.display, published()]).toEqual(['none', '0px'])
@@ -187,7 +185,7 @@ describe('TitleRow — layout · drag spot', () => {
   it('without a window number the row is shown in full screen too', () => {
     const f = fakeFrame({ ...FRAME, fullscreen: true })
     renderRow({ frame: f.source, number: null })
-    expect([row().style.display, document.documentElement.style.getPropertyValue('--title-row-height')]).toEqual(['flex', '34px'])
+    expect([row().style.display, document.documentElement.style.getPropertyValue('--title-row-height')]).toEqual(['flex', '40px'])
   })
 
   it('a box beside something in the page moves with it when the row goes, whether the window is resized before or after', () => {
@@ -195,7 +193,7 @@ describe('TitleRow — layout · drag spot', () => {
     for (const order of ['before', 'after']) {
       const f = fakeFrame()
       renderRow({ frame: f.source })
-      const top = () => (row().style.display === 'none' ? 100 : 134)
+      const top = () => (row().style.display === 'none' ? 100 : 140)
       render(
         <FloatingLayer anchor={() => ({ kind: 'point', x: 10, y: top() })} onBack="not-a-layer">
           <p>box</p>
@@ -206,16 +204,16 @@ describe('TitleRow — layout · drag spot', () => {
       if (order === 'before') resize()
       f.set({ ...FRAME, fullscreen: true })
       if (order === 'after') resize()
-      expect(parseFloat(box.style.top), order).toBe(was - 34)
+      expect(parseFloat(box.style.top), order).toBe(was - 40)
       f.set(FRAME)
       expect(parseFloat(box.style.top), order).toBe(was)
       cleanup()
     }
   })
 
-  it('before receiving the window fact = normal height · front window · draws buttons', () => {
+  it('before receiving the window fact = the same height · front window · draws buttons', () => {
     renderRow({ frame: fakeFrame(null).source })
-    expect([row().style.height, row().dataset.windowActive]).toEqual(['34px', 'true'])
+    expect([row().style.height, row().dataset.windowActive]).toEqual(['40px', 'true'])
     expect(screen.getByTestId('caption-buttons')).toBeTruthy()
   })
 })
@@ -476,7 +474,7 @@ describe('TitleRow — minimum window size report', () => {
     await settle()
     f.set({ ...FRAME, focused: false })
     await settle()
-    expect(minReports()).toEqual([{ width: 314, height: 64 }])
+    expect(minReports()).toEqual([{ width: 325, height: 70 }])
   })
 
   it('if the number of digits changes it re-measures the marker width and sends (one · two · three digits)', async () => {
@@ -488,9 +486,9 @@ describe('TitleRow — minimum window size report', () => {
     view.rerender(rowWith(100))
     await settle()
     expect(minReports()).toEqual([
-      { width: 314, height: 64 },
-      { width: 316, height: 64 },
-      { width: 323, height: 64 },
+      { width: 325, height: 70 },
+      { width: 327, height: 70 },
+      { width: 334, height: 70 },
     ])
   })
 
@@ -505,7 +503,7 @@ describe('TitleRow — minimum window size report', () => {
     expect(minReports()).toEqual([])
     view.rerender(rowWith(3, f.source))
     await settle()
-    expect(minReports()).toEqual([{ width: 314, height: 64 }])
+    expect(minReports()).toEqual([{ width: 325, height: 70 }])
   })
 
   it('if the chrome shape changes it sends again — if the OS draws the buttons the button share is subtracted · the left margin is added', async () => {
@@ -517,9 +515,9 @@ describe('TitleRow — minimum window size report', () => {
     f.set({ ...FRAME, caption: { ...FRAME.caption, leading_inset: 80 } })
     await settle()
     expect(minReports()).toEqual([
-      { width: 314, height: 64 },
-      { width: 176, height: 64 },
-      { width: 394, height: 64 },
+      { width: 325, height: 70 },
+      { width: 187, height: 70 },
+      { width: 405, height: 70 },
     ])
   })
 
@@ -534,8 +532,8 @@ describe('TitleRow — minimum window size report', () => {
     f.set({ ...FRAME, zoom: 1.2 })
     await settle()
     expect(minReports()).toEqual([
-      { width: 262, height: 54 },
-      { width: 377, height: 77 },
+      { width: 271, height: 59 },
+      { width: 390, height: 84 },
     ])
   })
 
@@ -548,12 +546,12 @@ describe('TitleRow — minimum window size report', () => {
     f.set({ ...FRAME, fullscreen: true })
     f.set({ ...FRAME, fullscreen: true, zoom: 1.2 })
     await settle()
-    expect(minReports()).toEqual([{ width: 323, height: 64 }])
+    expect(minReports()).toEqual([{ width: 334, height: 70 }])
     f.set({ ...FRAME, zoom: 1.2 })
     await settle()
     expect(minReports()).toEqual([
-      { width: 323, height: 64 },
-      { width: 388, height: 77 },
+      { width: 334, height: 70 },
+      { width: 401, height: 84 },
     ])
   })
 
@@ -563,7 +561,7 @@ describe('TitleRow — minimum window size report', () => {
     await settle()
     f.set({ ...FRAME, maximized: true })
     await settle()
-    expect(minReports()).toEqual([{ width: 314, height: 64 }])
+    expect(minReports()).toEqual([{ width: 325, height: 70 }])
   })
 })
 

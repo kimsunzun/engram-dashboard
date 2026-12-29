@@ -21,6 +21,7 @@ import {
   type ConnectionState,
   type OutputChunk,
   type RuntimeReading,
+  type StopCondition,
   type UsageSnapshotPull,
 } from './agentClient'
 import type { InboundMessage, Transport } from './transport'
@@ -380,6 +381,32 @@ describe('request_id pending matching', () => {
 
 // ── the two queued input commands (ADR-0231 — dedicated replies collected by request_id) ───────────────────────────
 describe('queued input commands (ADR-0231) — ListQueuedInputs · CancelQueuedInput', () => {
+  // ADR-0576
+  it('killAgent → Kill with only the conditions given; Ack resolves undefined, KillHeld what was left running', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const send = async (condition?: StopCondition) => {
+      const stop = c.killAgent(AGENT, condition)
+      await Promise.resolve()
+      const { request_id, ...fields } = t.lastSent<{ request_id: string }>('Kill')!
+      return { stop, request_id, fields }
+    }
+    const plain = await send()
+    expect(Object.entries(plain.fields)).toEqual([['agent_id', AGENT]])
+    t.control({ Ack: { request_id: plain.request_id } })
+    await expect(plain.stop).resolves.toBeUndefined()
+
+    const asked = await send({ unlessWorking: true })
+    expect(Object.entries(asked.fields)).toEqual([['agent_id', AGENT], ['unless_working', true]])
+    t.control({ KillHeld: { request_id: asked.request_id, agent_id: AGENT, reason: 'working', epoch: 0 } })
+    await expect(asked.stop).resolves.toEqual({ reason: 'working', epoch: 0 })
+
+    const named = await send({ epoch: 0 })
+    expect(Object.entries(named.fields)).toEqual([['agent_id', AGENT], ['epoch', 0]])
+    t.control({ KillHeld: { request_id: named.request_id, agent_id: AGENT, reason: 'replaced', epoch: 5 } })
+    await expect(named.stop).resolves.toEqual({ reason: 'replaced', epoch: 5 })
+  })
+
   it('listQueuedInputs → ListQueuedInputs{agent_id,request_id} + resolves with QueuedInputs (as_of_seq is a number)', async () => {
     const t = new MockTransport()
     const c = new ProtocolClient(t)

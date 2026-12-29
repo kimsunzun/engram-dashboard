@@ -1345,7 +1345,8 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
   it('right-click on an agent-assigned slot → clicking "kill agent" (content) calls killAgent(that agentId)', () => {
     openMenu('slot-E', 'assigned-agent')
     fireEvent.click(screen.getByText('Stop agent'))
-    expect(clientMock.killAgent).toHaveBeenCalledWith('assigned-agent')
+    // ADR-0576: a person's stop — left alone while it works, and then asked about.
+    expect(clientMock.killAgent).toHaveBeenCalledWith('assigned-agent', { unlessWorking: true })
   })
 
   it('an agent slot also shows the common slot ops (close · split · popup) (prevents the common-loss bug)', () => {

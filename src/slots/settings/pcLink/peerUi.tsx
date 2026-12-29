@@ -255,7 +255,7 @@ const REASK_HEAD = {
 /** This page's own reason, never the daemon's: the switch waits for a value that is not the daemon's (ADR-0548 decision 3). */
 const FIELD_NOT_SAVED = 'field_not_saved'
 
-/** What the send of the switch, or of Same network, rejects with while `field` holds it back; `refused` = its value has to be corrected, else it is not confirmed. */
+/** What the send of the switch, or of Local network, rejects with while `field` holds it back; `refused` = its value has to be corrected, else it is not confirmed. */
 export function fieldNotSaved(field: HoldingField, refused: boolean): BusCommandError {
   return new BusCommandError({ code: 'CONFLICT', message: `the value of ${field} is not saved`, args: { reason: FIELD_NOT_SAVED, field, refused } })
 }
@@ -772,9 +772,11 @@ const GROUPED_ID = /^[0-9a-f]{4}( [0-9a-f]{4}){15}$/
 function ChangeLine({ change: { label, from, to } }: { change: PeerStateChange }) {
   return (
     <div>
-      <span style={muted}>
-        <Outside>{label}</Outside>{' '}
-      </span>
+      {label !== '' && (
+        <span style={muted}>
+          <Outside>{label}</Outside>{' '}
+        </span>
+      )}
       {from != null && (
         <>
           <span style={muted}>
@@ -827,11 +829,12 @@ export function RequestBody({ request: r }: { request: PeerStateRequest }) {
       ))}
       {details.length > 0 && (
         <div>
-          <DisclosureButton open={open} held={held} onClick={() => setOpen(o => !o)}>
+          {/* No negative margin below: it is the last line of the popup's own scroller, which would count it as 2 px to scroll. */}
+          <DisclosureButton open={open} held={held} onClick={() => setOpen(o => !o)} className="mb-0">
             {t('pcLink.details')}
           </DisclosureButton>
           {open && (
-            <div className="ui-dialog-block mt-1.5" data-testid="peers-request-details">
+            <div className="ui-dialog-block mt-1" data-testid="peers-request-details">
               {details.map(({ label, value }, i) => (
                 <div key={i}>
                   <span style={muted}>
@@ -928,7 +931,6 @@ export function RequestButtons({
           // Armed for one question only.
           key={askingOf(request)}
           testId="peers-start-fresh"
-          danger
           disabled={off || wait.waiting}
           busy={starting}
           warning={t('peers.startFreshConfirm')}

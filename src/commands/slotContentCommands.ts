@@ -9,6 +9,7 @@ import { DEFAULT_HARNESS } from '../harness-display/harnessDisplay'
 import { runLibraryScreenCommand } from '../api/libraryScreenCommand'
 import { pickFolder } from '../api/localOs'
 import { SLOT_CONTENT_KINDS, SLOT_CONTENT_TYPES } from '../api/slotContentKinds'
+import { stopAsPerson } from '../components/agent/stopAgent'
 import { handOverLaunchAnswer } from '../lib/launchFeedback'
 import { useMonitoringPickerStore } from '../store/monitoringPickerStore'
 import { useViewStore } from '../store/viewStore'
@@ -195,11 +196,16 @@ register({
   requires: ['agentId'],
   // ADR-0011: the slot stays as is (layout unchanged) and only the agent is killed.
   //   agentId comes from the execution context (ctx) — the menu passes the slot's assigned agentId.
-  run: args => {
+  // ADR-0576: a person is asked while the agent works; a program's one call stops it.
+  run: (args, context) => {
     const agentId = args?.agentId
     if (typeof agentId !== 'string' || agentId.length === 0) throw new Error('[agent.kill] agentId required')
-    return agentClient.killAgent(agentId)
+    if (!context?.human) return agentClient.killAgent(agentId)
+    // Thrown for the band of a failed click or key (`dispatch.ts`), this place's line.
+    return stopAsPerson(agentId).then(result => {
+      if (result === 'replaced') throw new Error(t('agent.stopReplaced'))
+    })
   },
 })
 
-registerSlotMenu('agent', [{ commandId: 'agent.kill', group: 'content', order: 10, danger: true }])
+registerSlotMenu('agent', [{ commandId: 'agent.kill', group: 'content', order: 10 }])

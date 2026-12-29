@@ -3468,6 +3468,38 @@ async fn a_command_whose_connection_does_not_open_in_time_gives_up_with_a_warn()
     joined("connect", connect).await.expect("connected");
 }
 
+// A stop's conditions reach the daemon and its answer reaches the page as sent — the page asks the person by it.
+// ADR-0576
+#[tokio::test]
+async fn a_frontend_kill_with_a_condition_and_what_it_left_running_pass_as_sent() {
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    let client = h.client.clone();
+    let (agent, request) = (AgentId::new_v4(), RequestId::new());
+    let cmd = serde_json::json!({ "Kill": { "agent_id": agent, "request_id": request, "unless_working": true, "epoch": 7 } });
+    let forward =
+        tokio::spawn(
+            async move { crate::commands::agent::forward_to_daemon(&client, cmd, None).await },
+        );
+    assert!(matches!(
+        h.command(&endpoint).await,
+        AgentCommand::Kill { agent_id, request_id, unless_working: true, epoch: Some(7) }
+            if agent_id == agent && request_id == request
+    ));
+    endpoint.push(text(&AgentEvent::KillHeld {
+        request_id: request,
+        agent_id: agent,
+        reason: engram_dashboard_protocol::KillHeldReason::Working,
+        epoch: 7,
+    }));
+    assert_eq!(
+        joined("the forward", forward).await,
+        Ok(Some(serde_json::json!({
+            "KillHeld": { "request_id": request, "agent_id": agent, "reason": "working", "epoch": 7 }
+        })))
+    );
+}
+
 // The frontend command path has no timeout of its own — the policy's request timeout ends a reply that never comes,
 // with the text that path always gave (golden = its former 30 s wrapper's text).
 #[tokio::test]

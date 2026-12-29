@@ -36,8 +36,9 @@ pub(crate) const SATURATED_REFUSAL: &str =
 
 /// The [`InboundLane`] decision. ★Only `Kill` skips — before growing the list, pass both checks below★:
 /// 1. Is it in no ordering group? `Kill` is in none of the five; it may overtake an earlier `WriteStdin`(X), and the lost bytes are what killing means.
+///    One with `unless_working` then finds that agent idle and stops it unasked — accepted (ADR-0576).
 /// 2. Does it run on a different path from what blocks the lane? In-order lane blockers today: an earlier `Kill` awaiting
-///    `AgentManager::kill_agent` on the blocking pool (shutdown + pump join, 5 s ceiling), a `Resize` of a paused terminal awaiting the
+///    `AgentManager::stop_agent` on the blocking pool (shutdown + pump join, 5 s ceiling), a `Resize` of a paused terminal awaiting the
 ///    same way (Windows, ADR-0562 — a `Kill` of that agent ends its wait) and the synchronous file IO of profile CRUD.
 ///    A bypassing `Kill` goes down to `child.kill()` + the Job terminate (`PtyTransport::shutdown`). A second `Kill` of an agent whose
 ///    kill is still running waits on that transport's master lock, so it does not end the first kill.

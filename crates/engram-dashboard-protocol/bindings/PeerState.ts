@@ -42,7 +42,7 @@ phone_access?: boolean,
 phones?: Array<PeerStatePhone>, 
 /**
  * Engram PCs on the same network (this PC and the listed PCs left out), most recently heard first — at most 32; empty unless the
- * peer link runs with Same network on and PCs may link ([`PeerStateNetwork::enabled`]).
+ * peer link runs with Local network on and PCs may link ([`PeerStateNetwork::enabled`]).
  */
 nearby: Array<PeerStateNearby>, requests: Array<PeerStateRequest>, 
 /**

@@ -197,11 +197,11 @@ describe('tabStripLayout — the active tab has a slot that fills it', () => {
   it.each<[string, number | null, number, number, number[], boolean[]]>([
     ['nothing measured = all S', null, 2, 0, [S, S], [T, T]],
     ['room enough = as without', 3 * S, 3, 1, [S, S, S], [T, T, T]],
-    ['its head keeps the width of its button, the others share the rest', 300, 5, 2, [55, 55, X, 55, 55], [T, T, T, T, T]],
+    ['its head keeps the width of its button, the others share the rest', 300, 5, 2, [57, 57, X, 57, 56], [T, T, T, T, T]],
     ['the others shrink on toward I', X + 2 * I + 1, 3, 0, [X, I + 1, I], [T, T, T]],
     ['the others that no longer fit are hidden', 100, 4, 0, [X, I, I, I], [T, F, F, F]],
     ['no room for the button = as without', X - 1, 2, 0, [A, I], [T, F]],
-    ['its head would be pushed out of sight = as without', 100, 2, 1, [100 - A, A], [T, T]],
+    ['its head would be pushed out of sight = as without', 80, 2, 1, [80 - A, A], [T, T]],
     ['room for the button after the others at I', I + X, 2, 1, [I, X], [T, T]],
     ['no active = as without', 135, 5, -1, [I, I, I, I, I], [T, T, T, T, F]],
   ])('%s', (_, available, n, active, widths, visible) => {

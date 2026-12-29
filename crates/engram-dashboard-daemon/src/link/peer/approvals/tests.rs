@@ -761,8 +761,8 @@ fn every_agent_request_reads_as_one_wants_to_sentence_with_two_choices_in_both_l
                 from_address: None,
                 to_address: None,
             },
-            "Agent \u{201C}lead\u{201D} wants to rename a PC",
-            "「lead」 에이전트가 PC 이름을 바꾸려고 합니다",
+            "Agent \u{201C}lead\u{201D} wants to rename the PC \u{201C}office\u{201D}",
+            "「lead」 에이전트가 「office」 PC의 이름을 바꾸려고 합니다",
         ),
     ];
     for (asked, en, ko) in &cases {
@@ -789,7 +789,8 @@ fn every_agent_request_reads_as_one_wants_to_sentence_with_two_choices_in_both_l
     }
 }
 
-/// A renamed PC not on the list has no name to show — its whole ID is shown outside the details.
+/// A renamed PC not on the list has no name to show — its whole ID is shown outside the details, and neither the title nor what follows
+///   leaves a gap for the name.
 #[test]
 fn a_rename_without_a_known_name_names_the_pc_by_its_id() {
     let asked = text::Asked::Rename {
@@ -803,6 +804,109 @@ fn a_rename_without_a_known_name_names_the_pc_by_its_id() {
     for wording in [&q.en, &q.ko] {
         assert_eq!(wording.compare_id, Some(pc(0x11).grouped()));
     }
+    assert_eq!(
+        (q.en.title.as_str(), q.ko.title.as_str()),
+        (
+            "Agent \u{201C}lead\u{201D} wants to rename a PC",
+            "「lead」 에이전트가 PC 이름을 바꾸려고 합니다"
+        )
+    );
+    assert_eq!(
+        (q.en.consequence.as_str(), q.ko.consequence.as_str()),
+        (
+            "Allowing changes its mail address too.",
+            "허용하면 메일 주소도 바뀝니다."
+        )
+    );
+}
+
+/// Mail addresses ignore letter case, so a rename that changes only the case is asked without the sentence that mail to the old one stops —
+///   with an address beside it and in other scripts too; any other rename has it.
+#[test]
+fn a_rename_that_changes_only_letter_case_does_not_say_that_mail_stops() {
+    let consequence = |from: &str, to: &str, to_address| {
+        let q = text::change_question(
+            &text::Asked::Rename {
+                id: pc(0x11),
+                from_name: Some(from),
+                to_name: Some(to),
+                from_address: None,
+                to_address,
+            },
+            "a1",
+            Some("lead"),
+            None,
+            "r1",
+        );
+        (q.en.consequence, q.ko.consequence)
+    };
+    let address = Some(Some("10.0.0.6:1".parse().unwrap()));
+    for (from, to, to_address) in [
+        ("office", "Office", None),
+        ("office", "OFFICE", address),
+        ("Éclair", "éclair", None),
+    ] {
+        assert_eq!(
+            consequence(from, to, to_address),
+            (
+                "Allowing changes its mail address too.".to_string(),
+                "허용하면 메일 주소도 바뀝니다.".to_string()
+            ),
+            "{from} → {to}"
+        );
+    }
+    let (en, ko) = consequence("office", "offices", None);
+    assert!(
+        en.ends_with("Mail can no longer be sent to agent@office."),
+        "{en}"
+    );
+    assert!(ko.contains("에이전트@office"), "{ko}");
+}
+
+/// The title says that a name changes, so a rename alone shows only the two names; with an address beside it each line says what it is.
+///   ADR-0394 d6: a name can hold `"` and `→` (`check_name`), and in its quotes it still cannot write a change of its own.
+#[test]
+fn a_rename_is_labelled_only_beside_an_address_and_a_name_cannot_forge_its_line() {
+    let rename = |from: &str, to_address| {
+        text::change_question(
+            &text::Asked::Rename {
+                id: pc(0x11),
+                from_name: Some(from),
+                to_name: Some("home"),
+                from_address: None,
+                to_address,
+            },
+            "a1",
+            Some("lead"),
+            None,
+            "r1",
+        )
+        .question()
+    };
+    let alone = rename("office", None);
+    for body in [&alone.en.body, &alone.ko.body] {
+        assert_lines(body, &["\"office\" → \"home\""]);
+    }
+    let both = rename("office", Some(Some("10.0.0.6:1".parse().unwrap())));
+    assert_lines(
+        &both.en.body,
+        &[
+            "PC name: \"office\" → \"home\"",
+            "Direct address: none → \"10.0.0.6:1\"",
+        ],
+    );
+    let forged = "a\"→\"b\u{201D}\u{300D}";
+    assert!(crate::link::peer::trusted::check_name(forged).is_ok());
+    let q = rename(forged, None);
+    assert_lines(&q.en.body, &["\"a\\\"→\\\"b\\\"\\\"\" → \"home\""]);
+    assert_eq!(
+        q.en.heading,
+        "Agent \u{201C}lead\u{201D} wants to rename the PC \u{201C}a\\\"→\\\"b\\\"\\\"\u{201D}"
+    );
+    assert_eq!(
+        q.ko.heading,
+        "「lead」 에이전트가 「a\\\"→\\\"b\\\"\\\"」 PC의 이름을 바꾸려고 합니다"
+    );
 }
 
 /// ADR-0552 decision 5: with phones on, turning PCs on starts no endpoint, but the question still says that PCs link and by which methods; a
@@ -823,14 +927,14 @@ fn the_questions_stay_true_with_phones_on() {
     let body = enable.en.finished().body;
     assert!(body.contains("this PC links with the PCs"), "{body}");
     assert!(
-        body.contains("Same network: on — announced as \"den\""),
+        body.contains("Local network: on — announced as \"den\""),
         "{body}"
     );
     assert!(
         !body.contains("can then see"),
         "the name is announced already: {body}"
     );
-    // ADR-0548 d5: Same network goes on with the switch, and the phones' connections are made anew over it — with nothing running there are none.
+    // ADR-0548 d5: Local network goes on with the switch, and the phones' connections are made anew over it — with nothing running there are none.
     let restarts = "The connections to phones restart.";
     assert!(!body.contains(restarts), "{body}");
     let phones_by_relay = NetworkSettings {
@@ -850,7 +954,7 @@ fn the_questions_stay_true_with_phones_on() {
         .finished()
         .body;
         assert_eq!(body.contains(restarts), said, "{body}");
-        assert!(body.contains("Same network: off → on"), "{body}");
+        assert!(body.contains("Local network: off → on"), "{body}");
     }
     let relay = NetworkPatch {
         relay_on: Some(true),
@@ -956,13 +1060,14 @@ fn every_question() -> Vec<(&'static str, text::Worded)> {
             lan_name: Some("den"),
         })
     };
-    let rename = |from_name| {
+    let address = Some(Some("10.0.0.6:1".parse().unwrap()));
+    let rename = |from_name, to_address| {
         ask(&text::Asked::Rename {
             id: pc(0x11),
             from_name,
             to_name: Some("house"),
             from_address: None,
-            to_address: Some(Some("10.0.0.6:1".parse().unwrap())),
+            to_address,
         })
     };
     let key = |instead_of_adopting| {
@@ -999,8 +1104,9 @@ fn every_question() -> Vec<(&'static str, text::Worded)> {
         ("new key", key(false)),
         ("new key asked again", text::asked_again(key(false))),
         ("fresh start", key(true)),
-        ("rename", rename(Some("office"))),
-        ("rename of an unknown PC", rename(None)),
+        ("rename", rename(Some("office"), None)),
+        ("rename with an address", rename(Some("office"), address)),
+        ("rename of an unknown PC", rename(None, address)),
         (
             "accept list",
             text::accept_list_question(false, &many, &[], Some(&on), "r2"),
@@ -1052,9 +1158,15 @@ fn every_line_of_every_question_is_in_a_field_and_every_field_in_the_text() {
             let mut fields: Vec<String> = wording.notes();
             fields.push(wording.consequence.clone());
             fields.extend(wording.compare_id.iter().map(|id| format!("PC ID: {id}")));
-            fields.extend(wording.changes.iter().map(|c| match &c.from {
-                Some(from) => format!("{}: {from} → {}", c.label, c.to),
-                None => format!("{}: {}", c.label, c.to),
+            fields.extend(wording.changes.iter().map(|c| {
+                let label = match c.label {
+                    "" => String::new(),
+                    label => format!("{label}: "),
+                };
+                match &c.from {
+                    Some(from) => format!("{label}{from} → {}", c.to),
+                    None => format!("{label}{}", c.to),
+                }
             }));
             fields.extend(
                 wording
@@ -1093,7 +1205,7 @@ fn details_hold_only_ids_and_the_request_number() {
             for detail in &wording.details {
                 assert!(ids.contains(&detail.label), "{what}: {detail:?}");
                 assert!(
-                    detail.label != "PC ID" || what == "rename",
+                    detail.label != "PC ID" || ["rename", "rename with an address"].contains(&what),
                     "{what}: {detail:?}"
                 );
             }
@@ -1197,9 +1309,9 @@ fn both_list_questions_show_every_phone_or_take_no_yes() {
                 ),
                 (
                     &worded.ko,
-                    "이 앱의 모든 기능을 쓸 수 있음",
+                    "Engram의 모든 기능을 쓸 수 있음",
                     "휴대폰 연결 허용: 켜짐",
-                    "표시된 모든 휴대폰이 이 PC에 연결해",
+                    "표시된 모든 휴대폰이 현재 PC에 연결해",
                 ),
             ] {
                 let fields: Vec<&str> = wording.changes.iter().map(|c| c.to.as_str()).collect();
@@ -1524,7 +1636,7 @@ fn listed(rig: &Rig, byte: u8, name: &str) {
     });
 }
 
-/// A rename shows the current name → the new one, and which `name@pc` addresses stop working.
+/// A rename shows the current name → the new one, and which mail addresses stop working.
 #[test]
 fn the_rename_question_shows_the_old_and_the_new_name() {
     let rig = rig();
@@ -1538,12 +1650,14 @@ fn the_rename_question_shows_the_old_and_the_new_name() {
         .unwrap();
     let shown = next_dialog(&rig.shown);
     assert!(
-        shown.body.contains("PC name: \"home\" → \"office\""),
+        shown.body.contains("\"home\" → \"office\""),
         "{}",
         shown.body
     );
     assert!(
-        shown.body.contains("name@home stop resolving"),
+        shown
+            .body
+            .contains("Mail can no longer be sent to agent@home."),
         "{}",
         shown.body
     );
@@ -1811,7 +1925,7 @@ fn a_network_request_merges_with_the_settings_of_the_moment_it_is_approved() {
         .unwrap();
     let shown = next_dialog(&rig.shown);
     assert!(
-        shown.body.contains("Same network: off → on"),
+        shown.body.contains("Local network: off → on"),
         "{}",
         shown.body
     );
@@ -2319,12 +2433,12 @@ fn a_network_request_lists_every_named_field_even_an_equal_one() {
         shown.body
     );
     assert!(
-        shown.body.contains("Same network: off → off"),
+        shown.body.contains("Local network: off → off"),
         "{}",
         shown.body
     );
     assert!(
-        !shown.body.contains("Listen port"),
+        !shown.body.contains("This PC's port"),
         "an unnamed field is not listed: {}",
         shown.body
     );
@@ -2624,7 +2738,7 @@ fn a_pending_rows_question_is_in_the_language_the_shell_set() {
 
 // hangul-ok-begin — the Korean copy of the network question lines (daemon en/ko table, ADR-0406)
 
-/// The question for `patch` over `from`, in English and Korean — Same network announcing "DESKTOP-1".
+/// The question for `patch` over `from`, in English and Korean — Local network announcing "DESKTOP-1".
 fn network_question(from: &NetworkSettings, patch: &NetworkPatch) -> (String, String) {
     let asked = text::Asked::SetNetwork {
         from,
@@ -2668,8 +2782,8 @@ fn a_network_question_shows_same_network_from_and_to() {
             lan: Some(true),
             ..NetworkPatch::default()
         },
-        "Same network: off → on — announced as \"DESKTOP-1\"",
-        "같은 네트워크: 꺼짐 → 켜짐 — \"DESKTOP-1\"로 알림",
+        "Local network: off → on — announced as \"DESKTOP-1\"",
+        "로컬 네트워크: 꺼짐 → 켜짐 — \"DESKTOP-1\"로 알림",
     );
 }
 
@@ -2682,7 +2796,7 @@ fn a_network_question_shows_the_relay_switch_from_and_to() {
             ..NetworkPatch::default()
         },
         "Relay server: off → on — n0's public servers (default)",
-        "릴레이 서버: 꺼짐 → 켜짐 — n0 공용 서버(기본값)",
+        "릴레이 서버: 꺼짐 → 켜짐 — n0 공개 서버(기본값)",
     );
 }
 
@@ -2695,7 +2809,7 @@ fn a_network_question_shows_the_relay_server_from_and_to() {
             ..NetworkPatch::default()
         },
         "Relay server address: n0's public servers (default) → https://relay.example.net",
-        "릴레이 서버 주소: n0 공용 서버(기본값) → https://relay.example.net",
+        "릴레이 서버 주소: n0 공개 서버(기본값) → https://relay.example.net",
     );
 }
 
@@ -2723,8 +2837,8 @@ fn a_network_question_shows_the_port_from_and_to() {
             port: Some(Some(5000)),
             ..NetworkPatch::default()
         },
-        "Listen port: default → 5000",
-        "수신 포트: 기본값 → 5000",
+        "This PC's port: default → 5000",
+        "내 포트: 기본값 → 5000",
     );
 }
 
@@ -2737,7 +2851,7 @@ fn a_network_question_shows_the_lookup_switch_from_and_to() {
             ..NetworkPatch::default()
         },
         "Address lookup server: off → on — n0's public servers (default)",
-        "주소 조회 서버: 꺼짐 → 켜짐 — n0 공용 서버(기본값)",
+        "주소 조회 서버: 꺼짐 → 켜짐 — n0 공개 서버(기본값)",
     );
 }
 
@@ -2750,7 +2864,7 @@ fn a_network_question_shows_the_lookup_server_from_and_to() {
             ..NetworkPatch::default()
         },
         "Address lookup server address: n0's public servers (default) → https://dns.example.net \"/pkarr\"",
-        "주소 조회 서버 주소: n0 공용 서버(기본값) → https://dns.example.net \"/pkarr\"",
+        "주소 조회 서버 주소: n0 공개 서버(기본값) → https://dns.example.net \"/pkarr\"",
     );
 }
 
@@ -2762,8 +2876,8 @@ fn a_network_question_shows_the_lan_name_from_and_to() {
             lan_name: Some(Some("office".to_string())),
             ..NetworkPatch::default()
         },
-        "This PC's name on the same network: the computer name (default) → \"office\"",
-        "같은 네트워크에 알리는 이 PC 이름: 컴퓨터 이름(기본값) → \"office\"",
+        "This PC's name on the local network: the computer name (default) → \"office\"",
+        "로컬 네트워크에 알리는 이름: 컴퓨터 이름(기본값) → \"office\"",
     );
 }
 
@@ -2789,7 +2903,7 @@ fn assert_lines(body: &str, lines: &[&str]) {
 }
 
 /// An agent's `--enabled true` alone is the turn-on request: its own kind, and its body lists every method that starts, each with what
-///   it announces, contacts or opens. Same network is always one of them: the switch turns it on (ADR-0548 d5).
+///   it announces, contacts or opens. Local network is always one of them: the switch turns it on (ADR-0548 d5).
 #[test]
 fn the_enable_question_lists_the_methods_that_start_with_it() {
     let patch = NetworkPatch {
@@ -2813,7 +2927,7 @@ fn the_enable_question_lists_the_methods_that_start_with_it() {
         &q.en.body,
         &[
             "Connect with other PCs: off → on",
-            "Same network: on — announced as \"DESKTOP-1\"",
+            "Local network: on — announced as \"DESKTOP-1\"",
             "Relay server: on — https://relay.example.net",
             "External direct connection: on — port 5000",
             "Address lookup server: on — n0's public servers (default)",
@@ -2822,13 +2936,13 @@ fn the_enable_question_lists_the_methods_that_start_with_it() {
     assert_lines(
         &q.ko.body,
         &[
-            "주소 조회 서버: 켜짐 — n0 공용 서버(기본값)",
-            "같은 네트워크: 켜짐 — \"DESKTOP-1\"로 알림",
+            "주소 조회 서버: 켜짐 — n0 공개 서버(기본값)",
+            "로컬 네트워크: 켜짐 — \"DESKTOP-1\"로 알림",
         ],
     );
     assert!(
         q.en.body
-            .contains("PCs on the same network can then see this PC's name and ID."),
+            .contains("Other devices on the local network can then see this PC's name and ID."),
         "{}",
         q.en.body
     );
@@ -2836,12 +2950,12 @@ fn the_enable_question_lists_the_methods_that_start_with_it() {
     let unnamed = enable_question(&from, None);
     assert_lines(
         &unnamed.en.body,
-        &["Same network: on — announced as \"PC-\" and the end of the ID this PC gets"],
+        &["Local network: on — announced as \"PC-\" and the end of the ID this PC gets"],
     );
     let none_on = enable_question(&NetworkSettings::default(), Some("DESKTOP-1"));
     assert_lines(
         &none_on.en.body,
-        &["Same network: off → on — announced as \"DESKTOP-1\""],
+        &["Local network: off → on — announced as \"DESKTOP-1\""],
     );
     assert!(
         !none_on.en.body.contains("Relay"),
@@ -2856,7 +2970,7 @@ fn the_enable_question_lists_the_methods_that_start_with_it() {
     assert_lines(
         &asked.en.body,
         &[
-            "Same network: off → on — announced as \"DESKTOP-1\"",
+            "Local network: off → on — announced as \"DESKTOP-1\"",
             "Relay server: on — n0's public servers (default)",
         ],
     );
@@ -2864,7 +2978,7 @@ fn the_enable_question_lists_the_methods_that_start_with_it() {
         asked
             .en
             .body
-            .contains("PCs on the same network can then see this PC's name and ID."),
+            .contains("Other devices on the local network can then see this PC's name and ID."),
         "{}",
         asked.en.body
     );
@@ -2878,7 +2992,7 @@ fn the_enable_question_lists_the_methods_that_start_with_it() {
     );
     assert_lines(
         &en,
-        &["Same network: off → on — announced as \"DESKTOP-1\""],
+        &["Local network: off → on — announced as \"DESKTOP-1\""],
     );
     // Naming anything besides `enabled: true` is an ordinary network change.
     let more = NetworkPatch {
@@ -2903,7 +3017,7 @@ fn the_enable_question_of_a_switch_already_on_says_nothing_changes() {
             "It is already on — allowing changes nothing.",
         ],
     );
-    assert!(!q.en.body.contains("Same network"), "{}", q.en.body);
+    assert!(!q.en.body.contains("Local network"), "{}", q.en.body);
 }
 
 /// The accept-list question shows the switch and each method with its value; a value kept while its method is off reads as kept, and
@@ -2921,11 +3035,11 @@ fn the_accept_question_shows_the_method_flags_and_says_links_turn_on_only_when_t
     );
     for line in [
         "Connect with other PCs: off",
-        "Same network: off",
+        "Local network: off",
         "Relay server: off (kept: https://relay.example.net)",
         direct.as_str(),
         "Address lookup server: off (kept: n0's public servers (default))",
-        "This PC's name on the same network: the computer name (default)",
+        "This PC's name on the local network: the computer name (default)",
     ] {
         assert!(
             q.en.body.contains(line),
@@ -2992,7 +3106,7 @@ fn the_accept_question_shows_the_method_flags_and_says_links_turn_on_only_when_t
     );
 }
 
-/// ADR-0548 d5: turning the switch on brings Same network with it, so the switch alone is what is missing while it is off; a method is
+/// ADR-0548 d5: turning the switch on brings Local network with it, so the switch alone is what is missing while it is off; a method is
 ///   named only for a switch that is on already, and never for a damaged file, whose defaults have the switch off.
 #[test]
 fn the_accept_question_names_what_still_has_to_be_turned_on() {
@@ -3041,7 +3155,7 @@ fn a_mixed_turn_on_lists_the_kept_methods_that_start() {
     let (en, ko) = network_question(&from, &patch);
     for line in [
         "Connect with other PCs: off → on",
-        "Same network: off → off",
+        "Local network: off → off",
         "Relay server: on — https://relay.example.net",
         "Address lookup server: on — n0's public servers (default)",
         "every method shown as on",
@@ -3049,10 +3163,10 @@ fn a_mixed_turn_on_lists_the_kept_methods_that_start() {
         assert!(en.contains(line), "{line:?} missing from:\n{en}");
     }
     assert!(
-        ko.contains("주소 조회 서버: 켜짐 — n0 공용 서버(기본값)"),
+        ko.contains("주소 조회 서버: 켜짐 — n0 공개 서버(기본값)"),
         "{ko}"
     );
-    // Same network refused by name with no other method on: nothing starts, and the question says so.
+    // Local network refused by name with no other method on: nothing starts, and the question says so.
     let (en, ko) = network_question(&NetworkSettings::default(), &patch);
     assert!(en.contains("No connection method is on"), "{en}");
     assert!(ko.contains("켜진 연결 방법이 없습니다"), "{ko}");
@@ -3121,7 +3235,7 @@ fn an_approved_turn_on_is_refused_when_what_it_starts_moved_since_it_was_asked()
 ///   same change of the same agent again — why first, then the question as the settings are now — whose yes applies it.
 #[test]
 fn a_moved_network_request_approved_in_the_dialog_is_asked_again_from_the_settings_now() {
-    let visible = "PCs on the same network can then see this PC's name and ID.";
+    let visible = "Other devices on the local network can then see this PC's name and ID.";
     let rig = rig();
     let first = rig
         .approvals
@@ -3279,7 +3393,7 @@ fn an_approved_method_turn_on_is_refused_when_its_server_port_or_name_moved_sinc
     }
 }
 
-/// ADR-0394 d6: the turn-on question names what Same network will announce — the computer name here, the requested name when the
+/// ADR-0394 d6: the turn-on question names what Local network will announce — the computer name here, the requested name when the
 ///   request sets one — and a rename before the approval refuses the turn-on.
 #[test]
 fn the_turn_on_question_names_what_same_network_announces_and_a_rename_since_refuses_it() {
@@ -3298,7 +3412,7 @@ fn the_turn_on_question_names_what_same_network_announces_and_a_rename_since_ref
         .unwrap();
     let body = rig.approvals.pending()[0].text.body.clone();
     assert!(
-        body.contains("Same network: on — announced as \"TEST-PC\""),
+        body.contains("Local network: on — announced as \"TEST-PC\""),
         "{body}"
     );
     let named = NetworkPatch {
@@ -3310,7 +3424,7 @@ fn the_turn_on_question_names_what_same_network_announces_and_a_rename_since_ref
         .unwrap();
     let body = rig.approvals.pending()[1].text.body.clone();
     assert!(
-        body.contains("Same network: on — announced as \"office\""),
+        body.contains("Local network: on — announced as \"office\""),
         "{body}"
     );
 
@@ -3441,17 +3555,11 @@ fn a_korean_particle_after_a_name_follows_its_last_character() {
             to_address: None,
         });
         assert!(
-            renamed.contains(&format!("name@{name}{direction} 적은 주소")),
+            renamed.contains(&format!(
+                "에이전트@{name}{direction}는 더 이상 메일을 보낼 수 없습니다."
+            )),
             "{renamed}"
         );
     }
-    let unknown = ko(&text::Asked::Rename {
-        id: pc(0x11),
-        from_name: None,
-        to_name: Some("new"),
-        from_address: None,
-        to_address: None,
-    });
-    assert!(unknown.contains("name@(으)로 적은 주소"), "{unknown}");
 }
 // hangul-ok-end

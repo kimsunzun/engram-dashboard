@@ -187,13 +187,13 @@ describe('a window under an open modal (ADR-0540)', () => {
     expect(document.activeElement).toBe(field)
   })
 
-  it('maximizing under the open modal moves the overlay with the row', async () => {
+  it('maximizing under the open modal keeps the height of the row and the overlay below it', async () => {
     await openWindow('main', 'tab-bar')
     openModal()
     const height = () => [screen.getByTestId('title-row').style.height, document.documentElement.style.getPropertyValue('--title-row-height')]
-    expect(height()).toEqual(['34px', '34px'])
+    expect(height()).toEqual(['40px', '40px'])
     act(() => listeners.get('window:frame')!({ payload: { ...FRAME, maximized: true } }))
-    expect(height()).toEqual(['28px', '28px'])
+    expect(height()).toEqual(['40px', '40px'])
     expect(screen.getByTestId('dialog').style.top).toBe('var(--title-row-height, 0px)')
     expect(usable()).toEqual(allowed(MAIN_LIVE))
   })
@@ -221,7 +221,7 @@ describe('full screen and an open modal', () => {
       await act(async () => {})
       expect(asked()).toEqual([{ window: label, action: 'toggle_full_screen', ifEmpty: null }])
       facts(false)
-      expect(row()).toEqual(['flex', '34px'])
+      expect(row()).toEqual(['flex', '40px'])
       expect(usable()).toEqual(allowed(live))
       expect(document.activeElement).toBe(field)
       facts(true)
@@ -237,7 +237,7 @@ describe('full screen and an open modal', () => {
     tabs = 'failing'
     await openWindow(which, 'window-boot-error')
     facts(true)
-    expect(row()).toEqual(['flex', '34px'])
+    expect(row()).toEqual(['flex', '40px'])
     expect(screen.getByTestId('caption-close')).toBeTruthy()
     facts(false)
   })

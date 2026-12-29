@@ -21,7 +21,7 @@ export interface SourceWindow {
   /** Work area of that window's monitor (`screen.availWidth` · `availHeight` — the limit of the outer size). */
   work: SizeCss
   /**
-   * Chrome of the new window (it comes up in normal state) = viewport − tab canvas + the title row height difference (normal − the source's current; non-zero if the source is maximized — TRD S26-window-chrome §7-6). The caller adds that difference (`rowGrowth` of `useTabDragSource`).
+   * Chrome of the new window = viewport − tab canvas — the source's own, since the title row is as high maximized as it is in normal state.
    */
   chrome: SizeCss
   /** A single-tab popout — that window is moved without a new window (Q34). */
@@ -65,7 +65,7 @@ export function dragSizes(s: SourceWindow): DragSizes {
 
 /** Input of `dragGrab` — coordinates are source viewport CSS px. */
 export interface GrabInput {
-  /** Pressed point — if the vertical position of the new window's tab bar differs from the source (a maximized source — the new window is in normal state), the caller shifts it by that amount and passes it. */
+  /** Pressed point — the new window's tab bar stands at the same height as the source's. */
   pressed: PointCss
   /** Horizontal range of the dragged head at press time. */
   head: { x0: number; x1: number }

@@ -114,7 +114,7 @@ export function PhonePcDialog({ pc, ownId, onClose }: { pc: PhoneLinkPc | null; 
       <TextField
         testId="phone-pc-address"
         label={t('pcLink.addressOptional')}
-        help={t('pcLink.addressHelp')}
+        help={t('phone.addressHelp')}
         placeholder="192.168.0.7:47120"
         readOnly={save.waiting}
         value={addressText}

@@ -1,6 +1,6 @@
 // TRD S26-window-chrome §7-1 · §7-2 · §7-5: the title row at the very top of the window = tab bar → empty draggable area → settings button → number badge → window buttons. The web only draws — window state is read as window facts (`dock/windowFrame`, pushed by the shell) and changed only by registry commands (`CaptionButtons`).
 // ★Tabs shrink first★ — only the tab bar shrinks (`TabBar` root `flex: 1 1 0px`), the rest is fixed, so when the row narrows the tab bar's measured width shrinks and tabs shrink and hide by the Chrome rules (`tabStrip/layout.ts` · R13).
-// Draggable area = this row itself (the top margin of normal state · the number badge position — the badge takes no presses) · the empty part of the tab strip (`TabBar`) · the empty draggable area (`dragRegion.ts`). Dimming = the text tokens under `data-window-active` (`styles/theme.css`).
+// Draggable area = this row itself (the top margin, except above a tab while maximized — `metrics.ts` `TOP_GAP` · the number badge position — the badge takes no presses) · the empty part of the tab strip (`TabBar`) · the empty draggable area (`dragRegion.ts`). Dimming = the text tokens under `data-window-active` (`styles/theme.css`).
 // ★Waiting mode (prewarmed window — ADR-0299) also draws this row, leaving out only the settings button, the number badge and the window buttons (`standby` · `number` = `null`)★ — it is outside the shell window model, so there is no number and window commands cannot find it. Removing the row would remount the tab bar on adoption (the tab bar row node changes — the empty frame clause of `WindowLayout`), and the waiting-time canvas size the shell copies into the model on adoption (`src-tauri/src/pc/spare/mod.rs`) would be off from the screen by the top margin. Loading · boot failure screens also draw this row — with no OS frame it is the only place to move and close the window.
 // ADR-0580: ★in full screen the row is hidden, never unmounted★ — the tab bar in it receives the window facts, without which the page would not hear that full screen ended. Its published height is 0 then. Loading · boot failure draw it there too: it is the only way to close that window.
 // The minimum window size (§7-7) is computed from what this row drew — ★sent only after the window number is received★ (waiting · loading · boot failure do not send). The shell withdraws the open mark set at window open on that window's next report (head of `src-tauri/src/pc/chrome/book.rs`), but for a prewarmed window the report during waiting and the one after adoption are on the same page and cannot be told apart by sequence number — a waiting-time report would withdraw the adoption-time mark first and the adopted window would not be pulled wider. Widening by the width of a screen without a number (no badge) is the same mismatch.
@@ -22,7 +22,7 @@ import { MODAL_LIVE, TITLE_ROW_HEIGHT_VAR } from '../../ui/modalStack'
 import { windowFrame, type WindowFrameSource } from '../dock/windowFrame'
 import CaptionButtons from './CaptionButtons'
 import { dragProps } from './dragRegion'
-import { GRAB_MIN_W, minWindowSize, titleRowHeight } from './metrics'
+import { GRAB_MIN_W, minWindowSize, TITLE_ROW_H } from './metrics'
 import { reportMinWindowSize } from './minSizeReport'
 import NumberMarker from './NumberMarker'
 import SettingsButton from './SettingsButton'
@@ -51,12 +51,11 @@ export default function TitleRow({ label, number, standby = false, frame = windo
   const buttons = !standby && (facts?.caption.buttons ?? true)
   const leading = facts?.caption.leading_inset ?? 0
   const zoom = facts?.zoom ?? null
-  const height = titleRowHeight(maximized)
   const hidden = (facts?.fullscreen ?? false) && number !== null
   const coarse = useCoarsePointer()
 
   // ADR-0540: in the commit that changes the row's height, before paint — an open modal's overlay moves with the row.
-  const published = hidden ? 0 : height
+  const published = hidden ? 0 : TITLE_ROW_H
   const before = useRef(published)
   useLayoutEffect(() => {
     document.documentElement.style.setProperty(TITLE_ROW_HEIGHT_VAR, `${published}px`)
@@ -102,7 +101,7 @@ export default function TitleRow({ label, number, standby = false, frame = windo
         display: hidden ? 'none' : 'flex',
         alignItems: 'flex-end',
         flexShrink: 0,
-        height,
+        height: TITLE_ROW_H,
         boxSizing: 'border-box',
         paddingLeft: leading,
         background: 'var(--tab-bar-bg)',
