@@ -1154,7 +1154,8 @@ async fn an_endpoint_restart_ends_a_phones_link_and_lets_it_back() {
     wait_restarted(&pc.link, before).await;
     pc.up().await;
     pc.addr = SocketAddr::from(([127, 0, 0, 1], port));
-    phone
+    // Held: a dropped line hangs up, and the row goes back to not connected.
+    let _line = phone
         .connect(&pc)
         .await
         .expect("let in on the new endpoint");
