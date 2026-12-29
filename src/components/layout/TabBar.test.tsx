@@ -1018,7 +1018,7 @@ describe('TabBar — tab drag (OS drag source)', () => {
     })
 
     it('begun on the head it appears in: the double click renames the tab and shows no other slot', async () => {
-      rowWidth = 140 // Usable width 100 → a 48 of two; shown, it is 80.
+      rowWidth = 140 // Usable width 100 → a 50 of two; shown, it is 73.
       const bar = await mount('b', [{ ...ABCD[0], expanded: true }, ABCD[1]])
       expect(collapseOf('a')).toBeNull()
       mouseClick(nameOf('a'), 1)

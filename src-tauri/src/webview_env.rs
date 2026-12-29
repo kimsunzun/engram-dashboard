@@ -19,8 +19,10 @@ use crate::ui_theme::UiTheme;
 
 /// The WebView2 browser arguments — the only source. The config window receives this value too, so it is not written in `tauri.conf.json` (if written, this module's test catches it; config JSON cannot carry comments, so the reason is here).
 /// Do not change it to the wry default (which even turns off `msSmartScreenProtection`): the invariant is not "the standard value" but "the same among themselves within the same folder" (the alternative ADR-0054 rejected).
+/// `--no-compilation-cache` (V8): Tauri hands each small message to the page as a script of its own, and V8 would keep every one of them; without it the page grows by megabytes a second while a terminal writes without end. WebView2 joins its own js-flags to ours.
+// ADR-0570
 pub(crate) const WEBVIEW2_BROWSER_ARGS: &str =
-    "--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required";
+    "--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required --js-flags=--no-compilation-cache";
 
 /// The write check of the data folder — gets an absolute path; `Err` = why it cannot be used. A folder that does not exist yet must pass if it can be made (a fresh install has none).
 pub(crate) type WriteCheck = fn(&Path) -> Result<(), String>;

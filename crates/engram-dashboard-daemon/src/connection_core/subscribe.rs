@@ -7,7 +7,7 @@ use engram_dashboard_protocol::AgentEvent;
 
 use super::replies::send_error;
 use super::session::ConnectionSession;
-use super::wire::{kind_to_action, pty_facts_to_wire};
+use super::wire::{kind_to_action, pty_facts_to_wire, pty_sizes_to_wire};
 use super::{ConnectionCore, DispatchFlow, Outbound, OutboundSink};
 
 impl ConnectionCore {
@@ -59,6 +59,7 @@ impl ConnectionCore {
                 truncated: outcome.kind == ReplayKind::Truncated,
                 continues_conversation: reply.incarnation.continues_conversation,
                 pty: reply.pty.map(pty_facts_to_wire),
+                pty_sizes: pty_sizes_to_wire(&outcome.pty_sizes),
             }));
         };
 

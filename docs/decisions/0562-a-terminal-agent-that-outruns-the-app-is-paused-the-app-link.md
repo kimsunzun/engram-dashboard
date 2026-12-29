@@ -26,7 +26,7 @@ The app has one link to the daemon and all agents' output shares its outgoing qu
 - Superset, VS Code, ttyd, Wave and Coder pause the terminal. Superset's fix for the same bug counts unsent bytes in its daemon and changed about 80 lines (Paradev#5747).
 
 ## Consequences / invariants
-- The marks (500,000 / 100,000 bytes, 1,024 / 256 frames) are trial values until the measurement of TRD §7.
+- The marks (500,000 / 100,000 bytes, 1,024 / 256 frames) stay as chosen. The measurement of TRD §7 (2026-12-28) gave no numbers to compare: a viewer on the same PC took the output faster than the console made it, so no backlog built up. A slow viewer was not measured.
 - A program that writes asynchronously keeps its output in its own memory while paused.
 - What the webview has taken and not drawn is not counted. Live test (release builds, 60 s of endless output): 0 link drops in four runs against 4 and 16 without this change. The page kept up, so the pause itself is shown by the automated tests only. The page's memory grows meanwhile, with and without this change (T-347).
 - macOS: a program that ends while paused loses its last output (T-345).

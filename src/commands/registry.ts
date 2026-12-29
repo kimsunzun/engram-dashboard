@@ -145,8 +145,8 @@ export interface Command {
    */
   requires?: readonly string[]
   /**
-   * One press of its key runs it once: a repeat of a held key is taken and runs nothing (`handleKeydown`) — for what opens or closes
-   * something (Chromium `accelerator_table.cc` lets only next / previous tab, pane and find result and move tab repeat). Not a `when`: a false `when` lets the key go on.
+   * One press of its key runs it once: a repeat of a held key is taken and runs nothing, wherever it arrives (`handleKeydown`; when a repeat of any other key is
+   * taken stands there) — for what opens or closes something (Chromium `accelerator_table.cc` lets only next / previous tab, pane and find result and move tab repeat). Not a `when`: a false `when` lets the key go on.
    */
   oncePerPress?: true
   /**

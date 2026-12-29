@@ -84,6 +84,7 @@ vi.mock('@xterm/xterm', () => ({
     reset = xtermReset
     write = xtermWrite
     onData = vi.fn(() => ({ dispose: vi.fn() }))
+    onWriteParsed = vi.fn(() => ({ dispose: vi.fn() }))
     dispose = vi.fn()
     refresh = vi.fn()
     get cols() {
@@ -140,10 +141,6 @@ function showContainer(): void {
   if (!container) throw new Error('containerRef div not found')
   Object.defineProperty(container, 'offsetParent', { value: document.body, configurable: true })
   container.getBoundingClientRect = () => new DOMRect(0, 0, 800, 400)
-}
-
-function domText(): string {
-  return (document.querySelector('[data-dom-mode="1"]') as HTMLElement).textContent ?? ''
 }
 
 beforeEach(() => {
@@ -266,34 +263,8 @@ describe('TerminalSlot — clear signal resets screen · seq guard', () => {
   })
 })
 
-describe('DomSlot — clear signal resets observed text · seq guard', () => {
-  it('when onReset comes it empties <pre> and refills everything as a single set', async () => {
-    render(<DomSlot viewId="v1" agentId={AGENT} />)
-    await flushSubscribe()
-    expect(captured.onReset).toBeTruthy()
-
-    act(() => captured.onChunk!(tag0(0, 'old-output')))
-    expect(domText()).toBe('old-output')
-
-    fireReset()
-    expect(domText()).toBe('')
-
-    act(() => captured.onChunk!(tag0(0, 'old-output')))
-    // If piled up it is 'old-outputold-output', if the guard remained it is ''.
-    expect(domText()).toBe('old-output')
-  })
-
-  it.each(ALL_PHASES)("'%s' phase leaves the observed text as is", async (phase) => {
-    render(<DomSlot viewId="v1" agentId={AGENT} />)
-    await flushSubscribe()
-    act(() => captured.onChunk!(tag0(0, 'old-output')))
-
-    fireState(phase)
-    expect(domText()).toBe('old-output')
-    act(() => captured.onChunk!(tag0(0, 'dup'))) // Guard unchanged too → an already drawn seq is dropped
-    expect(domText()).toBe('old-output')
-  })
-
+// What the clear signal does to its text: DomSlot.test.tsx, with the real xterm.
+describe('DomSlot — a view without output stays visible', () => {
   it("'detached' shows the waiting badge", async () => {
     render(<DomSlot viewId="v1" agentId={AGENT} />)
     await flushSubscribe()
@@ -310,42 +281,5 @@ describe('DomSlot — clear signal resets observed text · seq guard', () => {
     const veil = document.querySelector('[data-slot-dead="1"]')
     expect(veil).not.toBeNull()
     expect(veil!.getAttribute('data-slot-phase')).toBe('error')
-  })
-
-  // ★Chunk-boundary state also belongs to the previous incarnation — discard it together★. The two below are DomSlot-only regressions (TerminalSlot passes bytes straight to xterm).
-
-  // An incarnation swap in the middle of a multibyte character: the surviving TextDecoder would hold the previous incarnation's incomplete bytes and prepend U+FFFD to the new replay's first character.
-  it('onReset replaces a decoder holding an incomplete multibyte', async () => {
-    render(<DomSlot viewId="v1" agentId={AGENT} />)
-    await flushSubscribe()
-
-    // the Hangul syllable U+D55C = EC 95 9C — the session is cut with only the first two bytes arrived.
-    act(() =>
-      captured.onChunk!({
-        seq: 0,
-        tag: FRAME_TAG_TERMINAL_BYTES,
-        bytes: new Uint8Array([0xec, 0x95]),
-      }),
-    )
-    expect(domText()).toBe('')
-
-    fireReset()
-    act(() => captured.onChunk!(tag0(0, 'A')))
-    // If the decoder is not replaced it becomes '�A' (or two replacement characters + A).
-    expect(domText()).toBe('A')
-  })
-
-  // The ANSI edition: a swap in the middle of an incomplete ESC sequence would attach its tail to the new replay's first byte, be mistaken for a sequence, and strip would swallow the first characters.
-  it('onReset also drops an incomplete ESC tail (pending)', async () => {
-    render(<DomSlot viewId="v1" agentId={AGENT} />)
-    await flushSubscribe()
-
-    act(() => captured.onChunk!(tag0(0, 'ok['))) // CSI cut off without a terminating byte → hold in pending
-    expect(domText()).toBe('ok')
-
-    fireReset()
-    act(() => captured.onChunk!(tag0(0, 'Hello')))
-    // If pending remained, '[' + 'Hello' would be held again as an incomplete CSI and the screen would stay blank.
-    expect(domText()).toBe('Hello')
   })
 })

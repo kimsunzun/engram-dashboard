@@ -489,6 +489,7 @@ mod tests {
                 truncated: false,
                 continues_conversation: false,
                 pty: None,
+                pty_sizes: vec![],
             }),
             None
         );

@@ -156,8 +156,8 @@ function buildFrame(opts: { agentId: string; epoch: number; seq: number; payload
   return buf
 }
 
-// ADR-0046 replay boundary marker frame: [tag=255][agentId:16][epoch:4 BE][gen:8 BE][flags:1][replay_from:8 BE][cols:2 BE][rows:2 BE].
-const MARKER_LEN = 42
+// ADR-0046 replay boundary marker frame: [tag=255][agentId:16][epoch:4 BE][gen:8 BE][flags:1][replay_from:8 BE][cols:2 BE][rows:2 BE][count:2 BE] + count × [from_seq:8 BE][cols:2 BE][rows:2 BE].
+const MARKER_HEAD_LEN = 42
 function buildMarker(opts: {
   agentId: string
   epoch: number
@@ -167,8 +167,10 @@ function buildMarker(opts: {
   continuesConversation?: boolean
   replayFrom?: bigint
   pty?: { cols: number; rows: number; conpty: boolean }
+  sizes?: Array<{ from_seq: number; cols: number; rows: number }>
 }): ArrayBuffer {
-  const buf = new ArrayBuffer(MARKER_LEN)
+  const sizes = opts.sizes ?? []
+  const buf = new ArrayBuffer(MARKER_HEAD_LEN + 2 + sizes.length * 12)
   const view = new DataView(buf)
   view.setUint8(0, 255)
   const idBytes = uuidToBytes(opts.agentId)
@@ -184,6 +186,12 @@ function buildMarker(opts: {
   view.setBigUint64(30, opts.replayFrom ?? 0n, false)
   view.setUint16(38, opts.pty?.cols ?? 0, false)
   view.setUint16(40, opts.pty?.rows ?? 0, false)
+  view.setUint16(42, sizes.length, false)
+  sizes.forEach((size, i) => {
+    view.setBigUint64(44 + i * 12, BigInt(size.from_seq), false)
+    view.setUint16(52 + i * 12, size.cols, false)
+    view.setUint16(54 + i * 12, size.rows, false)
+  })
   return buf
 }
 
@@ -935,17 +943,21 @@ describe('TauriTransport replay boundary marker (tag=255 → replayBoundary)', (
     expect(got.find((m) => m.kind === 'replayBoundary')).toMatchObject({ gen: 44n, replayFrom: 40 })
   })
 
-  // ADR-0564
-  it('the terminal facts are carried on the boundary, null when the marker names none', async () => {
+  // ADR-0564 · ADR-0567
+  it('the terminal facts and the sizes are carried on the boundary, null and none when the marker names none', async () => {
     const t = new TauriTransport()
     const got: InboundMessage[] = []
     t.onMessage((m) => got.push(m))
     await t.start()
     const pty = { cols: 120, rows: 36, conpty: true }
-    deliver(buildMarker({ agentId: AGENT, epoch: 7, gen: 45n, pty }), buildMarker({ agentId: AGENT, epoch: 7, gen: 46n }))
+    const ptySizes = [
+      { from_seq: 0, cols: 80, rows: 24 },
+      { from_seq: 7, cols: 120, rows: 36 },
+    ]
+    deliver(buildMarker({ agentId: AGENT, epoch: 7, gen: 45n, pty, sizes: ptySizes }), buildMarker({ agentId: AGENT, epoch: 7, gen: 46n }))
     expect(got.filter((m) => m.kind === 'replayBoundary')).toMatchObject([
-      { gen: 45n, pty },
-      { gen: 46n, pty: null },
+      { gen: 45n, pty, ptySizes },
+      { gen: 46n, pty: null, ptySizes: [] },
     ])
   })
 

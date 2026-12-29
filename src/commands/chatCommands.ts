@@ -47,6 +47,7 @@ register({
 
 // ADR-0505, ADR-0536: Enter in the chat input — the input box provides the handler (`RichSlot.tsx`). Only these modifier combinations, on purpose:
 //   Shift+Enter is the box's own newline (a `textInput` unbind row) and any other (Alt+Shift+Enter …) is not the box's.
+// Not `oncePerPress`: a Korean IME can send Enter again after it ended a syllable, not measured whether marked as a repeat; the message would stay.
 registerWidgetCommand({ id: 'chat.send', title: () => t('chat.sendCommand') })
 registerDefaultKeybindings(
   ['enter', 'ctrl+enter', 'alt+enter', 'meta+enter'].map(key => ({

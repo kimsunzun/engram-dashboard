@@ -1189,8 +1189,9 @@ pub trait LocalCommands: Send + Sync {
     /// next stage but **surfaces** it as `INTERNAL` (letting it flow would revive the mismatch in the doc above).
     /// ★This is blocking★ — [`deliver`] calls it on the blocking pool. Do not await async here.
     /// ★The entrance check (ADR-0157) must be **inside** this★: plugging in an implementation that calls the table without a check makes this path a second entrance running with no check — the failure where one typo field quietly runs as a different action.
-    /// The `Ok` payload may hold full paths, text of library files and upstream text: [`log_late_local`] is the one place that logs a late
-    ///   one, and only its size and `agent_id`. Credentials and tokens still do not belong in it — it goes to the caller.
+    /// The `Ok` payload and an `Err`'s message may hold full paths, text of library files and upstream text: [`log_late_local`] is the one
+    ///   place that logs a late one, and only its size and `agent_id`, with the code of a failure. Credentials and tokens still do not
+    ///   belong in either — it goes to the caller.
     /// `caller` = who calls ([`Caller`]): the input lease decision reads its connection (ADR-0231), the approval gate reads human vs agent
     ///   from it (ADR-0394).
     fn run(
@@ -1471,8 +1472,8 @@ fn log_local_death(
 
 /// Records the outcome of a body that ended **after** the deadline — the reply already went out as `TIMEOUT`.
 /// ★Discard but **not silently**★: it tells the caller to "check whether it was applied" while this side holds that answer and throws it away, so without a server record nobody knows what really happened. With `agent.new` **one agent the caller does not know of stays registered**
-/// (there is no delete verb — ADR-0122). What that reconciliation needs is the `agent_id` of the answer — or of the failure's args, for an agent created and not started, whose text is cut before the id ([`agent_id_of`]).
-/// ★Never log the answer itself, whole or cut★ — any command may answer with a full path, text from a file or upstream text (`preset.save`, `library.relocateMount`, `usage.refresh`), and one added later is not checked here.
+/// (there is no delete verb — ADR-0122). What that reconciliation needs is the `agent_id` of the answer — or of the failure's args, for an agent created and not started ([`agent_id_of`]).
+/// ★Never log the answer or a failure's message, whole or cut★ — any command may put a full path, text from a file or upstream text in either (`preset.save`, `library.relocateMount`, `usage.refresh`), and one added later is not checked here. Their sizes are logged, and a failure's code.
 /// ★Why the level is `warn`★: the data is not broken but **the state the caller knows and the real state diverged**. Only death (`JoinError`) is split to `error` and uses the same line as the sibling branch ([`log_local_death`]).
 fn log_late_local(
     joined: LocalJoin,
@@ -1506,8 +1507,8 @@ fn log_late_local(
             %request_id,
             code = %failed.code(),
             agent_id = agent_id_of(failed.args().and_then(|args| args.get("agent_id"))).map(tracing::field::display),
-            "a daemon-own command that finished after the deadline failed — the caller received TIMEOUT so it does not know this reason: {}",
-            sanitize_for_log(failed.message())
+            message_bytes = failed.message().len(),
+            "a daemon-own command that finished after the deadline failed — the caller received TIMEOUT so it does not know this result"
         ),
         // The name is ours but the table was empty-handed (it should have gone to stage 2·3) — there is no side effect so it is written quietly.
         Ok((_, None)) => tracing::debug!(
@@ -6512,21 +6513,27 @@ pub(crate) mod tests {
         ))
     }
 
-    /// The one line a post-deadline success of a held Write leaves.
-    fn late_write_line(name: &str, payload: serde_json::Value) -> String {
+    /// The one line a held Write that ended past its deadline leaves.
+    fn late_line(name: &str, joined: LocalJoin) -> String {
         let ((), logged) = crate::log_capture::capture_loud(|| {
-            log_late_local(
-                late_success(name, payload),
-                true,
-                RequestId::new(),
-                name,
-                ENTRANCE_SOCKET,
-            )
+            log_late_local(joined, true, RequestId::new(), name, ENTRANCE_SOCKET)
         });
         let [line] = logged.as_slice() else {
             panic!("must be one line: {logged:?}");
         };
         line.clone()
+    }
+
+    fn late_write_line(name: &str, payload: serde_json::Value) -> String {
+        late_line(name, late_success(name, payload))
+    }
+
+    fn late_failure_line(name: &str, failed: CommandError) -> String {
+        let joined = Ok((
+            envelope(name, &OwnerToken::new("whatever")),
+            Some(Err(failed)),
+        ));
+        late_line(name, joined)
     }
 
     /// Answers of real write commands that hold a full path, text from a library file or the upstream text, and one of a command that
@@ -6612,6 +6619,30 @@ pub(crate) mod tests {
         }
     }
 
+    /// T-318: a failure's text may quote a path, a library file or upstream text, so of it only the size is logged — also when it is short
+    /// enough to be logged whole — beside the code.
+    #[test]
+    fn a_late_failure_is_logged_without_what_its_message_holds() {
+        const HELD: &str = "customer-notes";
+        for (name, failed) in [
+            (
+                "library.relocateMount",
+                no_retry(ErrorCode::Conflict, format!("D:/{HELD} is not a folder")),
+            ),
+            (
+                "agent.setWorkspace",
+                CommandError::internal(format!("D:/{HELD}/{} was not found", "deep/".repeat(40))),
+            ),
+        ] {
+            let (code, bytes) = (failed.code(), failed.message().len());
+            let line = late_failure_line(name, failed);
+            assert!(!line.contains(HELD), "{name} left it in the log: {line}");
+            assert!(line.contains(name), "{line}");
+            assert!(line.contains(&format!("code={code}")), "{line}");
+            assert!(line.contains(&format!("message_bytes={bytes}")), "{line}");
+        }
+    }
+
     /// A creation that lands after its deadline leaves an agent the caller does not know of; its id is what finds that agent again.
     // ADR-0122
     #[test]
@@ -6640,8 +6671,8 @@ pub(crate) mod tests {
         assert!(!line.contains("agent_id="), "{line}");
     }
 
-    /// A create that registered the agent and did not start it, reported past the deadline: its text is cut before the id when the name is
-    /// long, so the id comes from the error's args — and only an id does.
+    /// A create that registered the agent and did not start it, reported past the deadline: its text is not logged, so the id comes from the
+    /// error's args — and only an id does.
     // ADR-0122
     #[test]
     fn a_late_created_but_not_started_failure_is_logged_with_its_agent_id() {
@@ -6654,23 +6685,7 @@ pub(crate) mod tests {
                 "agent_id".to_owned(),
                 json!(agent_id),
             )]));
-            let joined = Ok((
-                envelope("agent.spawn", &OwnerToken::new("whatever")),
-                Some(Err(failed)),
-            ));
-            let ((), logged) = crate::log_capture::capture_loud(|| {
-                log_late_local(
-                    joined,
-                    true,
-                    RequestId::new(),
-                    "agent.spawn",
-                    ENTRANCE_SOCKET,
-                )
-            });
-            let [line] = logged.as_slice() else {
-                panic!("must be one line: {logged:?}");
-            };
-            line.clone()
+            late_failure_line("agent.spawn", failed)
         };
 
         let agent_id = uuid::Uuid::new_v4().to_string();

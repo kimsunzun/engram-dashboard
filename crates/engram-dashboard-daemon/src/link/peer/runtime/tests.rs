@@ -1745,7 +1745,8 @@ pub(crate) fn bring_ups(link: &PeerLink) -> u64 {
         .load(std::sync::atomic::Ordering::Acquire)
 }
 
-/// Waits until the endpoint was brought up again after `before` — a restart judged after it happened, not on the old endpoint.
+/// Waits until the endpoint was brought up again after `before` — a restart judged after it happened, not on the old endpoint. The new
+///   one's `Up` follows the count at once; wait for it to read the snapshot's endpoint.
 pub(crate) async fn wait_restarted(link: &PeerLink, before: u64) {
     let deadline = tokio::time::Instant::now() + PATIENCE;
     while bring_ups(link) <= before {
@@ -2084,8 +2085,6 @@ async fn a_switch_off_during_a_start_s_bind_starts_nothing() {
     let dir = TempDir::new();
     let (a, _, _) = pc(&dir).await;
     wait_until(&a, "endpoint up", PATIENCE, is_up).await;
-    // `Up` is published before the start is counted — sampled once the actor finished that start.
-    settled(&a).await;
     let before = bring_ups(&a);
     let (reached_tx, reached) = oneshot::channel();
     let (release, release_rx) = oneshot::channel();
@@ -2108,7 +2107,7 @@ async fn a_switch_off_during_a_start_s_bind_starts_nothing() {
     .unwrap();
     release.send(()).unwrap();
     settled(&a).await;
-    // Counted after the accept task, the dialing and `Up` are installed — none of them ran.
+    // Counted once the accept task and the dialing are installed, right before `Up` — none of them ran.
     assert_eq!(
         bring_ups(&a),
         before,
@@ -2203,8 +2202,6 @@ async fn a_change_during_a_start_s_bind_retries_the_replacement_quickly_without_
         matches!(&s.endpoint, EndpointView::Up { addrs } if addrs.iter().any(|x| x.port() == port))
     })
     .await;
-    // `Up` is published before the start is counted — sampled once the actor finished that start.
-    settled(&a).await;
     assert_eq!(bring_ups(&a), 1);
     a.stop().await;
 }
@@ -2254,8 +2251,6 @@ async fn a_bind_failure_of_settings_changed_meanwhile_keeps_the_quick_retries_of
         matches!(&s.endpoint, EndpointView::Up { addrs } if addrs.iter().any(|x| x.port() == port))
     })
     .await;
-    // `Up` is published before the start is counted — sampled once the actor finished that start.
-    settled(&a).await;
     assert_eq!(bring_ups(&a), before + 1);
     drop(held_first);
     a.stop().await;

@@ -221,8 +221,18 @@
   .ui-field-help {
     color: var(--text-muted);
   }
+  /* The icon stands in the padding, so a second line starts under the first and a caller can still cut the text with an ellipsis. */
   .ui-field-error {
+    padding-left: 20px;
     color: var(--status-danger);
+  }
+  .ui-field-error > svg {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    margin-left: -20px;
+    margin-right: 6px;
+    vertical-align: -2px;
   }
   .ui-input {
     box-sizing: border-box;

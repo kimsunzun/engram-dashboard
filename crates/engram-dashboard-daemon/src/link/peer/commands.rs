@@ -1099,7 +1099,7 @@ fn request_refused(refusal: Refusal) -> CommandError {
 fn no_request(request: &str, missing: NoRequest) -> CommandError {
     match missing {
         NoRequest::Unknown => CommandError::not_found(format!(
-            "no request {} is waiting — it was answered already, expired, or never made (peer.list lists the waiting ones)",
+            "no request {} is waiting — it was answered already, expired, dropped (nothing left to ask, or the user stopped that agent's requests), or never made (peer.list lists the waiting ones)",
             quote(request.trim())
         )),
         NoRequest::NotRunning => not_installed(),
@@ -1119,14 +1119,20 @@ fn no_request(request: &str, missing: NoRequest) -> CommandError {
 
 /// The answer to an agent's gated call (ADR-0394 decision 4), in the command's declared answer shape.
 fn requested_answer(name: &str, requested: &Requested) -> Result<serde_json::Value, CommandError> {
+    // Dropped unanswered: `approvals.rs` `expire`, `consume`, `sync_edits`.
+    let goes = if name == EDIT {
+        "it also goes unanswered when it expires, the user stops your requests, or the PC is gone or already has the values"
+    } else {
+        "it also goes unanswered when it expires or the user stops your requests"
+    };
     let message = if requested.existing {
         format!(
-            "already requested — waiting for the user's approval (request {}); do not call again, peer.list shows it until the user answers",
+            "already requested — waiting for the user's approval (request {}); do not call again, peer.list shows it while it waits; {goes}",
             requested.id
         )
     } else {
         format!(
-            "requested — waiting for the user's approval (request {}); nothing changes until the user approves it, and peer.list shows it until then",
+            "requested — waiting for the user's approval (request {}); nothing changes until the user approves it, and peer.list shows it while it waits; {goes}",
             requested.id
         )
     };

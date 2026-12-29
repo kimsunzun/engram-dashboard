@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+// The real client looks for the shell at import and warns on the real clock while it retries: a line too many in the counted ones below.
+vi.mock('../../api/clientFactory', () => ({ agentClient: {} }))
+
 import { fakeKeybindingsClient } from '../../api/testing/fakeKeybindingsClient'
 import { FOCUS_SCOPE_ATTR, OWN_ESCAPE_ATTR, PRESET_EDITOR_SCOPE } from '../../commands/focusScope'
 import { handleKeydown, installKeybindings } from '../../commands/keybindings'

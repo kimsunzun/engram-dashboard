@@ -83,6 +83,7 @@ vi.mock('@xterm/xterm', () => ({
     reset = vi.fn()
     write = vi.fn()
     onData = vi.fn(() => ({ dispose: vi.fn() }))
+    onWriteParsed = vi.fn(() => ({ dispose: vi.fn() }))
     dispose = vi.fn()
     refresh = vi.fn()
     cols = 80
@@ -240,6 +241,9 @@ describe.each(SLOTS)('%s — absence veil (common to the three slots)', (_name, 
     const v = veil()
     expect(v).not.toBeNull()
     expect(v!.textContent).toBe('')
-    expect(v!.querySelector('svg')).not.toBeNull()
+    // The names the e-ink look hangs on (`slotUnavailable.css`, checked in `styles/theme.test.ts`).
+    expect(v!.matches('.slot-veil')).toBe(true)
+    expect([...v!.children].map(child => child.className)).toEqual(['slot-veil-card'])
+    expect([...v!.children[0].children].map(child => child.tagName)).toEqual(['svg'])
   })
 })

@@ -1,7 +1,7 @@
 # ADR-0569: The keyboard focus goes back into the shown tab when a tab change, a closed slot or a press beside a terminal took it
 
-- Status: Accepted (2026-12-29, basis: review of the S90 item 8 change and the products named below; no user decision)
-- Related: ADR-0526 (decision 2, the area comes from the DOM focus) · ADR-0066 (the focused slot and its ring) · ADR-0568 (the keys) · ADR-0566 and ui-rules R44 (popups and dialogs give the focus back first) · ADR-0531 (decision 5, still open) · `docs/research/focus-zoom-fullscreen-2026-12-28.md` section A
+- Status: Accepted (2026-12-29, basis: review of the S90 item 8 change and the products named below; no user decision) · partly replaced by ADR-0577 (consequence, the picker's case left open)
+- Related: ADR-0526 (decision 2, the area comes from the DOM focus) · ADR-0066 (the focused slot and its ring) · ADR-0568 (the keys) · ADR-0566 and ui-rules R44 (popups and dialogs give the focus back first) · ADR-0531 (decision 5, still open) · `docs/research/focus-zoom-fullscreen-2026-12-28.md` section A · Amended by ADR-0577 (consequence, the picker's case left open)
 
 ## Context
 The keymap reads its area from the DOM focus. When a tab changes, a slot closes or a person presses a place that takes no focus, the browser leaves the focus on the page body: the focus ring still shows a terminal, but its rows do not apply. With Ctrl+W as a default key (ADR-0568) that turned the shell's "erase a word" into closing the whole tab. No user decision was taken on the rule itself; it follows the bar the user set for ADR-0568, a widely known product that does the same.

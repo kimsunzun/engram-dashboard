@@ -4,7 +4,7 @@
 //   A failed read is logged and the last copy stays (nobody waits on it — failure-reporting rule c) — not over to another daemon.
 // ADR-0426 · ADR-0554
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { RosterSummaryRow } from '../../../crates/engram-dashboard-agent/bindings/RosterSummaryRow'
 import { agentClient } from '../../api/clientFactory'
@@ -12,14 +12,27 @@ import { escapeControls } from '../../lib/launchText'
 import { changeTriggers, windowFocusTrigger } from '../../slots/libraryTriggers'
 import { useAgentStore } from '../../store/agentStore'
 
-const NONE: ReadonlyMap<string, RosterSummaryRow> = new Map()
+interface Answer {
+  /** By agent id — empty until the first answer. */
+  rows: ReadonlyMap<string, RosterSummaryRow>
+  /** Which read `rows` answers, counted from 1; 0 = none yet. */
+  read: number
+}
 
-/** The summary rows by agent id — empty until the first answer. */
-export function useRosterSummary(): ReadonlyMap<string, RosterSummaryRow> {
-  const [rows, setRows] = useState(NONE)
+export interface RosterSummary extends Answer {
+  /** How many reads have begun by now. Only an answer with a greater `read` was asked for after this moment. */
+  readsBegun: () => number
+}
+
+const NONE: Answer = { rows: new Map(), read: 0 }
+
+export function useRosterSummary(): RosterSummary {
+  const [answer, setAnswer] = useState(NONE)
+  const begun = useRef(0)
+  const readsBegun = useCallback(() => begun.current, [])
   const daemon = useAgentStore(s => s.daemon)
   useEffect(() => {
-    setRows(NONE)
+    setAnswer(NONE)
     let alive = true
     let reading = false
     let again = false
@@ -29,12 +42,13 @@ export function useRosterSummary(): ReadonlyMap<string, RosterSummaryRow> {
         return
       }
       reading = true
+      const mine = ++begun.current
       agentClient
         .busCommand('agent.rosterSummary', {})
         .then(ok => {
           // The daemon's answer is outside input — a shape this build cannot read fails the read like a refusal.
           if (!Array.isArray(ok?.agents)) throw new Error('the answer has no agents list')
-          if (alive) setRows(new Map(ok.agents.map(row => [row.agent_id, row])))
+          if (alive) setAnswer({ rows: new Map(ok.agents.map(row => [row.agent_id, row])), read: mine })
         })
         .catch((e: unknown) => {
           console.warn(`[agent.rosterSummary] read failed: ${escapeControls(e instanceof Error ? e.message : String(e))}`)
@@ -54,5 +68,5 @@ export function useRosterSummary(): ReadonlyMap<string, RosterSummaryRow> {
       for (const release of releases) release()
     }
   }, [daemon])
-  return rows
+  return { ...answer, readsBegun }
 }

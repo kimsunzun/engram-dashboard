@@ -208,6 +208,14 @@ function drawnPairs(theme: Theme): Pair[] {
   }
   pairs.push({ what: '--row-focus-outline on selected row', ratio: contrast(lineColour(row, '--row-focus-outline'), selected), atLeast: 3 })
 
+  if (theme === 'e-ink') {
+    // The card of the absence veil (`SlotUnavailableVeil.tsx`): its symbol, and its edge on a light slot.
+    const card = declarations(rules('src/components/slot/slotUnavailable.css'), ":root[data-theme='e-ink'] .slot-veil-card")
+    const drawn = computed(new Map([['--card', card.get('background')!], ['--card-line', card.get('border')!.replace(/^\d+px solid /, '')]]), root)
+    check(3, drawn, ['--text-muted', '--card-line'], { 'veil card': colour(drawn, '--card') })
+    check(3, drawn, ['--card-line'], { page })
+  }
+
   if (theme !== 'e-ink') {
     // The codex chat panel tints its own page and its boxes (richBranding.css); e-ink takes the tint off.
     const tinted = computed(declared(tintCss, '.rich-tint-codex'), computed(declared(tintCss, ':root'), root))

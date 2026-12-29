@@ -1,6 +1,6 @@
 // RichSlot — structured (JSON mode) live render slot (ADR-0044/0045).
 //
-// Subscribes to backend-refined structured output tag1 frames with the same discipline as TerminalSlot, accumulates them in StructuredEventAccumulator,
+// Subscribes to backend-refined structured output tag1 frames with the same discipline as a terminal's (`terminalOutput.ts`), accumulates them in StructuredEventAccumulator,
 // and draws them plus a text input box (Enter=send, Shift+Enter=newline). Input layouts: pinned to the bottom with a conversation, centered when empty (ADR-0145).
 // Live path only (no fixture mode). tag0 (terminal bytes) is ignored — tag gate.
 //
@@ -34,6 +34,7 @@ import { harnessDisplay, launchHarness } from '../../harness-display/harnessDisp
 import { SlotAbsenceCover } from './RuntimePanels'
 import { useAgentAbsence } from './useAgentAbsence'
 import './richBranding.css' // Where the tone class is defined (the convention that a component imports the css next to it).
+import './slotUnavailable.css'
 import { ScrollArea } from '../ui/scroll-area' // ADR-0053: the app-wide Radix overlay scrollbar seam
 import { REPIN_ON_SEND, useScrollFollow } from './scrollFollow/useScrollFollow'
 import { JumpToBottom } from './scrollFollow/JumpToBottom'
@@ -106,7 +107,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
   //   Renderer selection is still by capabilities. `command` is read optionally: some mocks omit it, and a missing field must not kill the slot.
   const branding = harnessDisplay(launchHarness(profile?.command))
 
-  // Output subscription — same discipline as TerminalSlot: seq dedup (component defense; the client also dedups), exact unsubscribe.
+  // Output subscription — same discipline as `terminalOutput.ts`: seq dedup (component defense; the client also dedups), exact unsubscribe.
   useEffect(() => {
     const acc = accRef.current
     acc.reset() // History replay reconstructs the same state (also prevents StrictMode duplicates)
@@ -207,7 +208,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
             acc.abandonQueuedReconcile()
           }
         },
-        // Clearing duty and mandatory onReset pass-through: same as TerminalSlot (here the accumulator is rolled back too).
+        // Clearing duty and mandatory onReset pass-through: same as `terminalOutput.ts` (here the accumulator is rolled back too).
         // ★Send traces are cleared too★: history of another incarnation follows, so an earlier send was received by a gone incarnation and its reply never comes —
         //   awaiting would stick and a 0-item new incarnation would not show the first-run screen. Not called when resuming the same incarnation.
         // ★replayDone is not lowered★: this callback is where the new replay has arrived, 'live' follows in the same tick; the 'buffering' notification before it opens the restoring span (ADR-0145).
@@ -243,7 +244,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
         }
         sub = handle
       })
-      .catch((e: unknown) => console.error('[RichSlot] subscribe failed:', e)) // as TerminalSlot
+      .catch((e: unknown) => console.error('[RichSlot] subscribe failed:', e)) // as `terminalOutput.ts`
 
     return () => {
       cancelled = true
@@ -477,8 +478,8 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
             // Both have the radius of VS Code's chat input (ADR-0546); the empty state's is larger (ADR-0145).
             className={
               showEmpty
-                ? 'w-full max-w-[560px] resize-none rounded-[var(--radius-card)] border border-field-border bg-elevated px-5 py-4 text-[14px] text-foreground outline-none placeholder:text-muted focus:border-accent disabled:opacity-50'
-                : 'flex-1 resize-none rounded-[var(--radius-card)] border border-field-border bg-elevated px-3 py-1.5 text-[13px] text-foreground outline-none placeholder:text-muted focus:border-accent disabled:opacity-50'
+                ? 'chat-input w-full max-w-[560px] resize-none rounded-[var(--radius-card)] border border-field-border bg-elevated px-5 py-4 text-[14px] text-foreground outline-none placeholder:text-muted focus:border-accent disabled:opacity-50'
+                : 'chat-input flex-1 resize-none rounded-[var(--radius-card)] border border-field-border bg-elevated px-3 py-1.5 text-[13px] text-foreground outline-none placeholder:text-muted focus:border-accent disabled:opacity-50'
             }
           />
         </div>

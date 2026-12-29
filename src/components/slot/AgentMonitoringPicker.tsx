@@ -6,7 +6,7 @@
 // ADR-0531: ★a modal through the shared `Modal`★ — Tab trap, the rest of the window blocked, the keymap paused — so its keys (arrows,
 //   Enter, Esc) stay its own and are no keymap rows; it carries no overlay marker. ★Focus return★: after Esc or a press outside the box
 //   (the title row too — ADR-0540), or a choice cancelled at the leave prompt (ADR-0512), focus goes back to the element the store recorded when the picker opened (else into the target slot's
-//   frame); after a selection it is not moved (pending a user decision, ADR-0531 decision 5).
+//   frame); after a selection it goes into the filled slot, asked for through `slotFocusRequestStore.ts` (ADR-0577).
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 
@@ -18,6 +18,7 @@ import { returnFocus } from '../ui/returnFocus'
 import { ScrollArea } from '../ui/scroll-area'
 import { useAgentStore } from '../../store/agentStore'
 import { useMonitoringPickerStore, type MonitoringPickerTarget } from '../../store/monitoringPickerStore'
+import { useSlotFocusRequest } from '../../store/slotFocusRequestStore'
 import { useViewStore } from '../../store/viewStore'
 import { filterMonitoringCandidates } from './monitoringPickerFilter'
 import { t } from '../../i18n'
@@ -46,7 +47,7 @@ export default function AgentMonitoringPicker() {
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const labelId = useId()
-  // ADR-0531: set by a dismissal (Esc, a press outside the box) or a cancelled choice only — a selection leaves focus where it is.
+  // ADR-0531: set by a dismissal (Esc, a press outside the box) or a cancelled choice only — a selection asks for the focus in the filled slot (ADR-0577).
   const returnTo = useRef<{ opener: Element | null; target: MonitoringPickerTarget } | null>(null)
 
   // Counts the choices the leave prompt cancelled — the picker is closed by then, so `target` alone would not run the focus return.
@@ -85,7 +86,17 @@ export default function AgentMonitoringPicker() {
   const selectAgent = (agentId: string) => {
     void confirmLeave([target.slotId])
       .then(leave => {
-        if (leave) return useViewStore.getState().assignAgent(target.viewId, target.slotId, agentId)
+        if (leave) {
+          const { slotGenerations, assignAgent } = useViewStore.getState()
+          const request = { ...target, agentId, generation: slotGenerations[target.slotId] ?? 0 }
+          const { ask, drop } = useSlotFocusRequest.getState()
+          // Before the call: the slot can show the agent before the shell answers.
+          ask(request)
+          return assignAgent(target.viewId, target.slotId, agentId).catch(e => {
+            drop(request)
+            throw e
+          })
+        }
         returnTo.current = { opener, target }
         setCancelled(n => n + 1)
       })

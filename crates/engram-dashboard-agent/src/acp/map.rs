@@ -2,9 +2,10 @@
 //!
 //! No I/O, clock or threads — the link feeds updates in arrival order. The state here is the open thinking block, the
 //!   tool calls held for their input (bounded), the current prompt's calls and the command output codex-acp streams in `_meta`
-//!   (both bounded), where the mapper stands (turn ended, history replaying) and the exact secrets the link issued; what needs the link's state comes in as an argument (the refused-call set,
-//!   whether a cancel hold is on) and what the link acts on goes back raw (the usage `_meta`, the word of a dropped update
-//!   kind, a tool's text output, a count of ids replaced for length).
+//!   (both bounded), where the mapper stands (turn ended, history replaying, anything drawn since the last end) and the exact secrets the
+//!   link issued; what needs the link's state comes in as an argument (the refused-call set, whether a cancel hold is on) and what the
+//!   link acts on goes back raw (the usage `_meta`, the word of a dropped update kind, a tool's text output, a count of ids replaced for
+//!   length).
 //! Every text and JSON payload is capped and every peer id is bounded in length before it becomes an event: the replay
 //!   ring evicts every other entry to fit one event over its single-event cap, so one oversized line would wipe the
 //!   conversation's rewind.
@@ -76,6 +77,18 @@ pub enum InputTokens {
     WithCache,
 }
 
+/// What a `usage_update` that carries a `cost` means while no prompt is in flight — the harness declares it (manifest
+///   `chat.usage_cost`). ACP defines the cost as a figure only, and has no sign for the end of work the agent did on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageCost {
+    /// A figure, no more.
+    Figure,
+    /// The adapter sends it only where a piece of work ends, of its own as of a prompt's. Not at every end, and it can also
+    ///   come ahead of a follow-up: work that goes on after it is ended by the next one.
+    // ADR-0575
+    EndsWork,
+}
+
 /// The text a tool call's content shows, as of this update. ACP replaces a call's content on every update that carries it,
 ///   so this is the whole current text, not an increment — an empty `text` clears it.
 #[derive(Clone, PartialEq, Eq)]
@@ -141,8 +154,9 @@ pub(crate) struct Mapper {
     /// A `session/load` history replay is mapping ([`Self::begin_replay`] to [`Self::finish_replay`]): each replayed user
     ///   message ends the replayed prompt before it, so [`Self::calls`]' bound is per replayed prompt, as it is live.
     replaying: bool,
-    /// The replay being mapped handed out something, so [`Self::finish_replay`] ends it with a turn end.
-    replay_drew: bool,
+    /// An update handed out something since the last turn end, or since the replay being mapped began — so the end of that replay
+    ///   ([`Self::finish_replay`]) or of the agent's own work ([`Self::own_work_end`]) has something to end.
+    drew: bool,
 }
 
 /// A call announced in the current prompt.
@@ -177,7 +191,7 @@ impl Mapper {
             calls: Vec::new(),
             calls_untracked: false,
             replaying: false,
-            replay_drew: false,
+            drew: false,
         }
     }
 
@@ -189,8 +203,8 @@ impl Mapper {
         refused: impl Fn(&str) -> bool,
     ) -> Mapped {
         let mapped = self.map_update(update, refused);
-        if self.replaying && !(mapped.events.is_empty() && mapped.tool_text.is_none()) {
-            self.replay_drew = true;
+        if !(mapped.events.is_empty() && mapped.tool_text.is_none()) {
+            self.drew = true;
         }
         mapped
     }
@@ -436,8 +450,8 @@ impl Mapper {
     }
 
     /// A prompt's final end — its response, its late response after a cancel, the next replayed user message or the end of
-    ///   a history replay, or the link restart that lost it: every open output drawn as it stands, then the prompt's calls forgotten
-    ///   ([`Self::calls`]). Every prompt reaches one before the next prompt is written, so a prompt's hand-over closes
+    ///   a history replay, or the link restart that lost it — or the end of the agent's own work: every open output drawn as it
+    ///   stands, then the calls forgotten ([`Self::calls`]). Every prompt reaches one before the next prompt is written, so a prompt's hand-over closes
     ///   nothing — the updates spilled while its line is written already belong to it.
     pub(crate) fn close_outputs(&mut self) -> Vec<OutputEvent> {
         let open = std::mem::take(&mut self.streamed);
@@ -502,7 +516,7 @@ impl Mapper {
     ///   (or a live prompt's write) each replayed user message is a replayed prompt's final end ([`Self::close_outputs`]).
     pub(crate) fn begin_replay(&mut self) {
         self.replaying = true;
-        self.replay_drew = false;
+        self.drew = false;
     }
 
     /// The end of a `session/load` history replay (its response arrived): the calls, the thinking block and the outputs the
@@ -516,13 +530,36 @@ impl Mapper {
         let replaying = std::mem::take(&mut self.replaying);
         let mut events = self.flush_open();
         events.extend(self.close_outputs());
-        if replaying && (self.replay_drew || !events.is_empty()) {
-            events.push(OutputEvent::TurnEnd {
-                turn_id: None,
-                outcome: TurnOutcome::Completed,
-            });
+        if replaying && (self.drew || !events.is_empty()) {
+            events.push(self.turn_end(TurnOutcome::Completed));
         }
         events
+    }
+
+    /// The end of work the agent did on its own, with no prompt to answer (a scheduled prompt, a finished background task): what it
+    ///   left open, then one turn end — without it the chat slot takes that output as a turn still running. `Completed` as for a
+    ///   loaded history: nothing is running now. Nothing drawn since the last end gets none, and a history replay ends at its response.
+    // ADR-0565 · ADR-0575
+    // T-355
+    pub(crate) fn own_work_end(&mut self) -> Vec<OutputEvent> {
+        if self.replaying {
+            return Vec::new();
+        }
+        let mut events = self.flush_open();
+        events.extend(self.close_outputs());
+        if self.drew || !events.is_empty() {
+            events.push(self.turn_end(TurnOutcome::Completed));
+        }
+        events
+    }
+
+    /// Every turn end is made here: what was drawn before it is no longer open to an end.
+    fn turn_end(&mut self, outcome: TurnOutcome) -> OutputEvent {
+        self.drew = false;
+        OutputEvent::TurnEnd {
+            turn_id: None,
+            outcome,
+        }
     }
 
     /// Maps the response to `session/prompt`: the held calls, the open thinking block and the outputs still open, the turn's
@@ -537,17 +574,11 @@ impl Mapper {
         match response {
             Ok(response) => {
                 events.extend(usage(response, tokens));
-                events.push(OutputEvent::TurnEnd {
-                    turn_id: None,
-                    outcome: outcome(response.stop_reason),
-                });
+                events.push(self.turn_end(outcome(response.stop_reason)));
             }
             Err(error) => {
                 events.push(OutputEvent::Error(self.error_text(error)));
-                events.push(OutputEvent::TurnEnd {
-                    turn_id: None,
-                    outcome: TurnOutcome::Failed { detail: None },
-                });
+                events.push(self.turn_end(TurnOutcome::Failed { detail: None }));
             }
         }
         events
@@ -561,10 +592,7 @@ impl Mapper {
     pub(crate) fn synthetic_end(&mut self) -> Vec<OutputEvent> {
         self.ended = true;
         let mut events = self.flush_open();
-        events.push(OutputEvent::TurnEnd {
-            turn_id: None,
-            outcome: TurnOutcome::Interrupted,
-        });
+        events.push(self.turn_end(TurnOutcome::Interrupted));
         events
     }
 
@@ -2625,6 +2653,67 @@ mod tests {
         mapper.live_user_bubble("next", "q-1");
         mapper.update(&message("answer"), |_| false);
         assert_events(&mapper.finish_replay(), &[]);
+    }
+
+    #[test]
+    fn work_of_the_agents_own_ends_once_after_what_it_left_open() {
+        let mut mapper = Mapper::new();
+        mapper.update(&message("a scheduled answer"), |_| false);
+        announce(&mut mapper, &["b-1"]);
+        mapper.update(&output_chunk("b-1", "partial", json!({})), |_| false);
+        mapper.update(&thought("left open"), |_| false);
+        let events = mapper.own_work_end();
+        assert_eq!(outputs(&events), [("b-1", "partial")]);
+        assert_events(&events[..1], &[thinking("left open")]);
+        assert_events(&events[2..], &[end(TurnOutcome::Completed)]);
+        assert_events(&mapper.own_work_end(), &[]);
+
+        // Only a block the end itself closes was there.
+        mapper.update(&thought("alone"), |_| false);
+        assert_events(
+            &mapper.own_work_end(),
+            &[thinking("alone"), end(TurnOutcome::Completed)],
+        );
+    }
+
+    /// Every other end counts: only what came after it is work of the agent's own, and what draws nothing is none.
+    #[test]
+    fn nothing_drawn_since_the_last_end_gets_no_end_of_own_work() {
+        let response: PromptResponse =
+            serde_json::from_value(json!({ "stopReason": "end_turn" })).unwrap();
+        type End<'a> = Box<dyn Fn(&mut Mapper) -> Vec<OutputEvent> + 'a>;
+        let ends: [(&str, End); 3] = [
+            (
+                "a prompt's response",
+                Box::new(|m| m.prompt_response(Ok(&response), InputTokens::AsSent)),
+            ),
+            ("a cancel", Box::new(|m| m.synthetic_end())),
+            ("a loaded history", Box::new(|m| m.finish_replay())),
+        ];
+        for (what, ended_by) in ends {
+            let mut mapper = Mapper::new();
+            assert_events(&mapper.own_work_end(), &[]);
+            mapper.begin_replay();
+            mapper.update(&message("drawn"), |_| false);
+            assert_events(&mapper.own_work_end(), &[]);
+            if what != "a loaded history" {
+                mapper.live_user_bubble("next", "q-1");
+                mapper.update(&message("answer"), |_| false);
+            }
+            assert!(!ended_by(&mut mapper).is_empty(), "{what}");
+            mapper.update(
+                &update_of(json!({ "sessionUpdate": "usage_update", "used": 1, "size": 2 })),
+                |_| false,
+            );
+            assert_eq!(lines(&mapper.own_work_end()), lines(&[]), "{what}");
+
+            mapper.update(&message("its own"), |_| false);
+            assert_eq!(
+                lines(&mapper.own_work_end()),
+                lines(&[end(TurnOutcome::Completed)]),
+                "{what}"
+            );
+        }
     }
 
     #[test]

@@ -37,6 +37,10 @@ const IME_KEYCODE = 229
 
 const BARE_MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta', 'AltGraph', 'OS'])
 
+export function isBareModifier(key: string): boolean {
+  return BARE_MODIFIER_KEYS.has(key)
+}
+
 // Lookup tables are Maps: an object lookup would also find inherited names (`constructor`, `toString`).
 
 /** Physical codes of the main block's punctuation → the grammar's unshifted character (`IntlBackslash` = the ISO key beside left Shift). */
@@ -191,7 +195,7 @@ export function classifyKeydown(e: KeyEventLike, flag: CompositionFlag): KeyVerd
     //   arrows and the F-keys as 229; if it does, their rows do not fire then, and matching those keys from `code` belongs here.
     return { kind: 'pass' }
   }
-  if (BARE_MODIFIER_KEYS.has(e.key)) return { kind: 'pass' }
+  if (isBareModifier(e.key)) return { kind: 'pass' }
   // AltGr surfaces as Ctrl+Alt on Windows; what it produces is text unless it is a letter or a decimal digit of any script (\p{Nd},
   //   t3code `matchesShortcut`, orca) — `²` and `³` are numbers (\p{No}) but not decimal digits.
   if (e.getModifierState('AltGraph') && !/^(\p{L}|\p{Nd})$/u.test(e.key)) return { kind: 'pass' }
