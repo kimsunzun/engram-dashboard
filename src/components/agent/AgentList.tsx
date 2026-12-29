@@ -42,7 +42,7 @@ import { tapOpens } from '../../device/tapOpen'
 import { isMenuKey } from '../../lib/contextMenuKey'
 import { copyText } from '../../lib/copyText'
 import { handOverLaunch, loggable, onRefusedCreate, startingCreates, subscribeStartingCreates } from '../../lib/launchFeedback'
-import { blockReasonParts, blockReasonText } from '../../lib/launchText'
+import { blockReasonParts, blockReasonText, blockReasonTooltip } from '../../lib/launchText'
 import { displayOsPath } from '../../lib/osPath'
 import { onlineText } from '../../lib/peerWords'
 import { isNoAnswer } from '../../lib/refusalCode'
@@ -112,7 +112,7 @@ type MayFinishKey =
   | 'agent.renameMayFinish'
   | 'agent.reparentMayFinish'
 
-/** A row's action failure, untranslated — the message is made where shown (`rowErrorText`) so it follows a language switch (ADR-0373). `err` is the raw error as text. */
+/** A row's action failure, untranslated — the message is made where shown (`rowErrorText` · `rowErrorTooltip` · `rowErrorCause`) so it follows a language switch (ADR-0373). `err` is the raw error as text. */
 type RowError =
   | {
       key:
@@ -135,10 +135,10 @@ type RowError =
         | 'agentTree.presetsFailed'
         | 'agentTree.duplicateFailed'
       err: string
-      /** The cause alone — what the row writes first (the action and the code are in its hover, `err` in the full line). */
+      /** The cause alone — what the row writes for a finger (`rowErrorCause`); `err` is in the full line. */
       cause: string
     }
-  // A launch block: its reasons, worded where shown as the block window words them (`blockReasonText`), never the daemon's text.
+  // A launch block: its reasons, worded where shown (`launchText.ts`), never the daemon's text.
   | { key: 'agent.activateFailed'; reasons: ProblemRow[] }
   // CP3's wording (`graphFailureText`) — made from the error where shown, with the row's name.
   | { key: 'graphLinks.graphFailed'; error: unknown }
@@ -146,18 +146,23 @@ type RowError =
 /** An open name field. `start` = the name it opened with; `byPerson` = a person opened it or has been in it: an agent's own takes no focus (ADR-0302). */
 type NameEdit = { id: string; start: string; byPerson: boolean }
 
-/** A refused start that came with block reasons: the text it wrote at its row, and how many summary reads had begun then. */
-type LaunchBlock = { error: RowError; readsBegun: number }
+/** A refused start: its error, kept here because the next action on the row takes it out of the row's errors, and how many summary reads had begun then. */
+type Refusal = { error: RowError; readsBegun: number }
 
-/** The full line; `reasonJoin` = between block reasons — one per line in a hover, a visible separator on one line. */
-function rowErrorText(error: RowError, node: AgentTreeNode, reasonJoin: string): string {
+/** The full failure on one line — the row's accessible description and the mark's name. */
+function rowErrorText(error: RowError, node: AgentTreeNode): string {
   if (error.key === 'graphLinks.graphFailed') return graphFailureText({ agent: node.id }, treeDisplayName(node), error.error, errorText)
-  if ('reasons' in error) return t(error.key, { err: error.reasons.map(blockReasonText).join(reasonJoin) })
+  if ('reasons' in error) return t(error.key, { err: error.reasons.map(blockReasonText).join(t('agentTree.blockReasonSeparator')) })
   return 'err' in error ? t(error.key, { err: error.err }) : t(error.key)
 }
 
+/** What the row's tooltip says of the failure, one entry per reason: a launch block in the words the roster mark has for it (`rosterMarks.ts`), else the full line. */
+function rowErrorTooltip(error: RowError, node: AgentTreeNode): string[] {
+  return 'reasons' in error ? error.reasons.map(blockReasonTooltip) : [rowErrorText(error, node)]
+}
+
 /**
- * What the row writes at the spot: the cause first, so a narrow tree cuts the action words, not the reason. A line with no cause
+ * What the row writes where the main pointer is a finger: the cause first, so a narrow tree cuts the action words, not the reason. A line with no cause
  * (an empty one too) and a graph line `graphFailureText` words whole (no empty area, ADR-0503 d7): the line.
  */
 function rowErrorCause(error: RowError, node: AgentTreeNode): string {
@@ -172,7 +177,7 @@ function rowErrorCause(error: RowError, node: AgentTreeNode): string {
       .map(reason => t('agentTree.blockReasonCauseFirst', blockReasonParts(reason)))
       .join(t('agentTree.blockReasonSeparator'))
   }
-  return ('cause' in error ? error.cause : '') || rowErrorText(error, node, t('agentTree.blockReasonSeparator'))
+  return ('cause' in error ? error.cause : '') || rowErrorText(error, node)
 }
 
 /** react-arborist row height and indent (px). */
@@ -212,9 +217,11 @@ type AgentRowContextValue = {
   agentLevel: number
   busyIds: Set<string>
   errorById: Record<string, RowError>
-  activationRejected: ReadonlyMap<string, LaunchBlock | null>
+  activationRejected: ReadonlyMap<string, Refusal>
   launchCueById: Record<string, 'quiet' | 'shown'>
   rosterSummary: RosterSummary['rows']
+  /** Which summary read `rosterSummary` answers (`useRosterSummary.ts`). */
+  summaryRead: number
   idPrefix: string
   editingId: string | null
   draft: string
@@ -276,7 +283,7 @@ const TOGGLE_STYLE: CSSProperties = { width: '10px', flexShrink: 0, textAlign: '
 /** A name cut with an ellipsis; paddingRight = room for italic overhang. */
 const NAME_STYLE: CSSProperties = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', paddingRight: '2px' }
 
-/** A failure at the row's end, cut to the row. */
+/** A failure in words at the row's end, cut to the row — only where the main pointer is a finger (`RowFailure`). */
 const ROW_ERROR_STYLE: CSSProperties = {
   marginLeft: 'auto',
   color: 'var(--text-muted)',
@@ -287,6 +294,41 @@ const ROW_ERROR_STYLE: CSSProperties = {
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
+}
+
+/**
+ * A row's failed action at its right end: a mark named by `line` — the reason is in the row's tooltip, which the row makes.
+ * `markedElsewhere` = no mark here: the row's symbol says it (⊘) or the row waits.
+ */
+function RowFailure({ line, cause, markedElsewhere = false }: { line: string; cause: string; markedElsewhere?: boolean }) {
+  // ui-rules R50, R43: with a mouse the mark, so the name keeps the width; a finger has no tooltip, so there the words stand at the end.
+  if (useCoarsePointer()) {
+    return (
+      <span data-agent-row-error="1" style={ROW_ERROR_STYLE}>
+        {cause}
+      </span>
+    )
+  }
+  if (markedElsewhere) return null
+  return (
+    <span
+      data-agent-row-error="1"
+      role="img"
+      aria-label={line}
+      style={{ display: 'flex', alignItems: 'center', marginLeft: 'auto', color: 'var(--cue-warning)', flexShrink: 0 }}
+    >
+      <TriangleAlert size={12} />
+    </span>
+  )
+}
+
+/** What a row's failures say to the keyboard: the element its treeitem names as its description (`RowDescriptionContext`). */
+function RowDescription({ id, text }: { id: string; text: string }) {
+  return (
+    <span id={id} hidden>
+      {text}
+    </span>
+  )
 }
 
 /**
@@ -334,12 +376,14 @@ function RemoteAgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { d
   const status = data.live ? 'Running' : 'Reserved'
   const glyph = statusGlyphIcon(status)
   const dimmed = data.connected ? {} : DIMMED
+  // The one thing that can fail here is the copy.
+  const failure = data.id in errorById ? t('agentTree.copyMailAddressFailed') : null
   return (
     <div
       data-remote-agent-row={data.id}
       data-selected={selected ? 'true' : 'false'}
       className={rowClass(selected, tree.hasFocus)}
-      title={data.mail}
+      title={failure === null ? data.mail : `${failure}\n${data.mail}`}
       style={{
         ...rowStyle(props, node.level - 1),
         cursor: 'default',
@@ -364,11 +408,11 @@ function RemoteAgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { d
         <glyph.Icon size={12} fill={glyph.fill} />
       </span>
       <bdi style={{ ...NAME_STYLE, flex: 1, ...dimmed, ...(data.live ? {} : { fontStyle: 'italic' }) }}>{data.name}</bdi>
-      {/* The one thing that can fail here is the copy; the row's description points at this line (`AgentTreeRow`). */}
-      {data.id in errorById && (
-        <span id={`${idPrefix}-error-${data.id}`} data-agent-row-error="1" title={t('agentTree.copyMailAddressFailed')} style={ROW_ERROR_STYLE}>
-          {t('agentTree.copyMailAddressFailed')}
-        </span>
+      {failure !== null && (
+        <>
+          <RowDescription id={`${idPrefix}-error-${data.id}`} text={failure} />
+          <RowFailure line={failure} cause={failure} />
+        </>
       )}
     </div>
   )
@@ -414,6 +458,7 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
     activationRejected,
     launchCueById,
     rosterSummary,
+    summaryRead,
     idPrefix,
     editingId,
     draft,
@@ -432,14 +477,12 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
   const isReserved = data.kind === 'reserved'
   const isBusy = busyIds.has(data.id)
   const rowError = errorById[data.id]
-  const err = rowError === undefined ? undefined : rowErrorText(rowError, data, '\n')
-  const errDescription = rowError === undefined ? undefined : rowErrorText(rowError, data, t('agentTree.blockReasonSeparator'))
-  const errCause = rowError === undefined ? undefined : rowErrorCause(rowError, data)
+  const refusal = activationRejected.get(data.id)
   const hasChildren = data.children.length > 0
   // ★One verdict (phase) drives glyph, color and hover together★ (ADR-0173's property in the presentation layer): while waiting for an answer (`pending`) no status glyph is drawn; after activation is refused (`rejected`) it goes to the forbidden marker
   //   without waiting for the record or the observed process death. ★Keep a single in-flight channel★: `isBusy` is the existing marker for every request on this row (activate, kill, open, rename, move) — a second ledger could diverge from opacity/cursor.
   //   A launch also rides `isBusy`; its cue (`launchCueById`) only decides what the row shows meanwhile.
-  const phase = rowPhase(isBusy, activationRejected.has(data.id), launchCueById[data.id] ?? null)
+  const phase = rowPhase(isBusy, refusal !== undefined, launchCueById[data.id] ?? null)
   // Inside the cue delay the row keeps its look from before the launch (PRD OD8 — an answer sooner shows no cue): a reserved row's,
   //   though the roster may already list the agent with an optimistic `Running`.
   const launching = phase === 'launching'
@@ -449,22 +492,32 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
   const mark = rowMark(rosterSummary.get(data.id), shownStatus, data.lastFailure, data.lastFailureReason)
   const markKind = mark?.kind ?? null
   const glyph = rowGlyphIcon(phase, data.status, data.lastFailure, markKind)
-  const hint = shownReserved ? t('agent.doubleClickToActivate') : displayOsPath(data.cwd)
-  // A row with a working folder keeps it as the hover's first line; the mark's lines come after it.
-  const markTitle = mark && mark.lines.length > 0 ? (shownReserved ? mark.lines : [hint, ...mark.lines]).join('\n') : null
+  // The launch cue's quiet span shows nothing new — not even the wait cursor or the dimming.
+  const showsWait = phase === 'pending' || phase === 'starting'
+  // The row's failures, the newest first: an action's, then the refused start's — ⊘ stays through other actions, so its reason does too.
+  const actionError = rowError === refusal?.error ? undefined : rowError
+  const failures = [actionError, refusal?.error].filter(error => error !== undefined)
+  // Q7: a summary asked for after a launch block has its reasons fresher and says them instead. It says nothing of a refusal without
+  //   block reasons (the daemon not connected), nor an older one of any refusal.
+  const summarySaysRefusal =
+    refusal !== undefined && 'reasons' in refusal.error && mark?.blockReasons === true && summaryRead > refusal.readsBegun
+  const failureLines = failures.flatMap(error =>
+    summarySaysRefusal && error === refusal.error ? mark.lines : rowErrorTooltip(error, data),
+  )
+  // A last-failure line beside a refusal goes: it is the daemon's record of it in other words, or of an older failure. Known limit: one of a
+  //   later start that somebody else asked for goes too — the page cannot tell them apart.
+  const markLines = refusal !== undefined && markKind === 'blocked' && !mark?.blockReasons ? [] : (mark?.lines ?? [])
+  // The failures, the working folder (of a row that is not reserved), the mark's lines; no entry twice.
+  const titleLines = [...new Set([...failureLines, ...(shownReserved ? [] : [displayOsPath(data.cwd)]), ...markLines])]
   // Hover follows the same phase — an old failure text appearing while waiting would make glyph and words disagree.
-  //   A row with a working folder: that and the mark's lines only — its action failure has its own hover and description
-  //   (`err` below). A reserved row (Q7): the summary's block reasons first — fresher than its last action error.
   const rowTitle =
     phase === 'starting'
       ? t('agentTree.starting')
       : phase === 'pending'
         ? t('agent.glyphPending')
-        : shownReserved
-          ? ((mark?.blockReasons ? markTitle : null) ?? err ?? markTitle ?? hint)
-          : (markTitle ?? hint)
-  // The launch cue's quiet span shows nothing new — not even the wait cursor or the dimming.
-  const showsWait = phase === 'pending' || phase === 'starting'
+        : titleLines.length > 0
+          ? titleLines.join('\n')
+          : t('agent.doubleClickToActivate')
   const editing = editingId === data.id
   // ADR-0505: Enter/Esc in the name field are the keymap's `agentlist > textInput` rows (`rename.commit` / `rename.cancel`,
   //   `keymap/coreBindings.ts`); the open field provides their handlers — from the row, so a row remounted by virtualization provides them again.
@@ -537,7 +590,7 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
           ★Color is owned by the span's CSS color★: the icon's stroke and fill are both currentColor so they follow it — lucide's `color` prop sets only stroke, so a filled circle's fill would not follow.
           data-agent-glyph-shape = DOM observation surface: keeps the state readout textContent carried in the text-glyph days (an svg leaves no text).
           ★ADR-0173: the axes ride this spot★ — a row that is not up with a last failure or a roster mark gets the marker (shape=`blocked` / `warning`) **swapped in** instead of the state shape, and color/hover follow the same verdict. Not placing
-          two glyphs side by side is the point of that decision, so the only second symbol is the running row's omission ⚠ below (ADR-0503 d1). */}
+          two glyphs side by side is the point of that decision, so the only second symbol beside it is the running row's omission ⚠ below (ADR-0503 d1). */}
       {/* ★role+aria-label are needed for the state to be heard★: without accessibility props lucide adds aria-hidden to the svg (node_modules/lucide-react) and the icon vanishes from the accessibility tree — without this a Running row and an Exited row
           would have the same readable name. */}
       <span
@@ -616,17 +669,19 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
           {treeDisplayName(data)}
         </span>
       )}
-      {/* Failure-reporting rule a: the reason at the spot — the cause, cut to the row; the full line (action, code, cause) on hover and,
-          for the keyboard, as the row's accessible description (`AgentTreeRow`). */}
-      {errDescription && (
-        <span id={`${idPrefix}-error-${data.id}`} hidden>
-          {errDescription}
-        </span>
+      {failures.length > 0 && (
+        <RowDescription
+          id={`${idPrefix}-error-${data.id}`}
+          text={failures.map(error => rowErrorText(error, data)).join(t('agentTree.blockReasonSeparator'))}
+        />
       )}
-      {err && (
-        <span data-agent-row-error="1" title={err} style={ROW_ERROR_STYLE}>
-          {errCause}
-        </span>
+      {rowError !== undefined && (
+        <RowFailure
+          line={rowErrorText(rowError, data)}
+          cause={rowErrorCause(rowError, data)}
+          // ui-rules R50: a refused start that draws ⊘ has its mark.
+          markedElsewhere={(actionError === undefined && glyph.shape === 'blocked') || showsWait}
+        />
       )}
     </div>
   )
@@ -649,13 +704,13 @@ export default function AgentList() {
   //   a ref is synchronously mutable and blocks the same-tick second call.
   const busyRef = useRef<Set<string>>(new Set())
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set())
-  // Action failure message — there is no toast/StatusBar, so it shows inline next to the row.
+  // Action failure — there is no toast/StatusBar, so it shows at its row (ui-rules R50).
   const [errorById, setErrorById] = useState<Record<string, RowError>>({})
   // ★Rows whose activation was refused★ — the answer this screen received directly, not a stand-in for the "last failure" record: the backend optimistically raises status to Running once a session exists and leaves it until the process death is observed,
   //   so green stayed for seconds after the refusal was in hand; this map raises the forbidden marker immediately.
   //   ★Not merged with errorById★: that one holds any action's failure (kill/open/rename), so merging would make a row whose rename failed an "unopenable" item. Only the activation path writes here.
-  //   A mark lasts until the next start; one with block reasons (`LaunchBlock`, else `null`) also goes once the block is gone (the effect below).
-  const [activationRejected, setActivationRejected] = useState<ReadonlyMap<string, LaunchBlock | null>>(new Map())
+  //   A mark lasts until the next start; one with block reasons also goes once the block is gone (the effect below).
+  const [activationRejected, setActivationRejected] = useState<ReadonlyMap<string, Refusal>>(new Map())
   // T-110 · PRD OD8: a launch's cue per row — `quiet` until `LAUNCH_CUE_DELAY_MS` passes, then `shown` (⟳ "Starting…") until the reply.
   //   No cancel; the launch action stays disabled through `busyIds` from the press on.
   const [launchCueById, setLaunchCueById] = useState<Record<string, 'quiet' | 'shown'>>({})
@@ -908,7 +963,7 @@ export default function AgentList() {
       return next
     })
   }
-  const markActivationRejected = (id: string, block: LaunchBlock | null) => setActivationRejected(prev => new Map(prev).set(id, block))
+  const markActivationRejected = (id: string, refusal: Refusal) => setActivationRejected(prev => new Map(prev).set(id, refusal))
   const clearActivationRejected = (id: string) =>
     setActivationRejected(prev => {
       if (!prev.has(id)) return prev // keep the reference = no needless re-render.
@@ -938,10 +993,10 @@ export default function AgentList() {
   // A launch block says "this preset cannot be used now", so it ends when the daemon no longer finds it: by a summary asked for after the
   //   refusal — an older one can still be from before the block. An agent the summary does not list keeps its mark.
   useLayoutEffect(() => {
-    const ended: Array<[string, LaunchBlock]> = []
+    const ended: Array<[string, Refusal]> = []
     for (const [id, block] of activationRejected) {
       const row = rosterSummary.get(id)
-      if (block !== null && summaryRead > block.readsBegun && row !== undefined && row.severity !== 'blocked') ended.push([id, block])
+      if ('reasons' in block.error && summaryRead > block.readsBegun && row !== undefined && row.severity !== 'blocked') ended.push([id, block])
     }
     if (ended.length === 0) return
     setActivationRejected(prev => {
@@ -1002,7 +1057,7 @@ export default function AgentList() {
     )
   }
 
-  /** The row of a refused start: the reason at the row, the forbidden marker, and (`askWindow`) the block window for a launch block. */
+  /** The row of a refused start: the reason in its tooltip, the forbidden marker, and (`askWindow`) the block window for a launch block. */
   const launchRefused = (agentId: string, e: unknown, askWindow: boolean) => {
     // A launch block is written from its reasons, in the block window's words; any other refusal keeps its own text.
     const reasons = e instanceof LaunchRefusedError ? (e.blocked?.reasons ?? []) : []
@@ -1011,8 +1066,8 @@ export default function AgentList() {
         ? { key: 'agent.activateFailed', reasons }
         : { key: 'agent.activateFailed', err: e instanceof LaunchRefusedError ? e.message : String(e), cause: causeOf(e) }
     setError(agentId, error)
-    // The very spot that writes the failure at the row — the glyph switches at the same moment (the two disagreeing was the defect).
-    markActivationRejected(agentId, reasons.length > 0 ? { error, readsBegun: readsBegun() } : null)
+    // The very spot that sets the row's failure — the glyph switches at the same moment (the two disagreeing was the defect).
+    markActivationRejected(agentId, { error, readsBegun: readsBegun() })
     if (askWindow && reasons.length > 0) requestBlockWindow(agentId)
   }
 
@@ -1249,7 +1304,7 @@ export default function AgentList() {
 
   const parentOf = (childId: string): string | null => forest.find(root => root.children.some(c => c.id === childId))?.id ?? null
   // ★Drag reparent (ADR-0072 §5 — human drag and LLM calls share reparentProfile)★: react-arborist onMove gives dropParentId (null=root). No optimistic update — ReparentProfile → ProfileListUpdated redraws the forest. An invalid move (cycle/self/2-level/nonexistent parent)
-  //   is rejected by the backend with Error → the tree keeps the old layout + inline error. A sync guard blocks duplicate fires from rapid clicks.
+  //   is rejected by the backend with Error → the tree keeps the old layout and the row shows the failure (`RowFailure`). A sync guard blocks duplicate fires from rapid clicks.
   const reparent = (childId: string, parentId: string | null) => {
     const node = flatRows.find(r => r.id === childId)
     const currentParentId = parentOf(childId)
@@ -1403,7 +1458,7 @@ export default function AgentList() {
   // ADR-0546 · ui-rules R34: what opens the row, then what acts on the agent, then the item that ends it or, red, removes it — a separator between.
   const agentRowItems = (agentId: string, kind: 'running' | 'reserved'): ContextMenuItem[] => {
     const busy = busyIds.has(agentId)
-    // ad-hoc (running without a profile) also opens the item, but if the backend says no-profile it shows the Error inline (not fabricated).
+    // ad-hoc (running without a profile) also opens the item, but if the backend says no-profile the row shows that error (not fabricated).
     const rename: ContextMenuItem = {
       id: 'rename',
       label: t('agent.rowRename'),
@@ -1472,6 +1527,7 @@ export default function AgentList() {
     activationRejected,
     launchCueById,
     rosterSummary,
+    summaryRead,
     idPrefix,
     editingId,
     draft,
@@ -1568,7 +1624,7 @@ export default function AgentList() {
             }}
           >
             <AgentRowContext.Provider value={rowContext}>
-              <RowDescriptionContext.Provider value={agentId => (agentId in errorById ? `${idPrefix}-error-${agentId}` : undefined)}>
+              <RowDescriptionContext.Provider value={agentId => (agentId in errorById || activationRejected.has(agentId) ? `${idPrefix}-error-${agentId}` : undefined)}>
                 <Tree<TreeRow>
                   ref={treeRef}
                   data={rows}
@@ -1659,7 +1715,7 @@ const RowDescriptionContext = createContext<(agentId: string) => string | undefi
 /**
  * The tree's row (react-arborist's `DefaultRow` with two attribute changes): a row without children has no `aria-expanded` —
  * every node carries `children: []` for the drop rule (`disableDrop`), so react-arborist calls each leaf an open parent; and a row
- * with a failure is described by its full line, which the row itself cuts, so the keyboard reaches it.
+ * with a failure is described by its full line, which the row itself shows only as a mark and a tooltip, so the keyboard reaches it.
  */
 function AgentTreeRow({ node, attrs, innerRef, children }: RowRendererProps<TreeRow>) {
   const describedBy = useContext(RowDescriptionContext)(node.id)

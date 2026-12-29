@@ -2,7 +2,7 @@ use engram_dashboard_agent::commands::{
     create_and_start, created_but_not_started, CreateRefused, Created, NewAgent, NewAgentAttach,
     NewLaunch, MISSING_HARNESS,
 };
-use engram_dashboard_agent::manager::{launch_budget, Activated, LaunchOrigin, NoticeDelivery};
+use engram_dashboard_agent::manager::{launch_budget, Activated, NoticeDelivery};
 use engram_dashboard_agent::profile::SpawnMode;
 use engram_dashboard_agent::types::{AgentId, PtyError};
 use engram_dashboard_command::CommandError;
@@ -86,7 +86,7 @@ impl ConnectionCore {
         // ADR-0172
         // A person's launch from the screen: the success is `Spawned` with the notices and, for a changed set,
         //   the token the screen's popup acknowledges (`agent.noticesShown`) — only that records the set. A
-        //   launch block still answers with its reasons, and a person's launch keeps them.
+        //   launch block still answers with its reasons, and the agent keeps them.
         // ADR-0491
         // TRD S25 §5-2 16
         match self.manager.agent_snapshot(profile_id) {
@@ -103,7 +103,6 @@ impl ConnectionCore {
                         &profile,
                         SpawnMode::Fresh,
                         NoticeDelivery::OnAcknowledgement,
-                        LaunchOrigin::Screen,
                     )
                 })
                 .await
@@ -210,7 +209,6 @@ impl ConnectionCore {
                     launch,
                     harnesses: harnesses.as_ref(),
                     delivery: delivery_for(delivery),
-                    origin: LaunchOrigin::Screen,
                     attach: NewAgentAttach::Setting,
                 },
             )
@@ -302,7 +300,6 @@ impl ConnectionCore {
                         &profile_for_task,
                         mode,
                         NoticeDelivery::OnAcknowledgement,
-                        LaunchOrigin::Screen,
                         &call,
                     )
                 })
