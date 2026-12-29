@@ -14,6 +14,9 @@
 //
 // Layer separation: parsing/accumulation = structuredAccumulator.ts (pure TS), rendering = StructuredTextView; this component is only the I/O wiring
 // (subscribe → feed → render + capture input; §5 hands/brain separation).
+//
+// Pace: every message is fed at once, but the drawing goes over the whole conversation, so what React draws of the accumulator is published through one `DrawThrottle` only
+//   (`drawThrottle.ts`) — a long conversation that streams leaves the main thread free for a key between two drawings.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
@@ -25,6 +28,7 @@ import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import { useAgentStore } from '../../store/agentStore'
 import { useToolGroupStore } from '../../store/toolGroupStore'
 import { pendingInterrupt, useInterruptStore } from '../../store/interruptStore'
+import { DrawThrottle } from './drawThrottle'
 import { StructuredEventAccumulator, type StructuredItem } from './structuredAccumulator'
 import type { QueuedEntry } from './queuedInputReducer'
 import { QueuedInputList } from './QueuedInputList'
@@ -87,6 +91,10 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
   // The resubscribe effect resets it (replay discipline).
   const accRef = useRef<StructuredEventAccumulator>(null as unknown as StructuredEventAccumulator)
   if (accRef.current === null) accRef.current = new StructuredEventAccumulator()
+  // The pace of the current subscription's drawings; the subscription effect sets it.
+  const drawingRef = useRef<DrawThrottle | null>(null)
+  // Every publish sets a new `items`, so this is its commit.
+  useLayoutEffect(() => drawingRef.current?.drawn(), [items])
   const follow = useScrollFollow(viewId)
   // Send sequence: an outcome callback acts only if it belongs to the latest send, so a belated outcome neither erases the latest send's indicator nor fabricates a send fact
   //   for a new incarnation. onReset bumps it to invalidate sends in flight (a ref: not used for display).
@@ -132,10 +140,24 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
     // ADR-0244: past this incarnation's first 'live'? Earlier frames are history this view builds for the first time (filtered from the turn-end measurement below).
     let caughtUp = false
 
-    // While the list stays empty it keeps the same reference — almost every frame is this case, so re-renders are not increased.
-    const refreshQueued = (): void => {
+    // One of the messages since the last publish may release the wait — the value of `feed` belongs to its message, and the publish covers several.
+    let releasesAwaiting = false
+    // The only place that hands the accumulator's state to React: rows, queued list and turn state always come from one moment, so a delivered text is always in one of the two lists.
+    const drawing = new DrawThrottle(() => {
+      // New reference (the accumulator mutates its array in place) to guarantee a re-render.
+      setItems([...acc.snapshot()])
+      // While the list stays empty it keeps the same reference — almost every publish is this case.
       const next = acc.snapshotQueued()
       setQueued((prev) => (prev.length === 0 && next.length === 0 ? prev : next))
+      setTurnDone(acc.isTurnDone())
+      setUnendedHistory(acc.isUnendedHistory())
+      if (releasesAwaiting) setAwaiting(false)
+      releasesAwaiting = false
+    })
+    drawingRef.current = drawing
+    const publishNow = (): void => {
+      drawing.changed()
+      drawing.flush()
     }
 
     // Re-attach check (ADR-0231 · TRD §5-7): after attaching mid-long-turn past the ring cap, `Queued` may be pushed out of the ring and waiting items vanish from the list — each `'live'` asks the daemon registry once.
@@ -145,7 +167,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
       agentClient.listQueuedInputs(agentId).then(
         (listing) => {
           if (cancelled) return
-          if (acc.offerQueuedSnapshot(gen, listing) === 'applied') refreshQueued()
+          if (acc.offerQueuedSnapshot(gen, listing) === 'applied') publishNow()
         },
         // Sleeping agent (NOT_FOUND) · disconnect — the list is left as the ring gave it. Only the record stops.
         () => {
@@ -165,33 +187,33 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
           // ★Tag gate (ADR-0045)★: this slot renders only structured (tag1); tag0 (terminal raw bytes, possibly streamed transitionally) is ignored.
           //   seq was already advanced above (one seq space) and is also told to the accumulator — a held check reply may wait for it.
           if (chunk.tag !== FRAME_TAG_STRUCTURED_EVENT) {
-            if (acc.observeSeq(chunk.seq)) refreshQueued()
+            if (acc.observeSeq(chunk.seq)) publishNow()
             return
           }
           // tag1 payload = one StructuredEvent JSON.
           const boundariesBefore = acc.turnBoundaryCount()
-          const releasesAwaiting = acc.feed(chunk.bytes, chunk.seq)
+          // Hand display to turnDone only for frames `feed` says may release. `false` = ① not understood (unknown kind · malformed JSON): turnDone is not updated,
+          //   so releasing awaiting would use the previous turn's stale turnDone (true from the second turn) and the wait indicator would go off mid-response.
+          //   ② a tool end result (`ToolResult`): understood but not a response — codex keeps a running command alive after interrupt, so a late end landing right after a send
+          //   would turn off the new turn's wait indicator with no reply (ADR-0241).
+          if (acc.feed(chunk.bytes, chunk.seq)) releasesAwaiting = true
           // ADR-0244: a turn boundary frame (MessageDone · TurnEnd, any outcome) lifts 「interrupting」. Measured on the frame, not on the render (`streaming`):
           //   if an end event and the next turn's first frame batch into one render, `streaming` never draws false and the next turn's Esc is ignored.
           //   ★Do not measure by the accumulator's not-end → end transition★: a turn interrupted right after a send (accumulator still reading the previous end) has none.
           // ★Frames before the first 'live' are not counted★: a new view's empty accumulator rebuilds history through every old turn end, lifting early the indicator
           //   of a turn being interrupted from another view (a second Esc would send a second interrupt). Later same-incarnation re-buffering frames may count — they passed the seq filter, so are new to this view.
-          if (caughtUp && acc.turnBoundaryCount() !== boundariesBefore) useInterruptStore.getState().end(agentId)
-          // New reference (the accumulator mutates its array in place) to guarantee a re-render. Drawn regardless of the return value — a frame that does not release the wait may still have changed an earlier row.
-          setItems([...acc.snapshot()])
-          refreshQueued()
-          setTurnDone(acc.isTurnDone())
-          setUnendedHistory(acc.isUnendedHistory())
-          // Hand display to turnDone only for frames `feed` says may release. `false` = ① not understood (unknown kind · malformed JSON): turnDone is not updated,
-          //   so releasing awaiting would use the previous turn's stale turnDone (true from the second turn) and the wait indicator would go off mid-response.
-          //   ② a tool end result (`ToolResult`): understood but not a response — codex keeps a running command alive after interrupt, so a late end landing right after a send
-          //   would turn off the new turn's wait indicator with no reply (ADR-0241).
-          if (releasesAwaiting) setAwaiting(false)
+          const endsTurn = caughtUp && acc.turnBoundaryCount() !== boundariesBefore
+          if (endsTurn) useInterruptStore.getState().end(agentId)
+          // Drawn regardless of what `feed` returned — a frame that does not release the wait may still have changed an earlier row.
+          drawing.changed()
+          // ADR-0244: in the same step as the lift above — with the end drawn later, the wait row and `data-rich-interruptible` would come back for a moment.
+          if (endsTurn) drawing.flush()
         },
         // ADR-0145: replay phase callback — 'live' = the client consumed the daemon's end-of-restore marker and emptied the buffer (protocolClient.flushToLive); a new agent
         //   with 0 history gets it too, so "restore end + 0 items" is exact. Lowered on 'buffering' and 'error' — spans where the empty state must not draw.
         (state, info) => {
           if (cancelled) return
+          drawing.flush() // ADR-0145 · ADR-0226: a phase is never drawn with rows missing that came before it.
           setReplayDone(state === 'live')
           setPhase(state)
           if (state === 'live') {
@@ -214,6 +236,8 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
         // ★replayDone is not lowered★: this callback is where the new replay has arrived, 'live' follows in the same tick; the 'buffering' notification before it opens the restoring span (ADR-0145).
         () => {
           if (cancelled) return
+          drawing.drop() // What waits belongs to the incarnation being cleared.
+          releasesAwaiting = false
           // Item ids start over at 0, so a code block of the new history can keep the scroll offset of an old one with the same id — accepted.
           acc.reset()
           setItems([])
@@ -248,6 +272,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
 
     return () => {
       cancelled = true
+      drawing.drop()
       sub?.unsubscribe()
     }
     // viewId is the subscription key (ADR-0046). The incarnation is not in it (see the key comment above); `follow.pin` is stable for the whole mount (ADR-0242, `useScrollFollow`).
@@ -287,6 +312,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
     const text = input.trim()
     setInput('')
     if (REPIN_ON_SEND) follow.pin() // ADR-0242 · U4: keeps the reply to sent text from flowing off screen.
+    drawingRef.current?.flush() // A release that came before this send must not end the wait it opens.
     setAwaiting(true) // FIX 5b: switch to the streaming hint at once without waiting for the first byte
     setHasSent(true) // ADR-0145: a conversation has started, so the first-run screen is taken down (reverted below on failure)
     const token = ++sendSeqRef.current
