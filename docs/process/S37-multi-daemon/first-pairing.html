@@ -1,0 +1,57 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>처음 연결 흐름</title>
+<style>
+:root{--bg:#14171c;--panel:#1c2028;--fg:#dfe3ea;--muted:#8e97a6;--line:#3a4250;--on:#5cc58a;--off:#7a8290;--warn:#e0b25a;--accent:#6fb3ff;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:15px/1.7 "Segoe UI","Malgun Gothic",sans-serif;margin:0;padding:28px max(16px,env(safe-area-inset-left,0px))}
+main{max-width:880px;margin:0 auto;display:grid;gap:30px}
+h1{font-size:22px;margin:0}h2{font-size:17px;margin:0 0 8px}.lead{margin:6px 0 0}.m{color:var(--muted);font-size:13px}
+figure{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px;overflow-x:auto}
+figcaption{color:var(--muted);font-size:13px;margin-top:8px}svg{display:block;max-width:100%;height:auto;color:var(--fg)}
+table{border-collapse:collapse;width:100%;font-size:14px}td,th{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top}th{color:var(--muted)}
+.on{color:var(--on);font-weight:600}.off{color:var(--off);font-weight:600}.w{color:var(--warn);font-weight:600}
+</style></head><body><main>
+<header><h1>처음 연결 흐름</h1>
+<p class="lead">데몬에는 <b>다른 PC와 통신하는 기능</b>이 있습니다. 지금은 이 기능이 <b>연결한 PC가 1대 이상일 때만 켜집니다</b>. 그래서 처음 설치한 PC는 연결 요청을 받지 못합니다.</p></header>
+
+<section><h2>1. 「다른 PC와 통신하는 기능」이 하는 일</h2>
+<table>
+<tr><th>하는 일</th><th>꺼져 있으면</th></tr>
+<tr><td>주소 조회 서버에 「내 ID는 지금 이 주소」 등록</td><td>멀리 있는 PC가 ID로 이 PC를 찾지 못함</td></tr>
+<tr><td>다른 PC의 연결 요청 받기</td><td>요청이 와도 받지 못함 → 「연결을 시도한 PC」에 안 뜸</td></tr>
+<tr><td>같은 망에 이름 방송</td><td>같은 망 PC의 「찾은 PC」 목록에 안 뜸</td></tr>
+</table>
+<p class="m">꺼 둔 이유: PC 연결을 안 쓰는 사람의 PC가 공용 서버에 접속하거나 방송하지 않게 하려고 (ADR-0392).</p></section>
+
+<section><h2>2. 지금 처음 연결하면</h2>
+<figure><svg viewBox="0 0 820 250" role="img" aria-label="집PC는 연결한 PC가 0대라 기능이 꺼져 있어 회사PC의 요청을 받지 못한다">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<text x="160" y="24" text-anchor="middle" font-size="15" font-weight="600" fill="currentColor">회사PC</text><text x="660" y="24" text-anchor="middle" font-size="15" font-weight="600" fill="currentColor">집PC (새로 설치)</text>
+<line x1="160" y1="34" x2="160" y2="240" stroke="currentColor" opacity=".3"/><line x1="660" y1="34" x2="660" y2="240" stroke="currentColor" opacity=".3"/>
+<text x="20" y="62" font-size="13" fill="currentColor">① 집PC ID 추가</text><text x="20" y="80" font-size="13" fill="#5cc58a">→ 1대가 됨, 기능 켜짐</text>
+<text x="680" y="70" font-size="13" fill="#7a8290">연결한 PC 0대</text><text x="680" y="88" font-size="13" fill="#7a8290">→ 기능 꺼짐</text>
+<line x1="160" y1="120" x2="600" y2="120" stroke="currentColor" stroke-dasharray="6 4" marker-end="url(#a)"/><text x="380" y="112" text-anchor="middle" font-size="13" fill="currentColor">② 연결 요청</text>
+<text x="612" y="125" font-size="18" fill="#e0b25a">✕</text><text x="380" y="142" text-anchor="middle" font-size="13" fill="#e0b25a">받는 쪽 기능이 꺼져 있어 닿지 않음</text>
+<text x="680" y="190" font-size="13" fill="currentColor">③ 그래서 집PC에서도</text><text x="680" y="208" font-size="13" fill="currentColor">회사PC ID를 직접 추가해야 함</text>
+<text x="380" y="235" text-anchor="middle" font-size="13" fill="currentColor" opacity=".75">두 번째 PC부터는 집PC 기능이 켜져 있어서 한쪽만 추가하면 상대에게 수락 화면이 뜸</text>
+</svg><figcaption>처음 한 번만, 양쪽에서 서로의 ID를 넣어야 합니다. 시안의 「한쪽은 수락만」은 두 번째 PC부터 됩니다.</figcaption></figure></section>
+
+<section><h2>3. 연결 코드로 바꾸면 (추천)</h2>
+<figure><svg viewBox="0 0 820 200" role="img" aria-label="회사PC가 연결 코드를 만들고 집PC가 코드를 입력하면 바로 연결된다">
+<defs><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<text x="160" y="24" text-anchor="middle" font-size="15" font-weight="600" fill="currentColor">회사PC</text><text x="660" y="24" text-anchor="middle" font-size="15" font-weight="600" fill="currentColor">집PC (새로 설치)</text>
+<line x1="160" y1="34" x2="160" y2="190" stroke="currentColor" opacity=".3"/><line x1="660" y1="34" x2="660" y2="190" stroke="currentColor" opacity=".3"/>
+<text x="20" y="62" font-size="13" fill="currentColor">① [연결 코드 만들기]</text><text x="20" y="80" font-size="13" fill="#5cc58a">「바다-나무-별-구름」</text><text x="20" y="98" font-size="12" fill="currentColor" opacity=".7">이 코드용 통신만 잠깐 켜짐</text>
+<text x="680" y="90" font-size="13" fill="currentColor">② 코드 입력</text><text x="680" y="108" font-size="12" fill="currentColor" opacity=".7">(메신저 등으로 전달받음)</text>
+<line x1="600" y1="140" x2="165" y2="140" stroke="currentColor" marker-end="url(#b)"/><text x="380" y="132" text-anchor="middle" font-size="13" fill="currentColor">③ 집PC가 먼저 접속 (코드가 증거)</text>
+<text x="380" y="172" text-anchor="middle" font-size="13" fill="#5cc58a">④ 양쪽 목록에 서로 추가됨 → 연결 끝. 코드는 한 번 쓰면 사라짐</text>
+</svg><figcaption>수락 버튼도, 양쪽 ID 입력도 없습니다. 코드를 모르는 PC는 연결을 시도할 수도 없습니다.</figcaption></figure>
+<p class="m">Reason Network(iroh를 쓰는 에이전트 도구)가 이 방식입니다(4단어 초대 코드, 한 번 쓰면 끝, 약 하루 뒤 만료). Magic Wormhole, n0의 sendme도 코드나 티켓으로 연결합니다. Linux 서버처럼 화면이 없는 PC도 코드를 터미널에 띄워 같은 방법으로 연결합니다(T-118).</p></section>
+
+<section><h2>4. 정할 것</h2>
+<table>
+<tr><th>안</th><th>처음 연결</th><th>범위</th></tr>
+<tr><td><b>연결 코드 (추천)</b></td><td>한쪽에서 코드 만들고 다른 쪽에서 입력하면 끝</td><td>연결 방식을 새로 만들어야 해서 가장 큼</td></tr>
+<tr><td>지금대로</td><td>처음 한 번만 양쪽에서 ID 입력 (화면에 안내)</td><td>추가 작업 없음</td></tr>
+</table>
+<p class="m">ID로 추가하는 방식은 어느 쪽이든 남습니다(공용 서버를 끈 환경용).</p></section>
+</main></body></html>

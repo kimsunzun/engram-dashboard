@@ -1,6 +1,6 @@
 # S75 — UI proposals for phone and tablet
 
-Status: proposed 2026-12-27, not decided. No code. The page the user reads, with other apps beside our proposal, is `.claude/explain/2026-12-27-mobile-ui-proposals.html` in the worktree `engram-dashboard-wt-mobile`; it stays uncommitted because it embeds store screenshots of other products.
+Status: proposed 2026-12-27, not decided. No code. The page the user reads, with other apps beside our proposal, is `mobile-ui-proposals.html`.
 
 Premises from the user: everything the PC app does also works on the phone; chat agents first, the terminal only has to work; Android first; tabs belong to each device; a tablet splits slots like the PC.
 

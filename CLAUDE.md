@@ -9,6 +9,7 @@ Guide to the project docs (status · decisions · timeline · to-dos · user che
 - Work that needs a new decision: user decision → TRD → user decision → implementation. Before a user decision, do not finalize the design or start implementing.
 - Make code changes with `/engram-implement`.
 - Record significant decisions as an ADR (`/engram-adr`) the moment they are made.
+- Save the pages you show the user (explanation, figure, mock) in the task's folder `docs/process/<task>/`, not in `.claude/explain/`, and commit them with the work. Nothing has to be written about them. The repository is public: no real names, accounts or company marks on them; pictures of other apps are fine.
 
 ## Conventions first
 
