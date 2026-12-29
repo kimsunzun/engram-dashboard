@@ -8,28 +8,11 @@ import { closeAsking, slotFrame } from '../components/preset/draftClose'
 import { t } from '../i18n'
 import { useViewStore, readWindowLabelFromHash } from '../store/viewStore'
 import type { SplitDir } from '../api/layoutTypes'
+import { requireCoords, requireText, SLOT_COORDS } from './args'
 import { closedIfNotFound, isAlreadyClosed } from './closeRefusal'
 import { leavesSlot } from './leavesSlot'
 import { register, type CommandArgs, type RunContext } from './registry'
 import { registerSlotMenu } from './slotMenu'
-
-/** The execution context argument of the common slot-op commands (a single bag, ADR-0055). */
-interface SlotCtx {
-  viewId?: unknown
-  slotId?: unknown
-}
-
-/** The argument names [`requireCoords`] throws without — declared as `requires` by its window-only users. */
-const SLOT_COORDS = ['viewId', 'slotId'] as const
-
-/** Both must be strings — the backend authority coordinate system. */
-export function requireCoords(args: SlotCtx | undefined, cmd: string): { viewId: string; slotId: string } {
-  const viewId = args?.viewId
-  const slotId = args?.slotId
-  if (typeof viewId !== 'string' || viewId.length === 0) throw new Error(`[${cmd}] viewId required`)
-  if (typeof slotId !== 'string' || slotId.length === 0) throw new Error(`[${cmd}] slotId required`)
-  return { viewId, slotId }
-}
 
 function registerSplit(id: string, title: () => string, dir: SplitDir): void {
   register({
@@ -131,8 +114,7 @@ register({
   requires: ['token'],
   // ★Spatial/directional token → slot id (ADR-0068 — §5 backend authority resolver)★: a spatial reference such as "bottom right" · "right of this slot" is resolved by the backend from the logical plan (split direction · ratio), independent of pixels · getBoundingClientRect (layout truth = backend ViewManager, ADR-0035). The frontend only invokes resolve_spatial — no frontend computation. A relative direction is based on the target View's focused_slot_id.
   run: args => {
-    const token = args?.token
-    if (typeof token !== 'string' || token.length === 0) throw new Error('[slot.resolveSpatial] token required')
+    const token = requireText(args, 'token', 'slot.resolveSpatial')
     const viewId = typeof args?.viewId === 'string' && args.viewId.length > 0 ? args.viewId : undefined
     // If viewId is not specified, pass this webview window (main · popup label) so the backend targets that window's active tab.
     const window = viewId ? undefined : readWindowLabelFromHash()

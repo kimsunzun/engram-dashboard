@@ -14,6 +14,7 @@ import { AREA } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
 import { registerWidgetCommand } from '../keymap/widgetHandlers'
 import { useToolGroupStore } from '../store/toolGroupStore'
+import { quoteArg, requireText } from './args'
 import { register } from './registry'
 
 register({
@@ -24,19 +25,18 @@ register({
   // Arguments = `{ slotId, groupKey, expanded }` · `groupKey` = the DOM `data-tool-group` value of the group root · return value = `{ expanded }`.
   run: args => {
     const cmd = 'chat.toolGroup.setExpanded'
-    const slotId = args?.slotId
-    if (typeof slotId !== 'string' || slotId.length === 0) throw new Error(`[${cmd}] slotId required`)
+    const slotId = requireText(args, 'slotId', cmd)
     const groupKey = args?.groupKey
     if (typeof groupKey !== 'string' || !isToolGroupKey(groupKey)) {
       // Only the shape is checked — a mistake of passing a backend call id without the prefix is caught, but a key whose shape fits and has no group drawn (the id of a call
       //   that is not a group head, etc.) is recorded as is and answers success. Whether the key is drawn is known only by this window's render.
       throw new Error(
-        `[${cmd}] groupKey must be the group's data-tool-group value (tool:… or item:…) — got: ${JSON.stringify(groupKey)}`,
+        `[${cmd}] groupKey must be the group's data-tool-group value (tool:… or item:…) — got: ${quoteArg(groupKey)}`,
       )
     }
     const expanded = args?.expanded
     if (typeof expanded !== 'boolean') {
-      throw new Error(`[${cmd}] expanded must be true|false — got: ${JSON.stringify(expanded)}`)
+      throw new Error(`[${cmd}] expanded must be true|false — got: ${quoteArg(expanded)}`)
     }
     if (!useToolGroupStore.getState().setOpen(slotId, groupKey, expanded)) {
       throw new Error(`[${cmd}] this window has no conversation view of slot '${slotId}' mounted now`)

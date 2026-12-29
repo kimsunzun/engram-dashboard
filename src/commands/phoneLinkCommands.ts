@@ -7,21 +7,8 @@ import { phoneLink } from '../api/phoneLink'
 import { isPhone } from '../device/phone'
 import { t } from '../i18n'
 import { changePhoneLink, changePhoneMethods, usePhoneLinkStore } from '../store/phoneLinkStore'
-import { register, type CommandArgs } from './registry'
-
-function text(args: CommandArgs | undefined, key: string, cmd: string): string | undefined {
-  const value = args?.[key]
-  if (value === undefined) return undefined
-  if (typeof value !== 'string') throw new Error(`[${cmd}] ${key} must be a string`)
-  return value
-}
-
-function flag(args: CommandArgs | undefined, key: string, cmd: string): boolean | undefined {
-  const value = args?.[key]
-  if (value === undefined) return undefined
-  if (typeof value !== 'boolean') throw new Error(`[${cmd}] ${key} must be a boolean`)
-  return value
-}
+import { optionalFlag, optionalText } from './args'
+import { register } from './registry'
 
 export function registerPhoneLinkCommands(): void {
   const category = 'phoneLink'
@@ -41,7 +28,7 @@ export function registerPhoneLinkCommands(): void {
     run: async args => {
       const cmd = 'phoneLink.setPc'
       const now = usePhoneLinkStore.getState().link?.pc ?? null
-      const id = text(args, 'id', cmd) ?? now?.id
+      const id = optionalText(args, 'id', cmd) ?? now?.id
       if (id === undefined) throw new Error(`[${cmd}] id required: no PC is added`)
       // As the shell reads it: in groups, in either case.
       const digits = id.replace(/\s/g, '').toLowerCase()
@@ -49,8 +36,8 @@ export function registerPhoneLinkCommands(): void {
       return changePhoneLink(() =>
         phoneLink.setPc({
           id,
-          name: text(args, 'name', cmd) ?? (same ? now.name : digits.slice(-8)),
-          address: text(args, 'address', cmd) ?? (same ? (now.address ?? '') : ''),
+          name: optionalText(args, 'name', cmd) ?? (same ? now.name : digits.slice(-8)),
+          address: optionalText(args, 'address', cmd) ?? (same ? (now.address ?? '') : ''),
         }),
       )
     },
@@ -84,9 +71,9 @@ export function registerPhoneLinkCommands(): void {
     category,
     run: args => {
       const cmd = 'phoneLink.setMethods'
-      const lan = flag(args, 'lan', cmd)
-      const relay_on = flag(args, 'relay_on', cmd)
-      const relay = text(args, 'relay', cmd)
+      const lan = optionalFlag(args, 'lan', cmd)
+      const relay_on = optionalFlag(args, 'relay_on', cmd)
+      const relay = optionalText(args, 'relay', cmd)
       return changePhoneMethods({
         ...(lan !== undefined && { lan }),
         ...(relay_on !== undefined && { relay_on }),

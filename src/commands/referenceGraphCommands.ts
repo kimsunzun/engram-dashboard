@@ -21,6 +21,7 @@ import { AREA } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
 import { registerWidgetCommand } from '../keymap/widgetHandlers'
 import type { WindowTabsPayload } from '../store/viewStore'
+import { quoteArg } from './args'
 import { CommandFailure, register, runAsHuman, type CommandArgs, type RunContext } from './registry'
 
 const ID = 'referenceGraph.show'
@@ -41,7 +42,7 @@ export interface ShowArgs {
 function word(args: CommandArgs | undefined, name: string): string | null {
   const v = args?.[name]
   if (v === undefined || v === null) return null
-  if (typeof v !== 'string' || v.trim() === '') throw new Error(`[${ID}] ${name} must be a non-empty string (got: ${JSON.stringify(v)})`)
+  if (typeof v !== 'string' || v.trim() === '') throw new Error(`[${ID}] ${name} must be a non-empty string (got: ${quoteArg(v)})`)
   return v.trim()
 }
 
@@ -56,7 +57,7 @@ export function parseShowArgs(args?: CommandArgs): ShowArgs {
   let mode: ShowArgs['mode'] = 'select'
   if (rawMode !== undefined && rawMode !== null) {
     if (typeof rawMode !== 'string' || !['select', 'focus'].includes(rawMode.toLowerCase())) {
-      throw new Error(`[${ID}] mode must be select or focus (got: ${JSON.stringify(rawMode)})`)
+      throw new Error(`[${ID}] mode must be select or focus (got: ${quoteArg(rawMode)})`)
     }
     if (target === null) throw new Error(`[${ID}] mode needs agent or item`)
     mode = rawMode.toLowerCase() as ShowArgs['mode']
@@ -64,13 +65,13 @@ export function parseShowArgs(args?: CommandArgs): ShowArgs {
 
   const rawSearch = args?.search
   if (rawSearch !== undefined && rawSearch !== null && typeof rawSearch !== 'string') {
-    throw new Error(`[${ID}] search must be a string (got: ${JSON.stringify(rawSearch)})`)
+    throw new Error(`[${ID}] search must be a string (got: ${quoteArg(rawSearch)})`)
   }
   const search = typeof rawSearch === 'string' ? rawSearch : null
 
   const rawFit = args?.fit
   if (rawFit !== undefined && rawFit !== null && typeof rawFit !== 'boolean') {
-    throw new Error(`[${ID}] fit must be true or false (got: ${JSON.stringify(rawFit)})`)
+    throw new Error(`[${ID}] fit must be true or false (got: ${quoteArg(rawFit)})`)
   }
   const fit = rawFit === true
 

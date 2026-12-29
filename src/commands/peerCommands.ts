@@ -15,6 +15,7 @@ import { agentClient } from '../api/clientFactory'
 import type { PeerCommandName } from '../api/agentClient'
 import { t } from '../i18n'
 import { usePeerStore } from '../store/peerStore'
+import { optionalFlag, optionalText } from './args'
 import { register, type CommandArgs } from './registry'
 
 /** The reason carried by a refusal on the LLM surface. */
@@ -27,19 +28,9 @@ function str(args: CommandArgs | undefined, key: string, cmd: string): string {
   return v.trim()
 }
 
+/** A blank text counts as not given too. */
 function optStr(args: CommandArgs | undefined, key: string, cmd: string): string | undefined {
-  const v = args?.[key]
-  if (v === undefined || v === null) return undefined
-  if (typeof v !== 'string') throw new Error(`[${cmd}] ${key} must be a string`)
-  const trimmed = v.trim()
-  return trimmed.length === 0 ? undefined : trimmed
-}
-
-function optBool(args: CommandArgs | undefined, key: string, cmd: string): boolean | undefined {
-  const v = args?.[key]
-  if (v === undefined) return undefined
-  if (typeof v !== 'boolean') throw new Error(`[${cmd}] ${key} must be a boolean`)
-  return v
+  return optionalText(args, key, cmd)?.trim() || undefined
 }
 
 /** The number of the asking an answer is about, as the daemon's argument — left out when the row had none: an older daemon refuses it (ADR-0549). */
@@ -100,7 +91,7 @@ registerHumanOnly('peers.setAddress', () => t('peers.editAddress'), 'peer.edit',
 })
 
 // `entry` = the token `peer.add` answered: the daemon removes the PC only while it is still that entry (the add dialog's [Cancel]). A
-//   given but blank entry is refused, never dropped — dropping it would make the call a plain remove of whatever entry is listed.
+//   given but blank or `null` entry is refused, never dropped — dropping it would make the call a plain remove of whatever entry is listed.
 registerHumanOnly('peers.remove', () => t('peers.remove'), 'peer.remove', ['id'], args => {
   const cmd = 'peers.remove'
   const id = str(args, 'id', cmd)
@@ -110,13 +101,13 @@ registerHumanOnly('peers.remove', () => t('peers.remove'), 'peer.remove', ['id']
 // The adopt question's third answer is `startFresh` — `peer.approve --start_fresh true`, never a deny.
 registerHumanOnly('peers.approve', () => t('peers.approve'), 'peer.approve', ['request'], args => {
   const cmd = 'peers.approve'
-  const startFresh = optBool(args, 'startFresh', cmd)
+  const startFresh = optionalFlag(args, 'startFresh', cmd)
   return { request: str(args, 'request', cmd), ...(startFresh ? { start_fresh: true } : {}), ...presentationOf(args, cmd) }
 })
 
 registerHumanOnly('peers.deny', () => t('peers.deny'), 'peer.deny', ['request'], args => {
   const cmd = 'peers.deny'
-  const stopAsking = optBool(args, 'stopAsking', cmd)
+  const stopAsking = optionalFlag(args, 'stopAsking', cmd)
   return { request: str(args, 'request', cmd), ...(stopAsking ? { stop_asking: true } : {}), ...presentationOf(args, cmd) }
 })
 
@@ -131,7 +122,7 @@ registerHumanOnly('peers.setNetwork', () => t('peers.network'), 'peer.setNetwork
     if (v !== undefined) out[key] = v
   }
   for (const key of ['enabled', 'lan', 'relay_on', 'direct', 'lookup_on'] as const) {
-    const v = optBool(args, key, cmd)
+    const v = optionalFlag(args, key, cmd)
     if (v !== undefined) out[key] = v
   }
   return out
@@ -153,7 +144,7 @@ registerHumanOnly('peers.regenerateKey', () => t('peers.regenerate'), 'peer.rege
 //   `phone.remove` and `phone.setAccess` itself.
 registerHumanOnly('phones.setAccess', () => t('phones.access'), 'phone.setAccess', ['enabled'], args => {
   const cmd = 'phones.setAccess'
-  const enabled = optBool(args, 'enabled', cmd)
+  const enabled = optionalFlag(args, 'enabled', cmd)
   if (enabled === undefined) throw new Error(`[${cmd}] enabled required`)
   return { enabled }
 })

@@ -95,7 +95,7 @@ function invalid(id: string, message: string, args: Record<string, unknown> | nu
 }
 
 function parseKey(id: string, raw: unknown): string | undefined {
-  if (raw === undefined) return undefined
+  if (raw === undefined || raw === null) return undefined
   if (typeof raw !== 'string') throw invalid(id, `key must be a string — ${KEY_EXAMPLE}`)
   const parsed = canonicalKey(raw)
   if (!parsed.ok) throw invalid(id, parsed.message)
@@ -103,7 +103,7 @@ function parseKey(id: string, raw: unknown): string | undefined {
 }
 
 function parseArea(id: string, raw: unknown): AreaValue | undefined {
-  if (raw === undefined) return undefined
+  if (raw === undefined || raw === null) return undefined
   const area = matchArea(raw)
   if (area === undefined) {
     throw invalid(
@@ -116,13 +116,13 @@ function parseArea(id: string, raw: unknown): AreaValue | undefined {
 }
 
 function parseFlag(id: string, name: string, raw: unknown): boolean {
-  if (raw === undefined) return false
+  if (raw === undefined || raw === null) return false
   if (typeof raw !== 'boolean') throw invalid(id, `${name} must be true or false (got: ${quoteValue(raw)})`)
   return raw
 }
 
 function parseCommandId(id: string, raw: unknown, example: string): string | undefined {
-  if (raw === undefined) return undefined
+  if (raw === undefined || raw === null) return undefined
   if (typeof raw !== 'string' || raw.length === 0) throw invalid(id, `command must be a command id, ${example}`)
   return raw
 }
@@ -444,7 +444,7 @@ function parseSetIntent(args: CommandArgs | undefined): SetIntent {
     throw invalid(SET, `give exactly one of command (a command id) or unbind true — ${SET_EXAMPLE}`)
   }
   const area = parseArea(SET, args?.area)
-  const rowArgs = args?.args
+  const rowArgs = args?.args ?? undefined
   if (rowArgs !== undefined && !isPlainObject(rowArgs)) {
     throw invalid(SET, `args must be a JSON object of the command's arguments, e.g. {"view":"<tab id>"}`)
   }

@@ -284,6 +284,18 @@ describe('keybindings.set', () => {
     expect(f.writes).toEqual([])
   })
 
+  it('null = not given: no filter, no area, and never an unbind', async () => {
+    const f = fakeShell([])
+    const all = await f.commands.list()
+    expect(await f.commands.list({ area: null, key: null, command: null, changed: null })).toEqual(all)
+    const refused = await failsWith(f.commands.set({ key: 'f1', command: null }), 'INVALID_ARGUMENT')
+    expect(refused.message).toMatch(/give exactly one of command/)
+    await failsWith(f.commands.reset({ key: null, area: null, command: null, all: null }), 'INVALID_ARGUMENT')
+    expect(f.writes).toEqual([])
+    const set = await f.commands.set({ key: 'f1', command: 'tab.next', unbind: null, area: null, args: null })
+    expect(set.row).toEqual({ key: 'f1', command: 'tab.next', area: 'global' })
+  })
+
   it('refuses malformed arguments with the expected form', async () => {
     const f = fakeShell([])
     expect((await failsWith(f.commands.set({ key: 'ctrl+k ctrl+s', command: 'tab.next' }), 'INVALID_ARGUMENT')).message).toMatch(
