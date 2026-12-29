@@ -440,14 +440,19 @@ describe('text a keyboard inserts by itself', () => {
   it('a composition: a syllable stays xterm\'s; one that ends with several lines is taken out of its field and asked about', async () => {
     await mount()
     compose(SYLLABLE)
-    // Until xterm would have sent it.
     await act(() => new Promise(resolve => setTimeout(resolve, 0)))
     expect(textarea().value).toBe(SYLLABLE)
     expect(question()).toBeNull()
+    expect(state.sent).toEqual([])
+    // As xterm's timer does; the stand-in has none.
+    act(() => (state.terminal as XTerm).input(SYLLABLE))
     compose('a\nb')
     expect(textarea().value).toBe(SYLLABLE)
     await answer('confirm')
-    expect(state.sent).toEqual([[A, 'a\rb']])
+    expect(state.sent).toEqual([
+      [A, SYLLABLE],
+      [A, 'a\rb'],
+    ])
   })
 })
 

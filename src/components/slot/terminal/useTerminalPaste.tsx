@@ -57,6 +57,13 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
   const modesKnown = useRef(false)
   const live = useRef(false)
   const phases = useRef(0)
+  /** Set by the effect that takes the composed text: lets go of what waits. */
+  const dropComposed = useRef<() => void>(() => {})
+  /** Another agent is in the terminal, or another incarnation: what was meant for the one before must not reach it, by xterm's timer either. */
+  const nextRun = (): void => {
+    run.current += 1
+    dropComposed.current()
+  }
   const learnModes = (): void => {
     const terminal = terminalRef.current
     const now = phases.current
@@ -67,7 +74,7 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
   }
 
   useEffect(() => {
-    if (gone) run.current += 1
+    if (gone) nextRun()
   }, [gone])
 
   useEffect(() => {
@@ -89,22 +96,36 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
     const bracketed = (): boolean => terminalRef.current?.modes.bracketedPasteMode === true
     const rule = (text: string, target: PasteTarget, ctrlV: boolean): PasteAction =>
       pasteRule(text, { bracketed: bracketed(), powerShell: runsPowerShell(target.agentId), phone: isPhone(), ctrlV })
-    /** Where in xterm's textarea the latest composition began. */
+    /** Where in xterm's textarea the latest composition began, and whether it is still open. */
     let composedFrom = 0
+    let composing = false
     /** What an IME finished composing stands in `field` after `from` until xterm's timer reads it from there and sends it; `null` = nothing waits. */
     let unsent: { field: HTMLTextAreaElement; from: number } | null = null
+    const waiting = (): string => (unsent === null ? '' : unsent.field.value.slice(unsent.from, composing ? composedFrom : undefined))
+    /** Out of the textarea, so xterm finds nothing to send; an open composition behind it goes too. */
+    const takeComposed = (): string => {
+      const text = waiting()
+      if (unsent !== null) unsent.field.value = unsent.field.value.slice(0, unsent.from)
+      unsent = null
+      return text
+    }
+    dropComposed.current = takeComposed
+    const sendWaiting = (): void => {
+      const text = takeComposed()
+      // Not as user input: xterm clears the selection on that, and the key or the right click that comes next may be there to copy it.
+      if (text !== '') terminalRef.current?.input(text, false)
+    }
     /**
-     * What was composed goes first, or a paste right after a syllable stands before it: xterm hurries its timer only for a key it gets, not for one the
-     * keymap took. Taken out of the textarea, so xterm finds nothing to send.
+     * ★What was composed is sent before anything that would overtake it, or lose it before xterm's timer reads it★. Not under an open composition: the IME
+     * writes in the textarea then.
      */
     const sendComposed = (): void => {
-      if (unsent === null) return
-      const { field, from } = unsent
-      unsent = null
-      const text = field.value.slice(from)
-      field.value = field.value.slice(0, from)
-      terminalRef.current?.input(text)
+      if (!composing) sendWaiting()
     }
+    const sentByXterm = terminalRef.current?.onData(data => {
+      // Not the same text: xterm may send what was typed before the composition with it.
+      if (unsent !== null && data.endsWith(waiting())) unsent = null
+    })
     /** Through xterm, as typed text goes: in order with it, and the view goes down to the input. */
     const send = (data: string): void => {
       sendComposed()
@@ -116,8 +137,15 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
       }
     }
 
-    const paste = (text: string, target: PasteTarget): void => {
+    const putOff: ReturnType<typeof setTimeout>[] = []
+    const paste = (text: string, target: PasteTarget, wasPutOff = false): void => {
       if (asking.current || !stillShown(target)) return
+      if (composing && unsent !== null && !wasPutOff) {
+        // The next syllable is begun already, so the one that waits is left to xterm's timer, which runs before this one. Once only: a syllable finished
+        // since then comes after the paste.
+        putOff.push(setTimeout(() => paste(text, target, true), 0))
+        return
+      }
       if (tooLargeToPaste(text)) {
         reportClickFailure(PASTE_COMMAND, new Error(t('terminal.pasteTooLarge', { limit: String(PASTE_MAX_BYTES / 1024 / 1024) })))
         return
@@ -165,9 +193,13 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
       pasteNow(text)
     }
     const onCompositionStart = (e: CompositionEvent): void => {
+      // Deleted before xterm sent it. Kept, it would stand for the place of the text composed now.
+      if (waiting() === '') unsent = null
+      composing = true
       composedFrom = (e.target as HTMLTextAreaElement).value.length
     }
     const onCompositionEnd = (e: CompositionEvent): void => {
+      composing = false
       const field = e.target as HTMLTextAreaElement
       const text = field.value.slice(composedFrom)
       if (isNoTyping(text)) {
@@ -176,17 +208,34 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
         return
       }
       // xterm's first timer sends all that was composed by then.
-      unsent ??= { field, from: composedFrom }
-      setTimeout(() => {
-        unsent = null
-      }, 0)
+      if (text !== '') unsent ??= { field, from: composedFrom }
+    }
+    const onKeyDown = (e: KeyboardEvent): void => {
+      // Before xterm gets the key: it would send what waits only as far as its last timer saw it. 229 = the IME's key.
+      // Known limit: when the page was blocked from the first key of the syllable on, a Space right after it goes twice, and a "." typed right before it
+      //   goes after the paste, because xterm's `_handleAnyTextareaChanges` finds them in the textarea only when its timer runs.
+      if (e.keyCode !== 229) sendComposed()
+    }
+    let beforeRightClick = ''
+    const onContextMenu = (): void => {
+      sendComposed()
+      beforeRightClick = terminalRef.current?.textarea?.value ?? ''
+    }
+    /** xterm has put the selected text in its textarea, for a browser's menu; its timer would send that as typed. The slot's menu does not need it. */
+    const afterContextMenu = (): void => {
+      const field = terminalRef.current?.textarea
+      if (field) field.value = beforeRightClick
     }
     // Capture phase, above xterm's element: xterm listens there and on its textarea.
     container.addEventListener('paste', onPaste, true)
     container.addEventListener('beforeinput', onBeforeInput, true)
     container.addEventListener('compositionstart', onCompositionStart, true)
-    // Not in the capture phase: xterm sets its timer on the textarea first, so the timer here ends after it.
     container.addEventListener('compositionend', onCompositionEnd)
+    container.addEventListener('keydown', onKeyDown, true)
+    // xterm empties its textarea then, also under an open composition: the question takes the focus.
+    container.addEventListener('blur', sendWaiting, true)
+    container.addEventListener('contextmenu', onContextMenu, true)
+    container.addEventListener('contextmenu', afterContextMenu)
     const unregister = registerTerminal(container, {
       hasSelection: () => terminalRef.current?.hasSelection() === true,
       selection: () => terminalRef.current?.getSelection() ?? '',
@@ -207,6 +256,12 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
       container.removeEventListener('beforeinput', onBeforeInput, true)
       container.removeEventListener('compositionstart', onCompositionStart, true)
       container.removeEventListener('compositionend', onCompositionEnd)
+      container.removeEventListener('keydown', onKeyDown, true)
+      container.removeEventListener('blur', sendWaiting, true)
+      container.removeEventListener('contextmenu', onContextMenu, true)
+      container.removeEventListener('contextmenu', afterContextMenu)
+      putOff.forEach(clearTimeout)
+      sentByXterm?.dispose()
       unregister()
     }
   }, [ask])
@@ -216,14 +271,18 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
     refused,
     notePhase: (phase, epoch) => {
       if (epoch !== undefined && epoch !== incarnation.current) {
+        // The first replay of a subscription is no change: what was typed before its end is for this agent.
+        if (incarnation.current !== null) nextRun()
         incarnation.current = epoch
-        run.current += 1
       }
       phases.current += 1
       modesKnown.current = false
       live.current = phase === 'live'
       // A new subscription: another agent.
-      if (phase === null) run.current += 1
+      if (phase === null) {
+        nextRun()
+        incarnation.current = null
+      }
       learnModes()
     },
   }
