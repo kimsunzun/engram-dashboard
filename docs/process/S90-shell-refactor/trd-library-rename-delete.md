@@ -1,6 +1,6 @@
 # TRD - F2 and Del in the library list (S90 item 8, part 5)
 
-- Status: draft 3 (after the second review) · 2026-12-29 · canonical: `docs/process/S25-preset-library/prd.md` R17, R18 (what rename and delete mean, already decided), SD22, SD29; ADR-0322, 0339, 0409, 0419 (the commands and the trash), 0525 decision 3 (drafts), 0513 (hidden confirmations), 0538 (library keys), 0568 (the bar for a key)
+- Status: Implemented · 2026-12-29 · canonical: `docs/process/S25-preset-library/prd.md` R17, R18 (what rename and delete mean, already decided), SD22, SD29; ADR-0322, 0339, 0409, 0419 (the commands and the trash), 0525 decision 3 (drafts), 0513 (hidden confirmations), 0538 (library keys), 0568 (the bar for a key)
 - The daemon's commands `library.rename` and `library.delete` exist and are tested; no screen calls delete, and rename is called only after New.
 
 ## 1. Scope

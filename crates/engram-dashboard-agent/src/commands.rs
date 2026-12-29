@@ -1988,7 +1988,7 @@ declare_commands! {
     /// what the removed references named — `detached` (the marker files, by the path they had) and `detached_exact` (the
     /// folders they left: references to such a folder itself, not to what it still holds) —, and `stopped` when the reference fix stopped at a file it could not read or write, or
     /// at the agents: the items stay moved, and besides that file everything `unfixed` names still has the old path (
-    /// `library.relink` the old path once it is cleared). INVALID_ARGUMENT `item-path-invalid` (`to_folder` is no
+    /// `library.relink` the old path once it is cleared; with `detach_refs` take the lines out with `preset.remove`). INVALID_ARGUMENT `item-path-invalid` (`to_folder` is no
     /// library path or holds a dot or temp name) · `detach-refs-invalid` (`detach_refs` with no such marker or merge);
     /// CONFLICT `library-unavailable` · `skill-unconfirmed` · `hook-unconfirmed` · `well-known-unconfirmed` ·
     /// `root-generation-stale` (an unconfirmed or stale refusal met after
