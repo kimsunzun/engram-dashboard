@@ -26,6 +26,7 @@ import {
 import type { InboundMessage, Transport } from './transport'
 import type { Band } from '../../src-tauri/bindings/Band'
 import type { PtyFacts } from '../../crates/engram-dashboard-protocol/bindings/PtyFacts'
+import type { PtySizeFrom } from '../../crates/engram-dashboard-protocol/bindings/PtySizeFrom'
 import type { AgentInfo, AgentProfile, RestoreReport } from './types'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 
@@ -126,6 +127,7 @@ class MockTransport implements Transport {
       continuesConversation?: boolean
       replayFrom?: number
       pty?: PtyFacts
+      ptySizes?: PtySizeFrom[]
     } = {},
   ): void {
     this.deliver({
@@ -139,6 +141,7 @@ class MockTransport implements Transport {
       // Default 0 = an intact replay from 0 in the ring (no head jump — the starting point is `last+1`).
       replayFrom: opts.replayFrom ?? 0,
       pty: opts.pty ?? null,
+      ptySizes: opts.ptySizes ?? [],
     })
   }
   setState(s: ConnectionState): void {
@@ -1750,6 +1753,105 @@ describe('onReplayStart (ADR-0564)', () => {
     answer()
     await Promise.resolve()
     expect(starts).toEqual([PTY])
+  })
+})
+
+// ── ADR-0567: the sizes a replay was written at ──────────────────────────────────────
+describe('onReplaySize (ADR-0567)', () => {
+  const PTY = { cols: 120, rows: 50, conpty: true }
+  const at = (from_seq: number, rows: number): PtySizeFrom => ({ from_seq, cols: 120, rows })
+
+  /** One view whose callbacks write down their order; sizes by their rows. */
+  async function watched(t = new MockTransport()): Promise<{ t: MockTransport; c: ProtocolClient; order: string[] }> {
+    const c = new ProtocolClient(t)
+    const order: string[] = []
+    await c.subscribeOutput(
+      V1,
+      AGENT,
+      (chunk) => order.push(`chunk:${chunk.seq}`),
+      (s) => order.push(s),
+      () => order.push('reset'),
+      (pty) => order.push(`start:${pty.rows}:${pty.conpty}`),
+      (cols, rows) => order.push(`size:${cols}x${rows}`),
+    )
+    return { t, c, order }
+  }
+  const output = (t: MockTransport, from: number, to: number, epoch = 1) => {
+    for (let seq = from; seq <= to; seq += 1) t.output(AGENT, epoch, seq)
+  }
+
+  it('the replay starts at its first size, each later one comes before the first chunk written at it, one nothing was written at behind the last chunk', async () => {
+    const { t, order } = await watched()
+    output(t, 0, 3)
+    t.marker(AGENT, 1, t.replayCalls[0].gen, { pty: PTY, ptySizes: [at(0, 24), at(1, 36), at(3, 40), at(4, 50)] })
+    expect(order).toEqual(['start:24:true', 'chunk:0', 'size:120x36', 'chunk:1', 'chunk:2', 'size:120x40', 'chunk:3', 'size:120x50', 'live'])
+
+    order.length = 0
+    output(t, 4, 4)
+    expect(order).toEqual(['chunk:4'])
+  })
+
+  it('a truncated replay starts at the size in force at its head', async () => {
+    const { t, order } = await watched()
+    output(t, 40, 41)
+    t.marker(AGENT, 1, t.replayCalls[0].gen, { truncated: true, replayFrom: 40, pty: PTY, ptySizes: [at(7, 24), at(41, 50)] })
+    expect(order).toEqual(['start:24:true', 'chunk:40', 'size:120x50', 'chunk:41', 'live'])
+  })
+
+  it('a view that goes on draws the tail alone: it starts at the size in force there, the ones of before do not come', async () => {
+    const { t, order } = await watched()
+    output(t, 0, 2)
+    t.marker(AGENT, 1, t.replayCalls[0].gen, { pty: PTY, ptySizes: [at(0, 24), at(1, 36)] })
+    t.setState('reconnecting')
+    t.setState('connected')
+    t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 1 }] } }) // the same incarnation
+    await Promise.resolve() // myGen settled
+    order.length = 0
+    output(t, 0, 4)
+    t.marker(AGENT, 1, t.replayCalls[1].gen, { pty: PTY, ptySizes: [at(0, 24), at(1, 36), at(4, 50)] })
+    expect(order).toEqual(['start:36:true', 'chunk:3', 'size:120x50', 'chunk:4', 'live'])
+  })
+
+  it('an empty replay starts at the last size', async () => {
+    const { t, order } = await watched()
+    t.marker(AGENT, 1, t.replayCalls[0].gen, { pty: PTY, ptySizes: [at(0, 50)] })
+    expect(order).toEqual(['start:50:true', 'live'])
+  })
+
+  it('a size behind the replay comes although a live frame is held', async () => {
+    const { t, c, order } = await watched()
+    output(t, 0, 0)
+    output(t, 2, 2) // live, ahead of number 1
+    t.marker(AGENT, 1, t.replayCalls[0].gen, { pty: PTY, ptySizes: [at(0, 24), at(1, 50)] })
+    expect(order).toEqual(['start:24:true', 'chunk:0', 'size:120x50', 'live'])
+    expect(c.getViewOutputState(V1)).toMatchObject({ held: 1 })
+    output(t, 1, 1)
+    expect(order.slice(-2)).toEqual(['chunk:1', 'chunk:2'])
+  })
+
+  it('without a list the whole replay is drawn at the size the terminal has now, and without facts nothing comes', async () => {
+    const { t, order } = await watched()
+    output(t, 0, 1)
+    t.marker(AGENT, 1, t.replayCalls[0].gen, { pty: PTY })
+    expect(order).toEqual(['start:50:true', 'chunk:0', 'chunk:1', 'live'])
+
+    const other = await watched()
+    output(other.t, 0, 1)
+    other.t.marker(AGENT, 1, other.t.replayCalls[0].gen, { ptySizes: [at(0, 24), at(1, 50)] })
+    expect(other.order).toEqual(['chunk:0', 'chunk:1', 'live'])
+  })
+
+  it('a marker held until the request is numbered keeps the sizes', async () => {
+    const t = new MockTransport()
+    let answer = (): void => {}
+    t.replayGenImpl = (_agent, gen) => new Promise((resolve) => (answer = () => resolve(gen)))
+    const { order } = await watched(t)
+    output(t, 0, 1)
+    t.marker(AGENT, 1, t.replayCalls[0].gen, { pty: PTY, ptySizes: [at(0, 24), at(1, 50)] })
+    expect(order).toEqual([])
+    answer()
+    await Promise.resolve()
+    expect(order).toEqual(['start:24:true', 'chunk:0', 'size:120x50', 'chunk:1', 'live'])
   })
 })
 

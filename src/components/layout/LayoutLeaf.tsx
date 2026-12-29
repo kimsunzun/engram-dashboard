@@ -366,12 +366,13 @@ const SlotBody = memo(function SlotBody({
         ) : (
           // ★Pure picture (ADR-0143)★: the target is the slot container. A handler, tabIndex or role on the icon would overlap the container's left-click so the menu opens twice, and revive a menu path that cannot be left by keyboard.
           //   pointer-events is cut so a click on the icon also reaches the slot — inline rather than a utility class because this cut is a behavior contract (a class rule cannot override it, and it is verified as a computed value even without Tailwind).
-          <Plus className="size-11 text-muted" style={{ pointerEvents: 'none', opacity: 0.5 }} />
+          <Plus className="size-11 text-muted" style={{ pointerEvents: 'none', opacity: 'var(--empty-slot-icon-opacity)' }} />
         )}
       </SlotErrorBoundary>
       {/* ADR-0571 decision 4: the slot's own root, F6's last resort (`enterSlot`) — whatever the slot shows, or fails to show, the focus can be here.
           ADR-0143: not on the empty slot's icon, and it takes no pointer, so a press falls through to the slot and puts the focus nowhere.
-          The key: other content is another root, so an agent put into an empty slot gets no focus (ADR-0531 decision 5). */}
+          The key: other content is another root, so an agent that a command puts into an empty slot gets no focus (ADR-0577 decision 3); for one a person
+          chose `ShownTabFocus` gives it. */}
       <div
         key={node.content.type}
         tabIndex={-1}

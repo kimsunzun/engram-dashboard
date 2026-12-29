@@ -364,9 +364,9 @@ pub trait AgentHarness: Send + Sync {
         ))
     }
 
-    /// How the bridge reads this harness's ACP chat: the prompt response's token mapping and the first-turn evidence (manifest
-    ///   `chat.input_tokens` · `chat.first_turn_evidence`).
-    /// ★Default = the manifest defaults★ (`"as-sent"` · `"usage"`).
+    /// How the bridge reads this harness's ACP chat: the prompt response's token mapping, the first-turn evidence and what a cost
+    ///   outside a prompt means (manifest `chat.input_tokens` · `chat.first_turn_evidence` · `chat.usage_cost`).
+    /// ★Default = the manifest defaults★ (`"as-sent"` · `"usage"` · `"figure"`).
     // ADR-0475 decision 10
     // ADR-0475 decision 13
     fn chat_declarations(&self, _command: &AgentLaunch) -> ChatDeclarations {

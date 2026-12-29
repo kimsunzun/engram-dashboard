@@ -102,7 +102,7 @@ import { usePhoneLinkStore } from '../../store/phoneLinkStore'
 import { phoneState, thePc } from '../../slots/settings/phoneLink/testing/phoneLinkState'
 import type { PeerState } from '../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { PeerAgentsPc } from '../../../crates/engram-dashboard-protocol/bindings/PeerAgentsPc'
-import { reportRefusedCreate } from '../../lib/launchFeedback'
+import { announceCreate, newCreate, reportRefusedCreate } from '../../lib/launchFeedback'
 import { setLanguage, t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { POPUP_SELECTOR } from '../../keymap/areas'
@@ -1180,6 +1180,8 @@ describe('activation progress/refusal drives the row glyph (green-lie regression
     fireEvent.click(screen.getByText('Stop'))
     expect(glyphOf('a1').dataset.agentGlyphShape).toBe('pending')
     expect(rowOf('a1').getAttribute('title')).toBe('In progress…')
+    // Faded by a token, which e-ink sets to 1 (`styles/theme.test.ts`).
+    expect(rowOf('a1').style.opacity).toBe('var(--row-waiting-opacity)')
   })
 
   it('② refusal → the forbidden marker already before the lastFailure record arrives (the same moment as the badge)', async () => {
@@ -2049,6 +2051,106 @@ describe('roster marks (agent.rosterSummary — main default Q7)', () => {
     vi.mocked(console.error).mockRestore()
   })
 
+  describe('the mark of a start refused with block reasons goes once the block is gone', () => {
+    const blocked = () => Promise.reject(new LaunchRefusedError('launch blocked', { reasons: [reason] }, null))
+    const summary = (over: Record<string, unknown>) => async () => ({ agents: [row('p1', over)] })
+    const errorOf = (id: string) => rowOf(id).querySelector('[data-agent-row-error]')
+    const libraryChanged = async () => {
+      act(() => {
+        for (const fire of clientMock.listeners.library) fire()
+      })
+      await flush()
+    }
+    /** The row `p1`, its start refused with `refuse`, the summary it was drawn with saying `before`. */
+    async function refusedRow(refuse: () => Promise<never>, before: Record<string, unknown> = {}) {
+      clientMock.busCommand.mockImplementation(summary(before))
+      clientMock.spawnProfile.mockImplementationOnce(refuse)
+      useAgentStore.setState({ profiles: [profile('p1', 'C:/a')] })
+      render(<AgentList />)
+      await flush()
+      fireEvent.doubleClick(rowOf('p1'))
+      await flush()
+      expect(glyphOf('p1').dataset.agentGlyphShape).toBe('blocked')
+      expect(errorOf('p1')).not.toBeNull()
+    }
+    beforeEach(() => void vi.spyOn(console, 'error').mockImplementation(() => {}))
+    afterEach(() => vi.mocked(console.error).mockRestore())
+
+    it('while the summary still says blocked it stays; the first summary that does not takes the mark and its text, for good', async () => {
+      await refusedRow(blocked)
+      clientMock.busCommand.mockImplementation(summary({ severity: 'blocked', reasons: [reason] }))
+      await libraryChanged()
+      expect(errorOf('p1')).not.toBeNull()
+      // A working-folder block: only the last refusal says it.
+      clientMock.busCommand.mockImplementation(summary({ severity: 'blocked', last_refusal: [reason] }))
+      await libraryChanged()
+      expect(errorOf('p1')).not.toBeNull()
+
+      clientMock.busCommand.mockImplementation(summary({}))
+      await libraryChanged()
+      expect(glyphOf('p1').dataset.agentGlyphShape).toBe('circle')
+      expect(errorOf('p1')).toBeNull()
+      expect(rowOf('p1').getAttribute('title')).toBe(t('agent.doubleClickToActivate'))
+      expect(clientMock.spawnProfile).toHaveBeenCalledTimes(1)
+    })
+
+    it('an answer whose read began before the refusal does not clear it; the read after it does', async () => {
+      const answers: Array<() => void> = []
+      clientMock.busCommand.mockImplementation(() => new Promise(resolve => answers.push(() => resolve({ agents: [row('p1', {})] }))))
+      clientMock.spawnProfile.mockImplementationOnce(blocked)
+      useAgentStore.setState({ profiles: [profile('p1', 'C:/a')] })
+      render(<AgentList />)
+      expect(answers).toHaveLength(1)
+      fireEvent.doubleClick(rowOf('p1'))
+      await flush()
+      // The preset is repaired while the first read is still out: one more read waits behind it.
+      await libraryChanged()
+      expect(answers).toHaveLength(1)
+
+      answers[0]()
+      await flush()
+      expect(answers).toHaveLength(2)
+      expect(glyphOf('p1').dataset.agentGlyphShape).toBe('blocked')
+      expect(errorOf('p1')).not.toBeNull()
+
+      answers[1]()
+      await flush()
+      expect(glyphOf('p1').dataset.agentGlyphShape).toBe('circle')
+      expect(errorOf('p1')).toBeNull()
+    })
+
+    it('a summary without the agent says nothing about it', async () => {
+      await refusedRow(blocked)
+      clientMock.busCommand.mockImplementation(async () => ({ agents: [] }))
+      await libraryChanged()
+      expect(glyphOf('p1').dataset.agentGlyphShape).toBe('blocked')
+      expect(errorOf('p1')).not.toBeNull()
+    })
+
+    it.each([
+      ['a refusal without block reasons', () => Promise.reject(new LaunchRefusedError('spawn failed', null, null))],
+      ['a start that ran and failed', () => Promise.reject(new Error('no conversation to resume'))],
+    ])('%s keeps its mark until the next start', async (_what, refuse) => {
+      await refusedRow(refuse)
+      await libraryChanged()
+      expect(glyphOf('p1').dataset.agentGlyphShape).toBe('blocked')
+      expect(errorOf('p1')).not.toBeNull()
+    })
+
+    it('what another action has written at the row since stays', async () => {
+      await refusedRow(blocked)
+      clientMock.killAgent.mockImplementationOnce(() => Promise.reject(new Error('no such process')))
+      act(() => useAgentStore.setState({ agents: [agent('p1', 'C:/a')] }))
+      fireEvent.contextMenu(rowOf('p1'))
+      fireEvent.click(screen.getByText('Stop'))
+      await flush()
+      act(() => useAgentStore.setState({ agents: [] }))
+      await libraryChanged()
+      expect(glyphOf('p1').dataset.agentGlyphShape).toBe('circle')
+      expect(errorOf('p1')?.textContent).toBe('no such process')
+    })
+  })
+
   it('a profile list update re-reads the summary and the mark follows it', async () => {
     useAgentStore.setState({ profiles: [profile('p1', 'C:/a')] })
     render(<AgentList />)
@@ -2902,6 +3004,87 @@ describe("the other PCs' agents", () => {
     list(pc('office', { agents: [builder] }))
     render(<AgentList />)
     expect(items().map(el => el.textContent)).toEqual(['This PC', '▾office', 'builder'])
+  })
+})
+
+// ADR-0550 decision 1: until the create is answered nobody knows whether its agent runs, so its row waits as a double-clicked one does.
+describe('a created agent whose start is not answered yet', () => {
+  const rowOf = (id: string) => document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement
+  const glyphOf = (id: string) => rowOf(id).querySelector('[data-agent-glyph]') as HTMLElement
+  let started!: () => void
+  let refused!: (e: unknown) => void
+  let answered!: Promise<unknown>
+  /** The daemon lists the agent as running before the create is answered. */
+  const appears = () => act(() => useAgentStore.setState({ agents: [agent('made', 'C:/w/new')] }))
+  beforeEach(() => {
+    vi.useFakeTimers()
+    // Another daemon for every test: its agent is another one, though its id is the same here.
+    const { agents, agentsLoaded, profiles, profilesLoaded, daemonReplaced } = useAgentStore.getState()
+    daemonReplaced()
+    useAgentStore.setState({ agents, agentsLoaded, profiles, profilesLoaded })
+    answered = announceCreate(
+      newCreate('C:\\w\\new'),
+      new Promise<{ agent: { id: string } }>((resolve, reject) => {
+        started = () => resolve({ agent: { id: 'made' } })
+        refused = reject
+      }),
+    ).catch((e: unknown) => e)
+  })
+  afterEach(async () => {
+    started()
+    await answered
+    vi.useRealTimers()
+  })
+
+  it('the row is never green before the answer: the look of a stopped one, then "Starting…", then what the lists say', async () => {
+    render(<AgentList />)
+    appears()
+    expect(glyphOf('made').dataset.agentGlyphShape).toBe('circle')
+    expect(glyphOf('made').style.color).not.toBe('var(--status-running)')
+    act(() => void vi.advanceTimersByTime(LAUNCH_CUE_DELAY_MS - 1))
+    expect(glyphOf('made').dataset.agentGlyphShape).toBe('circle')
+    act(() => void vi.advanceTimersByTime(1))
+    expect(glyphOf('made').dataset.agentGlyphShape).toBe('starting')
+    expect(rowOf('made').querySelector('[data-agent-cue]')?.textContent).toBe('Starting…')
+    // The start is in flight, as after a double click: a second one is not sent.
+    act(() => useAgentStore.setState({ agents: [], profiles: [profile('made', 'C:/w/new')] }))
+    fireEvent.doubleClick(rowOf('made'))
+    expect(clientMock.spawnProfile).not.toHaveBeenCalled()
+
+    appears()
+    await act(async () => (started(), await answered))
+    expect(glyphOf('made').dataset.agentGlyphShape).toBe('filled-circle')
+    expect(glyphOf('made').style.color).toBe('var(--status-running)')
+    expect(rowOf('made').querySelector('[data-agent-cue]')).toBeNull()
+  })
+
+  it('an answer inside the cue delay shows no cue and leaves no timer', async () => {
+    render(<AgentList />)
+    const timers = vi.getTimerCount()
+    appears()
+    expect(vi.getTimerCount()).toBe(timers + 1)
+    await act(async () => (started(), await answered))
+    expect(vi.getTimerCount()).toBe(timers)
+    expect(glyphOf('made').dataset.agentGlyphShape).toBe('filled-circle')
+  })
+
+  it('a failed start frees the row for the next one', async () => {
+    render(<AgentList />)
+    appears()
+    act(() => void vi.advanceTimersByTime(LAUNCH_CUE_DELAY_MS))
+    await act(async () => (refused(new Error('down')), await answered))
+    act(() => useAgentStore.setState({ agents: [], profiles: [profile('made', 'C:/w/new')] }))
+    expect(rowOf('made').querySelector('[data-agent-cue]')).toBeNull()
+    fireEvent.doubleClick(rowOf('made'))
+    expect(clientMock.spawnProfile).toHaveBeenCalledTimes(1)
+  })
+
+  it('a tree that opens meanwhile shows it too', () => {
+    act(() => useAgentStore.setState({ agents: [agent('made', 'C:/w/new')] }))
+    render(<AgentList />)
+    expect(glyphOf('made').style.color).not.toBe('var(--status-running)')
+    act(() => void vi.advanceTimersByTime(LAUNCH_CUE_DELAY_MS))
+    expect(glyphOf('made').dataset.agentGlyphShape).toBe('starting')
   })
 })
 

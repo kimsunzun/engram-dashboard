@@ -5,11 +5,11 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
 import { agentClient } from '../../api/clientFactory'
 import { handleKeydown } from '../../commands/keybindings'
-import { FRAME_TAG_TERMINAL_BYTES } from '../../api/wsFrame'
-import type { OutputSubscription, ViewPhase } from '../../api/agentClient'
+import type { ViewPhase } from '../../api/agentClient'
 import { isPhone } from '../../device/phone'
 import { panTerminal } from '../../device/terminalPan'
 import { SlotAbsenceCover } from './RuntimePanels'
+import { useTerminalOutput, whenParsed } from './terminalOutput'
 import { useAgentAbsence } from './useAgentAbsence'
 
 /** ADR-0546 decision 3: `--bg` and `--text` of the dark theme (`theme.css`), as literals: xterm paints on a canvas, and the terminal stays dark in every theme. */
@@ -23,41 +23,6 @@ const ROWS_UNDER_CURSOR = 3
 // ADR-0564 · ADR-0562
 const RESIZE_REST_MS = 50
 
-/**
- * What xterm is told of a Windows console: grown rows are added empty at the bottom instead of pulled out of the scrollback, as the console itself does. The build number is fixed, not
- * the real one: below 21376 xterm turns reflow off and guesses which lines are wrapped.
- */
-// ADR-0564
-const WINDOWS_CONSOLE = { backend: 'conpty', buildNumber: 21376 } as const
-
-/**
- * RIS: xterm's own `reset()`, but in order with the bytes it already has. `Terminal.reset()` acts at once and leaves those bytes to be drawn into the empty screen. RIS also ends the
- * sequence or the character they may stop in the middle of. Bytes, not a string: only bytes end an unfinished UTF-8 character.
- */
-// ADR-0564
-const TERMINAL_RESET = new Uint8Array([0x1b, 0x63])
-
-/** Every write to xterm goes through here. xterm throws while 50 MB wait to be parsed, and a throw would stop the flush of a replay halfway: the view would never go live. */
-function writeTerminal(terminal: Terminal, data: Uint8Array | string, parsed?: () => void): void {
-  try {
-    terminal.write(data, parsed)
-  } catch (e) {
-    console.error('[TerminalSlot] terminal write failed:', e)
-  }
-}
-
-/** Runs `change` once xterm has parsed the bytes it already has. A throw inside a write callback stops xterm's parser for good, so none leaves it. */
-// ADR-0564
-function whenParsed(terminal: Terminal, change: () => void): void {
-  writeTerminal(terminal, '', () => {
-    try {
-      change()
-    } catch (e) {
-      console.error('[TerminalSlot] terminal change failed:', e)
-    }
-  })
-}
-
 interface TerminalSlotProps {
   /** Subscription key (ADR-0046) = slot id; two slots with the same agentId get independent subscriptions and progress. */
   viewId: string
@@ -65,7 +30,7 @@ interface TerminalSlotProps {
 }
 
 export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
-  // ADR-0555: a phone draws the terminal at the size it has on the PC and sends none; no fit addon exists there. The slot scrolls over what is wider or higher.
+  // ADR-0555: a phone shows the terminal at the size it has on the PC and sends none; no fit addon exists there. The slot scrolls over what is wider or higher.
   const phone = isPhone()
   const scrollerRef = useRef<HTMLDivElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -98,8 +63,6 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
   // 0 = not known yet.
   const listedCols = phone ? (agent?.cols ?? 0) : 0
   const listedRows = phone ? (agent?.rows ?? 0) : 0
-  const listedSizeRef = useRef({ cols: listedCols, rows: listedRows })
-  listedSizeRef.current = { cols: listedCols, rows: listedRows }
 
   // ★Input-blocking condition = curtain-raising condition★: the curtain (SlotUnavailableVeil) is pointer-events-none, so an xterm that kept focus keeps eating keys even with it up; blocking on exit alone lets input keep going out from a disconnected or subscription-dead slot behind a "gone" screen, and the failure is swallowed and seen as no response.
   useEffect(() => { unavailableRef.current = agentUnavailable }, [agentUnavailable])
@@ -171,7 +134,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
       cursorInactiveStyle: 'bar',
       cursorBlink: true,
       theme: { background: TERMINAL_BACKGROUND, foreground: TERMINAL_FOREGROUND, cursor: '#ffffff' },
-      ...(listedSizeRef.current.cols > 0 && listedSizeRef.current.rows > 0 ? listedSizeRef.current : {}),
+      ...(listedCols > 0 && listedRows > 0 ? { cols: listedCols, rows: listedRows } : {}),
     })
     const fitAddon = phone ? null : new FitAddon()
     if (fitAddon) term.loadAddon(fitAddon)
@@ -318,93 +281,26 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
     return () => io.disconnect()
   }, [])
 
-  useEffect(() => {
-    const terminal = terminalRef.current
-    if (!agentId || !terminal) return
-
-    let sub: OutputSubscription | null = null
-    let cancelled = false
-
-    writeTerminal(terminal, TERMINAL_RESET) // C2: StrictMode duplicate prevention
-    phaseRef.current = null
-    setPhase(null) // The phase of a new subscription is set again by that subscription's notification.
-    const lastSeq = { current: -1 } // T-2/G-2: seq dedup (component defense — the client also dedups internally)
-
-    agentClient
-      .subscribeOutput(
-        viewId,
-        agentId,
-        chunk => {
-          if (cancelled) return
-          if (chunk.seq <= lastSeq.current) return
-          lastSeq.current = chunk.seq
-          // ★tag gate (S15/ADR-0045)★: this slot writes only terminal raw bytes (tag0) to xterm; tag1 (StructuredEvent JSON) is ignored — symmetric with RichSlot ignoring tag0.
-          //   A terminal slot attached to a structured agent (renderModeOverride · multiple subscriptions) or a wiring bug leaking tag1 into the shared stream would otherwise print JSON bytes into xterm. seq was already advanced above (one seq space), so skipping tag1 keeps dedup consistent.
-          if (chunk.tag !== FRAME_TAG_TERMINAL_BYTES) return
-          writeTerminal(terminal, chunk.bytes) // Decoding ends inside the client (transport encapsulation)
-        },
-        // The screen is not touched on a phase — 'buffering' includes same-incarnation resume, so clearing there would flicker a briefly disconnected slot every time. The value is used only for the absent curtain and the size step.
-        state => {
-          if (cancelled) return
-          phaseRef.current = state
-          setPhase(state)
-          // On 'live' the replay is written: the step runs once it is parsed. No other step comes after an attach (ADR-0036 · ADR-0035: the daemon does not know the slot, so the slot tells its size), a reattach (the PTY of a restored agent starts at the daemon's 80×24) and a reconnect — but a slot not seen yet takes its size at the end of `attachWebgl`.
-          if (state === 'live' || state === 'error') changeSize()
-          // The replay is written by now but not parsed: only after that the cursor is where the program left it.
-          if (phone && state === 'live') whenParsed(terminal, showCursor)
-        },
-        // ★The clearing callback must be passed in all three slots (canonical statement — DomSlot·RichSlot mirror this place)★: right after calling it the router delivers another incarnation's full replay in the same tick and drops the progress cursor.
-        //   Without it only the cursor goes back to 0 while the screen holds the previous incarnation, so the replay is drawn over it with no error anywhere. The screen and this local guard are cleared **together** — guard only: content piles up; screen only: frames renumbered from 0 are all dropped and it stays blank.
-        //   The guard filters what is handed over from here on, so it is cleared at once; the screen is cleared behind the bytes handed over before.
-        () => {
-          if (cancelled) return
-          writeTerminal(terminal, TERMINAL_RESET)
-          lastSeq.current = -1
-        },
-        // ADR-0564: the bytes that follow were made for this size, so they are drawn at it; the slot's size comes after them ('live' above). The option and `resize` act at once, so both wait for the bytes of before.
-        // ADR-0555: a phone draws at the listed size.
-        pty => {
-          if (cancelled) return
-          whenParsed(terminal, () => {
-            if (cancelled) return
-            terminal.options.windowsPty = pty.conpty ? WINDOWS_CONSOLE : {}
-            if (!phone) terminal.resize(pty.cols, pty.rows)
-          })
-        },
-      )
-      .then(handle => {
-        if (cancelled) {
-          handle.unsubscribe()
-          return
-        }
-        sub = handle
-      })
-      // Not the way a missing connection or agent shows: those are phases.
-      .catch((e: unknown) => console.error('[TerminalSlot] subscribe failed:', e))
-
-    return () => {
-      cancelled = true
-      // ADR-0046: detaches this view's callback only — the window's output Channel stays (`tauriTransport.ts`) and no wire Unsubscribe is sent from here.
-      sub?.unsubscribe()
-    }
-    // ★The incarnation (epoch) is not in this trigger★: clearing the screen is onReset alone. Mixed in here, every span where the value wavers (re-spawn, daemon restart) would replace the whole subscription, so **before the replay arrives** the reset above erases the screen (the daemon ring is already gone — no recovery),
-    //   and the replacement loses the incarnation marker so the rotation decision (protocolClient.observeRoster, ADR-0164) cannot stand.
-    // viewId included — it is the subscription key (ADR-0046) so a change resubscribes (in practice key=viewId so a slot swap is a remount).
-  }, [viewId, agentId])
-
-  // ADR-0555: the size on the PC changed. What this terminal holds was drawn for the old size — so all of it is asked for
-  //   again and drawn once more at the new one. The old picture stays until the output is here (`replayView`).
-  // Below the subscription effect: with another agent in the slot, the subscription it asks for is already the new one.
-  useEffect(() => {
-    const terminal = terminalRef.current
-    if (!terminal || listedCols <= 0 || listedRows <= 0) return
-    if (terminal.cols === listedCols && terminal.rows === listedRows) return
-    terminal.resize(listedCols, listedRows)
-    agentClient.replayView(viewId)
-  }, [viewId, agentId, listedCols, listedRows])
+  useTerminalOutput({
+    terminalRef,
+    viewId,
+    agentId,
+    listedCols,
+    listedRows,
+    listIsCurrent: phone,
+    // The phase is used only for the absent curtain and the size step.
+    onPhase: state => {
+      phaseRef.current = state
+      setPhase(state)
+      // On 'live' the replay is written: the step runs once it is parsed. No other step comes after an attach (ADR-0036 · ADR-0035: the daemon does not know the slot, so the slot tells its size), a reattach (the PTY of a restored agent starts at the daemon's 80×24) and a reconnect — but a slot not seen yet takes its size at the end of `attachWebgl`.
+      if (state === 'live' || state === 'error') changeSize()
+      // Only once the replay is parsed the cursor is where the program left it.
+      if (phone && state === 'live' && terminalRef.current) whenParsed(terminalRef.current, showCursor)
+    },
+  })
 
   // A gone agent gets no replay, so nothing else fits its terminal: on mount, on a swap, when it ends, and after a reconnect (ADR-0564). Its phase is a trigger too: before the first one the step does nothing.
-  // ★A reconnect has no step of its own★: a living agent's reconnect ends in a replay, and the step after it sends the size that was lost without a socket (ADR-0195). Connection state must not enter the subscription trigger above for it either.
+  // ★A reconnect has no step of its own★: a living agent's reconnect ends in a replay, and the step after it sends the size that was lost without a socket (ADR-0195). Connection state must not enter the subscription trigger (`terminalOutput.ts`) for it either.
   const detached = phase === 'detached'
   useEffect(() => {
     if (connected && gone) changeSize()

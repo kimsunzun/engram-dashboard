@@ -81,4 +81,5 @@ env_remove = ["CLAUDECODE", "ADAPTER_PLAIN_GONE"]
 extra_args = false
 input_tokens = "with-cache"
 first_turn_evidence = "update"
+usage_cost = "ends-work"
 config_options = { mode = "auto", model = "m1" }

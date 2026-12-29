@@ -1,8 +1,8 @@
 // tag gate regression test (FIX-1, S15/ADR-0045).
-// Why: the subscribeOutput stream delivers tag0 (terminal raw bytes) / tag1 (StructuredEvent JSON) to every subscriber in one seq space. RichSlot ignores tag0, but a tag0 consumer (TerminalSlot = xterm write / DomSlot = <pre> append) without a symmetric gate would leak tag1 JSON bytes straight through and pollute the screen.
-// Strategy: mock subscribeOutput to capture onChunk, inject tag0/tag1 chunks after mount, and observe xterm.write (TerminalSlot) / <pre> text (DomSlot); xterm · transport are stubbed as in ViewLayoutRenderer.test.tsx.
+// Why: the subscribeOutput stream delivers tag0 (terminal raw bytes) / tag1 (StructuredEvent JSON) to every subscriber in one seq space. RichSlot ignores tag0, but a tag0 consumer (TerminalSlot and DomSlot, through `terminalOutput.ts`) without a symmetric gate would leak tag1 JSON bytes straight through and pollute the screen.
+// Strategy: mock subscribeOutput to capture onChunk, inject tag0/tag1 chunks after mount, and observe xterm.write (TerminalSlot; the text of DomSlot is in DomSlot.test.tsx); xterm · transport are stubbed as in ViewLayoutRenderer.test.tsx.
 
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { FRAME_TAG_STRUCTURED_EVENT, FRAME_TAG_TERMINAL_BYTES } from '../../api/wsFrame'
@@ -76,7 +76,6 @@ vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 
 // ── Subject under test ────────────────────────────────────────────────────────────────
 import TerminalSlot from './TerminalSlot'
-import DomSlot from './DomSlot'
 
 const AGENT = 'aaaa-bbbb-cccc-dddd'
 const enc = new TextEncoder()
@@ -138,28 +137,5 @@ describe('TerminalSlot — tag gate (FIX-1)', () => {
     act(() => captured.onChunk!(tag0(1, 'after')))
     const calls = xtermWrite.mock.calls.map((c) => new TextDecoder().decode(c[0] as Uint8Array))
     expect(calls).toEqual(['after'])
-  })
-})
-
-describe('DomSlot — tag gate (FIX-1)', () => {
-  it('a chunk of tag0 (terminal bytes) is reflected in the <pre> observation text', async () => {
-    render(<DomSlot viewId="v1" agentId={AGENT} />)
-    await flushSubscribe()
-    expect(captured.onChunk).toBeTruthy()
-
-    act(() => captured.onChunk!(tag0(0, 'plain-output')))
-    const pre = screen.getByText('plain-output')
-    expect(pre).toBeTruthy()
-  })
-
-  it('a chunk of tag1 (StructuredEvent JSON) is ignored — does not corrupt the observation text', async () => {
-    render(<DomSlot viewId="v1" agentId={AGENT} />)
-    await flushSubscribe()
-
-    const json = '{"kind":"TextDelta","text":"leak"}'
-    act(() => captured.onChunk!(tag1(0, json)))
-    expect(screen.queryByText(new RegExp('leak'))).toBeNull()
-    const pre = document.querySelector('[data-dom-mode="1"]') as HTMLElement
-    expect(pre.textContent).toBe('')
   })
 })

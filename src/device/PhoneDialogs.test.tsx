@@ -154,7 +154,9 @@ describe('the folder picker of a phone (ADR-0553)', () => {
     }
     await ask()
     await pressFolder('C:/')
-    expect(screen.getByTestId('folder-picker-refused').textContent).toContain(line)
+    const refused = screen.getByTestId('folder-picker-refused')
+    expect(refused.textContent).toContain(line)
+    expect(refused.querySelector('svg.lucide-octagon-alert')?.nextSibling?.textContent).toBe(line)
     expect(drawn()).toEqual(['C:/Users/me', 'C:/'])
     refuse = false
     fireEvent.click(screen.getByTestId('folder-picker-again'))

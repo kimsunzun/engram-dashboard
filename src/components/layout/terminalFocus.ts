@@ -1,5 +1,5 @@
-// Gives the DOM focus to what a slot shows: after a tab or a slot changed and for F6 (`ShownTabFocus.ts`), and for a press in a terminal's slot
-//   beside the terminal (`LayoutLeaf.tsx`).
+// Gives the DOM focus to what a slot shows: after a tab or a slot changed, for F6 and for an agent a person chose (`ShownTabFocus.ts`), and for a
+//   press in a terminal's slot beside the terminal (`LayoutLeaf.tsx`).
 
 import { isPhone } from '../../device/phone'
 import { coarsePointer } from '../../device/pointer'

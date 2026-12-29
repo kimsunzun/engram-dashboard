@@ -586,8 +586,8 @@ describe('WsTransport requestReplay single-flight(FIX-4)', () => {
     t.close()
   })
 
-  // ADR-0564
-  it("SubscribeAck's pty goes to that request's success boundary and does not leak into the next request or a refusal", async () => {
+  // ADR-0564 · ADR-0567
+  it("SubscribeAck's pty and pty_sizes go to that request's success boundary and do not leak into the next request or a refusal", async () => {
     const t = new WsTransport({ authToken: TEST_TOKEN })
     const ws = await connect(t)
     const got: InboundMessage[] = []
@@ -597,20 +597,21 @@ describe('WsTransport requestReplay single-flight(FIX-4)', () => {
     await t.requestReplay(AGENT)
     const p2 = t.requestReplay(AGENT) // Merge during in-flight — promoted after the first boundary
     const pty = { cols: 120, rows: 36, conpty: true }
-    ws.fireText({ SubscribeAck: { agent_id: AGENT, current_epoch: 4, replay_from: 0, truncated: false, pty } })
+    const pty_sizes = [{ from_seq: 0, cols: 120, rows: 36 }]
+    ws.fireText({ SubscribeAck: { agent_id: AGENT, current_epoch: 4, replay_from: 0, truncated: false, pty, pty_sizes } })
     ws.fireText({ ReplayComplete: { agent_id: AGENT, epoch: 4 } })
-    expect(boundary()).toMatchObject({ gen: 1n, pty })
+    expect(boundary()).toMatchObject({ gen: 1n, pty, ptySizes: pty_sizes })
 
     await p2
     got.length = 0
     ws.fireText({ SubscribeAck: { agent_id: AGENT, current_epoch: 4, replay_from: 0, truncated: false } }) // an older daemon
     ws.fireText({ ReplayComplete: { agent_id: AGENT, epoch: 4 } })
-    expect(boundary()).toMatchObject({ gen: 2n, pty: null })
+    expect(boundary()).toMatchObject({ gen: 2n, pty: null, ptySizes: [] })
 
     got.length = 0
     await t.requestReplay(AGENT)
     ws.fireText({ SubscribeFailed: { agent_id: AGENT, reason: 'no such agent' } })
-    expect(boundary()).toMatchObject({ failed: true, pty: null })
+    expect(boundary()).toMatchObject({ failed: true, pty: null, ptySizes: [] })
     t.close()
   })
 
@@ -907,6 +908,37 @@ describe('WsTransport + ProtocolClient integration (ADR-0046 view-direct replay)
     ws1.fireText({ ReplayComplete: { agent_id: AGENT, epoch: E } })
     expect(received).toEqual([3, 4])
     expect(c.getViewOutputState(V1)).toMatchObject({ phase: 'live', held: 0 })
+    c.close()
+  })
+
+  // ADR-0567
+  it("SubscribeAck's sizes reach the view, each before the first chunk written at it", async () => {
+    const t = new WsTransport({ authToken: TEST_TOKEN })
+    const c = new ProtocolClient(t)
+    const ws1 = await connect(t)
+    const order: string[] = []
+    await c.subscribeOutput(
+      V1,
+      AGENT,
+      (chunk) => order.push(`chunk:${chunk.seq}`),
+      undefined,
+      undefined,
+      (pty) => order.push(`start:${pty.cols}x${pty.rows}`),
+      (cols, rows) => order.push(`size:${cols}x${rows}`),
+    )
+    await Promise.resolve()
+
+    const E = 5
+    const pty = { cols: 120, rows: 50, conpty: true }
+    const pty_sizes = [
+      { from_seq: 0, cols: 80, rows: 24 },
+      { from_seq: 1, cols: 120, rows: 50 },
+    ]
+    ws1.fireText({ SubscribeAck: { agent_id: AGENT, current_epoch: E, replay_from: 0, truncated: false, pty, pty_sizes } })
+    ws1.fireBinary(buildFrame({ agentId: AGENT, epoch: E, seq: 0 }))
+    ws1.fireBinary(buildFrame({ agentId: AGENT, epoch: E, seq: 1 }))
+    ws1.fireText({ ReplayComplete: { agent_id: AGENT, epoch: E } })
+    expect(order).toEqual(['start:80x24', 'chunk:0', 'size:120x50', 'chunk:1'])
     c.close()
   })
 

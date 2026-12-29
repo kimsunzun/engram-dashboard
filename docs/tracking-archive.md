@@ -2,6 +2,13 @@
 
 Of the items resolved or closed in tracking.md, only those that other docs or code point to by number are kept here, one line each. Full text = git history (before the simplification = `git show 8671e5c:docs/tracking.md`).
 
+- **T-355** Chat: the "Wait … Ns" row stayed on after claude wrote on its own — resolved 2026-12-29 by S94 (ADR-0575) · ADR-0565, ADR-0575, the S89 README, `map.rs` and `acp/tests.rs` point to this number
+- **T-356** The DOM-drawn terminal broke long lines and doubled a redrawn prompt — resolved 2026-12-29 by S94: it reads an xterm buffer; what is left = T-373 (1) · the S89 README and `DomSlot.test.tsx` point to this number
+- **T-362** Flaky `an_endpoint_on_its_way_out_lets_nobody_in` — resolved 2026-12-29 by S94: the test counter came after the sign it was read by · the S94 README points to this number
+- **T-318** A late failure logged part of its message — resolved 2026-12-29 by S94 · `command_delivery.rs` points to this number
+- **T-308** Tests that start git or read the whole repository hit the 5 s limit under load — resolved 2026-12-29 by S94: 60 s for `harnessWordGate` and `affectedTests`, nothing there measures time · the S93 README points to this number
+- **T-273** The focus after an agent is chosen in the monitoring picker — resolved 2026-12-29 by S94 (ADR-0577): it goes into the filled slot · ADR-0577, the S68 brief and the research report of 2026-12-28 point to this number
+- **T-347** The page's memory grew while a terminal wrote without end — resolved 2026-12-29 by S93: V8's compilation cache is off (ADR-0570); 60 s of output: 519 MB before, at most 171 MB after · ADR-0562, ADR-0570, the S89 and S93 READMEs and the page survey of 2026-12-28 point to this number
 - **T-348** A terminal showed old lines overwritten after a resize — resolved 2026-12-28 by S91 (ADR-0564), what it leaves = T-358 · ADR-0564, its TRD and the S89 README point to this number
 - **T-344** Agent tree: Shift+F10 opened another row's menu, the focus was lost after a delete — resolved 2026-12-28 by S91 · the S91 README points to this number
 - **T-339** A wide table or formula in the chat was cut — resolved 2026-12-28 by S91 · the S91 README points to this number

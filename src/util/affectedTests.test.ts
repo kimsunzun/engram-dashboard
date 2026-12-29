@@ -214,5 +214,6 @@ describe('affected-tests — over this repository', () => {
     const climbing = reads.filter((r) => r.path === '').map((r) => r.owner)
     expect(climbing).toContain('engram-dashboard-daemon')
     expect(Object.keys(ROOT_READS)).toEqual(expect.arrayContaining(climbing))
-  })
+    // A hang guard: nothing here measures time, and it reads every source file of the repository, which passed the default 5 s on a slow machine (T-308).
+  }, 60_000)
 })

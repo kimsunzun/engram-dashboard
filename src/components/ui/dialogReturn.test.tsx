@@ -629,7 +629,7 @@ describe('the table', () => {
   const APART: Record<string, string> = {
     'components/agent/AgentList.tsx': 'the delete question: its own effect over `returnFocus` (`AgentList.test.tsx`)',
     'components/layout/RestoreModal.tsx': 'its host `AppLayout` gives it back (`RestoreModal.test.tsx`)',
-    'components/slot/AgentMonitoringPicker.tsx': 'gives it back after a dismissal alone, not after a choice (ADR-0531 decision 5)',
+    'components/slot/AgentMonitoringPicker.tsx': 'gives it back after a dismissal alone; a choice sends it into the filled slot (ADR-0577)',
     'device/MoveUnderPicker.tsx': '★gives none★: its host is `AgentList.tsx`',
   }
   // A question asked through `useConfirm` has it without the caller's doing.

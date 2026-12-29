@@ -179,6 +179,14 @@ pub(crate) struct PeerEdit {
     pub(crate) address: Option<Option<SocketAddr>>,
 }
 
+impl PeerEdit {
+    /// Whether applying it to `peer` would change a value.
+    pub(crate) fn changes(&self, peer: &TrustedPeer) -> bool {
+        self.name.as_ref().is_some_and(|name| *name != peer.name)
+            || self.address.is_some_and(|address| address != peer.address)
+    }
+}
+
 /// What [`PeerStore::remove`] did. The PC is revoked in memory either way; `saved` says whether the file followed.
 #[derive(Debug)]
 pub(crate) struct Removal {

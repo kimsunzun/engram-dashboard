@@ -6,7 +6,7 @@ import type { Terminal as XTerm } from '@xterm/xterm'
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { OutputChunk, ReplayStartFn, ViewPhase } from '../../api/agentClient'
+import type { OutputChunk, ReplaySizeFn, ReplayStartFn, ViewPhase } from '../../api/agentClient'
 import { FRAME_TAG_TERMINAL_BYTES } from '../../api/wsFrame'
 
 const ro = vi.hoisted(() => ({ cb: null as ((entries: unknown[]) => void) | null }))
@@ -71,6 +71,7 @@ const state = vi.hoisted(() => ({
   onState: null as ((s: ViewPhase) => void) | null,
   onReset: null as (() => void) | null,
   onReplayStart: null as ReplayStartFn | null,
+  onReplaySize: null as ReplaySizeFn | null,
 }))
 
 const writeBytes = (bytes: Uint8Array) => state.onChunk!({ seq: state.seq++, tag: FRAME_TAG_TERMINAL_BYTES, bytes })
@@ -86,8 +87,9 @@ vi.mock('../../api/clientFactory', () => ({
         onState: (s: ViewPhase) => void,
         onReset: () => void,
         onReplayStart: ReplayStartFn,
+        onReplaySize: ReplaySizeFn,
       ) => {
-        Object.assign(state, { onChunk, onState, onReset, onReplayStart })
+        Object.assign(state, { onChunk, onState, onReset, onReplayStart, onReplaySize })
         return { unsubscribe: vi.fn() }
       },
     ),
@@ -239,11 +241,14 @@ describe('a size change that throws leaves the terminal writing', () => {
     expect(said).toHaveBeenCalledTimes(1)
   })
 
-  it('in the resize before a replay', async () => {
+  it.each([
+    ['before', () => state.onReplayStart!({ cols: 80.5, rows: 36, conpty: true })],
+    ['inside', () => state.onReplaySize!(80.5, 36)],
+  ])('in the resize %s a replay', async (_where, resize) => {
     const said = vi.spyOn(console, 'error').mockImplementation(() => {})
     await attach(36, () => lines)
     // xterm refuses a size that is not whole.
-    act(() => state.onReplayStart!({ cols: 80.5, rows: 36, conpty: true }))
+    act(resize)
     write(' still here')
     await settle()
     expect(drawn()).toContain(`${PROMPT} still here`)

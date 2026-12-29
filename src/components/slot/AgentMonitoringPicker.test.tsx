@@ -1,5 +1,5 @@
 // ADR-0531: the agent monitoring picker renders through the shared `Modal` — its own keys, the keymap paused, no overlay marker — and
-//   returns focus to the element focused when it opened after Esc or a press outside its box (backdrop, title row), never after a selection.
+//   returns focus to the element focused when it opened after Esc or a press outside its box (backdrop, title row); after a selection it asks for the focus in the filled slot.
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const assignAgent = vi.hoisted(() => vi.fn(async () => undefined))
 // Assignment goes no further than this stub — no shell invoke.
 vi.mock('../../store/viewStore', () => ({
-  useViewStore: { getState: () => ({ assignAgent, layouts: {} }) },
+  useViewStore: { getState: () => ({ assignAgent, layouts: {}, slotGenerations: { s1: 7 } }) },
   // Read by the keymap's focused-slot fallback (`commands/keybindings.ts`) — no tab here.
   currentViewId: () => null,
 }))
@@ -16,6 +16,7 @@ import AgentMonitoringPicker from './AgentMonitoringPicker'
 import SlotContextMenu from './SlotContextMenu'
 import { useMonitoringPickerStore } from '../../store/monitoringPickerStore'
 import { useAgentStore } from '../../store/agentStore'
+import { useSlotFocusRequest } from '../../store/slotFocusRequestStore'
 import type { AgentInfo } from '../../api/types'
 import type { KeybindingsClient } from '../../api/keybindingsClient'
 import { installKeybindings } from '../../commands/keybindings'
@@ -47,6 +48,7 @@ beforeEach(() => {
   assignAgent.mockClear()
   useAgentStore.setState({ agents: [], profiles: [] })
   useMonitoringPickerStore.setState({ target: null, opener: null })
+  useSlotFocusRequest.setState({ request: null })
 })
 afterEach(() => {
   cleanup()
@@ -222,8 +224,8 @@ describe('AgentMonitoringPicker — keymap paused while open', () => {
   })
 })
 
-// ADR-0531 decision 4–5: focus goes back after Esc or a press outside the box (backdrop, title row) — to the element focused when the
-//   picker opened, else into the target slot's frame — and is not moved after a selection.
+// ADR-0531 decision 4 · ADR-0577: focus goes back after Esc or a press outside the box (backdrop, title row) — to the element focused when the
+//   picker opened, else into the target slot's frame. After a selection the picker moves none and asks for it (`ShownTabFocus.test.tsx` has where it goes).
 describe('AgentMonitoringPicker — focus return', () => {
   /** Tab `v1` with slot `s1`: a frame holding a rich-slot-like root (`tabIndex` -1) and the opener button. */
   function slotFixture({ richRoot = true }: { richRoot?: boolean } = {}) {
@@ -405,7 +407,7 @@ describe('AgentMonitoringPicker — focus return', () => {
     expect(document.activeElement).toBe(document.body)
   })
 
-  it('after a selection focus is not moved — it stays on the body', async () => {
+  it('after a selection it moves no focus itself — it asks for it in the filled slot', async () => {
     useAgentStore.setState({ agents: [running('a1', 'C:/one')] })
     const { opener } = slotFixture()
     render(<Host />)
@@ -416,6 +418,7 @@ describe('AgentMonitoringPicker — focus return', () => {
     expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a1')
     expect(useMonitoringPickerStore.getState().target).toBeNull()
     expect(document.activeElement).toBe(document.body)
+    expect(useSlotFocusRequest.getState().request).toEqual({ viewId: 'v1', slotId: 's1', agentId: 'a1', generation: 7 })
   })
 
   // T-283 · ADR-0512: the question belongs at the choice, not where the picker opens.
@@ -441,6 +444,7 @@ describe('AgentMonitoringPicker — focus return', () => {
       await act(async () => void fireEvent.click(screen.getByTestId('leave-prompt-cancel')))
       expect(screen.queryByTestId('leave-prompt-overlay')).toBeNull()
       expect(assignAgent).not.toHaveBeenCalled()
+      expect(useSlotFocusRequest.getState().request).toBeNull()
       expect(document.activeElement).toBe(opener)
 
       open()
@@ -448,8 +452,10 @@ describe('AgentMonitoringPicker — focus return', () => {
       await act(async () => void vi.advanceTimersByTime(MODAL_GUARD_MS))
       await act(async () => void fireEvent.keyDown(search(), { key: 'Enter' }))
       await act(async () => void vi.advanceTimersByTime(MODAL_GUARD_MS))
+      expect(useSlotFocusRequest.getState().request).toBeNull()
       await act(async () => void fireEvent.click(screen.getByTestId('leave-prompt-leave')))
       expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a1')
+      expect(useSlotFocusRequest.getState().request).toMatchObject({ slotId: 's1', agentId: 'a1' })
     } finally {
       unregister()
       vi.useRealTimers()
