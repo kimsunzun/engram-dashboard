@@ -156,8 +156,20 @@ function referencesLeft(answer: LibraryRenameOk): string | null {
 export interface Renamed {
   /** The new path. */
   path: string
+  /** The file is there but no library item any more (a `.txt`, a settings file without its `kind`): no list has it, and no read finds it. */
+  outside: boolean
   /** What is known not to have followed it, for the person who renamed: references, and the unsaved drafts; `null` = nothing. */
   left: string | null
+}
+
+/** Whether the library knows no item at `path`; a read that failed another way does not say so. */
+async function isOutside(path: string): Promise<boolean> {
+  try {
+    await agentClient.busCommand('library.read', { path, text: false })
+    return false
+  } catch (e) {
+    return reasonCode(e) === 'not-found'
+  }
 }
 
 /**
@@ -194,6 +206,7 @@ export async function renameItem(
     const drafts = await followReply(daemonId, () => moveReplyMap(answer))
     const left = [referencesLeft(answer), drafts === null ? null : t('presetDrafts.notFollowed', { why: drafts })].filter(line => line !== null)
     const parent = parentFolder(path)
-    return { path: parent === null ? name : `${parent}/${name}`, left: left.length === 0 ? null : left.join('\n') }
+    const to = parent === null ? name : `${parent}/${name}`
+    return { path: to, outside: await isOutside(to), left: left.length === 0 ? null : left.join('\n') }
   }
 }

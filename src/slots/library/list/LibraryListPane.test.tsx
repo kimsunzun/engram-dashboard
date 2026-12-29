@@ -26,6 +26,11 @@ import { clearLibraryQueriesForTest, invalidateLibrary, LibraryQueryProvider } f
 import type { LibraryViewState } from '../libraryViewStore'
 import type { LibraryPaneProps } from '../paneProps'
 import { pressButton } from '../../../components/ui/testing/pressButton'
+import { TabShownContext } from '../../../components/ui/tabShown'
+import { registerOpenPopup } from '../../../keymap/openPopups'
+import { useBackLayer } from '../../../device/backLayers'
+import { __resetKeyFailuresForTest, keyFailures } from '../../../keymap/keyFailures'
+import { Modal } from '../../../components/ui/Modal'
 import { installKeybindings } from '../../../commands/keybindings'
 import LibraryListPane, { INDEXING_CUE_DELAY_MS, SEARCH_DELAY_MS } from './LibraryListPane'
 import { classSpecificity, selectionFills } from '../../../styles/testing/selectionFills'
@@ -100,6 +105,7 @@ const STATUS_READ: LibraryPaneProps['status'] = { data: STATUS, error: null, isP
 function renderPane(over: Partial<LibraryViewState> = {}, status: LibraryPaneProps['status'] = STATUS_READ) {
   const actions = makeActions()
   let shownStatus = status
+  let tabShown = true
   const props = (v: Partial<LibraryViewState>): LibraryPaneProps => ({
     number: 2,
     view: viewState(v),
@@ -108,16 +114,23 @@ function renderPane(over: Partial<LibraryViewState> = {}, status: LibraryPanePro
   })
   // Inside a library slot's root, which (like `LayoutLeaf`) has its own context menu.
   const ui = (v: Partial<LibraryViewState>) => (
-    <LibraryQueryProvider>
-      <div data-library-slot="2" onContextMenu={slotMenu}>
-        <LibraryListPane {...props(v)} />
-      </div>
-    </LibraryQueryProvider>
+    <TabShownContext value={tabShown}>
+      <LibraryQueryProvider>
+        <div data-library-slot="2" onContextMenu={slotMenu}>
+          <LibraryListPane {...props(v)} />
+        </div>
+      </LibraryQueryProvider>
+    </TabShownContext>
   )
   const result = render(ui(over))
   return {
     actions,
     unmount: result.unmount,
+    /** The tab around the pane is shown or not. */
+    showTab: (shown: boolean) => {
+      tabShown = shown
+      result.rerender(ui(over))
+    },
     rerender: (v: Partial<LibraryViewState>, s?: LibraryPaneProps['status']) => {
       if (s) shownStatus = s
       result.rerender(ui(v))
@@ -2489,6 +2502,8 @@ describe('LibraryListPane — rename (S90, ADR-0581)', () => {
       expect(box.textContent).toContain('2 items reference it.')
       expect([...screen.getByTestId('library-referrers').querySelectorAll('li')].map(li => li.textContent)).toEqual(['m/p.yaml', 'm/q.yaml'])
       expect([...box.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Rename and remove references too', 'Cancel', 'Rename'])
+      // Wide enough for the three in one row.
+      expect(box.querySelector<HTMLElement>('[role="alertdialog"]')!.style.maxWidth).toBe('440px')
       expect(document.activeElement).toBe(screen.getByTestId('library-rename-references-cancel'))
       await press('references-cancel')
       expect(sent()).toHaveLength(1)
@@ -3172,6 +3187,265 @@ describe('LibraryListPane — rename (S90, ADR-0581)', () => {
           expect(document.activeElement).toBe(field())
         }
         expect(sent()).toEqual([])
+      })
+    })
+
+    describe('a press or key that takes the pane from the screen', () => {
+      /** Tells the size of the list's box as a browser does: a hidden tab has none. */
+      let resized: Set<() => void>
+      beforeEach(() => {
+        __resetKeyFailuresForTest()
+        resized = new Set()
+        vi.stubGlobal(
+          'ResizeObserver',
+          class {
+            constructor(private readonly told: () => void) {}
+            observe() {
+              resized.add(this.told)
+            }
+            unobserve() {}
+            disconnect() {
+              resized.delete(this.told)
+            }
+          },
+        )
+      })
+      afterEach(() => vi.unstubAllGlobals())
+      /** The tab goes, as Chromium does it: the box without a size, then the focus out of what is not drawn. */
+      function hide(pane: { showTab: (shown: boolean) => void }, { focusGoes = true } = {}) {
+        pane.showTab(false)
+        Object.defineProperty(body(), 'clientHeight', { configurable: true, value: 0 })
+        act(() => resized.forEach(told => told()))
+        if (focusGoes) act(() => (document.activeElement as HTMLElement).blur())
+      }
+      /** A tab of the title row, which switches as the button goes down. */
+      function tabHead(): HTMLElement {
+        const el = document.createElement('div')
+        document.body.append(el)
+        return el
+      }
+      afterEach(() => document.querySelectorAll('body > div:empty').forEach(el => el.remove()))
+      const bands = () => keyFailures().map(f => f.message)
+
+      it.each([
+        ['before the browser took the focus from the field', false],
+        ['after it', true],
+      ])('another tab, released %s: the name is sent, once', async (_what, focusGoes) => {
+        const pane = await naming('c.md')
+        const tab = tabHead()
+        // The head is no place for the focus and can be dragged: the press alone leaves it where it is here.
+        fireEvent.pointerDown(tab, { pointerType: 'mouse', buttons: 1 })
+        hide(pane, { focusGoes })
+        await settled()
+        expect(sent()).toEqual([])
+        letGo(tab)
+        await settled()
+        await settled()
+        expect(sent()).toEqual([{ path: 'm/b.md', name: 'c.md', root_generation: 1n }])
+        expect(field()).toBeNull()
+      })
+
+      it('another tab, with a changed extension: the question comes over it, and the focus goes back to that tab', async () => {
+        const pane = await naming('b.txt')
+        const tab = tabHead()
+        holdOn(tab)
+        hide(pane)
+        const inOther = document.createElement('button')
+        document.body.append(inOther)
+        inOther.focus()
+        await settled()
+        letGo(tab)
+        await waitFor(() => expect(dialog('extension')).not.toBeNull())
+        await press('extension-confirm')
+        await settled()
+        expect(sent()).toHaveLength(1)
+        expect(document.activeElement).toBe(inOther)
+        inOther.remove()
+      })
+
+      it('a refusal while the tab is hidden is told on a band of the window', async () => {
+        refuse()
+        const pane = await naming('c.md')
+        const tab = tabHead()
+        holdOn(tab)
+        hide(pane)
+        letGo(tab)
+        await waitFor(() => expect(bands()).toEqual(['b.md: the name c.md is already used']))
+        expect(notice()).toBeNull()
+      })
+
+      it.each([
+        ['a new name is sent', 'c.md', 1, []],
+        ['a changed extension is told as not renamed', 'b.txt', 0, ['b.md: the library was closed before it could be confirmed']],
+      ])('the slot closes while the button is held: %s', async (_what, typed, renames, told) => {
+        const { unmount } = await naming(typed)
+        holdOn(tabHead())
+        unmount()
+        await settled()
+        await settled()
+        expect(sent()).toHaveLength(renames)
+        expect(bands()).toEqual(told)
+      })
+
+      /** A key the keymap takes, whose command acts later. */
+      function takenKey(key: string) {
+        const take = (e: Event) => e.preventDefault()
+        // The keymap's listener is there before the pane's.
+        const input = field()!
+        const e = new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true })
+        take(e)
+        Object.defineProperty(e, 'defaultPrevented', { value: true })
+        act(() => void input.dispatchEvent(e))
+      }
+
+      it('Ctrl+2 hides the tab a moment later: the name is sent, once', async () => {
+        const pane = await naming('c.md')
+        takenKey('2')
+        await settled()
+        expect(field()).not.toBeNull()
+        hide(pane)
+        await settled()
+        expect(sent()).toHaveLength(1)
+      })
+
+      it('Ctrl+W closes the slot a moment later: the name is sent, once', async () => {
+        const { unmount } = await naming('c.md')
+        takenKey('w')
+        await settled()
+        unmount()
+        await settled()
+        expect(sent()).toHaveLength(1)
+      })
+
+      it('a dialog that key opened gives the focus back to the field, nothing is sent', async () => {
+        await naming('half')
+        takenKey('w')
+        await settled()
+        const { unmount } = render(
+          <Modal testId="ask" labelledBy="t" onBack="must-answer">
+            <p id="t">Close?</p>
+          </Modal>,
+        )
+        await settled()
+        unmount()
+        await settled()
+        expect(sent()).toEqual([])
+        expect(field()!.value).toBe('half')
+      })
+
+      it('F5 stays in the field: a program that takes the focus next sends nothing', async () => {
+        await naming('half')
+        expect(fireEvent.keyDown(field()!, { key: 'F5' })).toBe(false)
+        await settled()
+        act(() => search().focus())
+        await settled()
+        expect(sent()).toEqual([])
+        expect(field()!.value).toBe('half')
+      })
+
+      it('an agent that hides the tab sends nothing: the field is there with its text for the return, whatever the person does meanwhile', async () => {
+        const pane = await naming('half')
+        const input = field()!
+        hide(pane)
+        await settled()
+        pressOn(tabHead())
+        fireEvent.keyDown(document.body, { key: 'x' })
+        await settled()
+        expect(sent()).toEqual([])
+        expect(field()).toBe(input)
+        expect(input.value).toBe('half')
+        pane.showTab(true)
+        expect(field()).toBe(input)
+      })
+    })
+
+    it('an inline form that takes Back is no menu: the name does not wait for it', async () => {
+      const InlineForm = () => {
+        useBackLayer(() => {})
+        return <button type="button">form</button>
+      }
+      await naming('c.md')
+      const target = screen.getByRole('button', { name: 'Filter' })
+      holdOn(rowOf('m/a.yaml'))
+      render(<InlineForm />)
+      letGo(rowOf('m/a.yaml'))
+      await settled()
+      expect(sent()).toHaveLength(1)
+      expect(target.isConnected).toBe(true)
+    })
+
+    it('a popup the press opened is waited for', async () => {
+      await naming('c.md')
+      holdOn(rowOf('m/a.yaml'))
+      const popup = document.createElement('div')
+      document.body.append(popup)
+      const release = registerOpenPopup(popup, () => {})
+      const Layer = () => {
+        useBackLayer(() => {})
+        return null
+      }
+      const { unmount } = render(<Layer />)
+      letGo(rowOf('m/a.yaml'))
+      await settled()
+      expect(sent()).toEqual([])
+      // As a menu goes: its layer first, its element with it.
+      unmount()
+      popup.remove()
+      await settled()
+      await settled()
+      release()
+      expect(sent()).toHaveLength(1)
+    })
+
+    describe('a new name the library does not know', () => {
+      /** The daemon after `b.md` became a `.txt`: no list has it and no read finds it. */
+      async function renamedOut(path: string, name: string, all = ROWS) {
+        let rows = all
+        listAnswer = async () => answer(rows, [{ path: 'm/v1.2', name: 'v1.2' }])
+        const bus = daemon.busCommand.getMockImplementation()!
+        daemon.busCommand.mockImplementation(async (command, args) => {
+          if (command === 'library.read') throw new BusCommandError({ code: 'NOT_FOUND', message: 'gone', args: { code: 'not-found', args: {} } })
+          return bus(command, args)
+        })
+        rename = async args => {
+          rows = all.filter(r => r.path !== path)
+          return renamedAs(args)
+        }
+        const pane = await shown({ selection: [path] })
+        f2(path)
+        await type(name)
+        return pane
+      }
+
+      it('nothing is selected, and the list has the focus on the next row', async () => {
+        const { actions } = await renamedOut('m/b.md', 'b.txt')
+        await press('extension-confirm')
+        expect(sent()).toHaveLength(1)
+        await waitFor(() => expect(rowOf('m/b.md')).toBeUndefined())
+        expect(actions.select).toHaveBeenLastCalledWith([], [])
+        const rows = rowPaths()
+        // b.md stood between a.yaml and hooks.json.
+        expect(rowOf('m/hooks.json').hasAttribute('data-focused')).toBe(true)
+        expect(rows.indexOf('m/hooks.json') - rows.indexOf('m/a.yaml')).toBe(1)
+        expect(document.activeElement).toBe(body())
+        expect(notice()).toBeNull()
+      })
+
+      it('on the last row the focus goes to the one before', async () => {
+        await renamedOut('m/hooks.json', 'old.json', ROWS.slice(0, 5))
+        await waitFor(() => expect(rowOf('m/hooks.json')).toBeUndefined())
+        expect(rowOf('m/b.md').hasAttribute('data-focused')).toBe(true)
+      })
+
+      it('a read that fails another way keeps the new name selected', async () => {
+        const bus = daemon.busCommand.getMockImplementation()!
+        daemon.busCommand.mockImplementation(async (command, args) => {
+          if (command === 'library.read') throw new OutcomeUnknownError('lost')
+          return bus(command, args)
+        })
+        const { actions } = await naming('c.md')
+        await enter()
+        expect(actions.select).toHaveBeenLastCalledWith(['m/c.md'], ['instruction'])
       })
     })
 

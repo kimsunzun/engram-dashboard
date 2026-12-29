@@ -48,14 +48,31 @@ beforeEach(() => {
 describe("renameItem — the status of the answer's row", () => {
   it('done: resolves the new path, the drafts told once', async () => {
     answering({ status: 'done', to: 'm/b.md', code: null, args: null })
-    expect(await rename()).toEqual({ path: 'm/b.md', left: null })
-    expect(daemon.busCommand.mock.calls).toEqual([['library.rename', { path: 'm/a.md', name: 'b.md', root_generation: 1n }]])
+    expect(await rename()).toEqual({ path: 'm/b.md', outside: false, left: null })
+    expect(daemon.busCommand.mock.calls).toEqual([
+      ['library.rename', { path: 'm/a.md', name: 'b.md', root_generation: 1n }],
+      ['library.read', { path: 'm/b.md', text: false }],
+    ])
     expect(drafts.followReply).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['not-found: outside the library', new BusCommandError({ code: 'NOT_FOUND', message: 'gone', args: { code: 'not-found', args: {} } }), true],
+    ['another refusal: not known to be outside', new BusCommandError({ code: 'CONFLICT', message: 'm', args: { code: 'library-unavailable', args: {} } }), false],
+    ['no answer: not known to be outside', new OutcomeUnknownError('lost'), false],
+  ])('done, and a read of the new path answers %s', async (_what, error, outside) => {
+    answering({ status: 'done', to: 'm/b.md', code: null, args: null })
+    const renamed = daemon.busCommand.getMockImplementation()!
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'library.read') throw error
+      return renamed(name, args)
+    })
+    expect(await rename()).toEqual({ path: 'm/b.md', outside, left: null })
   })
 
   it('skipped (the item has that name already) is no refusal', async () => {
     answering({ status: 'skipped', code: 'in-place', args: {} })
-    expect(await rename()).toEqual({ path: 'm/b.md', left: null })
+    expect(await rename()).toEqual({ path: 'm/b.md', outside: false, left: null })
   })
 
   it.each([

@@ -14,6 +14,7 @@ import {
   numberedName,
   parentFolder,
   renameBlock,
+  rowAfter,
   selectionKind,
   sortItems,
   toggledFilter,
@@ -183,6 +184,16 @@ describe('row helpers', () => {
   ])('a file %s renamed to %s changes or drops its extension: %s; a folder never does', (from, to, changes) => {
     expect(changesExtension(item('Instruction', { path: `m/${from}`, name: from }), to)).toBe(changes)
     expect(changesExtension(item('Folder', { path: `m/${from}`, name: from }), to)).toBe(false)
+  })
+
+  it.each([
+    ['the next row', ['a', 'b', 'c', 'd'], 'b', ['a', 'b', 'c', 'd'], 'c'],
+    ['the next one still shown', ['a', 'b', 'c', 'd'], 'b', ['a', 'd'], 'd'],
+    ['the one before the last', ['a', 'b', 'c'], 'c', ['a', 'b'], 'b'],
+    ['none', ['a'], 'a', ['a'], null],
+    ['none for a row that was not there', ['a'], 'x', [], null],
+  ])('after a row left: %s', (_what, before, gone, shown, next) => {
+    expect(rowAfter(before, gone, shown)).toBe(next)
   })
 
   it('the name on disk is the last part of the path, whatever name a skill gives itself', () => {

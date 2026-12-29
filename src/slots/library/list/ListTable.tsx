@@ -132,6 +132,9 @@ export default function ListTable(props: ListTableProps) {
     // Once per edit: the person may scroll away from the field.
   }, [editingPath, virtualizer])
   const columns = query === null ? COLUMNS : SEARCH_COLUMNS
+  const drawn = virtualizer.getVirtualItems().map(({ index, start }) => ({ index, start }))
+  // In a hidden tab the box has no height and the window no range: without its row the field would go, and what is typed in it.
+  if (editingIndex >= 0 && !drawn.some(row => row.index === editingIndex)) drawn.push({ index: editingIndex, start: HEADER_HEIGHT + editingIndex * rowHeight })
   return (
     <div role="grid" aria-label={t('libraryList.items')} aria-rowcount={items.length + 1} className="flex min-h-0 flex-1 flex-col">
       <div
@@ -168,7 +171,7 @@ export default function ListTable(props: ListTableProps) {
               </p>
             </div>
           ) : (
-            virtualizer.getVirtualItems().map(v => <Row key={items[v.index].path} {...props} item={items[v.index]} top={v.start} height={rowHeight} columns={columns} />)
+            drawn.map(row => <Row key={items[row.index].path} {...props} item={items[row.index]} top={row.start} height={rowHeight} columns={columns} />)
           )}
         </div>
       </div>

@@ -867,6 +867,7 @@ export const ko = {
     nameInvalid: '{name}은(는) 파일이나 폴더 이름으로 쓸 수 없습니다',
     nameTaken: '{name} 이름은 이미 쓰고 있습니다',
     whyUnexpected: '예기치 않은 오류가 발생했습니다',
+    notAsked: '확인을 받기 전에 라이브러리가 닫혔습니다',
     editedDefault: '편집됨 — Engram이 제공한 파일과 다름',
     restoreDefault: '기본값 복원',
     restoreDefaultFailed: '{name}을(를) 복원하지 못했습니다: {err}',

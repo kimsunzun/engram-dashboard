@@ -223,6 +223,17 @@ export function changesExtension(item: ListItem, name: string): boolean {
   return !item.folderish && extension !== '' && extension !== extensionOf(name)
 }
 
+/**
+ * The row that has the focus once the one at `gone` has left the list: the next of the rows `before` that is still `shown`, else the one
+ * before it; `null` = none is left.
+ */
+export function rowAfter(before: readonly string[], gone: string, shown: readonly string[]): string | null {
+  const at = before.indexOf(gone)
+  const left = new Set(shown)
+  left.delete(gone)
+  return before.slice(at + 1).find(path => left.has(path)) ?? before.slice(0, Math.max(at, 0)).reverse().find(path => left.has(path)) ?? null
+}
+
 /** The parts of `text` matching `query` (case-insensitive, every occurrence), for highlighting a search hit. */
 export function matchParts(text: string, query: string): { text: string; hit: boolean }[] {
   const needle = query.toLocaleLowerCase()

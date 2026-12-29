@@ -44,5 +44,6 @@ export function referencesQuestion(path: string, to: string, ask: ReferencesAsk)
       </div>
     ),
   }
-  return ask.digest === null ? question : { ...question, alternativeLabel: t('libraryList.renameDetach') }
+  // Its three buttons need 380 px in one row, the ordinary width leaves 354.
+  return ask.digest === null ? question : { ...question, maxWidth: 440, alternativeLabel: t('libraryList.renameDetach') }
 }
