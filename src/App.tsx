@@ -63,15 +63,14 @@ function App() {
 
   useEffect(() => {
     // ADR-0442: a window's boot only attaches — the app process starts the daemon at launch (setting `daemon.startOnLaunch`), and no
-    // window starts it on its own (a window that did revived a daemon the user had stopped). The attach is awaited first so the pulls below
-    // find the link already tried.
+    // window starts it on its own (a window that did revived a daemon the user had stopped).
     void (async () => {
       const attached = attachDaemonAtBoot()
-      // A phone's tabs are its own: they must not wait for a PC that is off, whose first try ends after 20 s. What the pulls miss then comes with the
-      //   first connection (`eventBus` resync).
-      if (isPhone()) await waitForTransportInit()
-      else await attached
+      // The bus does not wait for the attach: it alone hears the shell's layout changes, and a first try can be long (20 s on a phone whose PC is off).
+      await waitForTransportInit()
       void initEventBus()
+      // The pulls below wait for it, to find the link already tried. What they miss comes with the first connection (`eventBus` resync).
+      await attached
       // ADR-0102: the boot pull is wrapped in retries.
       // Right after the daemon connects, IPC can be momentarily not ready, so a one-shot failure would turn straight into a blank.
       // ★Profiles are retried too★: the tree stays empty until it receives the first list (AgentList), so a single failure means a stuck empty area.

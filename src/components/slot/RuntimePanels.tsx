@@ -56,8 +56,8 @@ function progressText(entry: RuntimeEntry | null): string | null {
 }
 
 /**
- * The adapter's entry in this window's runtime reading — watches the store while mounted (one ask now, again on each reconnect) and asks every
- *   `RUNTIME_POLL_MS` while the entry is not terminal, not read yet, or no answer of this mount or reconnect has come back (a cached terminal state
+ * The adapter's entry in this window's runtime reading — watches the store while mounted (one ask now, again on each connection that comes up) and asks every
+ *   `RUNTIME_POLL_MS` while the entry is not terminal, not read yet, or no answer of this mount or connection has come back (a cached terminal state
  *   may be an older connection's; a failed ask is retried on the next tick).
  */
 function useRuntimeEntry(runtime: RuntimeRef): RuntimeEntry | null {
