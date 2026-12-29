@@ -34,6 +34,9 @@ export async function refreshProfiles(): Promise<void> {
 async function resyncAfterReconnect(): Promise<void> {
   // ★Usage is pulled again too★: the same snapshot twice is harmless (store merge rule filters it), and it fills the gap if the boot pull exhausted its retries or broadcasts were missed while disconnected. Runs after the usage broadcast hookup, so "hook up first, pull later" holds.
   void useUsageStore.getState().pull()
+  // ADR-0468 · ADR-0550: a page that missed this connection's start dropped the shell's copies it read while down, and the daemon does not push them again.
+  void usePeerStore.getState().fetchCached()
+  void usePeerStore.getState().fetchCachedAgents()
   // A harness notice dropped while disconnected — re-ask if a view holds the rows.
   useHarnessStore.getState().changed()
   // ADR-0475: the runtime is re-asked on every connection while a panel shows it (with the link already up, its first ask is the panel's own on mount).
