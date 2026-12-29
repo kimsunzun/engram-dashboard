@@ -1,63 +1,62 @@
-# Handoff: Stop asks everywhere and is merged; next, at home: the user looks at the network screens, then the two-PC test
+# Handoff: S100, the PC connection page and the settings window: build everything, then brief once
 
 ## Know first
-- ★Network first, nothing new beside it.★ The user is tired of new topics coming up (「뭐가 계속 나오네」). Popups outside the window (T-365) and everything else wait until the network is done.
-- The next session is ★at home★, probably on another PC: this branch is pushed. The rule "never turn the PC link on" is for the company PC only.
-- The user answers one question at a time, in words about what is on the screen.
-- The repository is public: no real names, accounts or company marks on pages. The page below has the PC name replaced.
-- `latest.md` on master belongs to the S90 session (library keys, own branch); this file replaces it on this branch only. At a merge take the newer one of master and keep both history files.
+- ★The user is angry and tired: 「이게 몇일째야」, 「정리가 안되잖아. 안끝나 일이.」 Order for this session: 「다음세션도 다 작업하고 브리핑하라고해」. Work through the whole list below to the end. No interim reports, no questions on the way; decide by the rules here, note what was decided, and brief ONCE at the end, in a few lines, with one page to look at.★
+- Do not add topics. A new finding goes to `docs/tracking.md`, not into this batch and not into chat.
+- The user does not press through the app again and again (「계속 테스트하는데도 한계가 있다」). What was fixed is shown as pictures before and after in `docs/process/S100-pc-connection-page/test-result.html` (exists; edit it). What cannot be tested here is not listed on that page (「테스트 할 수 없는건 구지 리스트에 없어도되긴함.」), only in `docs/unverified-tests.md`.
+- ★Company PC: never turn the PC link on★ (no "Connect with other PCs", no "Allow phones to connect"). States with the link on are made up: `capture-harness/` in the task folder renders the app's own components. The user: 「그냥 가정하고 해도됨」.
+- QA windows come up on the user's own desktop and confused them (the Windows dialog with laptop-2 and attic). Say in one line before a GUI run that windows will appear.
+- Look at every picture before showing it, and name what is broken in it yourself. The squeezed question card was published without a word and the user found it.
+- The QA skill is up to date on this PC (064be35, 2026-12-30 01:52): the page must be saved, main checks it and opens it.
 
 ## One-line status · next first action
-S92 is finished and in master (e0754b73e). Next: open `docs/process/S37-multi-daemon/network-ui.html` in the browser for the user, walk through it section by section, collect what they want changed, change it in ★one★ batch, then the two-PC test.
+Piece 1 (a new ID key no longer locks the page, T-380 (1), (2)) is done, reviewed deep, QA passed, committed (2216e6413). Everything else is designed but not coded. Next: work `trd.md` "Changes after the review" into draft 4 (it wins over the rest), re-review the delta (full: the lead reviewer only, new session = new reviewer; the first whole design review with Codex is used up), then code unit 2a.
 
 ## Work left, in order
-1. **The user's look at the network screens** - `network-ui.html` (12 captures of the real app; the link-on states at the end are the drawing `docs/process/S92-stop-asks/pc-connection-wording.html`, "바꾼 뒤"). At home real captures with the link on can replace the drawing. Found by Claude and told to the user, not decided:
-   - a refused value shows the daemon's raw English under the field, in Korean too (T-370);
-   - in a very narrow window the settings menu keeps its width and the text runs in a column of one or two words.
-   - Phone screens are not on the page (`docs/process/S75-mobile-client/` has mocks; the user said network only).
-2. **The checks at home** - 31 rows with "home" in `docs/unverified-tests.md`, sorted by Claude:
-   - two PCs, one router (6): find each other and mail · nearby list · sleep and wake · the Add dialog · the other PC's agents in the tree · the switch turns Local network on;
-   - two PCs, two networks (3): relay and lookup off / on · a network change · direct or relay in the edit dialog;
-   - one PC (3): shown addresses · no traffic of methods that are off · the firewall prompt;
-   - phone (4): can come last;
-   - the other 15 (held mail, rename, removal under traffic, a PC not on the list, the 600/min limit, retry times, ignore, restart ...) Claude may be able to run alone with two daemons. `ENGRAM_DEV_PEER_LOOPBACK=1` did this for the phone link (docs/workflow/android.md); for two PC daemons it is 「미검 추정」. At home it needs no loopback.
-   Offer them as one short list in the order of doing, not as 31 rows. Partly run on 2026-12-27: the rows say what.
-3. Later: T-365 popups outside the window · a guide for the PC connection · T-371, T-372 (words of failure lines) · T-337 light and e-ink, with the light separator and graph node colours chosen by Claude.
+1. TRD draft 4 and its delta review. ADR-0586 and ADR-0587 follow it (0586 decisions 1, 2, 6 and the bar change; ADR-0468 decision 3 and ADR-0549 decision 8 get amended: numbers by `/engram-adr`).
+2. Unit 2a, daemon: a system question stays listed after "Not this run", typed refusal reasons, `endpoint_reason`, `retrying`, the next request right after an answer, the short Windows dialog, T-301.
+3. Unit 2b, page: no question cards in the page, the switch card as the notice, grey while off, own words for errors, "Copied" 1.5 s, constant page height (T-384), texts, T-383, T-382.
+4. Unit 3, shell: the settings window, 970 x 750, centred on the asking window (T-378).
+5. Per unit: light review for all but the last, the last one with the whole task at full; then QA with GUI, result page.
+6. The brief. Then ask for the master merge (always needs the user's yes) and give the short list for the two-PC test at home.
 
-## Repo state (measured 2026-12-30 01:00)
-- I:/Engram/apps/engram-dashboard on v0.5.0/chore/network-check, made from origin/master e0754b73e; one commit (the page) and this handoff's commit on top.
-- Tracked files clean. Untracked: .claude/explain/ only, on the company PC (QA captures 2026-12-29-s92-qa, -stop, -terminals: the PC name shows on some, do not commit).
-- Merged and done with: v0.5.0/feat/stop-asks, v0.5.0/feat/stop-asks-terminals. Other worktrees belong to other sessions.
+## Repo state (measured 2026-12-30 03:03)
+- I:/Engram/apps/engram-dashboard on v0.5.0/fix/pc-connection-page, origin/master 086d44d56 merged in, pushed; this handoff's commit comes on top.
+- Tracked files clean. Untracked: .claude/explain/ (QA captures of 12-29, the PC name shows on some, do not commit).
+- v0.5.0/chore/network-check (the redrawn network pages) and v0.5.0/docs/settings-feedback are merged into this branch.
+- Other worktrees belong to other sessions (wt2 S98, wt3 S90). The user's own app runs from engram-dashboard-wt2 (release): never stop it.
 
 ## Verification state
-- S92 stage A and B: deep review (Claude + Codex), QA with real claude and codex, full CI passed at 6b409080b (run 52554817116) before the merge.
-- Not run: real mouse and keys (session locked), phone, light and e-ink for the question, a long output in a claude or codex terminal (rows in docs/unverified-tests.md).
-- The page: rendered in headless Edge and looked at. No code changed since master.
-- Re-run: `node scripts/affected-tests.mjs --base e0754b73e` and its lines; `node scripts/integrate.mjs start` for the full CI.
+- Piece 1: `cargo test -p engram-dashboard-daemon -- --test-threads=4` 1668 passed; mutation caught; GUI 5 scenes passed with the link off. Not run: the link on, the old build for comparison, an app popup in the "changed outside" case (it never fired in QA, although the question was listed: look at it in 2a).
+- After the merge of origin/master (docs and bindings only) nothing was run again. No CI run of this branch was read.
+- Everything else: nothing built.
 
 ## Failed approaches
-- `GIT_INDEX_FILE=<new>` set before `git rev-parse --git-path index` returns the new path: the snapshot was an empty tree. Copy the index first.
-- Master moves several times a day (other sessions): merge it in, start the full run, and merge at once when it passes.
+- PowerShell process queries from the REPL hung twice while the user was typing; the user stopped them. Use short Bash checks.
+- Asking and reporting piece by piece: each message brought new topics and the list grew. See "Know first".
 
 ## Decisions
 User decided:
-- 화면 피드백 묶음의 시작 · 상황: 결정은 앞 세션에서 끝남, 앱 코드는 그대로였음 · 선택지 바로 시작 ★ / 안 함 · 고른 것 「쭉 진행해. 결정은 다 된거 아냐」 · 추천과 같음 · 근거(Claude): 핸드오프에 진행 승인이 있었음
-- 채팅 종료 질문과 화면 묶음을 master에 병합 · 상황: 전체 CI 통과, 실제 마우스와 휴대폰은 확인 못 함 · 선택지 써 본 뒤 병합 ★ / 바로 병합 · 고른 것 「ㅇㅇ 알아서 진행해.」 · 추천과 갈림
-- (묻지 않음) 터미널 에이전트를 끄는 방법 · 상황: 설계 리뷰까지 끝났고 코딩 전, 다른 앱 15개 가운데 Warp만 자동 실행에서 /exit를 침 · 선택지 묻고 나서 강제 종료 ★ / 터미널에 exit 보내기 · 고른 것 미상 · 추천과 미상 · 근거: 「그냥 터미널 내에 exit 쏘면 되는거아닌가? 다른곳은 어떻게 했나 살펴봐.」
-- 터미널 종료 질문을 master에 병합 · 상황: 전체 CI 통과, master가 앞서 가 있어 다시 합쳐야 했음 · 선택지 병합 ★ / 안 함 · 고른 것 「마스터에 병합하면 되긴하는데」 · 추천과 같음 · 근거(Claude): 리뷰, QA, CI를 모두 통과함
-- (묻지 않음) 다음에 할 일의 순서 · 상황: 창 밖 팝업(T-365)이 다음 차례로 적혀 있었고, 네트워크 직접 확인은 31개가 남음 · 선택지 네트워크 먼저 ★ / 팝업 먼저 · 고른 것 「일단 네트워크 쪽 부터 먼저 끝내고 싶은데」 · 추천과 같음 · 근거: 「뭐가 계속 나오네」
-- (묻지 않음) 네트워크 화면을 테스트 전에 모두 보기 · 상황: 연결을 켠 화면은 캡처가 없고 그림만 있음 · 선택지 없음 · 고른 것 「일단 html로 나오는 UI들 다 보여줘봐 네트워크만」 · 추천과 — · 근거: 「또 수정하면 곤란하니깐」
-- 회사 PC에서 데몬 두 개를 127.0.0.1로만 연결해 15개를 먼저 돌리기 · 상황: 이 PC에서는 PC 연결을 켜지 않기로 되어 있음, 될지는 확인 전 · 선택지 회사 PC에서 먼저 ★ / 집에서 · 고른 것 「집에서 할거야」 · 추천과 갈림
-Claude decided: Stop reads claude's title sign and codex's OSC 7501 instead of hooks, because the hooks miss turns that start without a prompt (ADR-0579) · the daemon checks and stops in one request (ADR-0576) · light separator and graph node colours match the dark contrast; not seen by the user · red also off "Start fresh" and "Detach Default" (R34) · the "확인 창" group stays under Agents: no outside basis was looked up.
-Told to the user, no objection so far: a claude terminal that waits for an answer to its question, and a codex one whose command goes on in the background after Esc, stop without a question.
+- 새 ID 키를 만들 때 목록을 다시 서명 · 상황: 새 키를 만들면 PC 연결 설정이 모두 거절됨, ADR-0389가 재서명을 반대했음 · 선택지 옛 키로 확인한 목록만 다시 서명 ★ / 안 함 · 고른 것 「ㅇㅇ 쭉 진행해.」 · 추천과 같음 · 근거: 「내 리스트하고는 관련없잖아. 이건 저쪽일이니깐」
+- (묻지 않음) 설정 창 크기를 정하기 전에 조사 · 상황: 720 × 500으로 메인 창과 떨어져 열림 · 선택지 없음 · 고른 것 「화면 크기는 한번 리서치 해보고.」 · 추천과 — · 근거: 「뭔가 메인창이 이리갔다 저리갔다 하고 화면도 작아질텐데 그 상태에서 옵션을 키면 어떻게 되는지.」
+- (묻지 않음) QA 결과를 사용자에게 보이는 방법 · 상황: QA 스킬이 결과 페이지를 만들도록 바뀜 · 선택지 없음 · 고른 것 「QA할때 수정된거 html로 보여주고.」 · 추천과 — · 근거: 「계속 테스트하는데도 한계가 있다.」 · 조건: 「테스트 할 수 없는건 구지 리스트에 없어도되긴함.」
+- (묻지 않음) 회사 PC에서 켜진 상태 확인 · 상황: 켜면 회사 망에 PC 이름과 ID가 알려짐 · 선택지 없음 · 고른 것 「어쨋든 그냥 가정하고 해도됨.」 · 추천과 —
+- (지적) 「레이아웃이  왜저러냐고 저기 들어가는거 맞아?」 → 질문 카드를 설정 화면에서 모두 빼고 창에서 답하게 함
+- (지적) 「확인이 필요한 요청? 구지 이렇게 해야됨?」 → 요청 카드를 빼고 승인 창에서만 답하게 함
+- (지적) 「이건 뭐길레 번잡해」 → Windows 대화상자를 한 문장으로 줄이고 받아들이기는 앱 안에서만 함
+- (묻지 않음) 다음 세션의 일하는 방식 · 상황: 피드백마다 일이 늘고 끝나지 않음 · 선택지 없음 · 고른 것 「다음세션도  다 작업하고 브리핑하라고해」 · 추천과 — · 근거: 「이게 몇일째야」
+Decided by the user on the other PC (in `docs/tracking.md`): T-377, T-383, T-384 directions.
+Open, with a default to build now: the settings window's size (970 x 750) and what it remembers (size only). The user said 「지금 결정할게」 and had not answered when this was saved. If they answer, follow it; else build the default and show it. The focus frame (T-382): build `#737373`, only with two or more content slots, and show it beside the blue one.
+Claude decided: the switch card becomes the page-wide notice instead of a bar (no surveyed product keeps the page's length; the user's rule asks for it) · an agent's request cannot be allowed while the page is blocked · the adopt question in plain words with two answers.
+Not fixed from the review of piece 1, for reference: a refused list write is offered for accepting again and again; the Windows dialog does not say that the list was not written (T-227).
 
 ## Stop conditions
-A master merge · turning the PC link on on the company PC · a screen change without an outside basis or the user's word.
+A master merge · turning the PC link on · stopping the user's own app. Nothing else.
 
 ## Reference paths
-- docs/process/S37-multi-daemon/network-ui.html · README.md there · structure.html (how the link works, for the user)
-- docs/unverified-tests.md (rows with "home") · docs/tracking.md T-298, T-303, T-370
-- docs/process/S92-stop-asks/README.md · docs/conventions/ui-rules.md R26 - R33, R47, R48
+- docs/process/S100-pc-connection-page/trd.md (start with "Changes after the review") · settings-mocks.html · test-result.html · capture-harness/shoot.mjs
+- docs/research/still-pages-and-active-pane-2026-12-30.md (table of the moving parts) · docs/research/settings-window-and-blocked-page-2026-12-30.md
+- docs/decisions/0585, 0586, 0587 · docs/tracking.md T-301, T-377 - T-385 · docs/conventions/ui-rules.md "How a screen change is worked"
 
 ## Resume command
-`git fetch && git switch v0.5.0/chore/network-check && git status -sb | head -3 && git log --oneline -4 && start docs/process/S37-multi-daemon/network-ui.html`
+`git fetch && git switch v0.5.0/fix/pc-connection-page && git status -sb | head -3 && git log --oneline -5`
