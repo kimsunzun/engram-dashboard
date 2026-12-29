@@ -61,8 +61,8 @@ describe('ZoomPercent', () => {
     expect(box().querySelector('button, a, input, [tabindex], .pointer-events-auto')).toBeNull()
   })
 
-  it('stands 20 px from the right edge and from the title row, or from the top without one', () => {
+  it('stands 20 px from the right edge and from the title row, or from the top without one, and higher where the window is too low for that', () => {
     render(<ZoomPercent />)
-    expect([box().style.top, box().style.right]).toEqual(['calc(var(--title-row-height, 0px) + 20px)', '20px'])
+    expect([box().style.top, box().style.right]).toEqual(['min(var(--title-row-height, 0px) + 20px, 100vh - 42px)', '20px'])
   })
 })

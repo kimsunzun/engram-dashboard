@@ -204,7 +204,7 @@ describe('GeneralTab: the default zoom', () => {
   it('names the key that goes back to it in both languages', () => {
     render(<GeneralTab />)
     expect(line()).toContain(en.settings.defaultZoom)
-    expect(line()).toContain('until you press Ctrl+0.')
+    expect(line()).toContain('until you press Ctrl+0')
     act(() => setLanguage('ko'))
     expect(line()).toContain(ko.settings.defaultZoom)
     expect(line()).toContain('Ctrl+0을 누르면') // hangul-ok: the Korean UI table
