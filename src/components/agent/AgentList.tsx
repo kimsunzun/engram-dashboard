@@ -248,6 +248,12 @@ function rowClass(selected: boolean, treeFocused: boolean): string {
   return `h-full rounded-[var(--radius-control)] hover:bg-[var(--row-hover-bg)]${look}`
 }
 
+/** The id of the row whose tree item `el` is; `undefined` = it is none. */
+function rowIdOf(el: Element): string | undefined {
+  const row = el.querySelector<HTMLElement>(':scope > :is([data-agent-row], [data-remote-agent-row], [data-pc-row], [data-pc-more])')?.dataset
+  return row?.agentRow ?? row?.remoteAgentRow ?? row?.pcRow ?? row?.pcMore
+}
+
 /** The layout every row shares; `depth` = levels of indent. No background or fixed colour here: it would beat the selected look. */
 function rowStyle({ node, style, tree }: NodeRendererProps<TreeRow>, depth: number): CSSProperties {
   return {
@@ -710,21 +716,27 @@ export default function AgentList() {
   }, [edit]) // eslint-disable-line react-hooks/exhaustive-deps
   /** What the listeners below read: the edit as last rendered. */
   const latestEdit = useRef<{ edit: typeof edit; commitEdit: AgentRowContextValue['commitEdit'] } | null>(null)
+  // ★react-arborist's focused row is the one with the DOM focus★, whatever gave it that: a press whose click stops at the row's toggle or becomes a
+  //   drag, a menu or a dialog that closes, the window coming back. Of itself it follows only its own keys and a row's click, and the row the keys act on
+  //   would not be the one the person is at. Told by the page, not React, which hears no focus event during a commit.
   // An element that goes with the focus in it tells React of no blur. So where the focus lands next says that it was left:
   //   react-arborist would go on holding the focus and take it to its focused row when that is drawn again;
   //   a rename field scrolled out of the drawn window saves then, as leaving a drawn one does. One not focused yet (a rename opened on a row
   //   out of view) was not left. `inputRef`, not `editField`: on a redraw the row takes the focus before that state is set.
   useEffect(() => {
-    const left = (e: FocusEvent) => {
+    const landed = (e: FocusEvent) => {
       const tree = treeRef.current
-      if (tree?.hasFocus && !treeHostRef.current?.contains(e.target as Node)) tree.onBlur()
+      const inTree = treeHostRef.current?.contains(e.target as Node) === true
+      if (tree?.hasFocus && !inTree) tree.onBlur()
+      const row = inTree ? rowIdOf(e.target as Element) : undefined
+      if (row !== undefined && !tree?.isFocused(row)) tree?.focus(row, { scroll: false })
       const now = latestEdit.current
       if (now?.edit && inputRef.current === null && focusedEdit.current === now.edit) now.commitEdit(now.edit.id)
     }
     // Capture phase: a row stops its focus event (`AgentTreeRow`).
-    document.addEventListener('focusin', left, true)
+    document.addEventListener('focusin', landed, true)
     return () => {
-      document.removeEventListener('focusin', left, true)
+      document.removeEventListener('focusin', landed, true)
       // The tree itself goes: no blur either.
       const now = latestEdit.current
       if (now?.edit) now.commitEdit(now.edit.id)
@@ -733,16 +745,18 @@ export default function AgentList() {
   // Pressing the window-drag area (title row) also ends the edit — commit stays on onBlur.
   useBlurOnDragRegionPress(editingId !== null, inputRef)
   // A field without the focus tells of no blur when the person presses elsewhere: one an agent opened, or one that did not get the focus back after
-  //   a dialog. One of a person's that is scrolled out of view is left by the focus (above). A scroll bar is not elsewhere.
+  //   a dialog. One of a person's that is scrolled out of view is left by the focus (above).
+  // A scroll bar is not elsewhere: the focus stays in the field, and with the field scrolled away the tree does not take it by its own bar.
   useEffect(() => {
     if (edit === null) return
     const onPress = (e: MouseEvent) => {
       if (modalOpen()) return
+      const field = inputRef.current
       if (onScrollbar(e)) {
-        e.preventDefault()
+        const scrolledAway = field === null && edit.byPerson && focusOnBody() && treeHostRef.current?.contains(e.target as Node) === true
+        if (scrolledAway || (field !== null && field === document.activeElement)) e.preventDefault()
         return
       }
-      const field = inputRef.current
       if (field === null ? edit.byPerson : field === document.activeElement || field.contains(e.target as Node)) return
       latestEdit.current?.commitEdit(edit.id)
     }
@@ -868,8 +882,8 @@ export default function AgentList() {
     const was = deleted.current
     if (was === null || !listLoaded || flatRows.some(r => r.id === was.id)) return
     deleted.current = null
-    // A rename open on a row out of the drawn window leaves the focus on the body: the tree taking it would save a half-typed name.
-    if (edit === null) focusHeir(was)
+    // A person's rename open on a row out of the drawn window leaves the focus on the body: the tree taking it would save a half-typed name.
+    if (!edit?.byPerson) focusHeir(was)
   })
   useDialogReturn(deletingNode !== undefined || moving !== undefined, { fallback: treeOrSlot })
 
@@ -1307,12 +1321,23 @@ export default function AgentList() {
     setEdit(entered)
   }
 
-  /** The agent a key or command acts on: `agentId`'s row while the tree is shown, absent = the focused row while the tree has the focus. Only this PC's. */
+  /**
+   * The row a key acts on: the one with the DOM focus. With the focus on the tree itself (a press on the space under the rows) the one drawn as focused,
+   * if it is in view: never one the person cannot tell.
+   */
+  const keyRow = (): string | undefined => {
+    const active = document.activeElement
+    if (active === null || !treeHostRef.current?.contains(active)) return undefined
+    if (active !== treeElement()) return rowIdOf(active)
+    const tree = treeRef.current
+    const focused = tree?.hasFocus ? tree.focusedNode?.id : undefined
+    return focused !== undefined && rowInView(focused) ? focused : undefined
+  }
+  /** The agent a key or command acts on: `agentId`'s row while the tree is shown, absent = the key's (`keyRow`). Only this PC's. */
   const keyTarget = (agentId: string | undefined): AgentTreeNode | undefined => {
-    const host = treeHostRef.current
     // A tree in a hidden tab renders no box.
-    if (!host || (agentId === undefined ? !host.contains(document.activeElement) : host.getClientRects().length === 0)) return undefined
-    const id = agentId ?? treeRef.current?.focusedNode?.id
+    if (agentId !== undefined && !treeHostRef.current?.getClientRects().length) return undefined
+    const id = agentId ?? keyRow()
     return flatRows.find(r => r.id === id)
   }
   const treeKeys = useRef<AgentTreeKeyHandlers>(null!)
@@ -1511,16 +1536,6 @@ export default function AgentList() {
           <div
             data-testid="agent-tree"
             ref={treeHostRef}
-            // react-arborist stops a row's focus event before its own listener, so a focus that comes back straight to the focused row (a
-            //   menu opened from it closes, the window is activated again) leaves the tree drawn as unfocused.
-            onFocusCapture={e => {
-              const tree = treeRef.current
-              const row = e.target.querySelector<HTMLElement>(
-                ':scope > :is([data-agent-row], [data-remote-agent-row], [data-pc-row], [data-pc-more])',
-              )?.dataset
-              const back = row?.agentRow ?? row?.remoteAgentRow ?? row?.pcRow ?? row?.pcMore
-              if (tree && !tree.hasFocus && back !== undefined && back === tree.focusedNode?.id) tree.onFocus()
-            }}
             onKeyDown={e => {
               const focused = treeRef.current?.focusedNode
               if (!focused || !isMenuKey(e.key, e.shiftKey)) return
@@ -1633,7 +1648,7 @@ export default function AgentList() {
 const RowDescriptionContext = createContext<(agentId: string) => string | undefined>(() => undefined)
 
 /**
- * The tree's row (react-arborist's `DefaultRow` with two attribute changes and a right press): a row without children has no `aria-expanded` —
+ * The tree's row (react-arborist's `DefaultRow` with two attribute changes): a row without children has no `aria-expanded` —
  * every node carries `children: []` for the drop rule (`disableDrop`), so react-arborist calls each leaf an open parent; and a row
  * with a failure is described by its full line, which the row itself cuts, so the keyboard reaches it.
  */
@@ -1647,11 +1662,6 @@ function AgentTreeRow({ node, attrs, innerRef, children }: RowRendererProps<Tree
       aria-describedby={describedBy}
       ref={innerRef}
       onFocus={e => e.stopPropagation()}
-      // A right press moves the browser's focus here but not react-arborist's focused row, which the Menu key reads. On the press, not as
-      //   the menu opens: the row takes the focus after that, which would close the menu. Not in the rename field, whose blur ends the edit.
-      onMouseDown={e => {
-        if (e.button === 2 && !(e.target as Element).closest('[data-agent-rename-input]')) node.tree.focus(node.id, { scroll: false })
-      }}
       // A PC and "N more" are no selection (`PcRowView`): the press puts the keyboard there and selects nothing, so what a screen reader
       //   hears as selected stays the row painted so.
       onClick={node.data.kind === 'pc' || node.data.kind === 'more' ? () => node.focus() : node.handleClick}

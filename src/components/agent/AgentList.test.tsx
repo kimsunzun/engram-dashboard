@@ -3463,6 +3463,20 @@ describe('agent tree focus: right press, delete, rename under scrolling', () => 
       expect(clientMock.renameProfile.mock.calls).toEqual([['p1', 'draft']])
     })
 
+    it("further use of the tree's scroll bar with its rename field out of view does not take the focus into the tree, which would save the name", () => {
+      openTree()
+      rename('p1', 'draft')
+      away('p1')
+      const list = document.querySelector<HTMLElement>('[role="tree"] > div')!
+      list.style.overflowY = 'auto'
+      for (const [name, value] of [['offsetWidth', 300], ['clientWidth', 285]] as const) Object.defineProperty(list, name, { configurable: true, value })
+      expect(fireEvent.mouseDown(list, { clientX: 290 })).toBe(false)
+      act(() => screen.getByTestId('elsewhere').focus())
+      expect(clientMock.renameProfile.mock.calls).toEqual([['p1', 'draft']])
+      // Its edit is over.
+      expect(fireEvent.mouseDown(list, { clientX: 290 })).toBe(true)
+    })
+
     it('going to another field while its rename field is out of view saves the name, and leaves the focus there', () => {
       openTree()
       rename('p1', 'draft')
@@ -3830,6 +3844,81 @@ describe('F2 and Del', () => {
     expect(rowOf(B, second.container).contains(document.activeElement)).toBe(true)
   })
 
+  describe('they act on the row with the DOM focus, which has the outline', () => {
+    const outlined = () => [...document.querySelectorAll<HTMLElement>('[data-agent-row]')].filter(row => row.style.outline !== '' && row.style.outline !== 'none').map(row => row.dataset.agentRow)
+    /** A left press as a browser makes it, up to where its click would come. */
+    const hold = (el: HTMLElement) => {
+      expect(fireEvent.mouseDown(el, { button: 0 })).toBe(true)
+      act(() => el.closest<HTMLElement>('[role="treeitem"]')!.focus())
+    }
+    /** The tree with A pressed, then left for a terminal. */
+    const leftFrom = () => {
+      useAgentStore.setState({ profiles: [profile(A, 'C:/a', 1, 'builder'), profile(B, 'C:/b', 2, 'reviewer'), profile(C, 'C:/c', 3, 'writer', B)] })
+      render(
+        <>
+          <AgentList />
+          <button data-testid="elsewhere" />
+        </>,
+      )
+      press(rowOf(A))
+      act(() => screen.getByTestId('elsewhere').focus())
+      expect(outlined()).toEqual([])
+    }
+
+    it.each<[string, (row: HTMLElement) => void]>([
+      ["a press on its toggle", row => {
+        const toggle = row.querySelector<HTMLElement>('[data-agent-toggle]')!
+        hold(toggle)
+        fireEvent.mouseUp(toggle)
+        fireEvent.click(toggle)
+      }],
+      ['a press that becomes a drag', row => {
+        hold(row)
+        fireEvent.dragStart(row, { dataTransfer: { setData: () => {}, setDragImage: () => {}, types: [] } })
+        fireEvent.dragEnd(row)
+      }],
+      ['a focus given to it by a program', row => act(() => row.closest<HTMLElement>('[role="treeitem"]')!.focus())],
+    ])('%s: Del, F2 and the Menu key take that row, not the one pressed last', (_what, go) => {
+      leftFrom()
+      go(rowOf(B))
+      expect(document.activeElement).toBe(treeitemOf(B))
+      expect(outlined()).toEqual([B])
+      key('Delete')
+      expect(asked()).toBe('Delete “reviewer”?')
+      key('Escape')
+      key('F10', { shiftKey: true })
+      expect(screen.getByRole('menu')).not.toBeNull()
+      expect(useAgentStore.getState().selectedAgentId).toBe(B)
+      key('Escape')
+      key('F2')
+      expect(rowOf(B).contains(field())).toBe(true)
+    })
+
+    it('with the focus on the tree itself (a press under the rows) they take the row still outlined', () => {
+      leftFrom()
+      press(rowOf(A))
+      act(() => document.querySelector<HTMLElement>('[role="tree"]')!.focus())
+      expect(document.activeElement).toBe(document.querySelector('[role="tree"]'))
+      expect(outlined()).toEqual([A])
+      key('Delete')
+      expect(asked()).toBe('Delete “builder”?')
+    })
+
+    it('with the focus on the tree itself and that row out of view they do nothing', () => {
+      leftFrom()
+      press(rowOf(A))
+      act(() => document.querySelector<HTMLElement>('[role="tree"]')!.focus())
+      const box = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        return this.dataset.agentRow === undefined ? new DOMRect(0, 0, 200, 400) : new DOMRect(0, -28, 200, 28)
+      })
+      key('Delete')
+      key('F2')
+      box.mockRestore()
+      expect(question()).toBeNull()
+      expect(field()).toBeNull()
+    })
+  })
+
   it("a row's menu shows the keys beside its entries", () => {
     useAgentStore.setState(three())
     render(<AgentList />)
@@ -3887,6 +3976,31 @@ describe('F2 and Del', () => {
       type('author')
       key('Enter')
       expect(clientMock.renameProfile.mock.calls).toEqual([[C, 'author']])
+    })
+
+    it('its open field does not keep the focus from the next row after a delete', async () => {
+      useAgentStore.setState(three())
+      render(<AgentList />)
+      press(rowOf(B))
+      key('Delete')
+      fireEvent.click(screen.getByTestId('agent-delete-confirm'))
+      await settled()
+      rename(A)
+      drop(B)
+      expect(document.activeElement).toBe(treeitemOf(C))
+      expect(rowOf(A).contains(field())).toBe(true)
+    })
+
+    it('its open field, without the focus, leaves the scroll bars of the window alone, and a press on one leaves it open', () => {
+      useAgentStore.setState(three())
+      render(<AgentList />)
+      press(rowOf(B))
+      rename(A)
+      const box = document.querySelector<HTMLElement>('[role="tree"] > div')!
+      box.style.overflowY = 'auto'
+      for (const [name, value] of [['offsetWidth', 300], ['clientWidth', 285]] as const) Object.defineProperty(box, name, { configurable: true, value })
+      expect(fireEvent.mouseDown(box, { clientX: 290 })).toBe(true)
+      expect(field()).not.toBeNull()
     })
 
     it("a person's F2 goes into the field an agent opened there", () => {
