@@ -4,7 +4,7 @@
 
 - One topic = one `docs/process/S<n>-<slug>/` folder. `S<n>` is that topic's number, set by CLAUDE.md 「Branches and commits」.
 - Inside the folder = `README.md` · `prd.md` · `trd.md`. If one topic has several PRDs · TRDs, use `prd-<subtitle>.md` · `trd-<subtitle>.md`.
-- `README.md` = one paragraph on what it is · 「How it was decided」 (CLAUDE.md 「Development order」) · the canonical ADRs · tracking numbers · the list of that folder's TRD files (one status line per file). Per-stage status lives in the parent TRD's item and is not repeated in README.
+- `README.md` = one paragraph on what it is · the canonical ADRs · tracking numbers · the list of that folder's TRD files (one status line per file). Per-stage status lives in the parent TRD's item and is not repeated in README.
 - If `README.md` is missing, create it in the next hardening commit.
 
 ## PRD — what · why

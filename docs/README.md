@@ -74,7 +74,7 @@ This is **jump-style consumption**, not a read-through — narrow down to the ar
 
 - You made a design **decision** (+ discarded alternatives) → an ADR in `decisions/` (read the related ADRs before working)
 - Something to handle **later**, not now, or an open question → `tracking.md` (T-/D-)
-- A **page shown to the user** on the way (explanation, figure, mock) → the work folder, with one line under 「How it was decided」 in its `README.md` (rule: `../CLAUDE.md` 「Development order」)
+- A **page shown to the user** on the way (explanation, figure, mock) → the work folder; it needs no link
 - **What was done, when** → the commit message (`S<n>:` title) + the work folder's `README.md` TRD status line
 - **Research** before a step starts → `research/`, plus its line in `research/README.md`
 - **Refactoring** boundary measurements · structural-debt measurements · plans → `refactoring/` (not a decision — if you decide, record it in `decisions/` and link from there. 「나중에 다룬다」 (handle later) goes to `tracking.md` as a T-)
