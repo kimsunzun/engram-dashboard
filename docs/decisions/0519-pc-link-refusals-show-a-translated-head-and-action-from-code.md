@@ -1,7 +1,7 @@
 # ADR-0519: PC-link refusals show a translated head and action from code and a typed reason, with the daemon detail as the cause
 
-- Status: Accepted (2026-12-17, basis: T-225 TRD `docs/process/S37-multi-daemon/trd-refusal-lines.md`, PRD+TRD review full PASS)
-- Related: ADR-0373 (UI text en + ko, translated at render) · ADR-0446 (failure reporting) · ADR-0394 (humans approve trust changes) · ADR-0518 · S38 TRD D1
+- Status: Accepted (2026-12-17, basis: T-225 TRD `docs/process/S37-multi-daemon/trd-refusal-lines.md`, PRD+TRD review full PASS) · partly replaced by ADR-0586 (decisions 1 and 3 on reasons and the shown cause)
+- Related: ADR-0373 (UI text en + ko, translated at render) · ADR-0446 (failure reporting) · ADR-0394 (humans approve trust changes) · ADR-0518 · S38 TRD D1 · Amended by ADR-0586 (decisions 1 and 3 on reasons and the shown cause)
 
 ## Context
 Every PC-link place that shows a daemon refusal (Add, Edit, Remove, the network controls, request answers, knock Ignore, new ID key, the approval popup, the leave prompt) showed the raw English text "Failed: <CODE>: <detail>". `CONFLICT` alone covers unrelated causes (link off, link down, already trusted, T-221 re-ask), and an approval whose apply failed after the request was consumed was shown as a failed answer to retry or as "no longer waiting". S38 TRD D1 had kept English causes inside a translated head and rejected per-code translation "not now", because the other surfaces receive plain strings; the PC-link surfaces already receive `BusCommandError` with `code` and `args`.
