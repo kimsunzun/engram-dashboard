@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>확대 비율 표시 - 비교 그림</title>
+<style>
+body{margin:0;background:#161616;color:#ececec;font:15px/1.6 'Segoe UI','Malgun Gothic',sans-serif}
+main{max-width:1320px;margin:0 auto;padding:32px 24px 64px}
+h1{font-size:24px;margin:0 0 8px}h2{font-size:18px;margin:40px 0 4px}p{margin:4px 0 12px;color:#c7c7c7}
+.tag{font-size:12px;background:#4a9eff;color:#08131f;border-radius:4px;padding:2px 8px;margin-left:8px;vertical-align:2px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+figure{margin:0;min-width:0}figcaption{font-size:13px;color:#a9a9a9;margin-bottom:6px}
+.win{zoom:1.2;position:relative;height:190px;background:#1f1f1f;border:1px solid #4e4e4e;overflow:hidden;font-size:12px;line-height:1.4}
+.row{display:flex;align-items:flex-end;height:40px;background:#333;padding-left:12px;box-sizing:border-box}
+.tab{width:104px;height:34px;box-sizing:border-box;padding:0 5px 0 12px;display:flex;align-items:center;justify-content:space-between;color:#c7c7c7}
+.tab.on{background:#1f1f1f;color:#ececec;border-radius:8px 8px 0 0}
+.add{width:28px;height:34px;display:flex;align-items:center;justify-content:center;color:#c7c7c7;font-size:16px}
+.gap{flex:1}.cell{width:28px;height:40px;display:flex;align-items:center;justify-content:center}.cap{width:46px}
+svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.term{padding:10px 12px;font:12px/1.5 Consolas,monospace;color:#ccc;white-space:pre}
+.pop{position:absolute;top:44px;right:172px;background:#2a2a2a;border:1px solid #434343;border-radius:8px;box-shadow:0 8px 24px #0008;padding:8px 10px;display:flex;align-items:center;gap:6px;font-size:13px}
+.pop b{font-weight:500;min-width:52px}.ib{width:26px;height:26px;display:flex;align-items:center;justify-content:center}
+.btn{background:#3a3a3a;border:1px solid #444;border-radius:6px;padding:3px 12px;font-weight:500}
+.hot{background:#ffffff29;border-radius:6px;width:24px;height:24px;display:flex;align-items:center;justify-content:center}
+ul{padding-left:20px;color:#c7c7c7}a{color:#7db8ff}
+</style></head><body><main>
+<h1>확대 비율 표시</h1>
+<p>Ctrl+= / Ctrl+- 로 창 전체를 키우거나 줄일 때, 지금 몇 %인지 보여주는 표시입니다. 확대 기능은 이미 있고 표시만 없습니다. 아래는 모두 120%로 키운 창입니다.</p>
+<div id="out"></div>
+<h2>출처</h2>
+<ul>
+<li>Chrome: <a href="https://github.com/chromium/chromium/blob/main/chrome/browser/ui/views/location_bar/zoom_bubble_view.cc">zoom_bubble_view.cc</a> (비율, -, +, Reset, 1.5초 뒤 닫힘), <a href="https://github.com/chromium/chromium/blob/main/chrome/browser/ui/views/zoom/zoom_view_controller.cc">zoom_view_controller.cc</a> (기본 비율이 아니면 아이콘이 남음)</li>
+<li>VS Code: <a href="https://github.com/microsoft/vscode/blob/main/src/vs/workbench/electron-browser/window.ts">window.ts</a> 의 ZoomStatusEntry (상태 표시줄 아이콘, 열면 -, 단계, +, Reset, 설정)</li>
+</ul>
+</main><script>
+const S=(p)=>'<svg viewBox="0 0 24 24">'+p+'</svg>';
+const I={zoom:S('<circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35M11 8v6M8 11h6"/>'),x:S('<path d="M18 6 6 18M6 6l12 12"/>'),min:S('<path d="M5 12h14"/>'),plus:S('<path d="M5 12h14M12 5v14"/>'),max:S('<rect x="3" y="3" width="18" height="18" rx="2"/>'),
+hide:S('<path d="M10.7 5.1A10.7 10.7 0 0 1 21.9 11.7a1 1 0 0 1 0 .7 10.8 10.8 0 0 1-1.4 2.5M14.1 14.2a3 3 0 0 1-4.2-4.2M17.5 17.5a10.8 10.8 0 0 1-15.4-5.1 1 1 0 0 1 0-.7 10.8 10.8 0 0 1 4.4-5.2M2 2l20 20"/>'),
+gear:S('<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>')};
+const win=(icon,pop,hot)=>'<div class="win"><div class="row"><div class="tab on">Tab 1'+I.x+'</div><div class="tab">Tab 2'+I.x+'</div><div class="add">+</div><div class="gap"></div>'+(icon?'<div class="cell"><span class="'+(hot?'hot':'')+'" style="display:flex">'+I.zoom+'</span></div>':'')+'<div class="cell">'+I.gear+'</div><div class="cell">1</div><div class="cell cap">'+I.min+'</div><div class="cell cap">'+I.max+'</div><div class="cell cap">'+I.hide+'</div></div><div class="term">PS C:\\work&gt; git status\nOn branch main\nnothing to commit, working tree clean\nPS C:\\work&gt; _</div>'+(pop?'<div class="pop"><b>120%</b><span class="ib">'+I.min+'</span><span class="ib">'+I.plus+'</span><span class="btn">Reset</span></div>':'')+'</div>';
+const sec=(t,rec,d,a,b)=>'<h2>'+t+(rec?'<span class="tag">추천</span>':'')+'</h2><p>'+d+'</p><div class="pair"><figure><figcaption>'+a[0]+'</figcaption>'+a[1]+'</figure><figure><figcaption>'+b[0]+'</figcaption>'+b[1]+'</figure></div>';
+document.getElementById('out').innerHTML=
+sec('지금',false,'화면이 커질 뿐 몇 %인지 보이지 않습니다. 원래대로 돌리려면 Ctrl+0을 알아야 합니다.',['Ctrl+= 를 누른 직후',win()],['2초 뒤',win()])+
+sec('Chrome처럼',true,'키를 누르면 비율이 잠깐 떴다가 1.5초 뒤 사라집니다. 100%가 아닌 동안에는 돋보기 아이콘이 남고, 누르면 같은 창이 다시 열립니다. 떠 있는 동안 오른쪽 위 내용을 조금 가립니다.',['Ctrl+= 를 누른 직후',win(1,1)],['2초 뒤',win(1)])+
+sec('VS Code처럼',false,'저절로 뜨는 것은 없고 돋보기 아이콘만 생깁니다. 비율은 아이콘을 눌러야 보입니다. VS Code는 아래쪽 상태 표시줄에 두지만 이 앱에는 그 줄이 없어 제목 줄에 그렸습니다.',['Ctrl+= 를 누른 직후',win(1)],['아이콘을 눌렀을 때',win(1,1,1)]);
+</script></body></html>

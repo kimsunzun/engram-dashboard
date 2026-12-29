@@ -1,4 +1,4 @@
-// TRD S21-slot-docking §3-8: this window's window facts (restored inner size · maximized · frame inset · front window · chrome shape — the last two TRD S26-window-chrome §6-5) — pulled once at mount with `window_frame`, then `window:frame` (pushed by the shell only on change) is received and only the last value held. The source webview uses it at dragstart to compute the original size (R7 · R22), and the title row to draw maximize · dimming · buttons (TRD S26-window-chrome §7 — `subscribe`).
+// TRD S21-slot-docking §3-8: this window's window facts (restored inner size · maximized · full screen · frame inset · front window · chrome shape — the last two TRD S26-window-chrome §6-5) — pulled once at mount with `window_frame`, then `window:frame` (pushed by the shell only on change) is received and only the last value held. The source webview uses it at dragstart to compute the original size (R7 · R22), and the title row to draw maximize · dimming · buttons (TRD S26-window-chrome §7 — `subscribe`).
 // It is communication outside the drag, so it is received without blocking even during a drag (ADR-0297); the drag reads the value once at dragstart.
 // ★Do not compute the frame inset in the web as `outer* − inner*`★ — whether that matches the window frame on WebView2 is untested, so only the shell-computed value is used.
 // Why invoke/listen are called directly · how it is cut apart: same as `tabDrop.ts` (the shell owns it · not a bus command · ADR-0012).
@@ -73,10 +73,11 @@ function frameOf(raw: unknown): WindowFrame | null {
     !finite(zoom) ||
     zoom <= 0 ||
     typeof v.maximized !== 'boolean' ||
+    typeof v.fullscreen !== 'boolean' ||
     typeof v.focused !== 'boolean'
   )
     return null
-  return { restored, maximized: v.maximized, insets, focused: v.focused, caption, zoom }
+  return { restored, maximized: v.maximized, fullscreen: v.fullscreen, insets, focused: v.focused, caption, zoom }
 }
 
 export function createWindowFrame(ipc: WindowFrameIpc): WindowFrameSource {

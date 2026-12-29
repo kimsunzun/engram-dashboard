@@ -23,6 +23,7 @@ import { fakeKeybindingsClient, keybindingsSnapshot } from '../../../api/testing
 import type { WindowFrame, WindowFrameSource } from '../dock/windowFrame'
 import { __resetMinSizeReportForTest, minWindowSizeSettled } from './minSizeReport'
 import TitleRow from './TitleRow'
+import FloatingLayer from '../../ui/FloatingLayer'
 import type { RunResult } from '../../ui/daemonWait'
 import { en } from '../../../i18n/en'
 import { askedLeave, register as registerPanel } from '../../../slots/settings/leaveCheck'
@@ -38,6 +39,7 @@ declare const process: { cwd(): string }
 const FRAME: WindowFrame = {
   restored: { w: 1200, h: 800 },
   maximized: false,
+  fullscreen: false,
   insets: { t: 0, r: 0, b: 0, l: 0 },
   focused: true,
   caption: { buttons: true, leading_inset: 0, snap_overlay: false },
@@ -159,6 +161,54 @@ describe('TitleRow — layout · drag spot', () => {
     expect([published(), row().style.height]).toEqual(['40px', '40px'])
     view.unmount()
     expect(published()).toBe('')
+  })
+
+  // ADR-0580: the tab bar in it receives the window facts, so it must stay mounted.
+  it('full screen hides the row without unmounting it and publishes height 0; left, both are as before', () => {
+    const published = () => document.documentElement.style.getPropertyValue('--title-row-height')
+    for (const maximized of [false, true]) {
+      const f = fakeFrame({ ...FRAME, maximized })
+      const view = renderRow({ frame: f.source })
+      const before = [row().style.display, row().style.height, published()]
+      expect(before).toEqual(['flex', '40px', '40px'])
+      const bar = screen.getByTestId('tab-bar')
+      f.set({ ...FRAME, maximized, fullscreen: true })
+      expect([row().style.display, published()]).toEqual(['none', '0px'])
+      expect(screen.getByTestId('tab-bar')).toBe(bar)
+      f.set({ ...FRAME, maximized })
+      expect([row().style.display, row().style.height, published()]).toEqual(before)
+      view.unmount()
+    }
+  })
+
+  // The loading and the boot failure screen have no other way to close the window.
+  it('without a window number the row is shown in full screen too', () => {
+    const f = fakeFrame({ ...FRAME, fullscreen: true })
+    renderRow({ frame: f.source, number: null })
+    expect([row().style.display, document.documentElement.style.getPropertyValue('--title-row-height')]).toEqual(['flex', '40px'])
+  })
+
+  it('a box beside something in the page moves with it when the row goes, whether the window is resized before or after', () => {
+    const resize = () => act(() => void window.dispatchEvent(new Event('resize')))
+    for (const order of ['before', 'after']) {
+      const f = fakeFrame()
+      renderRow({ frame: f.source })
+      const top = () => (row().style.display === 'none' ? 100 : 140)
+      render(
+        <FloatingLayer anchor={() => ({ kind: 'point', x: 10, y: top() })} onBack="not-a-layer">
+          <p>box</p>
+        </FloatingLayer>,
+      )
+      const box = screen.getByText('box').parentElement!
+      const was = parseFloat(box.style.top)
+      if (order === 'before') resize()
+      f.set({ ...FRAME, fullscreen: true })
+      if (order === 'after') resize()
+      expect(parseFloat(box.style.top), order).toBe(was - 40)
+      f.set(FRAME)
+      expect(parseFloat(box.style.top), order).toBe(was)
+      cleanup()
+    }
   })
 
   it('before receiving the window fact = the same height · front window · draws buttons', () => {
@@ -484,6 +534,24 @@ describe('TitleRow — minimum window size report', () => {
     expect(minReports()).toEqual([
       { width: 271, height: 59 },
       { width: 390, height: 84 },
+    ])
+  })
+
+  // ADR-0580: the hidden badge has no width, and would make a two-digit window's minimum too small.
+  it('nothing is sent in full screen; a zoom step taken there is sent on leaving', async () => {
+    measureMarkerByDigits()
+    const f = fakeFrame()
+    render(rowWith(100, f.source))
+    await settle()
+    f.set({ ...FRAME, fullscreen: true })
+    f.set({ ...FRAME, fullscreen: true, zoom: 1.2 })
+    await settle()
+    expect(minReports()).toEqual([{ width: 334, height: 70 }])
+    f.set({ ...FRAME, zoom: 1.2 })
+    await settle()
+    expect(minReports()).toEqual([
+      { width: 334, height: 70 },
+      { width: 401, height: 84 },
     ])
   })
 

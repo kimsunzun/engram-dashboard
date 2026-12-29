@@ -702,6 +702,12 @@ mod tests {
         fn unmaximize(&self, _: &str) -> Result<(), String> {
             unreachable!()
         }
+        fn enter_full_screen(&self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        fn leave_full_screen(&self, _: &str, _: bool) -> Result<(), String> {
+            unreachable!()
+        }
         fn defer_maximized(&self, _: &str, _: bool) {
             unreachable!()
         }

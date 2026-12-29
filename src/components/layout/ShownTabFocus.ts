@@ -13,6 +13,7 @@
 //   already run — every look happens in this component's passive effect, and React runs the effects of the commit that closed it before it.
 // - ★The same when a slot came to fill the tab, or no longer does★ (ADR-0574): what had the focus may be hidden now, and the slot that fills the tab is the
 //   focused one. After it the focus is still in that slot, so nothing is moved.
+// - ★The same when the title row went with full screen★ (ADR-0580): a button or a name field there had the focus.
 // - ★A person's choice of the agent a slot shows moves it too★ (`slotFocusRequestStore.ts`): into that slot once it shows that agent, by the rule for a
 //   focused slot, and the ring with it. It is over when that cannot come any more (something else was put there, the agent ended, the slot closed or is
 //   hidden behind one that fills the tab) and when the person went elsewhere meanwhile, by a press, by the focus or by F6, or another tab is shown.
@@ -24,7 +25,7 @@
 // ADR-0526 decision 2: this moves the DOM focus; the keymap still reads its area from there, never from the shell's focused slot.
 
 import { invoke } from '@tauri-apps/api/core'
-import { useEffect, useReducer, useRef, type RefObject } from 'react'
+import { useEffect, useReducer, useRef, useSyncExternalStore, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 
 import type { LayoutNode, ViewSnapshot } from '../../api/layoutTypes'
@@ -38,6 +39,7 @@ import { modalOpen, useModalOpen } from '../ui/modalStack'
 import { contentRoot, focusOnBody, SLOT_ROOT_ATTR } from '../ui/returnFocus'
 import { tabbables } from '../ui/tabbable'
 import { slotIds } from './dock/dockedTree'
+import { windowFrame } from './dock/windowFrame'
 import { drawn, FAILED_START, focusContent, giveFocus, terminalInput, textSelectedIn } from './terminalFocus'
 
 /** What had the focus last in each tab and in each slot of this window, by the id of either. */
@@ -161,6 +163,7 @@ export default function ShownTabFocus({ shown, bar }: { shown: string | null; ba
   const view = useViewStore(s => selectView(s, shown))
   // Rendered again when the last dialog closes.
   useModalOpen()
+  const fullscreen = useSyncExternalStore(windowFrame.subscribe, () => windowFrame.current()?.fullscreen ?? false)
   const [, lookAgain] = useReducer((n: number) => n + 1, 0)
   const request = useSlotFocusRequest(s => s.request)
   const generation = useViewStore(s => (request === null ? 0 : (s.slotGenerations[request.slotId] ?? 0)))
@@ -172,7 +175,7 @@ export default function ShownTabFocus({ shown, bar }: { shown: string | null; ba
    * it back to the button when it closes.
    */
   const pressed = useRef<Element | null>(null)
-  const before = useRef<{ shown: string | null; slots: string[]; expanded: boolean }>({ shown: null, slots: [], expanded: false })
+  const before = useRef<{ shown: string | null; slots: string[]; expanded: boolean; fullscreen: boolean }>({ shown: null, slots: [], expanded: false, fullscreen: false })
 
   useEffect(() => {
     const row = bar.current
@@ -258,10 +261,10 @@ export default function ShownTabFocus({ shown, bar }: { shown: string | null; ba
     const was = before.current
     const slots = view === null ? [] : slotIds(view.layout)
     const expanded = view?.expanded ?? false
-    before.current = { shown, slots, expanded }
+    before.current = { shown, slots, expanded, fullscreen }
     // An element of a closed tab would keep its whole canvas in memory.
     for (const [id, el] of lastFocused) if (!el.isConnected) lastFocused.delete(id)
-    if (was.shown !== shown || was.expanded !== expanded || (view !== null && was.slots.some(id => !slots.includes(id)))) wanted.current = true
+    if (was.shown !== shown || was.expanded !== expanded || was.fullscreen !== fullscreen || (view !== null && was.slots.some(id => !slots.includes(id)))) wanted.current = true
     enterArriving()
     const holding = document.activeElement
     if (holding?.matches(STAND_IN)) focusContent(holding.closest(SLOT_FRAME_SELECTOR)!)

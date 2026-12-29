@@ -22,6 +22,7 @@ const CAPTION = { buttons: true, leading_inset: 0, snap_overlay: false }
 const PULLED: WindowFrame = {
   restored: { w: 1200, h: 800 },
   maximized: false,
+  fullscreen: false,
   insets: { t: 31, r: 8, b: 8, l: 8 },
   focused: true,
   caption: CAPTION,
@@ -30,6 +31,7 @@ const PULLED: WindowFrame = {
 const PUSHED: WindowFrame = {
   restored: { w: 1000, h: 700 },
   maximized: true,
+  fullscreen: false,
   insets: { t: 31, r: 8, b: 8, l: 8 },
   focused: false,
   caption: CAPTION,
@@ -115,11 +117,12 @@ describe('windowFrame', () => {
       { ...PUSHED, zoom: undefined },
       { ...PUSHED, zoom: 0 },
       { ...PUSHED, zoom: Number.NaN },
+      { ...PUSHED, fullscreen: undefined },
     ]) {
       f.push(bad)
     }
     expect(src.current()).toBeNull()
-    expect(warn).toHaveBeenCalledTimes(11)
+    expect(warn).toHaveBeenCalledTimes(12)
   })
 
   it('on detach it releases the registration and does not pass on later events', async () => {

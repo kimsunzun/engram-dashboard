@@ -7,7 +7,7 @@
 // ★While one is open the rest of the window is inert★ through this window's modal stack (`modalStack.ts` `useModalLayer`): only the
 //   topmost modal applies inert — to the app, but for the live parts of the title row, and to the overlays of the modals beneath it —
 //   and when it closes the next one down applies it again and is told so (`onTopAgain`).
-// ★The shortcut dispatcher is paused★ with a hold of the modal's own (`pauseKeybindings` — released on unmount), taken right after commit,
+// ★The shortcut dispatcher is paused★, but for F11 (`Command.underModal`, ADR-0580), with a hold of the modal's own (`pauseKeybindings` — released on unmount), taken right after commit,
 //   before paint, so no key in between reaches a shortcut beneath it. Tab stays inside the dialog box and skips disabled controls.
 // ★A portal's events still bubble up the React tree★ to the slot's `LayoutLeaf` (its click focuses the slot, its right-click opens the
 //   slot menu), so the overlay stops click, context menu, mouse, pointer and key events.

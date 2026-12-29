@@ -275,6 +275,18 @@ describe('tabCommands routing (window resolution)', () => {
     expect(controlWindowSpy).not.toHaveBeenCalled()
   })
 
+  // ADR-0580: which of the two it is, the shell reads.
+  it('window.toggleFullScreen → window_control toggle_full_screen of this window, main or a pop-out, whatever the arguments; a refusal keeps its reason', async () => {
+    for (const label of ['main', POPUP]) {
+      if (label !== 'main') window.location.hash = `#/popup?window=${label}`
+      controlWindowSpy.mockClear()
+      await expect(run('window.toggleFullScreen', { window: 'other', slotId: 's' })).resolves.toEqual({})
+      expect(controlWindowSpy).toHaveBeenCalledExactlyOnceWith(label, 'toggle_full_screen')
+    }
+    controlWindowSpy.mockRejectedValueOnce('a minimized window — first window.raise')
+    await expect(run('window.toggleFullScreen')).rejects.toThrow('[window.toggleFullScreen] a minimized window — first window.raise')
+  })
+
   it('window state commands do not fold an empty window into this window either', () => {
     expect(() => run('window.maximize', { window: '  ' })).toThrow(/^\[window\.maximize\] window must be a non-empty/)
     expect(controlWindowSpy).not.toHaveBeenCalled()

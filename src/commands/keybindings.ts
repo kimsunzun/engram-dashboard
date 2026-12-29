@@ -1,8 +1,8 @@
 // ADR-0505: one keymap per webview — the window's capture-phase keydown listener and the resolver entry it shares with the terminal
-//   pre-key hook. Both entry points run the same order: the Modal pause first, then the repeats of a spent press, then the IME and key-shape checks (`keymap/keyEvent.ts`),
-//   then the area chain from DOM focus and the row choice (`keymap/areas.ts`, `keymap/resolver.ts`). A consumed key has its default
-//   prevented and its propagation stopped and runs exactly one command, or none when it is a repeat that has no business where it arrives
-//   (`handleKeydown`); any other key reaches the element untouched.
+//   pre-key hook. Both entry points run the same order: the repeats of a spent press (not under a Modal), then the IME and key-shape checks
+//   (`keymap/keyEvent.ts`), then the area chain from DOM focus and the row choice (`keymap/areas.ts`, `keymap/resolver.ts`), then the Modal pause,
+//   which lets only an `underModal` command run (ADR-0580). A consumed key has its default prevented and its propagation stopped and runs exactly
+//   one command, or none when it is a repeat that has no business where it arrives (`handleKeydown`); any other key reaches the element untouched.
 // Rows = default rows (code) + the user rows of the shell's keybindings file (`api/keybindingsClient.ts`).
 
 import { keybindingsClient, type KeybindingsClient, type KeybindingsSnapshot } from '../api/keybindingsClient'
@@ -19,7 +19,7 @@ const pauses = new Set<symbol>()
 /**
  * Stops shortcut firing in this window until the returned release is called (calling it again does nothing). Owners = the shared
  * `Modal` (ADR-0484), one hold per open modal, so one closing does not resume shortcuts under another still open. If a
- * modal blocked only the mouse, shortcuts would change the screen beneath it. Both entry points check it first. Separate per window
+ * modal blocked only the mouse, shortcuts would change the screen beneath it. A command marked `underModal` still runs. Separate per window
  * (this module is one per webview).
  */
 export function pauseKeybindings(): () => void {
@@ -72,14 +72,15 @@ function notePress(e: KeyboardEvent): void {
  * consumed (a command ran, or the key is a repeat that has no business here; default prevented, propagation stopped); `false` = the key goes on to its element.
  * ★A repeat only goes on with what its press did★: on another element than the press it runs no other command, and a terminal or a text field does not
  * get it — the press sent the focus there. Tab still goes on through the fields. On the element of the last press nothing is held back but what is
- * spent: an IME can end a syllable by one Enter and send another.
+ * spent: an IME can end a syllable by one Enter and send another. While a modal is open none of this holds a repeat back: every key is the modal's but
+ * that of an `underModal` command.
  */
 export function handleKeydown(e: KeyboardEvent): boolean {
   noteKeydown(composition, e)
   notePress(e)
-  if (pauses.size > 0) return false
+  const paused = pauses.size > 0
   const began = press?.key === keyOf(e) ? press : null
-  if (e.repeat && began?.spent) return consume(e)
+  if (!paused && e.repeat && began?.spent) return consume(e)
   const target = e.target instanceof Element ? e.target : null
   const inTerminal = target !== null && target.closest('.xterm') !== null
   // Without its press the key went down in another window.
@@ -93,6 +94,7 @@ export function handleKeydown(e: KeyboardEvent): boolean {
           focusedSlot,
         )
       : null
+  if (paused && !(decision?.kind === 'run' && decision.command.underModal)) return false
   if (decision?.kind !== 'run') return strayed && (inTerminal || (isTypingTarget(target) && e.key !== 'Tab')) ? consume(e) : false
   if (decision.command.oncePerPress && e.repeat) return consume(e)
   if (strayed && began?.command !== decision.command.id) return consume(e)

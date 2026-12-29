@@ -338,10 +338,10 @@ function chromeOf(canvas: Element | null, viewport: SizeCss): SizeCss {
   return { w: Math.max(0, viewport.w - c.width), h: Math.max(0, viewport.h - c.height) }
 }
 
-/** Decision material of this tab bar — the row is measured at that time (so it is right even if the window size changes). */
+/** Decision material of this tab bar — the row is measured at that time (so it is right even if the window size changes). In full screen there is no tab bar to drop on (ADR-0580): the hidden row measures as nothing at the window's top left. */
 function geometryOf(o: UseTabDragSourceOptions, d: DrawnStrip | null): StripGeometry | null {
   const row = o.row.current
-  if (row === null || d === null) return null
+  if (row === null || d === null || windowFrame.current()?.fullscreen) return null
   const m = measureStrip({ row, add: o.add.current })
   const title = o.titleRow?.current?.getBoundingClientRect()
   // Base = just before the first tab ~ `+` × title row (the tab bar row if absent) — to its right is not the zone (`stripZoneArea` · T-66).

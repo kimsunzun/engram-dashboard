@@ -4355,6 +4355,7 @@ impl World {
                 WindowPlacement {
                     minimized: false,
                     maximized,
+                    fullscreen: false,
                     bounds,
                 },
             )

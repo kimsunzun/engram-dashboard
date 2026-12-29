@@ -72,7 +72,7 @@ User decisions they rest on: the bar for a convention (ADR-0568); F11 hides the 
 | snap overlay | page to shell | unchanged: `devicePixelRatio` holds the zoom (measured) |
 | `screen.avail*`, `outerWidth`, `screenX` in the page | - | window pixels already, never mixed with `innerWidth` or a rectangle without the factor (`useTabDragSource` does today) |
 
-26. No zoom indicator now. Chrome and VS Code show one (R2 C3); it is a new screen element, so it is proposed to the user with pictures apart from this.
+26. No zoom indicator in this unit. Chrome and VS Code show one (R2 C3); it was shown to the user with pictures apart from this (`zoom-indicator-mocks.html`), and what they decided on 2026-12-29 is in `README.md`, "The zoom percentage". It is not built.
 
 ### All four
 27. F11, Ctrl+Shift+Enter and the zoom keys run once per press (`oncePerPress`; Chromium's `kRepeatableCommandIds` in `accelerator_table.cc`, read 2026-12-28, holds find next / previous, focus next / previous pane, move tab and select tab only); F6 repeats (Chromium `IDC_FOCUS_NEXT_PANE`).
@@ -91,7 +91,7 @@ User decisions they rest on: the bar for a convention (ADR-0568); F11 hides the 
 - Phone: none of the four; the shell refuses with a reason.
 
 ## 4. Units (one after the other; each green and reviewed)
-1. F6 (page) - Implemented. 2. Expand a slot (shell + page) - Implemented. 3. Zoom (shell + page) - Implemented. 4. Full screen (shell + page). Zoom and full screen changed places 2026-12-29.
+1. F6 (page) - Implemented. 2. Expand a slot (shell + page) - Implemented. 3. Zoom (shell + page) - Implemented. 4. Full screen (shell + page) - Implemented. Zoom and full screen changed places 2026-12-29.
 ADRs before unit 1 (A with B, C, D): the decisions above that later work relies on; C also amends ADR-0303, ADR-0540, ADR-0484 decision 1 and the modal line of ADR-0505, and ui-rules R15, B amends ADR-0569 and R45.
 
 ## 5. Measured before the units (results: `measured-zoom-fullscreen.md`)

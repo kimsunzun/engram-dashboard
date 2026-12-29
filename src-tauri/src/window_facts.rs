@@ -16,7 +16,8 @@ use crate::layout::WindowAttrs;
 /// Window fact — shell → that window's event `window:frame` (only when the value changes) · the answer of `window_frame`, pulled at mount.
 ///
 /// - `restored`: that window's normal (restored) inner size — even while maximized it is the size before maximize. `null` if not yet known.
-/// - `maximized`: is it maximized.
+/// - `maximized`: is it maximized; in full screen, whether leaving gives a maximized window.
+/// - `fullscreen`: does it cover its monitor — the page hides the title row then.
 /// - `insets`: window frame = outer rectangle − inner rectangle (window px — divided by that window's scale factor · including the invisible resize border).
 /// - `zoom`: window px per page px of that window's page (1 = 100%). `restored` and `insets` are window px: the page multiplies its own measures
 ///   by `zoom` before it adds them to these or sends them to the shell.
@@ -29,6 +30,8 @@ use crate::layout::WindowAttrs;
 pub struct WindowFrame {
     pub restored: Option<SizeCss>,
     pub maximized: bool,
+    // ADR-0580
+    pub fullscreen: bool,
     pub insets: Insets,
     pub focused: bool,
     pub caption: CaptionChrome,
@@ -90,6 +93,7 @@ pub fn window_frame(seen: &FrameSeen, insets: Insets) -> WindowFrame {
     WindowFrame {
         restored: seen.attrs.bounds.map(|b| SizeCss { w: b.w(), h: b.h() }),
         maximized: seen.attrs.maximized,
+        fullscreen: seen.fullscreen,
         insets,
         focused: seen.focused,
         caption: seen.caption,
@@ -97,10 +101,11 @@ pub fn window_frame(seen: &FrameSeen, insets: Insets) -> WindowFrame {
     }
 }
 
-/// One window as read now — `minimized` · `geom` are getters (read holding no lock), `attrs` is that window's model value, `focused` is that window's focus event value or the OS foreground-window decision, `caption` is an OS constant (TRD S26-window-chrome §6-5).
+/// One window as read now — `minimized` · `fullscreen` · `geom` are getters (read holding no lock), `attrs` is that window's model value, `focused` is that window's focus event value or the OS foreground-window decision, `caption` is an OS constant (TRD S26-window-chrome §6-5).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameSeen {
     pub minimized: bool,
+    pub fullscreen: bool,
     pub attrs: WindowAttrs,
     pub geom: Option<FrameGeom>,
     pub focused: bool,
@@ -205,6 +210,7 @@ mod tests {
             serde_json::to_value(WindowFrame {
                 restored: Some(SizeCss { w: 640.0, h: 480.0 }),
                 maximized: true,
+                fullscreen: true,
                 insets: Insets {
                     t: 31.0,
                     r: 8.0,
@@ -221,7 +227,7 @@ mod tests {
             })
             .unwrap(),
             json!({
-                "restored": { "w": 640.0, "h": 480.0 }, "maximized": true,
+                "restored": { "w": 640.0, "h": 480.0 }, "maximized": true, "fullscreen": true,
                 "insets": { "t": 31.0, "r": 8.0, "b": 8.0, "l": 8.0 },
                 "focused": true,
                 "caption": { "buttons": true, "leading_inset": 0.0, "snap_overlay": false },
@@ -286,6 +292,7 @@ mod tests {
     fn seen(maximized: bool, geom: Option<FrameGeom>) -> FrameSeen {
         FrameSeen {
             minimized: false,
+            fullscreen: false,
             attrs: attrs(maximized),
             geom,
             focused: false,
@@ -440,6 +447,34 @@ mod tests {
         }
     }
 
+    // ADR-0580: the page is told of both ends, and that leaving gives a maximized window.
+    #[test]
+    fn full_screen_goes_out_with_the_window_there_was_before_it() {
+        let book = FrameBook::default();
+        let at = |fullscreen| FrameSeen {
+            fullscreen,
+            ..seen(true, Some(GEOM))
+        };
+        let mut sent = Vec::new();
+        for on in [false, true, true, false] {
+            push_frame(&book, MAIN, at(on), |f| sent.push(*f));
+        }
+        let facts: Vec<_> = sent
+            .iter()
+            .map(|f| (f.fullscreen, f.maximized, f.restored))
+            .collect();
+        let restored = Some(SizeCss { w: 800.0, h: 600.0 });
+        assert_eq!(
+            facts,
+            [
+                (false, true, restored),
+                (true, true, restored),
+                (false, true, restored)
+            ]
+        );
+        assert!(pull_frame(&book, MAIN, at(true)).fullscreen);
+    }
+
     #[test]
     fn no_frame_goes_out_while_minimized_or_unreadable() {
         let book = FrameBook::default();
@@ -488,6 +523,7 @@ mod tests {
             WindowFrame {
                 restored: Some(SizeCss { w: 800.0, h: 600.0 }),
                 maximized: true,
+                fullscreen: false,
                 insets: frame_insets(&GEOM).unwrap(),
                 focused: false,
                 caption: CAPTION,

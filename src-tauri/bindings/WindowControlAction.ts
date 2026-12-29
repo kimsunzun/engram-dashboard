@@ -3,6 +3,6 @@
 /**
  * The action of invoke `window_control` — the meaning is the same as the same-named bus verb (`window.minimize` · `window.maximize` ·
  * `window.unmaximize` · `window.raise` · `window.hideAll` · `window.showAll` · `window.close`). The wire value is snake_case
- * (like `hide_all`).
+ * (like `hide_all`). `toggle_full_screen` = the F11 key: `window.enterFullScreen` or `window.exitFullScreen`, by what the window is when the action runs.
  */
-export type WindowControlAction = "minimize" | "maximize" | "unmaximize" | "raise" | "hide_all" | "show_all" | "close";
+export type WindowControlAction = "minimize" | "maximize" | "unmaximize" | "raise" | "hide_all" | "show_all" | "close" | "toggle_full_screen";

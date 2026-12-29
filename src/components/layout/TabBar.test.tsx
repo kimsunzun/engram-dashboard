@@ -11,6 +11,7 @@ const invokeMock = vi.hoisted(() =>
       ? {
           restored: null,
           maximized: false,
+          fullscreen: false,
           insets: { t: 0, r: 0, b: 0, l: 0 },
           focused: true,
           caption: { buttons: true, leading_inset: 0, snap_overlay: false },
@@ -742,6 +743,7 @@ const SNAP = 'transform 0ms cubic-bezier(0.3333, 0.6667, 0.6667, 1)'
 const FRAME = {
   restored: { w: 1000, h: 700 },
   maximized: false,
+  fullscreen: false,
   insets: { t: 31, r: 8, b: 8, l: 8 },
   focused: true,
   caption: { buttons: true, leading_inset: 0, snap_overlay: false },
@@ -1084,6 +1086,15 @@ describe('TabBar — tab drag (OS drag source)', () => {
 
     bar.rerender({ tabs: [], active: null })
     expect(localDrag.readStripGeometry()!.zoneViewport).toEqual({ x0: 88, y0: 25, x1: 140, y1: 83 })
+  })
+
+  // ADR-0580: hidden, the row measures as nothing at the window's top left; a tab dropped there goes beside the top slot.
+  it('in full screen there is no tab bar zone', async () => {
+    await mount('a')
+    emit('window:frame', { ...FRAME, fullscreen: true })
+    expect(localDrag.readStripGeometry()).toBeNull()
+    emit('window:frame', FRAME)
+    expect(localDrag.readStripGeometry()).not.toBeNull()
   })
 
   // ── draggable condition ──

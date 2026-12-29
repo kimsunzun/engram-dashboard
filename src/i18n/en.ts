@@ -72,6 +72,8 @@ export const en = {
     raise: 'Bring window to front',
     hideAll: 'Hide all windows',
     showAll: 'Show all windows',
+    // VS Code "Toggle Full Screen".
+    toggleFullScreen: 'Toggle full screen',
     // VS Code and Chrome: "Zoom In", "Zoom Out"; VS Code "Reset Zoom".
     zoomIn: 'Zoom in',
     zoomOut: 'Zoom out',

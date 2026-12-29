@@ -38,7 +38,8 @@ use super::{
     LibraryViewSetCollapseArgs, LibraryViewSetLayoutArgs, LibraryViewSetLockArgs,
     RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs, SettingsResetArgs, SettingsSchemaArgs,
     SettingsSetArgs, ShellPorts, SlotResolveSpatialArgs, SplitListArgs, SplitSetRatioArgs,
-    TabCreateArgs, TabListArgs, WindowCloseArgs, WindowCreateArgs, WindowGetThemeArgs,
+    TabCreateArgs, TabListArgs, WindowCloseArgs, WindowCreateArgs, WindowEnterFullScreenArgs,
+    WindowEnterFullScreenOk, WindowExitFullScreenArgs, WindowExitFullScreenOk, WindowGetThemeArgs,
     WindowGetZoomArgs, WindowHideAllArgs, WindowHideAllOk, WindowListArgs, WindowMaximizeArgs,
     WindowMaximizeOk, WindowMinimizeArgs, WindowMinimizeOk, WindowRaiseArgs, WindowRaiseOk,
     WindowSetThemeArgs, WindowSetZoomArgs, WindowShowAllArgs, WindowUnloadAllArgs,
@@ -119,6 +120,22 @@ pub fn make_table(ports: ShellPorts) -> CommandTable {
                 focused: applied.focused,
                 pending: applied.pending,
             })
+        }),
+    );
+    let p = Arc::clone(&ports);
+    table.plug(
+        "window.enterFullScreen",
+        offloaded_handler(move |args: WindowEnterFullScreenArgs| {
+            verb_window_act(&p, &args.window, WindowAction::EnterFullScreen)
+                .map(|_| WindowEnterFullScreenOk {})
+        }),
+    );
+    let p = Arc::clone(&ports);
+    table.plug(
+        "window.exitFullScreen",
+        offloaded_handler(move |args: WindowExitFullScreenArgs| {
+            verb_window_act(&p, &args.window, WindowAction::ExitFullScreen)
+                .map(|_| WindowExitFullScreenOk {})
         }),
     );
     let p = Arc::clone(&ports);

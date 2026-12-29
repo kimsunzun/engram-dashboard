@@ -142,7 +142,7 @@ When the dashboard first starts after a crash, it copies the previous screen asi
 Where <window> appears below (--window · --to_window), pass the window_id from window.list's details — it is the same window across restarts. Within the same run, label (a value of windows) is also accepted, and main is always main. The window number (the digit shown on the window · number) is not accepted — a new window reuses a closed window's number, so a bare number is INVALID_ARGUMENT. A missing window · closed window · label from an earlier run is CONFLICT.
 
   {tool} window.list
-      Open windows. windows = all labels. details = per window window_id · window(label) · number · main · visible · minimized · maximized · focused(whether that window is the OS foreground window) · zoom_level(window.getZoom). number reuses the smallest free number, but a closing window keeps its number until its OS window is gone while no longer appearing in the list — for that moment a number missing from the list may not be free (with 1 · 2 · 3, if the closing 2 still exists, the new window gets 4)
+      Open windows. windows = all labels. details = per window window_id · window(label) · number · main · visible · minimized · maximized · fullscreen(it is not maximized then) · focused(whether that window is the OS foreground window) · zoom_level(window.getZoom). number reuses the smallest free number, but a closing window keeps its number until its OS window is gone while no longer appearing in the list — for that moment a number missing from the list may not be free (with 1 · 2 · 3, if the closing 2 still exists, the new window gets 4)
   {tool} window.create
       A new window holding one empty tab. Returns window(label) · window_id · number
   {tool} window.close --window <window> [--if_empty true]
@@ -152,9 +152,13 @@ Where <window> appears below (--window · --to_window), pass the window_id from 
       Minimizes. A window that is not visible is CONFLICT — for a hidden window use window.raise or window.showAll first; a window before its first paint becomes visible soon
   {tool} window.maximize --window <window>
   {tool} window.unmaximize --window <window>
-      Maximizes · restores the original size (unmaximize of a visible minimized window does nothing — window.raise first). A hidden window or a window before its first paint leaves the screen alone, records the desired size, and appears at that size when it becomes visible — then deferred is true. A window already at that size (not minimized) has nothing to record, so deferred is false even when hidden (e.g. unmaximize of a hidden window at original size)
+      Maximizes · restores the original size (unmaximize of a visible minimized window does nothing — window.raise first). A window in full screen leaves it for that. A hidden window or a window before its first paint leaves the screen alone, records the desired size, and appears at that size when it becomes visible — then deferred is true. A window already at that size (not minimized) has nothing to record, so deferred is false even when hidden (e.g. unmaximize of a hidden window at original size)
   {tool} window.raise --window <window>
       Brings it to the front. If hidden, shows all windows (shown_all true); if minimized, restores it. Does not steal focus — if another app is in front, it only rises to the top and focused is false. A window before its first paint is left alone (pending true)
+  {tool} window.enterFullScreen --window <window>
+      The window covers its whole monitor, the taskbar included, without its title row and tabs. Only for the window in front, because full screen brings a window there: any other one, a minimized, a hidden one or one before its first paint is CONFLICT and nothing changes — window.raise first, and if that answers focused false only a person can bring it forward. Minimizing and hiding keep it; it is not kept over a restart
+  {tool} window.exitFullScreen --window <window>
+      Back to what the window was: maximized (it may then come to the front), or its place and size from before. Does nothing if it is not in full screen. A minimized or hidden one is CONFLICT — window.raise first
   {tool} window.getZoom --window <window>
       level(-3 to 6, 0 = 100%, each level a fifth more than the one below) · percent(58 to 299)
   {tool} window.setZoom --window <window> --level <-3~6>
@@ -280,7 +284,7 @@ If a pick misses, nothing changes. If an <agent> position misses, candidates at 
 
 If an id you held is gone, there are no candidates — tab.move · tab.dock · tab.detach give NOT_FOUND; commands that take <area> · tab.switch · tab.close · tab.rename give CONFLICT. Read again with layout.get --ids true.
 
-Arguments are accepted only in the --flag value form; --flag=value is refused. The thirteen below are run by the dashboard window itself (the argument names of slot.empty · slot.closeOrTab · slot.toggleExpand are camelCase).
+Arguments are accepted only in the --flag value form; --flag=value is refused. The fourteen below are run by the dashboard window itself (the argument names of slot.empty · slot.closeOrTab · slot.toggleExpand are camelCase).
 
   {tool} slot.empty --viewId <id> --slotId <id>
       Returns the area to an empty area (the area stays). By name: layout.setSlotContent <area> --content Empty
@@ -298,6 +302,8 @@ Arguments are accepted only in the --flag value form; --flag=value is refused. T
       Makes the previous tab the active tab (the last one from the first). Does nothing if there is only one tab
   {tool} tab.switchByIndex (--index <number> | --last true) [--window <window>]
       Makes the tab at that place in the tab bar the active tab: index counts from 1, last = the last tab. Reply = switched (false = no tab at that index, nothing changed)
+  {tool} window.toggleFullScreen
+      What the key does: window.enterFullScreen, or window.exitFullScreen when the dashboard window the call reaches is in full screen already; refused in the same cases. For another window or the state you want, those two
   {tool} window.zoomIn
       What the keys do: makes everything in the dashboard window the call reaches one level larger. Reply = level · percent. For another window or a level you name, window.setZoom
   {tool} window.zoomOut

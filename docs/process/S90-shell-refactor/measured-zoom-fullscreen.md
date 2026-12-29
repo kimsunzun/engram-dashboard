@@ -3,7 +3,7 @@
 Throwaway probe in a copy of f5ee6436d, debug build, a separate Windows desktop, one monitor 5120x1800 at 125%, no real input. Not measured: a real taskbar, two monitors or mixed scales, visible flicker, real keys, the foreground against another program.
 
 ## Zoom (`set_zoom`)
-- `innerWidth/Height` and `devicePixelRatio` follow the factor; `clientX` and rectangles are page pixels (the title row is 34 at every factor); `screen.avail*`, `outerWidth`, `screenX` stay window pixels: screenX = window x + clientX * factor. `innerWidth` is rounded, `getBoundingClientRect` is not.
+- `innerWidth/Height` and `devicePixelRatio` follow the factor; `clientX` and rectangles are page pixels (the title row was 34 at every factor when measured; it is 40 since ADR-0572); `screen.avail*`, `outerWidth`, `screenX` stay window pixels: screenX = window x + clientX * factor. `innerWidth` is rounded, `getBoundingClientRect` is not.
 - Set before the first paint it holds from the first script on, after a reload, and on a prewarmed window taken into use. Windows are independent; a new one starts at 1.
 - The engine clamps to 0.25 to 5 and refuses 0, negative, NaN and inf; `set_zoom` answers `Ok` every time, a failure is only a log line of the runtime.
 - A terminal over 1600x1000 device px: level -3 315x87, 0 173x49, 1 141x40, 6 52x14. One console resize per step.
