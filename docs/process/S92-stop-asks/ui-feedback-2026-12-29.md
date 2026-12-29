@@ -1,7 +1,7 @@
 # User feedback 2026-12-29 - tab row, Korean wording, reference graph (apply in one batch)
 
 Collected while the user looked at the S79 report. Built 2026-12-29 (ADR-0572, ADR-0573). User: "ㅇㅇ 한꺼번에 반영하면 됨.", then "아 아직 덜 얘기함. 다 안끝났어." - start only when they say they are done. They want to test after the whole batch is in.
-Pictures (untracked, local, `.claude/explain/`): `2026-12-29-tab-height-vs-chrome.html` ("세부를 맞춘 것") · `docs/process/S92-stop-asks/pc-connection-wording.html`, tracked (the whole page, popups, table of 40 texts: its "후" column is the wording to build) · `2026-12-29-graph-nodes.html` ("살짝 옅게", 30%).
+Pictures, in this folder (how each was chosen = `README.md` 「How it was decided」): `tab-height-vs-chrome.html` ("세부를 맞춘 것") · `pc-connection-wording.html` (the whole page, popups, table of 40 texts: its "후" column is the wording to build) · `graph-dimming.html` and `graph-nodes.html` ("살짝 옅게", 30%).
 
 ## Decided by the user
 1. **Tab row like Chrome's** ("ㅇㅇ 세부를 맞춘걸로 하고"): visible tab 34 px, 6 px above it, row 40 px, maximized too; 12 px at the left of the first tab with the left flare; x glyph 13 px, stroke 3 (lucide units), right padding 5 with the 22 px circle, so the glyph ends 12 px from the tab's edge; + circle 28 px, icon 16 px; separator 1 x 16 px, #4e4e4e in dark. Colours stay, tab width stays 160, no icon.
