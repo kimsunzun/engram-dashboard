@@ -1,5 +1,5 @@
 //! Real launch materials, live — the library service as the manager's launch-kit source, over the repo `defaults\`,
-//! with real claude and codex (scenes L1–L8). Both reach the harnesses through the daemon's registry over the repo
+//! with real claude and codex (scenes L1–L9). Both reach the harnesses through the daemon's registry over the repo
 //! `plugins\` (the built-in plugin, built by `node scripts/build-plugins.mjs`) as in production (ADR-0441): terminal
 //! launches as the plugin builds them, chat launches over ACP on the adapters of the shared runtime folder
 //! (`support/acp_live.rs`; the first lane that needs it fills it). The chat scenes are TRD S52.5 §9.4's launch-materials
@@ -8,15 +8,15 @@
 //! ★Every scene is `#[ignore]`★ — the claude and codex lanes run them (`.claude/skill-bindings/qa.md`). L1, L2, L4,
 //!   claude L5, claude L6 and L7 spend **one real claude turn each** (claude L5 also spawns claude a second time, with no
 //!   turn); L3 and codex L5 each spawn codex twice (chat and terminal) and spend **one real model turn** on the chat
-//!   one; codex L6 is a refused codex chat start with no turn; claude L8 spawns claude terminal once with no turn. Auth
-//!   needed.
+//!   one; codex L6 is a refused codex chat start with no turn; claude L8 spawns claude terminal once with no turn; L9
+//!   spends one turn of a cheap model on each CLI's terminal. Auth needed.
 //! ★The service is built here, not through the daemon assembly★ — the same values as production (the repo built-in
 //!   folder, the production folder waits), but a temporary launch root, home and profile store under one scene root
 //!   (removed on drop), so the launch writes nothing outside it and codex's own skill roots under the home are empty.
 //!   L4, L5 and L7 register one temporary library mount, L6 two. A real MCP server and control channel stand behind the
 //!   agents, so claude's engram tools are really attached.
 //! ★The CLIs still keep their own records outside it★ — each claude turn leaves a session transcript under the real
-//!   `~/.claude/projects/`, and each codex chat turn (L3, codex L5) leaves one thread in the real `~/.codex`
+//!   `~/.claude/projects/`, and each codex turn (L3, codex L5, codex L9) leaves one thread in the real `~/.codex`
 //!   (its id is printed). Removing them is the user's call.
 //!
 //! Run: `cargo test -p engram-dashboard-daemon --test launch_kits_live -- --ignored --test-threads=1 --nocapture`
@@ -30,6 +30,7 @@
 // ADR-0387
 // ADR-0420
 // ADR-0475
+// ADR-0579
 
 #[allow(dead_code)]
 #[path = "support/acp_live.rs"]
@@ -38,13 +39,15 @@ mod acp_live;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
 use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{LaunchPorts, Notice, StdLaunchFs};
-use engram_dashboard_agent::manager::{AgentManager, LaunchOrigin, NoticeDelivery};
+use engram_dashboard_agent::manager::{
+    AgentManager, LaunchOrigin, NoticeDelivery, StopCondition, StopOutcome,
+};
 use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{
     AgentLaunch, AgentOutputFormat, AgentProfile, AttachedPreset, ProfileRegistry, SpawnMode,
@@ -2039,6 +2042,207 @@ async fn codex_l5_missing_items_reach_codex_as_a_launch_note() {
             "{scene}: the volatile folder outlived the reap"
         );
     }
+    live.end().await;
+}
+
+// ── L9 — a person's stop asks while a terminal agent works ────────────────────────────────────
+
+/// What a terminal's output says of its work, in order: a word for the failure text, and whether it says "works".
+type Reports = fn(&[u8]) -> Vec<(String, bool)>;
+
+/// What follows `start` in each ended OSC sequence of `bytes`.
+fn osc_bodies(bytes: &[u8], start: &str) -> Vec<String> {
+    String::from_utf8_lossy(bytes)
+        .split(&format!("\x1b]{start}"))
+        .skip(1)
+        .filter_map(|rest| {
+            let end = rest.find(['\x07', '\x1b'])?;
+            Some(rest[..end].to_owned())
+        })
+        .collect()
+}
+
+/// By claude's title; its first character only goes into the failure text. ★The signs are written here again on purpose★: the scene
+///   tells a claude with other signs from a fault of the reader.
+fn claude_reports(bytes: &[u8]) -> Vec<(String, bool)> {
+    osc_bodies(bytes, "0;")
+        .iter()
+        .map(|title| {
+            let mut chars = title.chars();
+            let sign = chars.next();
+            let listed = sign.is_some_and(|c| {
+                ('\u{25D0}'..='\u{25D3}').contains(&c) || ('\u{2800}'..='\u{28FF}').contains(&c)
+            });
+            let word = sign.map_or("empty".to_owned(), |c| format!("U+{:04X}", u32::from(c)));
+            (word, listed && chars.next() == Some(' '))
+        })
+        .collect()
+}
+
+/// By codex's program status, the record of codex itself.
+fn codex_reports(bytes: &[u8]) -> Vec<(String, bool)> {
+    osc_bodies(bytes, "7501;state=")
+        .iter()
+        .filter(|record| !record.contains(":id="))
+        .map(|record| {
+            let state = record.split(':').next().unwrap_or_default().to_owned();
+            let works = matches!(state.as_str(), "working" | "blocked");
+            (state, works)
+        })
+        .collect()
+}
+
+/// One turn typed into a terminal agent: nothing says "works" before it, the output says it during it and the stop that asks first
+///   leaves the agent alone; once the output says otherwise the same stop ends it. `ready` = output that shows the input line.
+fn stop_asks_only_during_a_turn(
+    live: &Live,
+    profile: &AgentProfile,
+    ready: &[u8],
+    reports: Reports,
+    scene: &str,
+) {
+    const PROMPT: &str = "Write the numbers 1 to 60 in words, one per line. No tools.";
+    const LAST_WORD: &[u8] = b"tools.";
+    let id = profile.id;
+    let (info, events) = live.start(profile);
+    let mut reap = live.reap_on_drop(id);
+    let since = |from: usize| events.bytes.lock().unwrap()[from..].to_vec();
+    let screen = || {
+        let text = String::from_utf8_lossy(&since(0)).into_owned();
+        let from = text.char_indices().rev().nth(1500).map_or(0, |(at, _)| at);
+        text[from..].to_owned()
+    };
+    let type_in = |bytes: &[u8]| {
+        live.manager
+            .write_stdin(id, bytes, InputOrigin::User)
+            .expect("the terminal takes input");
+    };
+    let stop = || {
+        live.manager
+            .stop_agent(
+                id,
+                StopCondition {
+                    unless_working: true,
+                    epoch: Some(info.epoch),
+                },
+            )
+            .expect("the stop is answered")
+    };
+
+    assert!(
+        wait_until(Duration::from_secs(90), || events.saw_bytes(ready)),
+        "{scene}: the input line did not come up: {:?}",
+        screen()
+    );
+    let idle = reports(&since(0));
+    assert!(
+        !idle.is_empty() && idle.iter().all(|(_, works)| !works),
+        "{scene}: before a turn the output says {idle:?}"
+    );
+
+    type_in(PROMPT.as_bytes());
+    assert!(
+        wait_until(Duration::from_secs(30), || { events.saw_bytes(LAST_WORD) }),
+        "{scene}: the typed prompt is not on the screen: {:?}",
+        screen()
+    );
+    let from = since(0).len();
+    // Codex takes an Enter right after fast input for a line break of a paste (its `paste_burst.rs`), so Enter is pressed again until a
+    //   turn shows; on an empty input line it does nothing.
+    let mut pressed: Option<Instant> = None;
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            if reports(&since(from)).iter().any(|(_, works)| *works) {
+                return true;
+            }
+            if pressed.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) {
+                type_in(b"\r");
+                pressed = Some(Instant::now());
+            }
+            false
+        }),
+        "{scene}: no report says that a turn runs: {:?}, {:?}",
+        reports(&since(from)),
+        screen()
+    );
+    assert_eq!(
+        stop(),
+        StopOutcome::Working { epoch: info.epoch },
+        "{scene}: the output says {:?}",
+        reports(&since(from))
+    );
+    assert!(
+        wait_until(TURN_DEADLINE, || {
+            reports(&since(from))
+                .last()
+                .is_some_and(|(_, works)| !works)
+        }),
+        "{scene}: after the turn the output says {:?}",
+        reports(&since(from))
+    );
+    println!("{scene} reports: {:?}", reports(&since(0)));
+    assert_eq!(stop(), StopOutcome::Stopped, "{scene}");
+    assert!(
+        wait_until(Duration::from_secs(20), || {
+            !live.manager.list_agents().iter().any(|a| a.id == id)
+        }),
+        "{scene}: the stopped agent was not reaped"
+    );
+    reap.done = true;
+}
+
+/// Claude L9 — [`stop_asks_only_during_a_turn`] by the sign in the title. A claude version with other signs fails here; the cure is
+///   `working_report` in the built-in `plugin.toml`.
+// ADR-0579
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "real claude — 1 model turn"]
+async fn claude_l9_a_stop_asks_while_the_terminal_works() {
+    let root = scene_root("claude-working");
+    let live = live(&root, None).await;
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let args = ["--model", "haiku"].map(str::to_string).to_vec();
+    let profile = agent(
+        "live-claude-working",
+        AgentLaunch::harness("claude", AgentOutputFormat::Terminal, args),
+        &work,
+    );
+    stop_asks_only_during_a_turn(&live, &profile, b"shift+tab", claude_reports, "claude L9");
+    live.end().await;
+}
+
+/// Codex L9 — [`stop_asks_only_during_a_turn`] by the program status codex sends.
+// ADR-0579
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "real codex — 1 model turn, one thread left in ~/.codex"]
+async fn codex_l9_a_stop_asks_while_the_terminal_works() {
+    let root = scene_root("codex-working");
+    let live = live(&root, None).await;
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let args = [
+        "check_for_update_on_startup=false",
+        "model=gpt-6-luna",
+        "model_reasoning_effort=low",
+    ]
+    .iter()
+    .flat_map(|line| ["-c".to_string(), (*line).to_string()])
+    .collect();
+    let profile = agent(
+        "live-codex-working",
+        AgentLaunch::harness("codex", AgentOutputFormat::Terminal, args),
+        &work,
+    );
+    let idle = b"\x1b]7501;state=idle";
+    stop_asks_only_during_a_turn(&live, &profile, idle, codex_reports, "codex L9");
+    let thread = live
+        .profiles
+        .get(profile.id)
+        .and_then(|p| p.backend_session_id);
+    println!(
+        "codex L9 left one thread in ~/.codex — removing it is the user's call; its id, when captured: {:?}",
+        thread.as_ref().map(|id| id.as_str())
+    );
     live.end().await;
 }
 

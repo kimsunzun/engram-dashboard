@@ -14,6 +14,9 @@ pub mod input_queue;
 pub(crate) mod process_group;
 pub mod pty;
 pub(crate) mod spawn;
+// ADR-0579
+#[cfg(any(test, feature = "test-support"))]
+pub mod step_child;
 
 /// Test seam for a crate outside this one that checks what reaches a child of the piped spawn path — the one the chat link
 ///   over ACP spawns its adapter with. The child, in a group of its own, ends when the returned value drops.
@@ -26,12 +29,12 @@ pub fn spawn_piped_for_tests(spec: &crate::types::CommandSpec) -> Result<PipedFo
 #[cfg(feature = "test-support")]
 pub struct PipedForTests(#[allow(dead_code)] spawn::PipedChild);
 
-// ★Do not revive the seam that flows PTY output bytes into a backend closure (ADR-0217/ADR-0218)★ — its only consumer was codex's TUI
-//   status-line scanner, withdrawn when recovery moved from screen reading to **lock ownership** (now not through the path at all).
-//   Reviving it puts someone else's
-//   code above the pump (the only PTY reader): a lock there becomes child backpressure, a panic a 「healthy session reported as Failed」.
+// ★No seam that flows PTY output bytes into a backend's closure (ADR-0217/ADR-0218)★ — it puts someone else's code above the pump (the
+//   only PTY reader): a lock there becomes child backpressure, a panic a 「healthy session reported as Failed」. What the output says of
+//   the program is read by the host's own code, by a rule the backend names (`mechanisms/working_report.rs`).
 // ADR-0217
 // ADR-0218
+// ADR-0579
 
 pub trait AgentTransport: Send + Sync {
     /// Start the output pump/stream → connect to the core. Called once right after spawn.
@@ -82,11 +85,15 @@ pub trait AgentTransport: Send + Sync {
         false
     }
 
-    /// Whether the link holds an input it has accepted — a person's or mail — that it will send or that has no response yet: a stop would lose it. Not one
-    ///   behind a queue an error halted. ★The link answers from its own state★: the waiting list has no mail and gets an input a moment after
-    ///   the link took it, and the turn table keeps an error after the next prompt lifted the halt. Path state at the query moment, asked
-    ///   with no lock held. Default = `false` (a path that queues nothing of its own to send later).
+    /// Whether a stop loses work that this link knows of and the turn table may not. Path state at the query moment, asked with no lock
+    ///   held. Default = `false` (a path that knows of none).
+    /// - ACP: an input it has accepted — a person's or mail — that it will send or that has no response yet, but not one behind a queue an
+    ///   error halted. ★The link answers from its own state★: the waiting list has no mail and gets an input a moment after the link took
+    ///   it, and the turn table keeps an error after the next prompt lifted the halt.
+    /// - PTY: the program in the terminal says that it works. ★Only here★ — mail and the turn table see nothing of it. It is advice: without
+    ///   a report the answer is no, and a report can be late (a slow viewer holds the pump).
     // ADR-0576
+    // ADR-0579
     fn holds_work(&self) -> bool {
         false
     }

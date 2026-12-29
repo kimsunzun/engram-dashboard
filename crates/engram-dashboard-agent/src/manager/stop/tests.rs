@@ -1,18 +1,26 @@
-//! The stop with conditions over injected sessions: the turn table is fed as a link feeds it, the link is a double that says what the test wants.
-//!   The states of a real link: `acp/tests.rs`; a pending launch and a real handshake: `manager/acp_launch/tests.rs`.
+//! The stop with conditions over injected sessions: the turn table is fed as a link feeds it, the link is a double that says what the test
+//!   wants, or a real terminal whose child prints what the test wants. The states of a real chat link: `acp/tests.rs`; a pending launch and
+//!   a real handshake: `manager/acp_launch/tests.rs`.
 // ADR-0576
+// ADR-0579
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use engram_dashboard_base::testing::wait_until;
 
 use super::*;
 use crate::backend::InputEncoder;
 use crate::manager::tests::{bare_manager, NoopStatus};
+use crate::mechanisms::working_report::WorkingRule;
 use crate::output_core::{OutputCore, TurnWiring};
+use crate::transport::pty::PtyTransport;
+use crate::transport::step_child::{StepChild, NEXT};
 use crate::transport::AgentTransport;
 use crate::turn::{TurnEndKind, TurnSignal};
 use crate::types::{
-    AgentStatus, BackendCaps, InputEvent, ModelCaps, SessionCaps, TerminalReason,
+    AgentStatus, BackendCaps, InputEvent, InputOrigin, ModelCaps, SessionCaps, TerminalReason,
     TerminationIntent, TransportCaps,
 };
 
@@ -80,6 +88,30 @@ fn rig() -> Rig {
     let holds = Arc::new(AtomicBool::new(false));
     let handshake: Arc<Mutex<Answer>> = Arc::new(Mutex::new(Box::new(|| false)));
     let shutdowns = Arc::new(AtomicUsize::new(0));
+    let link = Link {
+        holds: holds.clone(),
+        handshake: handshake.clone(),
+        shutdowns: shutdowns.clone(),
+    };
+    let session = listed(&manager, id, &core, Box::new(link));
+    Rig {
+        manager,
+        id,
+        core,
+        session,
+        holds,
+        handshake,
+        shutdowns,
+    }
+}
+
+/// A session of `manager` over `transport`.
+fn listed(
+    manager: &AgentManager,
+    id: AgentId,
+    core: &Arc<OutputCore>,
+    transport: Box<dyn AgentTransport>,
+) -> Arc<AgentSession> {
     let session = Arc::new(AgentSession::new(
         id,
         std::path::PathBuf::from("."),
@@ -102,26 +134,14 @@ fn rig() -> Rig {
         InputEncoder::Raw,
         true,
         core.clone(),
-        Box::new(Link {
-            holds: holds.clone(),
-            handshake: handshake.clone(),
-            shutdowns: shutdowns.clone(),
-        }),
+        transport,
     ));
     manager
         .sessions
         .write()
         .unwrap()
         .insert(id, session.clone());
-    Rig {
-        manager,
-        id,
-        core,
-        session,
-        holds,
-        handshake,
-        shutdowns,
-    }
+    session
 }
 
 impl Rig {
@@ -269,6 +289,123 @@ fn a_handshake_that_ends_during_the_check_is_no_work() {
         false
     });
     assert!(!rig.manager.is_working(&rig.session));
+}
+
+// ── A real terminal (ADR-0579) ──────────────────────────────────
+
+/// Hang guard, never a pass criterion.
+const GUARD: Duration = Duration::from_secs(60);
+
+/// An agent in a real terminal whose child prints `steps` one by one.
+struct Terminal {
+    manager: AgentManager,
+    session: Arc<AgentSession>,
+    core: Arc<OutputCore>,
+    _child: StepChild,
+}
+
+impl Terminal {
+    fn start(rule: WorkingRule, steps: &[&str]) -> Self {
+        let steps: Vec<&[u8]> = steps.iter().map(|step| step.as_bytes()).collect();
+        let child = StepChild::new(&steps);
+        let (transport, _pid) = PtyTransport::open(&child.spec(), 80, 24).expect("open");
+        let manager = bare_manager();
+        let id = AgentId::new_v4();
+        manager.turns.register(id, EPOCH);
+        manager.inputs_pending.register(id, EPOCH);
+        let core = Arc::new(OutputCore::new(
+            id,
+            EPOCH,
+            Arc::new(NoopStatus),
+            TurnWiring::new(manager.turns.clone(), |_| None),
+        ));
+        let transport = transport.with_working_rule(Some(rule));
+        let session = listed(&manager, id, &core, Box::new(transport));
+        session.start_pump();
+        Self {
+            manager,
+            session,
+            core,
+            _child: child,
+        }
+    }
+
+    fn next_step(&self) {
+        self.session
+            .write_input_from(NEXT, InputOrigin::User)
+            .expect("the terminal takes input");
+    }
+
+    fn comes_to_work(&self, works: bool) {
+        assert!(
+            wait_until(GUARD, || self.manager.is_working(&self.session) == works),
+            "working = {works}: {}",
+            self.core.terminal_tail(4096).escape_ascii()
+        );
+    }
+
+    fn stop(&self) -> StopOutcome {
+        self.manager
+            .stop_agent(self.session.id, WHEN_WORKING_LEAVE)
+            .expect("the agent is live")
+    }
+}
+
+fn terminal_rules() -> [(WorkingRule, &'static str, &'static str); 2] {
+    [
+        (
+            WorkingRule::osc7501(),
+            "\x1b]7501;state=working:app=x\x1b\\",
+            "\x1b]7501;state=idle:app=x\x1b\\",
+        ),
+        (
+            WorkingRule::title_sign(vec![('\u{25D0}', '\u{25D3}')]).expect("an ordered range"),
+            "\x1b]0;\u{25D0} Task\x07",
+            "\x1b]0;Task\x07",
+        ),
+    ]
+}
+
+/// Mail reads the turn table and the waiting list: neither says anything while the terminal works.
+#[test]
+fn a_terminal_that_says_it_works_is_left_alone_until_it_says_it_does_not() {
+    for (rule, working, idle) in terminal_rules() {
+        let terminal = Terminal::start(rule, &[working, idle]);
+        let id = terminal.session.id;
+        terminal.comes_to_work(true);
+        assert_eq!(terminal.stop(), StopOutcome::Working { epoch: EPOCH });
+        assert!(matches!(terminal.session.status(), AgentStatus::Running));
+        assert!(!terminal.manager.turns.is_in_turn(id, EPOCH));
+        assert_eq!(
+            terminal.manager.inputs_pending.get(id, EPOCH),
+            Some(false),
+            "a waiting input"
+        );
+
+        terminal.next_step();
+        terminal.comes_to_work(false);
+        assert_eq!(terminal.stop(), StopOutcome::Stopped);
+        assert!(!terminal.session.status().is_live());
+    }
+}
+
+#[test]
+fn a_terminal_that_ended_while_it_said_it_works_does_not_work() {
+    for (rule, working, _) in terminal_rules() {
+        let terminal = Terminal::start(rule, &[working]);
+        terminal.comes_to_work(true);
+        terminal.next_step();
+        assert!(
+            wait_until(GUARD, || !terminal.session.status().is_live()),
+            "the child did not end"
+        );
+        assert!(
+            terminal.session.holds_work(),
+            "premise: its last report stands"
+        );
+        assert!(!terminal.manager.is_working(&terminal.session));
+        assert_eq!(terminal.stop(), StopOutcome::Stopped);
+    }
 }
 
 #[test]

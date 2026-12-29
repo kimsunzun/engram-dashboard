@@ -8,6 +8,7 @@ use std::fmt;
 use std::io::{self, Read};
 use std::path::{Component, Path};
 
+use engram_dashboard_agent::mechanisms::working_report::WorkingRule;
 use engram_dashboard_platform::fs::{self as pfs, is_reserved_device_name};
 use serde::Deserialize;
 
@@ -104,6 +105,9 @@ pub struct Terminal {
     pub resume_args: Option<Vec<String>>,
     #[serde(default)]
     pub session_id_source: Option<SessionIdSource>,
+    /// How the terminal's output says whether the harness works. Absent = nothing reads it, and a stop of a terminal never asks.
+    #[serde(default)]
+    pub working_report: Option<WorkingReport>,
 }
 
 /// A host mechanism by name, with vendor knowledge only in its parameters (ADR-0438 decision 6). The kind list freezes
@@ -125,6 +129,37 @@ pub enum SessionIdSource {
         ///   `{sid}` (the thread id the file is named by) and an extension of its own. Checked at parse.
         pattern: String,
     },
+}
+
+/// A host mechanism by name with the vendor's values, like [`SessionIdSource`] (the agent's `mechanisms::working_report`).
+// ADR-0579
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum WorkingReport {
+    /// The harness reports its state by OSC 7501. ★Not a unit variant★: serde accepts unknown keys beside one.
+    Osc7501 {},
+    /// It works while its title starts with one of `signs` and a space.
+    TitleSign { signs: Vec<SignRange> },
+}
+
+/// Every character from `from` to `to`, both included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignRange {
+    pub from: char,
+    pub to: char,
+}
+
+impl WorkingReport {
+    /// The agent's rule; `Err` = no sign, or a range the wrong way round.
+    pub fn rule(&self) -> Result<WorkingRule, String> {
+        match self {
+            WorkingReport::Osc7501 {} => Ok(WorkingRule::osc7501()),
+            WorkingReport::TitleSign { signs } => {
+                WorkingRule::title_sign(signs.iter().map(|range| (range.from, range.to)).collect())
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -363,6 +398,15 @@ fn check(manifest: &Manifest) -> Result<(), String> {
             )
             .map_err(|why| format!("harness {:?}: {why}", harness.id))?;
         }
+        if let Some(report) = harness
+            .terminal
+            .as_ref()
+            .and_then(|t| t.working_report.as_ref())
+        {
+            report
+                .rule()
+                .map_err(|why| format!("harness {:?}: {why}", harness.id))?;
+        }
         if let Some(chat) = &harness.chat {
             if chat.adapter.is_some() == chat.command.is_some() {
                 return Err(format!(
@@ -597,6 +641,50 @@ config_options = { mode = "bypassPermissions" }
             let error = parse_manifest(&with(bad)).unwrap_err();
             assert!(error.contains("pattern"), "{bad}: {error}");
         }
+    }
+
+    #[test]
+    fn a_working_report_is_checked_at_parse() {
+        let with = |report: &str| {
+            parse_manifest(&format!(
+                "id = \"p\"\nversion = \"1\"\napi = \"0.1.0\"\n[[agent_harnesses]]\nid = \"a\"\nname = \"A\"\n[agent_harnesses.terminal]\n{report}\n"
+            ))
+        };
+        let read = |text: &str| {
+            let manifest = with(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            let terminal = manifest.agent_harnesses[0].terminal.clone();
+            terminal.expect("a terminal table").working_report
+        };
+        assert_eq!(read(""), None);
+        assert_eq!(
+            read("working_report = { kind = \"osc7501\" }"),
+            Some(WorkingReport::Osc7501 {})
+        );
+        assert_eq!(
+            read("working_report = { kind = \"title-sign\", signs = [{ from = \"a\", to = \"c\" }, { from = \"*\", to = \"*\" }] }"),
+            Some(WorkingReport::TitleSign {
+                signs: vec![
+                    SignRange { from: 'a', to: 'c' },
+                    SignRange { from: '*', to: '*' }
+                ]
+            })
+        );
+        for bad in [
+            "working_report = { kind = \"screen-text\" }",
+            "working_report = { kind = \"osc7501\", signs = [] }",
+            "working_report = { kind = \"title-sign\" }",
+            "working_report = { kind = \"title-sign\", signs = [] }",
+            "working_report = { kind = \"title-sign\", signs = [{ from = \"c\", to = \"a\" }] }",
+            "working_report = { kind = \"title-sign\", signs = [{ from = \"\", to = \"a\" }] }",
+            "working_report = { kind = \"title-sign\", signs = [{ from = \"ab\", to = \"c\" }] }",
+            "working_report = { kind = \"title-sign\", signs = [{ from = \"a\" }] }",
+            "working_report = { kind = \"title-sign\", signs = [{ from = \"a\", to = \"c\", step = 1 }] }",
+            "working_reports = { kind = \"osc7501\" }",
+        ] {
+            assert!(with(bad).is_err(), "{bad} parsed");
+        }
+        let error = with("working_report = { kind = \"title-sign\", signs = [] }").unwrap_err();
+        assert!(error.contains("harness \"a\""), "{error}");
     }
 
     #[test]
