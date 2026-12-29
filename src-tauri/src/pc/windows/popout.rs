@@ -89,6 +89,10 @@ impl WindowHost for TauriWindowHost {
         }
     }
 
+    fn apply_zoom(&self, label: &str) {
+        placement::apply_model_zoom(&self.app, label);
+    }
+
     fn require_ui(&self) -> Result<(), String> {
         crate::pc::windows::ui_host::require_ui(&self.app)
     }

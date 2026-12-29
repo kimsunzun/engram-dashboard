@@ -9,7 +9,7 @@ use crate::layout::window_ctl::WindowControl;
 use crate::layout::zoom::{self, WindowZoom, ZoomStep};
 use crate::layout::LayoutState;
 
-/// One step of the calling window; answers the level it has now. A window not in the tab model is `Err`.
+/// One step of the calling window; answers the level it has now and whether the step changed it. A window not in the tab model is `Err`.
 #[tauri::command]
 pub fn zoom_window(
     window: Window,

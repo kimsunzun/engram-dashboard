@@ -99,13 +99,15 @@ pub(crate) use window_verbs::show_all_reply;
 //   refusal of a tab that one area fills (ADR-0574).
 // Generation 45: `window.getZoom` · `window.setZoom` join; the `window.list` row gains `zoom_level` (ADR-0578).
 // Generation 46: `window.enterFullScreen` · `window.exitFullScreen` join; the `window.list` row gains `fullscreen` (ADR-0580).
+// Generation 47: the `window.getZoom` · `window.setZoom` answers gain `default_level`; their summaries and the `settings.set` one name the
+//   default zoom, `zoom.default` (ADR-0589).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 46;
+    catalog_version: 47;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content) · `expanded` = one area fills the tab (slot.expand).
     struct TabRow {
@@ -572,9 +574,9 @@ declare_commands! {
         effective: String,
     } errors [CONFLICT];
 
-    // ADR-0578
+    // ADR-0578 · ADR-0589
     /// Reads the zoom of one window's page. level = -3 to 6, 0 = 100%, each level a fifth more than the one below; percent = the size at that
-    /// level (58 to 299). window is the same as window.getTheme (window_id or a label within the same run · numbers are not accepted). A missing
+    /// level (58 to 299); default_level = the level of the default zoom (the setting zoom.default). window is the same as window.getTheme (window_id or a label within the same run · numbers are not accepted). A missing
     /// window = CONFLICT.
     #[effect(Read)]
     #[since(45)]
@@ -583,15 +585,16 @@ declare_commands! {
     } -> ok WindowGetZoomOk {
         level: i32,
         percent: u32,
+        default_level: i32,
     } errors [CONFLICT];
 
-    // ADR-0578
-    /// Makes everything in one window larger or smaller, terminals and the title row included — level as in window.getZoom (0 = back to 100%); a
+    // ADR-0578 · ADR-0589
+    /// Makes everything in one window larger or smaller, terminals and the title row included — level as in window.getZoom (its default_level = back to the default zoom); a
     /// level out of range becomes the nearest one. The window keeps its size, but grows if it is too small for its title row at that zoom. The
     /// terminals it shows get fewer or more columns and rows. It is saved with that window and survives restarts; a window made from one of its
-    /// tabs or areas starts with the same zoom, any other new window at 0. window is the same as window.getTheme (window_id or a label within the
+    /// tabs or areas starts with the same zoom, any other new window at the default zoom. window is the same as window.getTheme (window_id or a label within the
     /// same run · numbers are not accepted).
-    /// Answer = level · percent after the write (a window not up yet receives it when it comes up). A missing window = CONFLICT.
+    /// Answer = level · percent · default_level after the write (a window not up yet receives it when it comes up). A missing window = CONFLICT.
     #[effect(Write)]
     #[since(45)]
     "window.setZoom" => args WindowSetZoomArgs {
@@ -600,6 +603,7 @@ declare_commands! {
     } -> ok WindowSetZoomOk {
         level: i32,
         percent: u32,
+        default_level: i32,
     } errors [CONFLICT];
 
     // ADR-0307
@@ -932,7 +936,8 @@ declare_commands! {
     /// The value in the answer is the canonical form (E-INK → e-ink, 15.0PX → 15px, mount-remove,detach-default → detach-default,mount-remove).
     /// If it already has that value, changed=false with no rev · notice (if the file has it written differently from that value, only the file
     /// is corrected). Giving a value equal to the default removes the override.
-    /// Changing theme.default switches every window without a per-window theme to that theme right away.
+    /// Changing theme.default switches every window without a per-window theme to that theme right away. Changing zoom.default moves every window
+    /// that stands at the old default zoom to the new one right away.
     /// Unknown key = NOT_FOUND · format · range violation = INVALID_ARGUMENT (the expected format in the text) · an id-set value with an id the key does
     /// not list = INVALID_ARGUMENT with args key · unknown (the first 10 of those ids, each cut to 64 characters) · unknown_count (distinct unknown ids, case-insensitive) · known (the key's ids),
     /// nothing written — an unknown id is reported before an empty item · if the settings file was written by a newer

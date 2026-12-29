@@ -424,7 +424,7 @@ fn get_returns_items_in_table_order_with_default_flags() {
     let svc = service(&files);
     let all = svc.get(None).unwrap();
     assert_eq!(all.rev, 0);
-    assert_eq!(all.items.len(), 15);
+    assert_eq!(all.items.len(), 16);
     assert_eq!(all.items[0].key, "theme.default");
     let line = all
         .items
@@ -449,7 +449,7 @@ fn get_returns_items_in_table_order_with_default_flags() {
 #[test]
 fn schema_describes_each_key() {
     let svc = service(&MemFiles::default());
-    assert_eq!(svc.schema(None).unwrap().len(), 15);
+    assert_eq!(svc.schema(None).unwrap().len(), 16);
     let theme = svc.schema(Some("theme.default")).unwrap();
     assert_eq!(
         theme,
@@ -520,6 +520,10 @@ impl SettingsEvents for Heard {
 
     fn daemon_start_on_launch_changed(&self) {
         self.order.lock().unwrap().push("start_on_launch");
+    }
+
+    fn zoom_default_changed(&self) {
+        self.order.lock().unwrap().push("zoom");
     }
 }
 
@@ -788,6 +792,24 @@ fn a_prefix_reset_that_covers_the_ui_language_fires_its_hook() {
     reset_and_notify(&svc, &heard, "ui.").unwrap();
     assert_eq!(heard.order(), vec!["changed", "changed", "language"]);
     assert_eq!(value_of(&svc, "ui.language"), "en");
+}
+
+// ADR-0589
+#[test]
+fn the_zoom_hook_fires_on_a_changing_set_and_reset_of_that_key_only() {
+    let svc = service(&MemFiles::default());
+    let heard = Heard::default();
+
+    set_and_notify(&svc, &heard, ZOOM_DEFAULT, "120").unwrap();
+    set_and_notify(&svc, &heard, ZOOM_DEFAULT, "120").unwrap();
+    set_and_notify(&svc, &heard, "ui.language", "ko").unwrap();
+    reset_and_notify(&svc, &heard, "zoom.").unwrap();
+    reset_and_notify(&svc, &heard, ZOOM_DEFAULT).unwrap();
+
+    assert_eq!(
+        heard.order(),
+        ["changed", "zoom", "changed", "language", "changed", "zoom"]
+    );
 }
 
 // ADR-0444 decision 6: the tray check follows every writer of the key.
@@ -1418,6 +1440,8 @@ impl SettingsEvents for ReadingEvents {
     }
 
     fn daemon_start_on_launch_changed(&self) {}
+
+    fn zoom_default_changed(&self) {}
 }
 
 #[test]
@@ -1494,6 +1518,8 @@ impl SettingsEvents for HoldingEvents {
     fn ui_language_changed(&self) {}
 
     fn daemon_start_on_launch_changed(&self) {}
+
+    fn zoom_default_changed(&self) {}
 }
 
 /// Does not catch the regression every time: with the order lock missing, B's notification may go out before A is released or after (scheduler's call); with the fixed code it is always green.

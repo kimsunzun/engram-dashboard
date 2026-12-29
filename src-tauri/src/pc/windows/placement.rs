@@ -475,7 +475,7 @@ pub(crate) fn apply_zoom(window: &WebviewWindow, level: i8) {
 
 /// Queues one main-thread job: window `label` gets the level its entry in the model has when the job runs, then `then` is called — nothing if the window or its entry is missing. Do not call it holding any lock (on the main thread it runs on the spot).
 /// - Read inside the job, so of two level changes the later one stands whichever job runs last.
-/// - A path that brings up or places a window already in the model calls it after its own [`apply_zoom`], before the window is held or shown: a level set meanwhile found no window yet, or was overwritten by the level that path had copied before. A window that enters the model after its build (docking, slot pop-out, [`RestoreWindows::open_hidden`]) needs none — its level cannot be set earlier.
+/// - A path that brings up or places a window already in the model calls it after its own [`apply_zoom`], before the window is held or shown: a level set meanwhile found no window yet, or was overwritten by the level that path had copied before. A window that enters the model after its build needs none: its level cannot be set earlier, and a new one whose entry gets another level than it was built with is told by `WindowHost::apply_zoom`.
 // ADR-0578
 pub(crate) fn queue_model_zoom(
     app: &AppHandle,
@@ -500,6 +500,15 @@ pub(crate) fn queue_model_zoom(
     if let Err(e) = queued {
         tracing::warn!(module = "state", label, error = %e, "window zoom — could not hand to the main thread");
     }
+}
+
+/// [`queue_model_zoom`], and its page is told (`window:frame`). A minimized window's page is told when it comes back ([`record`]).
+// ADR-0578
+pub(crate) fn apply_model_zoom(app: &AppHandle, label: &str) {
+    queue_model_zoom(app, label, |window, attrs| {
+        let minimized = window.is_minimized().unwrap_or(false);
+        crate::pc::commands::tab_drop::push_window_frame(window, minimized, attrs);
+    });
 }
 
 pub(crate) fn place(window: &Window, bounds: WindowBounds, at: Landing) {

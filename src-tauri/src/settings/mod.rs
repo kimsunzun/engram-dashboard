@@ -29,6 +29,10 @@ pub const THEME_DEFAULT: &str = "theme.default";
 // ADR-0372
 pub const UI_LANGUAGE: &str = "ui.language";
 
+/// The default zoom, one of the zoom steps written as its percentage — when this key changes the shell moves the windows that stand at the old one ([`SettingsEvents::zoom_default_changed`]).
+// ADR-0589
+pub const ZOOM_DEFAULT: &str = "zoom.default";
+
 /// Whether the app starts the daemon when it starts (`"true"` | `"false"`) — read once at the launch start site; a change takes effect at the next app start, and the tray's check follows at once ([`SettingsEvents::daemon_start_on_launch_changed`]).
 // ADR-0442
 pub const DAEMON_START_ON_LAUNCH: &str = "daemon.startOnLaunch";
@@ -618,6 +622,9 @@ pub trait SettingsEvents: Send + Sync {
     fn ui_language_changed(&self);
     /// The changed keys include [`DAEMON_START_ON_LAUNCH`] — once, after the hooks above of the same write, holding none of the service's locks. Carries no value: the tray reads the effective value when it renders its check (ADR-0444).
     fn daemon_start_on_launch_changed(&self);
+    /// The changed keys include [`ZOOM_DEFAULT`] — once, after the hooks above of the same write, holding none of the service's locks. Carries no value: the implementation reads the current effective value, as for the language.
+    // ADR-0589
+    fn zoom_default_changed(&self);
 }
 
 /// [`SettingsService::set`] + notification — the write both the human path (Tauri command) and the LLM path (bus command) call. Waits for the disk (up to `sync_all`) — do not call it from an async worker.
@@ -682,6 +689,9 @@ fn hooks_after_set(events: &dyn SettingsEvents, outcome: &SetOutcome) {
     if outcome.changed && outcome.key == DAEMON_START_ON_LAUNCH {
         events.daemon_start_on_launch_changed();
     }
+    if outcome.changed && outcome.key == ZOOM_DEFAULT {
+        events.zoom_default_changed();
+    }
 }
 
 /// [`SettingsService::reset`] + notification — the pair of [`set_and_notify`].
@@ -711,6 +721,9 @@ pub fn reset_and_notify(
         .any(|item| item.key == DAEMON_START_ON_LAUNCH)
     {
         events.daemon_start_on_launch_changed();
+    }
+    if outcome.changed.iter().any(|item| item.key == ZOOM_DEFAULT) {
+        events.zoom_default_changed();
     }
     Ok(outcome)
 }
