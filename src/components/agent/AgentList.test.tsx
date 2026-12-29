@@ -3408,6 +3408,38 @@ describe('agent tree focus: right press, delete, rename under scrolling', () => 
       error.mockRestore()
     })
 
+    it.each([
+      ['the next row', 'p2', 'p3'],
+      ['the row before, for the last one', 'p3', 'p2'],
+    ])('one deleted elsewhere with the focus on its row: the focus goes to %s too', (_where, gone, heir) => {
+      useAgentStore.setState({ profiles: three() })
+      render(<AgentList />)
+      fireEvent.click(rowOf(gone))
+      expect(document.activeElement).toBe(treeitemOf(gone))
+      drop(gone)
+      expect(document.activeElement).toBe(treeitemOf(heir))
+      act(() => {
+        fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowUp' })
+      })
+      expect(document.activeElement).toBe(treeitemOf('p1'))
+    })
+
+    it('one deleted elsewhere with the focus on another row or outside the tree moves nothing', () => {
+      useAgentStore.setState({ profiles: three() })
+      render(
+        <>
+          <AgentList />
+          <input data-testid="elsewhere" />
+        </>,
+      )
+      fireEvent.click(rowOf('p2'))
+      drop('p1')
+      expect(document.activeElement).toBe(treeitemOf('p2'))
+      act(() => screen.getByTestId('elsewhere').focus())
+      drop('p2')
+      expect(document.activeElement).toBe(screen.getByTestId('elsewhere'))
+    })
+
     it('with no agent left there is nothing to focus', async () => {
       useAgentStore.setState({ profiles: [profile('p1', 'C:/a')] })
       render(<AgentList />)
@@ -3420,6 +3452,7 @@ describe('agent tree focus: right press, delete, rename under scrolling', () => 
 
   // T-277: react-arborist draws only the rows in view, so scrolling takes a row's element away and makes a new one.
   describe('a row scrolled out of the drawn window and back', () => {
+    const AGENT_ID = '00000000-0000-4000-8000-000000000008'
     const ids = Array.from({ length: 60 }, (_, i) => `p${i}`)
     const scrollTree = (top: number) => {
       const list = document.querySelector<HTMLElement>('[role="tree"] > div')!
@@ -3534,6 +3567,26 @@ describe('agent tree focus: right press, delete, rename under scrolling', () => 
       expect(clientMock.renameProfile).not.toHaveBeenCalled()
       expect(document.activeElement).toBe(fieldOf('p1'))
       expect(fieldOf('p1')!.value).toBe('half')
+    })
+
+    it('nor does it where an agent opened the field and the person went into it', async () => {
+      openTree()
+      act(() => useAgentStore.setState(s => ({ profiles: s.profiles.map(p => (p.id === 'p8' ? { ...p, id: AGENT_ID } : p)) })))
+      fireEvent.click(rowOf('p1'))
+      const shown = vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList)
+      act(() => void run('agentTree.rename', { agent: AGENT_ID }))
+      shown.mockRestore()
+      // The scrolls of the click and of the command, still on their way.
+      await flush()
+      act(() => fieldOf(AGENT_ID)!.focus())
+      fireEvent.change(fieldOf(AGENT_ID)!, { target: { value: 'half' } })
+      scrollTree(5 * 28)
+      expect(rowOf('p1')).toBeNull()
+      expect(document.activeElement).toBe(fieldOf(AGENT_ID))
+      scrollTree(0)
+      expect(rowOf('p1')).not.toBeNull()
+      expect(document.activeElement).toBe(fieldOf(AGENT_ID))
+      expect(clientMock.renameProfile).not.toHaveBeenCalled()
     })
 
     it('a deleted agent leaving the tree meanwhile does not save the half-typed name', async () => {

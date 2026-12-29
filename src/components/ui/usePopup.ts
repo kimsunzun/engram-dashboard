@@ -141,7 +141,8 @@ export function usePopup(ref: RefObject<HTMLElement | null>, options: PopupOptio
       !acting.current && !inside(e.target as Node) && (latest.current.closesUnderDialog === true || !isUnderModal(popup))
     const onFocusIn = (e: FocusEvent) => {
       if (inside(e.target as Node)) lastInside.current = e.target as Element
-      else if (outside(e)) dismiss()
+      // Not before it has the focus: a list that gets the focus back as the popup opens hands it on to its row (`RowMenu`'s `returnFocusTo`).
+      else if (taken.current && outside(e)) dismiss()
     }
     const onPress = (e: MouseEvent) => {
       if (!outside(e)) return
@@ -161,12 +162,13 @@ export function usePopup(ref: RefObject<HTMLElement | null>, options: PopupOptio
       e.stopPropagation()
       dismiss()
     }
-    document.addEventListener('focusin', onFocusIn)
+    // Capture phase: a tree's row stops the event on its way up, and `RowMenu` that of its own menu.
+    document.addEventListener('focusin', onFocusIn, true)
     document.addEventListener('mousedown', onPress, true)
     document.addEventListener('keydown', onEscape)
     const release = provideWidgetHandler(popup, 'popup.close', dismiss)
     return () => {
-      document.removeEventListener('focusin', onFocusIn)
+      document.removeEventListener('focusin', onFocusIn, true)
       document.removeEventListener('mousedown', onPress, true)
       document.removeEventListener('keydown', onEscape)
       release()

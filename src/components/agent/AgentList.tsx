@@ -875,7 +875,14 @@ export default function AgentList() {
     setEdit(null)
     if (editLeft !== null) focusHeir(editLeft)
   }, [editedGone]) // eslint-disable-line react-hooks/exhaustive-deps
-  /** The agent a confirmed delete was sent for, with the rows shown then. */
+  // A row that leaves the tree with the focus on it, whoever took its agent away. Read in render, while it is still there.
+  const active = document.activeElement
+  const focusedRow = active !== null && treeHostRef.current?.contains(active) ? rowIdOf(active) : undefined
+  const rowsBefore = focusedRow === undefined ? null : { id: focusedRow, order: shownOrder() }
+  useLayoutEffect(() => {
+    if (rowsBefore !== null && !treeRef.current?.get(rowsBefore.id)) focusHeir(rowsBefore)
+  })
+  /** The agent a confirmed delete was sent for, with the rows shown then: the focus can be on the page by then, its row scrolled out of the drawn window. */
   const deleted = useRef<{ id: string; order: string[] } | null>(null)
   // Ahead of `useDialogReturn`, which gives a focus lost with the row to the tree alone.
   useLayoutEffect(() => {
@@ -1319,11 +1326,13 @@ export default function AgentList() {
     // It has the focus already, and the caret where the press put it.
     focusedEdit.current = entered
     setEdit(entered)
+    // The row react-arborist holds as focused may be another one: drawn again by a scroll, it would take the focus from the field, which saves the name.
+    treeRef.current?.onBlur()
   }
 
   /**
-   * The row a key acts on: the one with the DOM focus. With the focus on the tree itself (a press on the space under the rows) the one drawn as focused,
-   * if it is in view: never one the person cannot tell.
+   * The row a key acts on: the one with the DOM focus, also where a scroll has moved it just out of view. With the focus on the tree itself (a press on
+   * the space under the rows) no row says so by itself: then the one drawn as focused, only if it is in view.
    */
   const keyRow = (): string | undefined => {
     const active = document.activeElement
