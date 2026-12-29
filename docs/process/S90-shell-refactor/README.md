@@ -50,3 +50,11 @@ The user (2026-12-28): all by convention, all agreed keys registered. Source: `.
 - No default key: split, close and pop out a slot, stop an agent (the apps differ).
 - Likely missing as commands (from a list of ids, not traced): previous tab, tab N, next slot, zoom, full screen, terminal copy / paste. Whether WebView2 takes Ctrl+T, W, N, F, F5 and zoom keys first was not checked.
 - No settings screen for keys in this item; changing a key stays with `keybindings.set` (ADR-0505).
+
+## The zoom percentage - decided by the user on 2026-12-29, not built
+
+The whole window zooms, not one slot; a zoom per slot is not wanted (「구지 각각하면 복잡해지니 할 필요가 없음」). Pictures shown: `zoom-indicator-mocks.html`.
+
+- After a zoom key the percentage alone shows for a moment and goes by itself: 「저절로 떳다가 사라지는게 맞지」. 1.5 s, and each further press starts the 1.5 s again (Chrome, `zoom_bubble_view.cc` `kBubbleCloseDelayDefault`, `zoom_bubble_view.h` `Refresh`).
+- No magnifier icon (「돋보기 아이콘 빼고」) and no -, + and Reset in it. This departs from Chrome, whose bubble has the three buttons and whose icon stays while the zoom is not the default.
+- The zoom by hand is a setting: 「비율 수동조절? 은 옵션에 있는게 맞아보이고.」 As proposed to the user and agreed: a default zoom for all windows, to which Ctrl+0 goes back; the keys still change only the window they are pressed in (VS Code `window.zoomLevel`, "the default zoom level for all windows", and `window.zoomPerWindow`; Chrome's settings have "Page zoom"). To settle in its design: what a changed default does to a window that was zoomed by key.

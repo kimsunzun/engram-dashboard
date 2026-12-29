@@ -72,7 +72,7 @@ User decisions they rest on: the bar for a convention (ADR-0568); F11 hides the 
 | snap overlay | page to shell | unchanged: `devicePixelRatio` holds the zoom (measured) |
 | `screen.avail*`, `outerWidth`, `screenX` in the page | - | window pixels already, never mixed with `innerWidth` or a rectangle without the factor (`useTabDragSource` does today) |
 
-26. No zoom indicator now. Chrome and VS Code show one (R2 C3); it is a new screen element, so it is proposed to the user with pictures apart from this.
+26. No zoom indicator in this unit. Chrome and VS Code show one (R2 C3); it was shown to the user with pictures apart from this (`zoom-indicator-mocks.html`), and what they decided on 2026-12-29 is in `README.md`, "The zoom percentage". It is not built.
 
 ### All four
 27. F11, Ctrl+Shift+Enter and the zoom keys run once per press (`oncePerPress`; Chromium's `kRepeatableCommandIds` in `accelerator_table.cc`, read 2026-12-28, holds find next / previous, focus next / previous pane, move tab and select tab only); F6 repeats (Chromium `IDC_FOCUS_NEXT_PANE`).
