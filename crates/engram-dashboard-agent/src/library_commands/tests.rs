@@ -2276,6 +2276,34 @@ fn delete_answer(agents: Vec<AgentId>) -> Value {
     })
 }
 
+fn delete_plan_answer() -> Value {
+    json!({
+        "items": [
+            {
+                "path": "library/a.md", "would": "delete", "reason": null,
+                "plan": {
+                    "presets": ["library/p.yaml"], "agents": [{ "id": "x", "name": "bob" }],
+                    "new_agent_preset": {
+                        "path": "library/a.md", "detach_resets_to": "built-in/presets/default.yaml",
+                    },
+                    "default_slot": [{ "id": "y", "name": "ann" }], "new_agent_preset_unset": true,
+                    "roles": [{ "role": "priming", "path": "built-in/priming/default.md" }],
+                },
+            },
+            {
+                "path": "library/d/x.md", "would": "skip",
+                "reason": { "code": "inside-given-folder", "args": { "folder": "library/d" }, "line": null },
+                "plan": null,
+            },
+        ],
+        "plan": {
+            "presets": [], "agents": [], "new_agent_preset": null, "default_slot": [],
+            "new_agent_preset_unset": false, "roles": [],
+        },
+        "plan_digest": "d4",
+    })
+}
+
 /// ADR-0419: every file verb hands the port exactly the values the caller typed — library paths and trash rows
 /// untouched, omitted options as their stated defaults, an `on_conflict` word typed in another case as the declared
 /// spelling.
@@ -2377,6 +2405,20 @@ fn each_file_verb_hands_the_port_the_values_the_caller_typed() {
             }),
         ),
         (
+            "library.deletePlan",
+            json!({ "paths": ["library/a.md", "\"b c.md\""] }),
+            delete_plan_answer(),
+            "plan_delete",
+            json!({ "paths": ["library/a.md", "\"b c.md\""], "root_generation": null }),
+        ),
+        (
+            "library.deletePlan",
+            json!({ "paths": [], "root_generation": 9 }),
+            delete_plan_answer(),
+            "plan_delete",
+            json!({ "paths": [], "root_generation": 9 }),
+        ),
+        (
             "library.listTrash",
             json!({}),
             json!({ "mounts": [] }),
@@ -2448,8 +2490,8 @@ fn each_file_verb_hands_the_port_the_values_the_caller_typed() {
 }
 
 /// ADR-0419: a move, a rename and a delete answer the port's rows unchanged, with the agents named from one roster
-/// read and an id the roster no longer holds dropped; a copy, the trash view, a restore and an emptying are carried as
-/// built.
+/// read and an id the roster no longer holds dropped; a copy, a delete's preview (its agents named by the library), the
+/// trash view, a restore and an emptying are carried as built.
 #[test]
 fn file_answers_are_carried_with_the_agents_named_from_the_roster() {
     let (bob, ann, gone) = (AgentId::new_v4(), AgentId::new_v4(), AgentId::new_v4());
@@ -2528,6 +2570,11 @@ fn file_answers_are_carried_with_the_agents_named_from_the_roster() {
             json!({ "paths": ["library/a.md"], "to_folder": "library/b" }),
             copied,
         ),
+        (
+            "library.deletePlan",
+            json!({ "paths": ["library/a.md"] }),
+            delete_plan_answer(),
+        ),
         ("library.listTrash", json!({}), trash),
         (
             "library.restore",
@@ -2591,6 +2638,17 @@ fn a_file_refusal_carries_its_plan_forms_and_stagings_untouched() {
             "library.copy",
             json!({ "paths": ["library/a.md"], "to_folder": "team" }),
             refused(PortClass::Conflict, "root-generation-stale", stagings, None),
+            ErrorCode::Conflict,
+        ),
+        (
+            "library.deletePlan",
+            json!({ "paths": ["library/a.md"], "root_generation": 7 }),
+            refused(
+                PortClass::Conflict,
+                "root-generation-stale",
+                json!({ "given": 7, "current": 8 }),
+                None,
+            ),
             ErrorCode::Conflict,
         ),
         (

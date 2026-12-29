@@ -35,19 +35,20 @@ use engram_dashboard_agent::backend::settings_check::{
 };
 use engram_dashboard_agent::commands::{
     self as declared, launch_notice_row, new_agent_preset_row, AgentFolderRow, AgentOutputFormat,
-    CopyItemRow, DeleteItemRow, EmptiedBundleRow, EmptiedRow, FileTextRow, FolderLoadKindWord,
-    FolderRow, GitTreeRow, GraphEdgeRow, GraphNodeKind, GraphNodeRow, LibraryAddMountOk,
-    LibraryCopyOk, LibraryEmptyTrashOk, LibraryFolderRow, LibraryFoldersOk, LibraryKind,
+    AgentRefRow, BuiltInRoleRow, CopyItemRow, DeleteItemRow, DeletePlanItemRow, DeletePlanRow,
+    EmptiedBundleRow, EmptiedRow, FileTextRow, FolderLoadKindWord, FolderRow, GitTreeRow,
+    GraphEdgeRow, GraphNodeKind, GraphNodeRow, LibraryAddMountOk, LibraryCopyOk,
+    LibraryDeletePlanOk, LibraryEmptyTrashOk, LibraryFolderRow, LibraryFoldersOk, LibraryKind,
     LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk,
     LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreDefaultOk,
     LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk, LibrarySkillMemberOk, LibrarySkillMembersOk,
     LibraryStatusOk, ListFolderRow, ListedBundleArg, MountStatusRow, MountTrashRow, MoveItemRow,
-    MovePairRow, OpenTargetRow, PathReasonRow, PointingRow, PresetAddOk, PresetCandidateRow,
-    PresetCheckOk, PresetEntryArg, PresetEntryRow, PresetPreviewFolderOk, PresetSection,
-    PresetSetHarnessOk, PreviewItemRow, PreviewLoadRow, PreviewRefusalRow, PreviewSetRow,
-    PreviewSkillNameRow, PreviewUnsureRow, ProblemRow, ReasonRow, RefreshErrorRow, RelinkPairRow,
-    RestoreItemRow, SkillMemberRow, SkippedRow, TrashAddressRow, TrashBundleRow, TrashProblemRow,
-    TrashViewRow, UnavailableMountRow,
+    MovePairRow, NewAgentPresetGoesRow, OpenTargetRow, PathReasonRow, PointingRow, PresetAddOk,
+    PresetCandidateRow, PresetCheckOk, PresetEntryArg, PresetEntryRow, PresetPreviewFolderOk,
+    PresetSection, PresetSetHarnessOk, PreviewItemRow, PreviewLoadRow, PreviewRefusalRow,
+    PreviewSetRow, PreviewSkillNameRow, PreviewUnsureRow, ProblemRow, ReasonRow, RefreshErrorRow,
+    RelinkPairRow, RestoreItemRow, SkillMemberRow, SkippedRow, TrashAddressRow, TrashBundleRow,
+    TrashProblemRow, TrashViewRow, UnavailableMountRow,
 };
 use engram_dashboard_agent::launch::Reason;
 use engram_dashboard_agent::library_commands::{
@@ -57,7 +58,9 @@ use engram_dashboard_agent::library_commands::{
     RosterSummaryPortRow, REMOVE_OUTCOME_REMOVED, REMOVE_OUTCOME_SAVED_ONLY, SEVERITY_BLOCKED,
     SEVERITY_NONE, SEVERITY_WARNING,
 };
-use engram_dashboard_agent::profile::{AgentOutputFormat as CoreOutputFormat, AgentProfile};
+use engram_dashboard_agent::profile::{
+    AgentOutputFormat as CoreOutputFormat, AgentProfile, DEFAULT_PRESET_PATH,
+};
 use engram_dashboard_agent::types::AgentId;
 
 use crate::agent_edit::{
@@ -77,8 +80,9 @@ use crate::format::ListName;
 use crate::graph::{Focus, Graph, Node, NodeKind};
 use crate::mounts::{admits_inside, virtual_path};
 use crate::ops::{
-    reason, Copied, CopyAnswer, CopyItem, DeleteAnswer, DeleteItem, MoveAnswer, MoveItem, Moved,
-    OnConflict, Outcome, RestoreAnswer, RestoreItem, Skip, TrashAddress,
+    reason, Copied, CopyAnswer, CopyItem, DeleteAnswer, DeleteItem, DeletePlan, DeletePreview,
+    MoveAnswer, MoveItem, Moved, OnConflict, Outcome, PlannedDelete, RestoreAnswer, RestoreItem,
+    Skip, TrashAddress,
 };
 use crate::relink::RelinkAnswer;
 use crate::rename::{GitTree, RenameAnswer};
@@ -562,6 +566,18 @@ impl LibraryCommandHost for LibraryService {
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
         LibraryService::delete(self, &paths, yes, detach_refs, plan_digest, root_generation)
             .map(delete_answer)
+            .map_err(port)
+    }
+
+    // ADR-0581 decision 3
+    fn plan_delete(
+        &self,
+        paths: &[String],
+        root_generation: Option<u64>,
+    ) -> Result<LibraryDeletePlanOk, PortRefusal> {
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        LibraryService::plan_delete(self, &paths, root_generation)
+            .map(delete_plan_ok)
             .map_err(port)
     }
 
@@ -1161,6 +1177,79 @@ fn delete_answer(answer: DeleteAnswer) -> DeletePortAnswer {
             .stopped
             .map(|stop| relink_stop_row("library.delete", stop.path, port(stop.refusal))),
         new_agent_preset: answer.new_agent_preset.as_ref().map(new_agent_preset_row),
+    }
+}
+
+// ADR-0581 decision 3
+fn delete_plan_ok(answer: DeletePreview) -> LibraryDeletePlanOk {
+    LibraryDeletePlanOk {
+        items: answer
+            .items
+            .into_iter()
+            .map(
+                |PlannedDelete {
+                     path,
+                     outcome,
+                     plan,
+                 }| {
+                    let (would, why) = match outcome {
+                        Outcome::Done(()) => ("delete", None),
+                        Outcome::Skipped(skip) => ("skip", Some(skip_reason(skip))),
+                        Outcome::Conflict(why) | Outcome::Failed(why) => ("fail", Some(why)),
+                    };
+                    DeletePlanItemRow {
+                        path,
+                        would: would.to_owned(),
+                        reason: why.map(reason_row),
+                        plan: plan.map(delete_plan_row),
+                    }
+                },
+            )
+            .collect(),
+        plan_digest: answer.plan.plan_digest.clone(),
+        plan: delete_plan_row(answer.plan),
+    }
+}
+
+/// A plan as declared — the keys and values of the `plan` in [`DeletePlan::to_json`], an empty line there left out here
+/// empty. ★Destructured (without `..`)★ — a line added to the plan stops compilation here.
+// ADR-0581 decision 3
+fn delete_plan_row(plan: DeletePlan) -> DeletePlanRow {
+    let DeletePlan {
+        presets,
+        agents,
+        new_agent_preset,
+        default_slot,
+        new_agent_preset_unset,
+        roles,
+        plan_digest: _,
+        detach_accepted: _,
+    } = plan;
+    let named = |agents: Vec<(AgentId, String)>| {
+        agents
+            .into_iter()
+            .map(|(id, name)| AgentRefRow {
+                id: id.to_string(),
+                name,
+            })
+            .collect()
+    };
+    DeletePlanRow {
+        presets,
+        agents: named(agents),
+        new_agent_preset: new_agent_preset.map(|path| NewAgentPresetGoesRow {
+            path,
+            detach_resets_to: DEFAULT_PRESET_PATH.to_owned(),
+        }),
+        default_slot: named(default_slot),
+        new_agent_preset_unset,
+        roles: roles
+            .into_iter()
+            .map(|role| BuiltInRoleRow {
+                role: role.word().to_owned(),
+                path: role.known().spelling().to_owned(),
+            })
+            .collect(),
     }
 }
 
@@ -4459,6 +4548,88 @@ mod tests {
             "{}",
             stop.message
         );
+
+        // ADR-0581 decision 3
+        let bob = AgentId::new_v4();
+        let plan = |new_agent_preset: Option<&str>, roles| DeletePlan {
+            presets: vec!["library/p.yaml".to_owned()],
+            agents: vec![(bob, "bob".to_owned())],
+            new_agent_preset: new_agent_preset.map(str::to_owned),
+            default_slot: vec![(agent_id, "ann".to_owned())],
+            new_agent_preset_unset: new_agent_preset.is_none(),
+            roles,
+            plan_digest: "d".to_owned(),
+            detach_accepted: true,
+        };
+        let full = plan(
+            None,
+            vec![crate::ops::Role::Priming, crate::ops::Role::DefaultSettings],
+        );
+        let named = plan(Some("library/s.yaml"), Vec::new());
+        let planned = delete_plan_ok(DeletePreview {
+            items: vec![
+                PlannedDelete {
+                    path: "library/a.md".to_owned(),
+                    outcome: Outcome::Done(()),
+                    plan: Some(named.clone()),
+                },
+                PlannedDelete {
+                    path: "library/d/x.md".to_owned(),
+                    outcome: Outcome::Skipped(Skip::Inside("library/d".to_owned())),
+                    plan: None,
+                },
+                PlannedDelete {
+                    path: "library/x".to_owned(),
+                    outcome: Outcome::Failed(why(
+                        crate::gate::NOT_FOUND,
+                        json!({ "path": "library/x" }),
+                    )),
+                    plan: None,
+                },
+            ],
+            plan: full.clone(),
+        });
+        let rows: Vec<_> = planned
+            .items
+            .iter()
+            .map(|row| {
+                let reason = row.reason.as_ref();
+                (
+                    row.path.as_str(),
+                    row.would.as_str(),
+                    reason.map(|reason| (reason.code.as_str(), reason.args.clone())),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("library/a.md", "delete", None),
+                (
+                    "library/d/x.md",
+                    "skip",
+                    Some((INSIDE_GIVEN_FOLDER, json!({ "folder": "library/d" })))
+                ),
+                (
+                    "library/x",
+                    "fail",
+                    Some((crate::gate::NOT_FOUND, json!({ "path": "library/x" })))
+                ),
+            ]
+        );
+        assert_eq!(planned.plan_digest, "d");
+        // The row says what the `delete-unconfirmed` plan says, an empty line said instead of left out.
+        let said = |row: &DeletePlanRow| {
+            let mut row = serde_json::to_value(row).unwrap();
+            row.as_object_mut().unwrap().retain(|key, line| {
+                ["presets", "agents"].contains(&key.as_str())
+                    || ![json!([]), json!(false), Value::Null].contains(line)
+            });
+            row
+        };
+        assert_eq!(said(&planned.plan), full.to_json()["plan"]);
+        let own = planned.items[0].plan.as_ref().expect("referred to");
+        assert_eq!(said(own), named.to_json()["plan"]);
 
         let restored = restore_ok(RestoreAnswer {
             items: vec![

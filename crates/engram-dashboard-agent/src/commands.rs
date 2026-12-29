@@ -63,6 +63,7 @@ pub use usage_limits::{usage_vendor_of, UsageCommandHost};
 // A new name must not be spelled like one a shell or webview registers (`src-tauri/src/bus/mod.rs`, webview `help` ids): the
 //   daemon then bounces that client's whole registration (`refuse_names_i_answer`), leaving it 0 commands on every reconnect (ADR-0270).
 declare_commands! {
+    // v12: `library.deletePlan` added (ADR-0581).
     // v11: the mode arguments of `agent.new` · `agent.spawn` · `preset.previewFolder` also take `Chat`, `harness.list`'s word for
     //   `StreamJson` (T-290).
     // v10: harness ids (ADR-0441) — the `backend` of `agent.new` and `usage.*` became a harness id string (any case, trimmed;
@@ -119,7 +120,7 @@ declare_commands! {
     // v3: the `backend` of `agent.new` went from optional → required — a breaking change removing the silent claude default (reason: that
     //   field's doc). This number is diagnostic; the receiving side does not refuse by it
     //   (the RegisterCommands branch of `connection_core`).
-    catalog_version: 11;
+    catalog_version: 12;
 
     /// One row of the roster. `state` = `live` | `sleeping` | `preparing` (waiting for its runtime adapter before it starts — not
     /// live: mail waits, input is refused).
@@ -698,6 +699,55 @@ declare_commands! {
         code: Option<String>,
         /// The code's arguments (keys depend on `code`); `null` when `done`.
         args: Json,
+    }
+
+    /// One given path of a delete as `library.deletePlan` foresees it.
+    // ADR-0581 decision 3
+    struct DeletePlanItemRow {
+        /// As given.
+        path: String,
+        /// `delete` | `skip` | `fail`.
+        would: String,
+        /// `skip` and `fail`: the code and args `library.delete` would answer this path with (a skip:
+        /// `inside-given-folder`); `delete`: `null`.
+        reason: Option<ReasonRow>,
+        /// Who refers to what this path takes away — a preset deleted by the same call is not named; `null` = nothing
+        /// does.
+        plan: Option<DeletePlanRow>,
+    }
+
+    /// Who refers to what a delete takes away — the `plan` of a `delete-unconfirmed`, which leaves an empty line out
+    /// where this one says it is empty.
+    // ADR-0581 decision 3
+    struct DeletePlanRow {
+        /// The preset files listing a path that goes.
+        presets: Vec<String>,
+        /// The agents attaching a preset that goes.
+        agents: Vec<AgentRefRow>,
+        /// "Preset attached to new agents" names a preset that goes; `null` = it does not.
+        new_agent_preset: Option<NewAgentPresetGoesRow>,
+        /// The default preset goes: the agents whose Default slot is on. Never rewritten.
+        default_slot: Vec<AgentRefRow>,
+        /// The default preset goes while "Preset attached to new agents" is not set, so it keeps meaning that preset. Never
+        /// rewritten.
+        new_agent_preset_unset: bool,
+        /// The other built-in files that go and stop working until they are back. Never rewritten.
+        roles: Vec<BuiltInRoleRow>,
+    }
+
+    /// "Preset attached to new agents" naming a preset that a delete takes away.
+    struct NewAgentPresetGoesRow {
+        /// The preset it names.
+        path: String,
+        /// The preset it means after a delete with `detach_refs`.
+        detach_resets_to: String,
+    }
+
+    /// A built-in file other features look up, and what it is to them.
+    struct BuiltInRoleRow {
+        /// `priming` | `default-settings`.
+        role: String,
+        path: String,
     }
 
     /// One given trash row of a restore.
@@ -2059,6 +2109,27 @@ declare_commands! {
         /// "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed with the
         /// preset, or reset to the default by a detach); `null` = unchanged.
         new_agent_preset: Option<NewAgentPresetRow>,
+    } errors [CONFLICT];
+
+    /// What `library.delete` of the same `paths` would do as things stand — changes nothing, asks nothing. One row per path
+    /// in the order given (`items`): `would` = `delete`, `skip` or `fail`, with the `reason` the delete would answer and who
+    /// refers to that path (`plan`). Then the `plan` of the whole call — it names nothing = `library.delete` runs without
+    /// `yes` — and the `plan_digest` that `library.delete` takes with `yes` and `detach_refs` for exactly these paths. The
+    /// plans also name who refers to a path that `fail`s because it is not there: the delete asks about it too. Nothing
+    /// is held for the delete: what changes after this answer, and a trash folder that cannot be used, only the delete
+    /// answers. CONFLICT `library-unavailable` · `root-generation-stale`.
+    // ADR-0581 decision 3
+    #[effect(Read)]
+    #[since(12)]
+    "library.deletePlan" => args LibraryDeletePlanArgs {
+        /// The library paths `library.delete` would be given.
+        paths: Vec<String>,
+        /// The value `library.status` answered — refuses if a mount changed since. Unspecified = the current mounts.
+        root_generation: Option<u64>,
+    } -> ok LibraryDeletePlanOk {
+        items: Vec<DeletePlanItemRow>,
+        plan: DeletePlanRow,
+        plan_digest: String,
     } errors [CONFLICT];
 
     /// The trash of every registered mount, in mount order: its bundles by id (one per delete per mount), each with

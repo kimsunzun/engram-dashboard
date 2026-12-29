@@ -491,6 +491,8 @@ To have unread files rewritten too, wait until their mount reads ok (library.sta
       Copies the items there (a built-in item too); a copy into its own folder is named a - Copy.md, then a - Copy (2).md … Nothing refers to a copy, so no reference changes
   {tool} library.delete --paths <list>
       Moves the items into their mount's trash; when presets or agents refer to them it asks first (below)
+  {tool} library.deletePlan --paths <list>
+      What library.delete of the same paths would do, changing nothing: one row per path with would (delete · skip · fail), reason (the code and args library.delete would answer) and plan (who refers to what goes with that path; null = nothing), then plan for the whole call and its plan_digest. Call it before library.delete to see the consequences or show them to the user. Every list in plan empty, new_agent_preset null and new_agent_preset_unset false = library.delete runs with no --yes; else call library.delete with --yes true (references kept) or --yes true --detach_refs true --plan_digest <that plan_digest> with exactly these paths (references removed). It foresees nothing that changes after it, nor a trash folder that cannot be used
   {tool} library.listTrash
       Every mount's trash: bundles (one per delete) with deleted_at and rows; per row original (where a restore puts it back) and restorable
   {tool} library.restore --rows <JSON array of {"mount": "…", "bundle": "…", "path": "…"}> [--keep_both true]
@@ -537,7 +539,7 @@ Emptying the trash and deleting for good are done by the user in the library scr
   {tool} agent.new --harness <id> --cwd <folder> --presets <list>
       Creates the agent with the presets that can be attached; the rest are in skipped ({tool} help agent)
 
-root_generation (optional; every edit above takes it except addMount, removeMount and relocateMount — renameMount takes the plan's) = the value library.status replied; the edit refuses with CONFLICT root-generation-stale if a mount changed since, and applies nothing.
+root_generation (optional; every edit above takes it except addMount, removeMount and relocateMount — renameMount takes the plan's —, and library.deletePlan too) = the value library.status replied; the command refuses with CONFLICT root-generation-stale if a mount changed since, and applies nothing.
 
 base_rev = the rev preset.get replied, or the base_rev agent.presets replied; CONFLICT rev-mismatch means it changed since — read it again and redo the change.
 

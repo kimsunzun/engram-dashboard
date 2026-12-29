@@ -3092,6 +3092,7 @@ async fn list_commands_merges_the_daemons_own_names_and_wins_on_a_clash() {
                     "library.addMount",
                     "library.copy",
                     "library.delete",
+                    "library.deletePlan",
                     "library.emptyTrash",
                     "library.folders",
                     "library.list",

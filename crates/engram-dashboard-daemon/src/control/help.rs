@@ -872,8 +872,8 @@ mod tests {
             .collect();
         assert_eq!(
             names.len(),
-            36,
-            "23 library, 9 preset and 4 agent-preset commands an agent can call are declared: {names:?}"
+            37,
+            "24 library, 9 preset and 4 agent-preset commands an agent can call are declared: {names:?}"
         );
         for name in SHELL_ONLY {
             assert!(
@@ -913,6 +913,9 @@ mod tests {
             "library.restore that row with --keep_both true gets the edit back",
             "a move or rename that takes no SKILL.md or hooks.json offers no --detach_refs form",
             "Emptying the trash and deleting for good are done by the user in the library screen.",
+            // ADR-0581 decision 3: what a caller needs to go from the preview to the delete.
+            "What library.delete of the same paths would do, changing nothing",
+            "--yes true --detach_refs true --plan_digest <that plan_digest> with exactly these paths",
         ] {
             assert!(
                 library.contains(taught),

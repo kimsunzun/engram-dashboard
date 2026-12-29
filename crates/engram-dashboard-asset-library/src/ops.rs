@@ -52,11 +52,11 @@ use crate::catalog::{key, within, Catalog};
 use crate::edit::lib_path;
 use crate::format::read::ITEM_PATH_INVALID;
 use crate::gate::NOT_FOUND;
-use crate::mounts::{admits_inside, virtual_path, Mount, MountPath};
+use crate::mounts::{admits_inside, virtual_path, Mount, MountPath, Mounts};
 use crate::path::LibPath;
 use crate::relink::{RelinkSkip, RelinkStop};
 use crate::rename::GitTree;
-use crate::{virtual_root_read_only, LibraryRefusal, LibraryService, MountsNow};
+use crate::{virtual_root_read_only, LibraryRefusal, LibraryService};
 
 /// The code of a delete whose items are referenced, refused for the whole call (`Conflict`; `args` = `{plan,
 /// plan_digest, forms}` — the referencing preset files and agents, and the two ways to go on: `yes` keeps the
@@ -202,6 +202,26 @@ pub struct DeleteAnswer {
     /// detach); `None` = unchanged.
     // ADR-0490 decision 6
     pub new_agent_preset: Option<NewAgentPreset>,
+}
+
+/// One given path of a delete as [`LibraryService::plan_delete`] foresees it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlannedDelete {
+    pub path: String,
+    /// As the delete's own row, `Done` = it would go.
+    pub outcome: Outcome<()>,
+    /// Who refers to what this path takes away; `None` = nothing does, or the path is not judged (a skip, a spelling or
+    /// a mount the delete refuses).
+    pub plan: Option<DeletePlan>,
+}
+
+/// The answer of [`LibraryService::plan_delete`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeletePreview {
+    /// In the order given.
+    pub items: Vec<PlannedDelete>,
+    /// The plan of the whole call — the one [`DELETE_UNCONFIRMED`] would carry, empty when nothing refers.
+    pub plan: DeletePlan,
 }
 
 /// One row of a restore and what came of it — done: the virtual path it is back at.
@@ -440,7 +460,7 @@ impl LibraryService {
     /// Identities follow links, so two links to one target spelled apart read as one entry (not handled).
     fn same_entry_spelling(
         &self,
-        mounts: &MountsNow,
+        mounts: &Mounts,
         given: &LibPath,
         given_disk: PathBuf,
         spelled: LibPath,

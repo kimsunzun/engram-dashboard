@@ -113,6 +113,7 @@ fn command(name: &str) -> Option<CommandRight> {
         | "library.addMount"
         | "library.copy"
         | "library.delete"
+        | "library.deletePlan"
         // Closed to agents (ADR-0419), but a person's command — and a phone is a person's.
         | "library.emptyTrash"
         | "library.folders"
@@ -265,6 +266,14 @@ mod tests {
             "peer.remove",
             "phone.list",
         ] {
+            assert!(may_run(name).is_ok(), "{name}");
+        }
+    }
+
+    /// ADR-0581: a phone that may delete may first see what the delete will do.
+    #[test]
+    fn a_phone_may_delete_in_the_library_and_ask_what_it_would_do() {
+        for name in ["library.delete", "library.deletePlan"] {
             assert!(may_run(name).is_ok(), "{name}");
         }
     }

@@ -2,8 +2,8 @@
 //! mapped as its body built it (head of `library_commands.rs`).
 //!
 //! - **The port answers agents by id only.** `library.read`, `library.move` / `rename` and `library.delete` name them
-//!   from one roster read and drop an id the roster no longer holds (a `CONFLICT` plan's agents carry the names the
-//!   library judged them by and pass through); the agent-preset commands name the agent from the `target` resolution (an agent-preset
+//!   from one roster read and drop an id the roster no longer holds (a delete's plan — in a `CONFLICT` or as
+//!   `library.deletePlan` answers it — carries the names the library judged its agents by, and passes through); the agent-preset commands name the agent from the `target` resolution (an agent-preset
 //!   edit never renames). `library.referenceGraph` hands the port the ids of the one roster read it resolves `target`
 //!   by and names its agent nodes from it (ADR-0427 — `library_verbs.rs` `named_graph`).
 // ADR-0384
