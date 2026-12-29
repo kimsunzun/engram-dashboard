@@ -4,13 +4,15 @@
 //!   the daemon lives (→ not on disk). So it is a **memory-only field** of the profile struct (`AgentProfile::last_failure`).
 //!
 //! ★This module owns the vocabulary only★: observing a failure and enforcing record and clear is
-//!   `manager::AgentManager::note_activation_result` alone, and recognizing the cause in each program's output is the `backend`'s job. The
+//!   `manager::AgentManager::note_activation_result` (a preparing launch's: `manager/preparing.rs`), which refusals are not recorded —
+//!   a launch block the roster summary finds by itself among them — is `leaves_no_failure` beside it, and recognizing the cause in each program's output is the `backend`'s job. The
 //!   table kind → {worth retrying · text · recommended action} belongs to the actual consumer (frontend
 //!   `src/components/agent/failureKinds.ts`) — do not make a second table here.
 //!
 //! tauri import 0 — isolation rule observed.
 // ADR-0171
 // ADR-0172
+// ADR-0582
 
 /// The kind of activation failure.
 ///

@@ -28,8 +28,9 @@ skipped: Array<ProblemRow>,
  */
 omissions: Array<LaunchNoticeRow>, 
 /**
- * The working-folder and command-line rows — which `reasons` does not check — its last launch from the
- * screen was refused with; empty = none (no such refusal since a launch of it last started a process, or since
+ * The rows only a launch finds — the working folder, the command line, a folder entry or library file it could
+ * not read, a harness that did not answer — its last launch from the
+ * screen was refused with, less those in `reasons`; empty = none (no such refusal since a launch of it last started a process, or since
  * the daemon started).
  */
 last_refusal: Array<ProblemRow>, };

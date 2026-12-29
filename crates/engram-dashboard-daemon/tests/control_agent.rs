@@ -604,8 +604,9 @@ async fn spawn_wakes_an_agent_that_already_exists() {
         agents_in(&list),
         vec![("worker".to_string(), "live".to_string())]
     );
-    // Waking notifies too — the roster's composition stays the same but that entry's "last failure" changes (activation success = clear / failure = record, ADR-0172), and that axis flows only through the profile list, so the manager's live/dead transition (`agent_list_updated`) does not reach the screen.
-    //   Without it an LLM wake does not show on screen while a human click (WS `SpawnProfile`) does, diverging the two handles (CLAUDE.md 「LLM-우선 제어」). // hangul-ok
+    // Waking notifies too: the roster stays the same, but the entry's last failure can change (a success clears it, a failure records it - ADR-0172,
+    //   but for a block the roster summary finds itself - ADR-0582), and the notice is what makes a page read the summary again. Without it a wake by an
+    //   LLM would not show on the screen while a click (WS `SpawnProfile`) does (CLAUDE.md "LLM-first control").
     // ADR-0172
     assert_eq!(
         f.broadcast.count(),

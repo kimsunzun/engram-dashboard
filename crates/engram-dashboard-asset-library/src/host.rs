@@ -1432,8 +1432,10 @@ fn agent_view(view: AgentPresetsView) -> AgentPresetsPortView {
 }
 
 /// An `agent.rosterSummary` row: `blocked` when a launch would refuse now or the last launch was refused, else `warning`
-/// when it would skip rows or its backend and mode leave something out, else `none`.
+/// when it would skip rows or its backend and mode leave something out, else `none`. A row of the last refusal the
+/// resolution finds too stands in `reasons` alone.
 // ADR-0387
+// ADR-0582
 fn roster_summary_row(summary: RosterSummary) -> RosterSummaryPortRow {
     let RosterSummary {
         agent,
@@ -1441,7 +1443,7 @@ fn roster_summary_row(summary: RosterSummary) -> RosterSummaryPortRow {
         mode,
         resolution,
         omissions,
-        last_refusal,
+        mut last_refusal,
     } = summary;
     let (reasons, skipped) = match &resolution {
         Some(resolution) => (
@@ -1453,6 +1455,7 @@ fn roster_summary_row(summary: RosterSummary) -> RosterSummaryPortRow {
         ),
         None => (Vec::new(), Vec::new()),
     };
+    last_refusal.retain(|row| !reasons.contains(row));
     let severity = if !reasons.is_empty() || !last_refusal.is_empty() {
         SEVERITY_BLOCKED
     } else if !skipped.is_empty() || !omissions.is_empty() {

@@ -690,6 +690,31 @@ fn harness_unavailable_row(word: &str, why: &str) -> BlockReason {
     }
 }
 
+/// The block of a launch check refused with `reasons`: `launch_only` = `found_here` and every row the check met only by
+/// asking at that moment — a library file it could not read, a harness that did not answer. The roster summary asks for
+/// itself and may find nothing, so without them the refusal would leave no mark. ★Every exit of the check that refuses goes
+/// through here.★
+// ADR-0582
+fn launch_block(
+    reasons: Vec<BlockReason>,
+    found_here: impl IntoIterator<Item = BlockReason>,
+) -> LaunchBlocked {
+    let mut launch_only: Vec<BlockReason> = found_here.into_iter().collect();
+    launch_only.extend(
+        reasons
+            .iter()
+            .filter(|row| {
+                matches!(row, BlockReason::Broken { reason, .. }
+                    if [LIBRARY_READ_FAILED, AGENT_HARNESS_UNAVAILABLE].contains(&reason.code.as_str()))
+            })
+            .cloned(),
+    );
+    LaunchBlocked {
+        reasons,
+        launch_only,
+    }
+}
+
 impl LibraryService {
     /// The launch check of `profile` outside any launch (`agent.launchBlocks`): the same check on a read computation's
     /// budget, prepares nothing.
@@ -743,10 +768,7 @@ impl LibraryService {
             SettingsAnswer::Ready(check) => check,
             SettingsAnswer::Unknown => return NoopLaunchKits.check(profile),
             SettingsAnswer::Unavailable(why) => {
-                return Err(LaunchBlocked {
-                    reasons: vec![harness_unavailable_row(&word, &why)],
-                    launch_only: Vec::new(),
-                })
+                return Err(launch_block(vec![harness_unavailable_row(&word, &why)], []))
             }
         };
         let check = Asked {
@@ -791,6 +813,12 @@ impl LibraryService {
         });
         let mut resolution = prepared.resolve(backends, ctx);
         self.keep_rechecked(&resolution);
+        // ADR-0366
+        // B26: the merge needs nothing the later steps find, so it is handed off as soon as the overlay is complete.
+        // ADR-0582: before every refusal that follows the overlay read — the mark of a broken file found here comes from the catalog.
+        if !overlay.items.is_empty() && !launch.dry {
+            self.hand_off_merge(noted, overlay.items.clone());
+        }
         // ADR-0361
         // ADR-0387 · ADR-0400 decision 19: a launch's ④ rows are mounts that exist but cannot be read (an absent
         //   mount's items are skipped rows). User decision 2026-11-12: a launch reaching one runs no folder IO and no
@@ -801,17 +829,12 @@ impl LibraryService {
             .any(|problem| matches!(problem, BlockReason::LibraryUnavailable { .. }))
         {
             if let Some(blocked) = resolution.blocked() {
-                return Err(blocked);
+                return Err(launch_block(blocked.reasons, []));
             }
         }
         self.mark_links(&mounts, &mut resolution, bound);
-        // ADR-0366
-        // B26: the merge needs nothing the later steps find, so it is handed off as soon as the overlay is complete.
-        if !overlay.items.is_empty() && !launch.dry {
-            self.hand_off_merge(noted, overlay.items.clone());
-        }
 
-        let (listed, mut notices) = self.folder_phase(io, &check, mode, &mut resolution);
+        let (listed, mut notices, unlisted) = self.folder_phase(io, &check, mode, &mut resolution);
 
         // B30: a launch already blocked runs no advisory IO; its working folder is the profile's own spelling. Skipped
         //   rows do not block (ADR-0387).
@@ -1024,7 +1047,7 @@ impl LibraryService {
             }
         }
         let mut dropped_note = None;
-        // The rows only this check finds — a resolution of the presets does not judge them.
+        // The rows of the two checks a resolution of the presets does not run.
         let mut launch_only = Vec::new();
         if note.is_none() {
             // ADR-0361
@@ -1063,9 +1086,11 @@ impl LibraryService {
         }
 
         resolution.problems.extend(launch_only.iter().cloned());
-        if let Some(mut blocked) = resolution.blocked() {
-            blocked.launch_only = launch_only;
-            return Err(blocked);
+        if let Some(blocked) = resolution.blocked() {
+            return Err(launch_block(
+                blocked.reasons,
+                launch_only.into_iter().chain(unlisted),
+            ));
         }
         // ADR-0387: skip notices first, then the resolution's, then the folder and same-name notices.
         notices.splice(0..0, skips.notices().into_iter().chain(resolution.notices));
@@ -1290,15 +1315,17 @@ impl LibraryService {
     /// that cannot be read, whose listing fails for another reason than a missing folder, or one of whose reads gets no
     /// answer is a ② `folder-unreadable` row; a listing that finds the folder gone is a ① row (skipped).
     /// A file below a listed folder that the port could not read for another reason is named in that folder's
-    /// `folder-listing-skipped` notice. Answers the folders listed and their listing notices.
+    /// `folder-listing-skipped` notice. Answers the folders listed, their listing notices and the ② rows of the listings and
+    /// reads that failed — a resolution only stats the folders, so it does not find those.
     // ADR-0387
+    // ADR-0582
     fn folder_phase(
         &self,
         io: &LaunchIo,
         check: &Asked<'_>,
         mode: AgentOutputFormat,
         resolution: &mut Resolution,
-    ) -> (Vec<Listed>, Vec<Notice>) {
+    ) -> (Vec<Listed>, Vec<Notice>, Vec<BlockReason>) {
         let required = |paths: Vec<PathBuf>| -> Vec<(PathBuf, Need)> {
             paths
                 .into_iter()
@@ -1312,7 +1339,7 @@ impl LibraryService {
             .answer(|view, ctx| view.folder_listing_at_launch(mode, ctx))
             .unwrap_or(false)
         {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), Vec::new());
         }
         let healthy: Vec<(PathBuf, usize)> = resolution
             .folders
@@ -1377,8 +1404,14 @@ impl LibraryService {
                 }),
             }
         }
+        let known = resolution.problems.len();
         resolution.attach_folder_status(&failed);
-        (listed, notices)
+        let unlisted = resolution.problems[known..]
+            .iter()
+            .filter(|row| matches!(row, BlockReason::Broken { .. }))
+            .cloned()
+            .collect();
+        (listed, notices, unlisted)
     }
 
     /// The working folder's canonical path on the advisory allowance; `None` (logged only — B29) when it did not
@@ -2234,6 +2267,8 @@ mod tests {
     struct LoggedStore {
         reads: Mutex<Vec<PathBuf>>,
         first_links: AtomicUsize,
+        /// Files whose read fails.
+        denied: Mutex<HashSet<PathBuf>>,
         /// Runs as every scan, link probe and read starts, with its path.
         probe: Mutex<Option<StoreProbe>>,
         /// Runs as a link probe starts, with its mount folder — after `probe`.
@@ -2307,6 +2342,9 @@ mod tests {
         fn read(&self, path: &Path, cap: u64) -> io::Result<Vec<u8>> {
             self.probe(path);
             lock(&self.reads).push(path.to_path_buf());
+            if lock(&self.denied).contains(path) {
+                return Err(io::Error::other("the file is locked"));
+            }
             FsStore.read(path, cap)
         }
 
@@ -6075,8 +6113,8 @@ mod tests {
         );
     }
 
-    /// TRD 11a (7): a block's launch-only rows are the working-folder and command-line rows the launch check adds —
-    /// not a library row, which a resolution of the presets finds again.
+    /// TRD 11a (7): the working-folder and command-line rows the launch check adds are launch-only — not a broken library
+    /// file's row, which a resolution of the presets finds again.
     #[test]
     fn a_blocks_launch_only_rows_are_its_working_folder_and_command_line_rows() {
         let w = World::with(Setup {
@@ -6120,5 +6158,230 @@ mod tests {
             "premise: the broken preset blocks"
         );
         assert!(library.launch_only.is_empty(), "{library:?}");
+    }
+
+    /// The registry of a world whose `codex` does not answer until `loaded` is set.
+    fn loading(loaded: bool) -> Arc<LoadingUntil> {
+        Arc::new(LoadingUntil {
+            inner: Registry::builtin_like_and(Vec::new()),
+            loaded: AtomicBool::new(loaded),
+            asked: AtomicUsize::new(0),
+        })
+    }
+
+    /// Starts `profile` (registered here) over `w`, refused: the block, and the row the registry holds after it.
+    fn refused_start(
+        w: &World,
+        profile: &AgentProfile,
+        origin: engram_dashboard_agent::manager::LaunchOrigin,
+    ) -> (LaunchBlocked, AgentProfile) {
+        let (manager, profiles) = manager_over(w);
+        profiles.try_upsert(profile.clone()).unwrap();
+        let refused = manager.activate_profile_reporting(
+            profile,
+            engram_dashboard_agent::profile::SpawnMode::Fresh,
+            engram_dashboard_agent::manager::NoticeDelivery::Withheld,
+            origin,
+        );
+        w.spawn.merges_done();
+        match refused {
+            Err(engram_dashboard_agent::types::PtyError::LaunchBlocked(blocked)) => {
+                (blocked, profiles.get(profile.id).unwrap())
+            }
+            other => panic!("a launch block expected: {other:?}"),
+        }
+    }
+
+    fn summary_of(
+        w: &World,
+        id: AgentId,
+    ) -> engram_dashboard_agent::library_commands::RosterSummaryPortRow {
+        engram_dashboard_agent::library_commands::LibraryCommandHost::roster_summary(&*w.svc, &[id])
+            .unwrap()
+            .remove(0)
+    }
+
+    /// What only the launch's own reading meets — a folder entry whose read fails, a library file that cannot be read at that
+    /// moment, a harness that does not answer — is in `launch_only`: the roster summary finds none of it, so a bus start is
+    /// recorded as the last failure.
+    // ADR-0582
+    #[test]
+    fn what_only_the_launchs_reading_meets_is_launch_only_and_recorded_for_a_bus_start() {
+        use engram_dashboard_agent::failure::AgentFailureKind;
+        use engram_dashboard_agent::manager::LaunchOrigin;
+
+        for code in [
+            crate::resolve::FOLDER_UNREADABLE,
+            LIBRARY_READ_FAILED,
+            AGENT_HARNESS_UNAVAILABLE,
+        ] {
+            let backends = loading(true);
+            let w = World::with(Setup {
+                backends: backends.clone(),
+                ..Setup::default()
+            });
+            let folder = w.folder("rules", &[("AGENTS.md", "rules"), ("RULES.md", "rules")]);
+            let file = w.put("lib/P.yaml", &preset(&[], &[], &[], &[&folder]));
+            w.svc.first_scan_join().unwrap();
+            match code {
+                LIBRARY_READ_FAILED => {
+                    lock(&w.store.denied).insert(file);
+                }
+                AGENT_HARNESS_UNAVAILABLE => backends.loaded.store(false, Ordering::SeqCst),
+                _ => {
+                    let mut state = lock(&w.ops.state);
+                    state.panics.insert(folder.join("AGENTS.md"));
+                    state.panics.insert(folder.join("RULES.md"));
+                }
+            }
+            let profile = agent(codex(JSON), &["library/P.yaml"], &w.at("work"));
+
+            let (blocked, after) = refused_start(&w, &profile, LaunchOrigin::Other);
+
+            assert_eq!(codes(&blocked), [("broken", code)], "premise");
+            assert_eq!(blocked.launch_only, blocked.reasons, "{code}");
+            assert_eq!(after.last_failure, Some(AgentFailureKind::Other), "{code}");
+            backends.loaded.store(true, Ordering::SeqCst);
+            let summary = summary_of(&w, profile.id);
+            assert!(
+                summary.reasons.is_empty() && summary.last_refusal.is_empty(),
+                "premise: {code}: nothing else shows it — {summary:?}"
+            );
+        }
+    }
+
+    /// A harness whose settings view answers none of the check's questions, and a file unread beside a mount that cannot be read
+    /// (the check's early exit), are launch-only too; the mount's row is not — the summary stats the mount itself.
+    // ADR-0582
+    #[test]
+    fn every_refusing_exit_of_the_check_splits_off_its_launch_only_rows() {
+        let failing: Arc<dyn SettingsView> = Arc::new(crate::backends::fake::Failing("gemini"));
+        let w = World::with(Setup {
+            backends: Arc::new(Registry(vec![failing])),
+            ..Setup::default()
+        });
+        let gemini = AgentLaunch::harness("gemini", AgentOutputFormat::Terminal, Vec::new());
+        let blocked = w.svc.check(&agent(gemini, &[], &w.at("work"))).unwrap_err();
+        assert_eq!(
+            codes(&blocked),
+            [("broken", AGENT_HARNESS_UNAVAILABLE)],
+            "premise"
+        );
+        assert_eq!(blocked.launch_only, blocked.reasons);
+
+        let w = two_mounts();
+        lock(&w.ops.state).denied.insert(w.at("team"));
+        w.put("team/T.yaml", &preset(&[], &[], &[], &[]));
+        let file = w.put("lib/P.yaml", &preset(&[], &[], &[], &[]));
+        lock(&w.store.denied).insert(file);
+        let blocked = w
+            .svc
+            .check(&agent(
+                codex(JSON),
+                &["library/P.yaml", "team/T.yaml"],
+                &w.at("work"),
+            ))
+            .unwrap_err();
+        assert_eq!(blocked.reasons.len(), 2, "premise: {blocked:?}");
+        assert_eq!(blocked.launch_only, [blocked.reasons[0].clone()]);
+        assert_eq!(code(&blocked.launch_only[0]).1, LIBRARY_READ_FAILED);
+    }
+
+    /// A file broken on disk that the catalog did not know: the launch that finds it hands it to the catalog, so it is not
+    /// launch-only and leaves no last failure — the roster summary shows it from then on.
+    // ADR-0582
+    #[test]
+    fn a_broken_file_the_launch_finds_is_the_summarys_and_leaves_no_failure() {
+        let w = World::new();
+        w.put("lib/P.yaml", &preset(&[], &[], &[], &[]));
+        w.svc.first_scan_join().unwrap();
+        w.put("lib/P.yaml", "kind: preset\nversion: 1\ninstructions: [\n");
+        let profile = agent(claude(JSON), &["library/P.yaml"], &w.at("work"));
+
+        let (blocked, after) = refused_start(
+            &w,
+            &profile,
+            engram_dashboard_agent::manager::LaunchOrigin::Other,
+        );
+
+        assert!(blocked.launch_only.is_empty(), "{blocked:?}");
+        assert_eq!(after.last_failure, None);
+        let summary = summary_of(&w, profile.id);
+        assert_eq!(summary.severity, "blocked", "{summary:?}");
+        assert_eq!(summary.reasons.len(), 1, "{summary:?}");
+    }
+
+    /// The broken file goes to the catalog also when the launch is refused early for a mount that exists but cannot be read: once
+    /// that mount is readable again the summary still shows the file.
+    // ADR-0582
+    #[test]
+    fn a_broken_file_found_beside_an_unreadable_mount_still_reaches_the_summary() {
+        let w = two_mounts();
+        w.put("lib/P.yaml", &preset(&[], &[], &[], &[]));
+        w.put("team/T.yaml", &preset(&[], &[], &[], &[]));
+        w.svc.first_scan_join().unwrap();
+        w.put("lib/P.yaml", "kind: preset\nversion: 1\ninstructions: [\n");
+        lock(&w.ops.state).denied.insert(w.at("team"));
+        let profile = agent(
+            claude(JSON),
+            &["library/P.yaml", "team/T.yaml"],
+            &w.at("work"),
+        );
+
+        let (blocked, after) = refused_start(
+            &w,
+            &profile,
+            engram_dashboard_agent::manager::LaunchOrigin::Other,
+        );
+
+        assert!(
+            matches!(
+                blocked.reasons.as_slice(),
+                [BlockReason::Broken { item, .. }, BlockReason::LibraryUnavailable { .. }]
+                    if item == "library/P.yaml"
+            ),
+            "premise: {blocked:?}"
+        );
+        assert!(blocked.launch_only.is_empty(), "{blocked:?}");
+        assert_eq!(after.last_failure, None);
+
+        lock(&w.ops.state).denied.clear();
+        let summary = summary_of(&w, profile.id);
+        assert_eq!(summary.severity, "blocked", "{summary:?}");
+        let items: Vec<Option<&str>> = summary
+            .reasons
+            .iter()
+            .map(|row| row.item.as_deref())
+            .collect();
+        assert_eq!(items, [Some("library/P.yaml")], "{summary:?}");
+    }
+
+    /// A row the last refusal kept and the summary finds too shows once, in `reasons`; once the summary no longer finds it, the
+    /// kept row stands alone until a start succeeds.
+    // ADR-0582
+    #[test]
+    fn a_kept_row_the_summary_finds_too_shows_once() {
+        let backends = loading(false);
+        let w = World::with(Setup {
+            backends: backends.clone(),
+            ..Setup::default()
+        });
+        w.put("lib/P.yaml", &preset(&[], &[], &[], &[]));
+        let profile = agent(codex(JSON), &["library/P.yaml"], &w.at("work"));
+
+        let (_, after) = refused_start(
+            &w,
+            &profile,
+            engram_dashboard_agent::manager::LaunchOrigin::Screen,
+        );
+
+        assert_eq!(after.last_refusal.len(), 1, "premise: the row is kept");
+        let counts = || {
+            let row = summary_of(&w, profile.id);
+            (row.severity, row.reasons.len(), row.last_refusal.len())
+        };
+        assert_eq!(counts(), ("blocked".to_owned(), 1, 0));
+        backends.loaded.store(true, Ordering::SeqCst);
+        assert_eq!(counts(), ("blocked".to_owned(), 0, 1));
     }
 }
