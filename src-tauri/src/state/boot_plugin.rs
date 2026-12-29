@@ -115,6 +115,10 @@ impl Boot {
                 restored.warnings.iter().for_each(report_restore_warning);
                 // ADR-0428
                 restored.layout.restore_panels(file.panels.clone());
+                // ADR-0587
+                restored
+                    .layout
+                    .restore_settings_window_size(file.settings_window_size.map(Into::into));
                 restored.layout
             }
         };
@@ -127,6 +131,7 @@ impl Boot {
             Screen {
                 windows: to_persisted(&model),
                 panels: model.saved_panels(),
+                settings_window_size: model.settings_window_size().map(Into::into),
             },
             SystemClock.wall_ms(),
         );
@@ -462,6 +467,7 @@ impl saver::SnapshotSource for LiveSource {
         Ok(Screen {
             windows: to_persisted(&layout),
             panels: layout.saved_panels(),
+            settings_window_size: layout.settings_window_size().map(Into::into),
         })
     }
 }
@@ -569,6 +575,7 @@ mod tests {
         previous.rename_tab(view, "Last tab".into()).unwrap();
         let text = codec::encode(&StateFile {
             panels: Default::default(),
+            settings_window_size: None,
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit,
@@ -631,6 +638,41 @@ mod tests {
         assert_eq!(screen.panels, layout.0.lock().unwrap().saved_panels());
     }
 
+    // ADR-0587: a person's resize raises the number the recorder watches and is in the snapshot, so a quit right after it loses nothing.
+    #[test]
+    fn a_resized_settings_window_raises_the_revision_and_is_in_the_snapshot() {
+        let (source, layout) = source();
+        {
+            let mut mgr = layout.0.lock().unwrap();
+            let view = mgr.create_window("slot-popup-1").unwrap();
+            let slot = crate::layout::tree::first_slot_id(&mgr.snapshot(view).unwrap().layout);
+            let content = crate::layout::SlotContent::Settings {
+                tab: "general".to_string(),
+            };
+            mgr.set_slot_content(view, slot, content).unwrap();
+        }
+        let resize = |w: f64| {
+            let seen = crate::layout::WindowPlacement {
+                minimized: false,
+                maximized: false,
+                fullscreen: false,
+                scale: 1.0,
+                bounds: WindowBounds::new(0.0, 0.0, w, 750.0),
+            };
+            let mut mgr = layout.0.lock().unwrap();
+            mgr.observe_window_placement("slot-popup-1", seen).unwrap();
+        };
+        resize(970.0);
+        assert_eq!(source.snapshot().unwrap().settings_window_size, None);
+        let before = source.revision();
+        resize(1200.0);
+        assert_ne!(source.revision(), before);
+        assert_eq!(
+            source.snapshot().unwrap().settings_window_size,
+            Some((1200.0, 750.0).into())
+        );
+    }
+
     #[test]
     fn a_poisoned_layout_lock_fails_the_snapshot_without_panicking() {
         let (source, layout) = source();
@@ -660,6 +702,7 @@ mod tests {
                 .unwrap();
             let text = codec::encode(&StateFile {
                 panels: Default::default(),
+                settings_window_size: None,
                 version: STATE_VERSION,
                 saved_at_ms: 1,
                 clean_exit: true,

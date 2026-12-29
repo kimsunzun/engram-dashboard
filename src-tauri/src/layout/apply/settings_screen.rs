@@ -1,11 +1,13 @@
 use std::fmt::Display;
+use std::sync::Mutex;
 
+use engram_dashboard_base::sync;
 use uuid::Uuid;
 
 use super::notices::{notify, tabs_payload};
 use super::ports::{LabelSource, LayoutEvents, SubscriptionSync, WindowHost, WindowTabsPayload};
 use super::windows::{new_window_label, settle_new_window, withdraw_new_window, NewWindow};
-use crate::layout::manager::{ViewId, ViewManager, WindowLabel, MAIN_WINDOW_LABEL};
+use crate::layout::manager::{ViewId, ViewManager, WindowBounds, WindowLabel, MAIN_WINDOW_LABEL};
 use crate::layout::rows::{self, LayoutRow};
 use crate::layout::target;
 use crate::layout::tree;
@@ -51,9 +53,14 @@ pub enum OpenSettingsError {
 ///   set (`None` keeps the one it shows), its layout tab made the visible one, its window brought forward (`WindowAction::Raise`,
 ///   which never takes the foreground from another app). Only when there is none does a new pop-out open with one tab holding one
 ///   settings slot (`None` = [`SettingsTabId::DEFAULT`]); a host that opens no window gets that tab in main instead.
-/// - If another call made a settings slot while this one was building its window, the insert lock finds it: that slot is shown
-///   and this call's new window goes back (`withdraw_new_window`) — two calls of this function never open two settings slots.
-// ADR-0462 · ADR-0447 · ADR-0558
+/// - Two calls at once: the second waits for the first's window and shows that. If another command made a settings slot while
+///   this one was building its window, the insert lock finds it: that slot is shown and the new window goes back
+///   (`withdraw_new_window`).
+/// - `from` = the window that asked (`None` = main; the caller takes it from the webview that called, never from the page's
+///   arguments): a new settings window opens over it ([`WindowHost::place_over`]). A reused one comes forward where it is; only a
+///   settings window whose place is on no monitor any more is placed as a new one ([`place_if_stranded`]).
+// ADR-0462 · ADR-0447 · ADR-0558 · ADR-0587
+#[allow(clippy::too_many_arguments)]
 pub fn open_settings(
     state: &LayoutState,
     subs: &dyn SubscriptionSync,
@@ -61,8 +68,10 @@ pub fn open_settings(
     host: &dyn WindowHost,
     labels: &dyn LabelSource,
     control: &dyn WindowControl,
+    from: Option<&str>,
     tab: Option<&str>,
 ) -> Result<SettingsOpened, OpenSettingsError> {
+    let over = from.unwrap_or(MAIN_WINDOW_LABEL);
     let tab = tab
         .map(SettingsTabId::parse)
         .transpose()
@@ -84,9 +93,52 @@ pub fn open_settings(
     };
     if let Some(shown) = in_a_window {
         notify(events, shown.layout, shown.tabs);
+        place_if_stranded(state, host, control, over, &shown.opened.window.window);
         return bring_settings_forward(control, shown.opened);
     }
-    open_settings_popout(state, subs, events, host, labels, control, tab)
+    open_settings_popout(state, subs, events, host, labels, control, over, tab)
+}
+
+// What opening over window `over` takes from the model: its normal place, and the size a new settings window gets.
+fn asked_over(mgr: &ViewManager, over: &str) -> (Option<WindowBounds>, (f64, f64)) {
+    let normal = mgr.window_attrs(over).ok().and_then(|attrs| attrs.bounds);
+    (normal, mgr.new_settings_window_size())
+}
+
+// Places settings window `label` as a new one if its place is on no monitor any more. Never one that is maximized, in full screen or minimized: its place in the model is the one from before, and it can well be in sight.
+// ADR-0587
+fn place_if_stranded(
+    state: &LayoutState,
+    host: &dyn WindowHost,
+    control: &dyn WindowControl,
+    over: &str,
+    label: &str,
+) {
+    let asked = {
+        let mgr = sync::lock(&state.0);
+        let place = mgr
+            .window_attrs(label)
+            .ok()
+            .filter(|attrs| !attrs.maximized && mgr.is_settings_window(label))
+            .and_then(|attrs| attrs.bounds);
+        place.map(|place| (place, asked_over(&mgr, over)))
+    };
+    let Some((place, (normal, size))) = asked else {
+        return;
+    };
+    let at_normal_size = control
+        .state(label)
+        .is_some_and(|os| !os.minimized && !os.maximized && !os.fullscreen);
+    if !at_normal_size || host.on_a_monitor(place) {
+        return;
+    }
+    let Some(at) = host.place_over(Some(over), normal, size) else {
+        return;
+    };
+    if let Err(failed) = host.move_window(label, &at) {
+        tracing::warn!(label, step = ?failed.step, error = %failed.error, "open_settings: the settings window is on no monitor and could not be moved back");
+    }
+    host.record_placement(label);
 }
 
 // A settings slot shown under the lock and the notices to send once it is released.
@@ -217,6 +269,7 @@ fn bring_settings_forward(
 
 // The new pop-out path of [`open_settings`] — the same order as `create_window` (open the OS window, then insert under the lock;
 // a refused insert gives the window back).
+#[allow(clippy::too_many_arguments)]
 fn open_settings_popout(
     state: &LayoutState,
     subs: &dyn SubscriptionSync,
@@ -224,11 +277,31 @@ fn open_settings_popout(
     host: &dyn WindowHost,
     labels: &dyn LabelSource,
     control: &dyn WindowControl,
+    over: &str,
     tab: Option<SettingsTabId>,
 ) -> Result<SettingsOpened, OpenSettingsError> {
+    // One at a time, from the look for a settings slot to the insert of a new one: a second press would build and place a window only to give it back. Not the layout lock, and never taken on the main thread — the window build waits for that one (both callers run on the blocking pool).
+    static OPENING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = sync::lock(&OPENING);
+    let mut shown_meanwhile = None;
+    let (normal, size) = {
+        let mut mgr = settings_lock(state)?;
+        if let Some(place) = settings_slot(&mgr) {
+            shown_meanwhile = Some(show_settings(&mut mgr, subs, place, tab)?);
+        }
+        asked_over(&mgr, over)
+    };
+    if let Some(shown) = shown_meanwhile {
+        notify(events, shown.layout, shown.tabs);
+        return bring_settings_forward(control, shown.opened);
+    }
     let (label, claim) = new_window_label(host, labels).map_err(OpenSettingsError::NotApplied)?;
-    host.open(&label, 0)
-        .map_err(OpenSettingsError::NotApplied)?;
+    // ADR-0587
+    let opened = match host.place_over(Some(over), normal, size) {
+        Some(at) => host.open_at(&label, &at, true, 0),
+        None => host.open(&label, 0),
+    };
+    opened.map_err(OpenSettingsError::NotApplied)?;
     let inserted = settings_lock(state).and_then(|mut mgr| {
         if let Some(place) = settings_slot(&mgr) {
             return show_settings(&mut mgr, subs, place, tab).map(|shown| (shown, false));

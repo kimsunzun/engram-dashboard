@@ -33,6 +33,9 @@ interface TitleRowProps {
   number: number | null
   /** Waiting mode (the empty frame of a prewarmed window) — window buttons are not drawn. Default `false`. */
   standby?: boolean
+  /** This window is a pop-out whose only tab holds only the settings slot: its minimum size is larger. Default `false`. */
+  // ADR-0587
+  settingsWindow?: boolean
   /** Window facts — receiving (`install`) is attached by the tab bar's drag hook (`pullFrame`). Tests swap it in. */
   frame?: WindowFrameSource
   /** `SettingsButton`'s; only tests swap it in. */
@@ -43,7 +46,16 @@ interface TitleRowProps {
   children: ReactNode
 }
 
-export default function TitleRow({ label, number, standby = false, frame = windowFrame, keybindings, ref, children }: TitleRowProps) {
+export default function TitleRow({
+  label,
+  number,
+  standby = false,
+  settingsWindow = false,
+  frame = windowFrame,
+  keybindings,
+  ref,
+  children,
+}: TitleRowProps) {
   const facts = useSyncExternalStore(frame.subscribe, frame.current)
   // Before window facts are received = not maximized · front window · draws buttons (the current OS chrome shape — if it changes after receipt, the tab width changes once).
   const maximized = facts?.maximized ?? false
@@ -67,7 +79,7 @@ export default function TitleRow({ label, number, standby = false, frame = windo
     }
   }, [published])
 
-  // ★Layout effect★ — the report must be handed over before the `WindowLayout` first-screen effect (passive) of the same commit, so the first-screen notice waits for it (§7-7). Re-measure when the number · buttons · left margin · main pointer · zoom change and when the badge width changes (digits · font · scale — observed); no number → not sent, nor while the row is hidden: the badge has no width then, and the shell applies a minimum to a normal window only.
+  // ★Layout effect★ — the report must be handed over before the `WindowLayout` first-screen effect (passive) of the same commit, so the first-screen notice waits for it (§7-7). Re-measure when the number · buttons · left margin · main pointer · zoom · being a settings window change and when the badge width changes (digits · font · scale — observed); no number → not sent, nor while the row is hidden: the badge has no width then, and the shell applies a minimum to a normal window only.
   const markerRef = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => {
     if (number === null || hidden) return
@@ -78,6 +90,7 @@ export default function TitleRow({ label, number, standby = false, frame = windo
           markerW: markerRef.current === null ? null : markerRef.current.getBoundingClientRect().width,
           buttons,
           coarse,
+          settingsWindow,
         }),
         zoom,
       )
@@ -88,7 +101,7 @@ export default function TitleRow({ label, number, standby = false, frame = windo
     const ro = new ResizeObserver(measure)
     ro.observe(marker)
     return () => ro.disconnect()
-  }, [number, hidden, buttons, leading, coarse, zoom])
+  }, [number, hidden, buttons, leading, coarse, settingsWindow, zoom])
 
   return (
     <div

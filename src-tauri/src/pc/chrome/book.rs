@@ -2,13 +2,15 @@
 //!
 //! A window entry is created only after seeing that the OS window exists (the caller checks; if absent the ledger is untouched), so a late title job arriving after `Destroyed` forgot the entry does not revive it. Check and write are in the same main-thread job and `Destroyed` is handled on the main thread too, so forgetting cannot come between. A label is not reused within one run, so no tombstone is kept.
 //!
-//! The OS minimum size is applied only to normal-size windows — for maximized · minimized windows it is neither applied nor lifted. tao 0.35.3's `set_min_inner_size` re-applies the current size (`set_inner_size`) so the OS sees the new limit, which lowers the maximized flag and returns a maximized window to its original size with `SW_RESTORE` — a hidden window becomes visible and activated (tao `platform_impl/windows/window.rs` `set_min_inner_size` · `set_inner_size` → `window_state.rs` `apply_diff`, source reading). So reports arriving during maximize · minimize are recorded and applied when the window becomes normal size (`Resized` — [`ChromeBook::on_frame`]). The minimum is not lifted during maximize because the maximized rectangle is the work area (tao's frameless `WM_NCCALCSIZE`) and the reported minimum is usually smaller — about 300 px wide at 100 %, over 900 at zoom level 6 (ADR-0578) (narrower work areas are measured by QA S8).
+//! The OS minimum size is applied only to normal-size windows — for maximized · minimized windows it is neither applied nor lifted. tao 0.35.3's `set_min_inner_size` re-applies the current size (`set_inner_size`) so the OS sees the new limit, which lowers the maximized flag and returns a maximized window to its original size with `SW_RESTORE` — a hidden window becomes visible and activated (tao `platform_impl/windows/window.rs` `set_min_inner_size` · `set_inner_size` → `window_state.rs` `apply_diff`, source reading). So reports arriving during maximize · minimize are recorded and applied when the window becomes normal size (`Resized` — [`ChromeBook::on_frame`]). The minimum is not lifted during maximize because the maximized rectangle is the work area (tao's frameless `WM_NCCALCSIZE`) and the reported minimum is usually smaller — about 300 px wide at 100 %, over 900 at zoom level 6 (ADR-0578), in a settings window 580 and over 1700, but cut to its work area (ADR-0587) (narrower work areas are measured by QA S8).
 //!
 //! A window in full screen is not at normal size either (ADR-0580): a minimum set on it would not hold after leaving, so it is recorded and applied by the `Resized` of leaving.
 //!
 //! The opening mark is decided once after the window's minimum size has been received ([`ChromeBook::mark_opening`]) — right where the mark is written if already received (a window not rebuilt — main in runtime copy acceptance; its page does not report again if unchanged), else at the next accepted report. The web does not report before receiving the window number (prewarmed window waiting · loading · boot failure), so the mark written when a prewarmed window is taken in cannot be withdrawn first by a report made while waiting (`titleRow/TitleRow.tsx`). Applying a new place to a window not rebuilt lifts the previously applied OS minimum size and raises the mark ([`ChromeBook::lift_min`]) — unlifted, the OS grows a narrow place to the minimum keeping its left edge fixed and widen-and-pull-in has nothing left to do. The ledger's lift write and the OS lift are a single main-thread job ([`lift`]): split, a report arriving between them would have its applied value erased by the late OS lift, leaving the ledger saying "applied" with no OS minimum (U8b review 2). While the mark is raised a size change does not apply the OS minimum ([`ChromeBook::on_frame`]), so the size change the lift emits does not immediately re-apply it. The mark of a window with a received minimum always re-applies that value ([`ChromeBook::mark_opening`]) — fixing any ledger/OS drift on opening.
 //!
-//! Besides the opening, a minimum width larger than the one before (a zoom step, ADR-0578) widens and pulls in, before the OS minimum is applied: the OS would grow the window to the right only, out of the work area. If it is reported during maximize · minimize, the return to normal size does it. A larger height alone (a touch pointer) moves nothing, and a window already wide enough stays where it is, off-screen parts included (`state::landing::fit_min_width`).
+//! Besides the opening, a minimum width larger than the one before (a zoom step, ADR-0578) widens and pulls in, before the OS minimum is applied: the OS would grow the window to the right only, out of the work area. If it is reported during maximize · minimize, the return to normal size does it. A larger height alone (a touch pointer) moves nothing — a settings window gets the height when it is widened, since both of its minimums grow together (ADR-0587) — and a window already wide enough stays where it is, off-screen parts included (`state::landing::fit_min_width`).
+//!
+//! A settings window's minimum goes on the OS cut to its work area ([`MinWindow::cut`]), and is cut again when the window gets to another one ([`cut_again`]); the ledger's `applied` stays the reported value. The larger minimum of a larger work area grows the window to the right and down: it is met while a person drags the window, whose next move would override a place set then (ADR-0587).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -28,6 +30,9 @@ struct WindowChrome {
     // Opening mark — raised when the shell opens the window ([`ChromeBook::mark_opening`] · [`ChromeBook::lift_min`] before a new place) and withdrawn by the first decision that receives the minimum size (right there if already received when the mark is written, else the next report). The decision that withdraws it widens and pulls in (once on opening — TRD §7-7 · PRD R20 · AC34); after that only a larger minimum width does (`fitted`). While up, a size change does not apply the OS minimum size.
     opening: bool,
     applied: Option<MinSize>,
+    // What `applied` was cut to on the OS ([`MinWindow::cut`]); means nothing without it.
+    // ADR-0587
+    on_os: Option<MinSize>,
     // The minimum width the normal-size window was last fitted to, or was opened with (`None` = no report yet) — a larger one widens and pulls in. Not `applied`: a window opened maximized has none.
     // ADR-0578
     fitted: Option<u32>,
@@ -241,6 +246,21 @@ impl ChromeBook {
         }
     }
 
+    fn min_applied(&mut self, label: &str, on_os: MinSize) {
+        if let Some(window) = self.windows.get_mut(label) {
+            window.on_os = Some(on_os);
+        }
+    }
+
+    // The minimum applied to window `label` and what it was cut to; `None` where none may be applied now (not at normal size, opening mark up) or none is.
+    fn min_on_os(&self, label: &str, state: FrameState) -> Option<(MinSize, MinSize)> {
+        let window = self.windows.get(label)?;
+        if state != FrameState::Normal || window.opening {
+            return None;
+        }
+        window.applied.zip(window.on_os)
+    }
+
     pub(crate) fn min_failed(&mut self, label: &str) {
         if let Some(window) = self.windows.get_mut(label) {
             window.applied = None;
@@ -286,9 +306,12 @@ pub(crate) fn report_min(
 }
 
 pub(crate) trait MinWindow {
-    /// If the normal size is narrower than `min_w` (logical px), widen it to that width and pull it into the work area (`state::landing::fit_min_width`). `Ok(true)` = moved · `Ok(false)` = nothing to widen.
-    fn widen_to(&self, min_w: u32) -> Result<bool, String>;
-    /// Apply the OS minimum size — `min` = the logical inner px the web reported; keeping the inner size from shrinking below it is the real implementation's job ([`os_min_size`]).
+    /// If the normal size is narrower than `min` (logical px), widen it to that width and pull it into the work area (`state::landing::fit_min_width`); a settings window in height as well (`fit_settings_min`). `Ok(true)` = moved · `Ok(false)` = nothing to widen.
+    fn widen_to(&self, min: MinSize) -> Result<bool, String>;
+    /// `min` as it can go on the OS where the window is now: a settings window's is never larger than its work area, any other stays as it is.
+    // ADR-0587
+    fn cut(&self, min: MinSize) -> Result<MinSize, String>;
+    /// Apply the OS minimum size — `min` = logical inner px, [`Self::cut`]; keeping the inner size from shrinking below it is the real implementation's job ([`os_min_size`]).
     fn apply_min_size(&self, min: MinSize) -> Result<(), String>;
     fn clear_min_size(&self) -> Result<(), String>;
 }
@@ -326,6 +349,35 @@ pub(crate) fn os_min_size(min: MinSize, frame_w: u32, frame_h: u32, scale: f64) 
     )
 }
 
+/// Window `label` was moved or resized: the plan that applies its minimum again if the work area it is on now cuts it to another size than the one on the OS, else an empty one. Call it outside the ledger lock.
+// ADR-0587
+pub(crate) fn cut_again(
+    book: &Mutex<ChromeBook>,
+    label: &str,
+    state: FrameState,
+    window: &impl MinWindow,
+) -> MinPlan {
+    let Some((min, on_os)) = sync::lock(book).min_on_os(label, state) else {
+        return MinPlan::default();
+    };
+    match window.cut(min) {
+        Ok(cut) if cut != on_os => MinPlan {
+            widen: None,
+            set_min: Some(min),
+        },
+        Ok(_) => MinPlan::default(),
+        Err(e) => {
+            // Asked at every step of a drag, so not a warning.
+            tracing::debug!(
+                module = "chrome",
+                label,
+                "could not read the work area; OS minimum window size kept: {e}"
+            );
+            MinPlan::default()
+        }
+    }
+}
+
 /// Apply decision `plan` to window `label` — called outside the ledger lock (a leaf lock; no OS call while holding it). Widen-and-pull-in comes first: applying the OS minimum first would let the OS widen to the right keeping the left edge, push the window out of the work area and only then pull it back. Failures warn; an OS minimum that could not be applied is recorded in the ledger ([`ChromeBook::min_failed`]).
 pub(crate) fn apply_min(
     book: &Mutex<ChromeBook>,
@@ -334,7 +386,7 @@ pub(crate) fn apply_min(
     window: &impl MinWindow,
 ) {
     if let Some(min) = plan.widen {
-        match window.widen_to(min.width) {
+        match window.widen_to(min) {
             Ok(true) => tracing::info!(
                 module = "chrome",
                 label,
@@ -351,15 +403,21 @@ pub(crate) fn apply_min(
         }
     }
     if let Some(min) = plan.set_min {
-        match window.apply_min_size(min) {
+        let applied = window
+            .cut(min)
+            .and_then(|cut| window.apply_min_size(cut).map(|()| cut));
+        match applied {
             // QA material (S8 — the log tells apart "not applied during maximize" from "applied once normal").
-            Ok(()) => tracing::debug!(
-                module = "chrome",
-                label,
-                width = min.width,
-                height = min.height,
-                "OS minimum window size applied"
-            ),
+            Ok(cut) => {
+                sync::lock(book).min_applied(label, cut);
+                tracing::debug!(
+                    module = "chrome",
+                    label,
+                    width = cut.width,
+                    height = cut.height,
+                    "OS minimum window size applied"
+                );
+            }
             Err(e) => {
                 tracing::warn!(
                     module = "chrome",
@@ -409,7 +467,7 @@ pub(crate) fn apply_title<W>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     const POPUP: &str = "slot-popup-1";
 
@@ -1168,6 +1226,8 @@ mod tests {
         calls: RefCell<Vec<(String, bool)>>,
         widen: Result<bool, String>,
         set: Result<(), String>,
+        // The largest size the work area has room for.
+        room: Cell<MinSize>,
     }
 
     impl<'a> FakeMinWindow<'a> {
@@ -1177,6 +1237,7 @@ mod tests {
                 calls: RefCell::new(Vec::new()),
                 widen: Ok(true),
                 set: Ok(()),
+                room: Cell::new(size(MIN_SIZE_MAX, MIN_SIZE_MAX)),
             }
         }
 
@@ -1187,9 +1248,18 @@ mod tests {
     }
 
     impl MinWindow for FakeMinWindow<'_> {
-        fn widen_to(&self, min_w: u32) -> Result<bool, String> {
-            self.log(format!("widen {min_w}"));
+        fn widen_to(&self, min: MinSize) -> Result<bool, String> {
+            self.log(format!("widen {}", min.width));
             self.widen.clone()
+        }
+
+        fn cut(&self, min: MinSize) -> Result<MinSize, String> {
+            assert!(
+                self.book.try_lock().is_ok(),
+                "asked outside the ledger lock"
+            );
+            let room = self.room.get();
+            Ok(size(min.width.min(room.width), min.height.min(room.height)))
         }
 
         fn apply_min_size(&self, min: MinSize) -> Result<(), String> {
@@ -1323,6 +1393,71 @@ mod tests {
         assert_eq!(
             book.lock().unwrap().on_frame(POPUP, Normal),
             set_only(size(286, 64))
+        );
+    }
+
+    // ── cut_again (another work area) ──
+
+    #[test]
+    fn a_min_is_cut_again_on_a_work_area_that_cuts_it_otherwise() {
+        let book = Mutex::new(ChromeBook::default());
+        let window = FakeMinWindow::new(&book);
+        let moved_to = |room: MinSize| {
+            window.room.set(room);
+            let planned = cut_again(&book, POPUP, Normal, &window);
+            apply_min(&book, POPUP, planned, &window);
+            planned
+        };
+        let min = size(1003, 830);
+        let large = size(1920, 1031);
+        window.room.set(large);
+        let planned = plan(&mut book.lock().unwrap(), 1, min, Normal);
+        apply_min(&book, POPUP, planned, &window);
+
+        assert_eq!(moved_to(size(1600, 860)), MinPlan::default(), "whole there");
+        assert_eq!(moved_to(size(1366, 816)), set_only(min), "without widening");
+        assert_eq!(moved_to(size(1366, 816)), MinPlan::default(), "once");
+        assert_eq!(moved_to(large), set_only(min), "whole again");
+
+        let calls: Vec<String> = window.calls.into_inner().into_iter().map(|c| c.0).collect();
+        assert_eq!(calls, ["min 1003x830", "min 1003x816", "min 1003x830"]);
+    }
+
+    #[test]
+    fn a_min_is_not_cut_again_where_none_may_be_applied() {
+        let book = Mutex::new(ChromeBook::default());
+        let mut window = FakeMinWindow::new(&book);
+        assert_eq!(
+            cut_again(&book, POPUP, Normal, &window),
+            MinPlan::default(),
+            "no report yet"
+        );
+        assert!(book.lock().unwrap().windows.is_empty());
+
+        let planned = plan(&mut book.lock().unwrap(), 1, size(1003, 830), Normal);
+        apply_min(&book, POPUP, planned, &window);
+        window.room.set(size(1366, 816));
+        assert_eq!(
+            cut_again(&book, POPUP, Other, &window),
+            MinPlan::default(),
+            "maximized: the return to normal size asks again"
+        );
+
+        book.lock().unwrap().lift_min(POPUP, Normal);
+        assert_eq!(
+            cut_again(&book, POPUP, Normal, &window),
+            MinPlan::default(),
+            "lifted for a new place"
+        );
+
+        let planned = book.lock().unwrap().mark_opening(POPUP, Normal);
+        window.set = Err("window handle invalid (test)".to_owned());
+        apply_min(&book, POPUP, planned, &window);
+        window.room.set(size(1003, 700));
+        assert_eq!(
+            cut_again(&book, POPUP, Normal, &window),
+            MinPlan::default(),
+            "a failed one waits for the next size change"
         );
     }
 

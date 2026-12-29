@@ -40,7 +40,7 @@ pub trait SnapshotSource: Send + 'static {
     /// Called every 0.5 s — must finish quickly. The number must rise in the same critical section in which the change becomes visible to [`Self::snapshot`], or after it: the recorder reads the number first, takes the snapshot, then treats that number as written; a number raised before the change would leave a snapshot that missed it as the last disk state until the next change.
     fn revision(&self) -> Self::Revision;
 
-    /// All windows and the library screens' view state — copied inside its own lock and returned owned. The file header (`version` · `saved_at_ms` · `clean_exit` · `resolved_crash_copy`) is filled in by the recorder. `Err` = cannot be taken this time (one reason line): the recorder treats it as a failed write like a disk error and retries after the debounce (a clean-exit write just ends).
+    /// All windows, the library screens' view state and the size of the settings window — copied inside its own lock and returned owned. The file header (`version` · `saved_at_ms` · `clean_exit` · `resolved_crash_copy`) is filled in by the recorder. `Err` = cannot be taken this time (one reason line): the recorder treats it as a failed write like a disk error and retries after the debounce (a clean-exit write just ends).
     fn snapshot(&self) -> Result<Screen, String>;
 }
 
@@ -508,7 +508,11 @@ impl<S: SnapshotSource, F: StateFiles, C: SaverClock> Saver<S, F, C> {
         }
         // Read the number before the snapshot: a change in between is in the snapshot but stays "not written" by number (written once more); the other way round, a change not in the snapshot would count as written.
         let revision = self.source.revision();
-        let Screen { windows, panels } = match self.source.snapshot() {
+        let Screen {
+            windows,
+            panels,
+            settings_window_size,
+        } = match self.source.snapshot() {
             Ok(screen) => screen,
             Err(reason) => {
                 self.failed(cause, Failure::Snapshot(reason), revision);
@@ -522,6 +526,7 @@ impl<S: SnapshotSource, F: StateFiles, C: SaverClock> Saver<S, F, C> {
             resolved_crash_copy: self.resolved.clone(),
             windows,
             panels,
+            settings_window_size,
         };
         let text = match codec::encode(&state) {
             Ok(text) => text,
@@ -1257,6 +1262,7 @@ mod tests {
     fn a_usable_file() -> String {
         codec::encode(&StateFile {
             panels: Default::default(),
+            settings_window_size: None,
             version: STATE_VERSION,
             saved_at_ms: 3,
             clean_exit: true,

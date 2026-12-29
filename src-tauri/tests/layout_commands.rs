@@ -4481,6 +4481,7 @@ impl World {
                 hash: "h".to_string(),
                 file: StateFile {
                     panels: Default::default(),
+                    settings_window_size: None,
                     version: STATE_VERSION,
                     saved_at_ms: 1_700_000_000_000,
                     clean_exit: false,

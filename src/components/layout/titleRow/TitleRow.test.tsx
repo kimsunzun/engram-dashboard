@@ -460,9 +460,9 @@ describe('TitleRow — minimum window size report', () => {
     })
   }
 
-  function rowWith(number: number | null, frame: WindowFrameSource = fakeFrame().source, standby = false) {
+  function rowWith(number: number | null, frame: WindowFrameSource = fakeFrame().source, standby = false, settingsWindow = false) {
     return (
-      <TitleRow label="slot-popup-1" number={number} standby={standby} frame={frame}>
+      <TitleRow label="slot-popup-1" number={number} standby={standby} settingsWindow={settingsWindow} frame={frame}>
         <div data-testid="tab-bar" />
       </TitleRow>
     )
@@ -475,6 +475,22 @@ describe('TitleRow — minimum window size report', () => {
     f.set({ ...FRAME, focused: false })
     await settle()
     expect(minReports()).toEqual([{ width: 325, height: 70 }])
+  })
+
+  // ADR-0587
+  it('sends again when the window becomes a settings window and when it is none any more', async () => {
+    const f = fakeFrame()
+    const view = render(rowWith(2, f.source))
+    await settle()
+    view.rerender(rowWith(2, f.source, false, true))
+    await settle()
+    view.rerender(rowWith(2, f.source))
+    await settle()
+    expect(minReports()).toEqual([
+      { width: 325, height: 70 },
+      { width: 580, height: 480 },
+      { width: 325, height: 70 },
+    ])
   })
 
   it('if the number of digits changes it re-measures the marker width and sends (one · two · three digits)', async () => {

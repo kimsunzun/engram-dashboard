@@ -39,6 +39,7 @@ use engram_dashboard_lib::layout::geometry::{Insets, PxRect};
 use engram_dashboard_lib::layout::labels::{popup_label, PopupCounter};
 use engram_dashboard_lib::layout::manager::{DockError, DockMove, DockTo, FocusPolicy};
 use engram_dashboard_lib::layout::rows::{rows_of_views, LayoutRow, RowFilter, SlotKind};
+use engram_dashboard_lib::layout::settings_window::SETTINGS_WINDOW_SIZE;
 use engram_dashboard_lib::layout::target::{
     self as target, LocateError, Located, Target, TargetBy,
 };
@@ -210,7 +211,14 @@ struct Host {
     no_ui: AtomicBool,
     /// As a phone's port: `can_open` is false and `open` · `open_at` refuse with [`ONE_WINDOW`], journaled as `refused:<method>`.
     one_window: AtomicBool,
+    /// What `place_over` answers, and what it was asked.
+    over: Mutex<Option<WindowPlace>>,
+    asked_over: Mutex<Vec<AskedOver>>,
+    /// The places `on_a_monitor` denies.
+    off_monitors: Mutex<Vec<WindowBounds>>,
 }
+
+type AskedOver = (Option<String>, Option<WindowBounds>, (f64, f64));
 
 /// The refusal text this fake port answers with no UI.
 const NO_UI: &str =
@@ -241,6 +249,9 @@ impl Host {
             close_does_nothing: AtomicBool::new(false),
             no_ui: AtomicBool::new(false),
             one_window: AtomicBool::new(false),
+            over: Mutex::new(None),
+            asked_over: Mutex::new(Vec::new()),
+            off_monitors: Mutex::new(Vec::new()),
         }
     }
 
@@ -398,6 +409,25 @@ impl WindowHost for Host {
             return;
         }
         self.closed.lock().unwrap().push(label.to_string());
+    }
+
+    fn place_over(
+        &self,
+        over: Option<&str>,
+        normal: Option<WindowBounds>,
+        size: (f64, f64),
+    ) -> Option<WindowPlace> {
+        self.probe.assert_outside("WindowHost::place_over");
+        self.asked_over
+            .lock()
+            .unwrap()
+            .push((over.map(str::to_string), normal, size));
+        *self.over.lock().unwrap()
+    }
+
+    fn on_a_monitor(&self, normal: WindowBounds) -> bool {
+        self.probe.assert_outside("WindowHost::on_a_monitor");
+        !self.off_monitors.lock().unwrap().contains(&normal)
     }
 
     // Must come after entering the model: production writes the placement into that label's model entry, so calling first discards the first placement.
@@ -1904,6 +1934,8 @@ struct Raises {
     calls: Mutex<Vec<String>>,
     /// What `apply` answers.
     answer: Mutex<Applied>,
+    /// What `state` answers.
+    os: Mutex<Option<OsWindowState>>,
 }
 
 impl Raises {
@@ -1912,6 +1944,7 @@ impl Raises {
             probe: Probe::new(state),
             calls: Mutex::new(Vec::new()),
             answer: Mutex::new(Applied::default()),
+            os: Mutex::new(None),
         }
     }
 
@@ -1947,7 +1980,8 @@ impl WindowControl for Raises {
     }
 
     fn state(&self, _label: &str) -> Option<OsWindowState> {
-        None
+        self.probe.assert_outside("WindowControl::state");
+        *self.os.lock().unwrap()
     }
 }
 
@@ -1963,6 +1997,15 @@ impl World {
         raises: &Raises,
         tab: Option<&str>,
     ) -> Result<apply::SettingsOpened, apply::OpenSettingsError> {
+        self.open_settings_from(raises, None, tab)
+    }
+
+    fn open_settings_from(
+        &self,
+        raises: &Raises,
+        from: Option<&str>,
+        tab: Option<&str>,
+    ) -> Result<apply::SettingsOpened, apply::OpenSettingsError> {
         apply::open_settings(
             &self.state,
             &self.subs,
@@ -1970,8 +2013,21 @@ impl World {
             &self.host,
             &self.labels,
             raises,
+            from,
             tab,
         )
+    }
+
+    fn see_window(&self, label: &str, bounds: WindowBounds, maximized: bool) {
+        let seen = WindowPlacement {
+            minimized: false,
+            maximized,
+            fullscreen: false,
+            scale: 1.0,
+            bounds: Some(bounds),
+        };
+        let mut mgr = self.state.0.lock().unwrap();
+        mgr.observe_window_placement(label, seen).unwrap();
     }
 
     /// Writes straight into the model, past the write check (as a saved file can hold it).
@@ -2104,6 +2160,288 @@ fn a_settings_slot_made_while_the_window_was_built_is_reused_and_the_new_window_
     assert_eq!(w.host.closed.lock().unwrap().as_slice(), &[label.clone()]);
     assert!(!w.state.0.lock().unwrap().windows.contains_key(&label));
     assert_eq!(raises.calls(), vec![format!("{MAIN_WINDOW_LABEL}:Raise")]);
+}
+
+fn rect_at(x: f64, y: f64, w: f64, h: f64) -> WindowBounds {
+    WindowBounds::new(x, y, w, h).unwrap()
+}
+
+/// ADR-0587: the port is asked for a place over the window that asked (none = main) with that window's normal place and the size a
+/// new settings window gets, and the window opens there.
+#[test]
+fn a_new_settings_window_opens_where_the_port_places_it_over_the_asking_window() {
+    let main_at = rect_at(2000.0, 50.0, 1280.0, 800.0);
+    let popup_at = rect_at(100.0, 60.0, 720.0, 500.0);
+    let place = WindowPlace {
+        pos: Some((-40, 7)),
+        size: Some((970.0, 640.0)),
+    };
+    for from_popup in [false, true] {
+        let w = World::new();
+        let raises = Raises::new(&w.state);
+        let popup = apply::create_window(&w.state, &w.subs, &w.ev, &w.host, &w.labels)
+            .unwrap()
+            .window;
+        w.see_window(MAIN_WINDOW_LABEL, main_at, false);
+        w.see_window(&popup, popup_at, false);
+        *w.host.over.lock().unwrap() = Some(place);
+
+        let from = from_popup.then_some(popup.as_str());
+        let opened = w.open_settings_from(&raises, from, None).unwrap();
+
+        let (over, normal) = if from_popup {
+            (popup.as_str(), popup_at)
+        } else {
+            (MAIN_WINDOW_LABEL, main_at)
+        };
+        assert_eq!(
+            *w.host.asked_over.lock().unwrap(),
+            [(Some(over.to_string()), Some(normal), SETTINGS_WINDOW_SIZE)]
+        );
+        assert_eq!(
+            *w.host.opened_at.lock().unwrap(),
+            [(opened.window.window, place, true)]
+        );
+    }
+}
+
+/// ADR-0587: a person's size is what the next settings window asks for; the one it was cut to is not.
+#[test]
+fn a_reopened_settings_window_asks_for_the_size_a_person_gave_the_last_one() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+    let open_and_close = |resizes: &[(f64, f64)]| {
+        let label = w.open_settings(&raises, None).unwrap().window.window;
+        for &(width, height) in resizes {
+            w.see_window(&label, rect_at(10.0, 10.0, width, height), false);
+        }
+        let mut mgr = w.state.0.lock().unwrap();
+        mgr.close_window(&label).unwrap();
+    };
+    open_and_close(&[(970.0, 600.0)]);
+    open_and_close(&[(970.0, 600.0), (1100.0, 700.0)]);
+    open_and_close(&[]);
+    let asked: Vec<_> = w
+        .host
+        .asked_over
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, _, size)| *size)
+        .collect();
+    assert_eq!(
+        asked,
+        [SETTINGS_WINDOW_SIZE, SETTINGS_WINDOW_SIZE, (1100.0, 700.0)]
+    );
+}
+
+/// ADR-0587: a pressed gear moves an open settings window only if its place is on no monitor, and never one that is maximized, in
+/// full screen or minimized.
+#[test]
+fn a_reused_settings_window_is_placed_anew_only_when_it_is_on_no_monitor() {
+    let place = WindowPlace {
+        pos: Some((300, 90)),
+        size: Some((970.0, 750.0)),
+    };
+    let normal = OsWindowState {
+        visible: true,
+        ..OsWindowState::default()
+    };
+    let at = rect_at(-9000.0, 10.0, 970.0, 750.0);
+    let cases = [
+        ("on no monitor", true, Some(normal), false, true),
+        ("on a monitor", false, Some(normal), false, false),
+        (
+            "minimized",
+            true,
+            Some(OsWindowState {
+                minimized: true,
+                ..normal
+            }),
+            false,
+            false,
+        ),
+        (
+            "maximized",
+            true,
+            Some(OsWindowState {
+                maximized: true,
+                ..normal
+            }),
+            false,
+            false,
+        ),
+        (
+            "to be maximized when shown",
+            true,
+            Some(OsWindowState::default()),
+            true,
+            false,
+        ),
+        (
+            "full screen",
+            true,
+            Some(OsWindowState {
+                fullscreen: true,
+                ..normal
+            }),
+            false,
+            false,
+        ),
+        ("no OS window", true, None, false, false),
+    ];
+    for (case, off, os, maximized, moves) in cases {
+        let w = World::new();
+        let raises = Raises::new(&w.state);
+        let label = w.open_settings(&raises, None).unwrap().window.window;
+        w.see_window(&label, at, false);
+        if maximized {
+            let mut mgr = w.state.0.lock().unwrap();
+            mgr.set_window_maximized(&label, true).unwrap();
+        }
+        *w.host.over.lock().unwrap() = Some(place);
+        if off {
+            w.host.off_monitors.lock().unwrap().push(at);
+        }
+        *raises.os.lock().unwrap() = os;
+        w.journal.take();
+
+        let again = w.open_settings(&raises, None).unwrap();
+
+        assert!(again.reused, "{case}");
+        assert_eq!(raises.calls(), [format!("{label}:Raise")], "{case}");
+        let moved = w.host.moves.lock().unwrap().clone();
+        let expected = if moves {
+            vec![(label.clone(), place)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(moved, expected, "{case}");
+        let recorded = w.journal.take().contains(&format!("place:{label}"));
+        assert_eq!(recorded, moves, "{case}");
+    }
+}
+
+/// ADR-0587: settings docked in main are no settings window, wherever main is.
+#[test]
+fn settings_docked_in_main_are_never_placed() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+    let view = w.main_active();
+    w.write_raw(view, w.empty_slot(view), settings("general"));
+    let at = rect_at(-9000.0, 10.0, 1280.0, 800.0);
+    w.see_window(MAIN_WINDOW_LABEL, at, false);
+    w.host.off_monitors.lock().unwrap().push(at);
+    *w.host.over.lock().unwrap() = Some(WindowPlace {
+        pos: Some((0, 0)),
+        size: None,
+    });
+    *raises.os.lock().unwrap() = Some(OsWindowState::default());
+
+    assert!(w.open_settings(&raises, None).unwrap().reused);
+
+    assert!(w.host.moves.lock().unwrap().is_empty());
+    assert!(w.host.asked_over.lock().unwrap().is_empty());
+}
+
+/// Two presses at once: the second waits for the first's window and shows it — it never opens one of its own. The first is held
+/// in its window build until the second is on its way; repeated, since what the second does next is not observable.
+// ADR-0587
+#[test]
+fn two_calls_at_once_open_one_settings_window() {
+    struct OneAfterTheOther {
+        calls: Mutex<usize>,
+        came: std::sync::Condvar,
+        opened: Mutex<Vec<String>>,
+        closed: AtomicUsize,
+    }
+
+    impl WindowHost for OneAfterTheOther {
+        fn can_open(&self) -> bool {
+            *self.calls.lock().unwrap() += 1;
+            self.came.notify_all();
+            true
+        }
+        fn open(&self, label: &str, _zoom_level: i8) -> Result<(), String> {
+            self.opened.lock().unwrap().push(label.to_string());
+            let calls = self.calls.lock().unwrap();
+            let hang_guard = std::time::Duration::from_secs(20);
+            let (_calls, waited) = self
+                .came
+                .wait_timeout_while(calls, hang_guard, |calls| *calls < 2)
+                .unwrap();
+            assert!(!waited.timed_out(), "the second call never came");
+            Ok(())
+        }
+        fn open_at(&self, _: &str, _: &WindowPlace, _: bool, _: i8) -> Result<(), String> {
+            unreachable!("place_over answers None")
+        }
+        fn close(&self, _label: &str) {
+            self.closed.fetch_add(1, Ordering::Relaxed);
+        }
+        fn is_open(&self, _label: &str) -> bool {
+            true
+        }
+        fn move_window(&self, _: &str, _: &WindowPlace) -> Result<(), MoveFailed> {
+            unreachable!("nothing is moved")
+        }
+        fn claim_spare(&self) -> Option<SpareClaim> {
+            None
+        }
+        fn committed(&self, _claim: &SpareClaim) {}
+        fn release_spare(&self, _claim: &SpareClaim) {}
+        fn require_ui(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    struct Quiet;
+    impl LayoutEvents for Quiet {
+        fn layout_updated(&self, _snapshot: &ViewSnapshot) {}
+        fn window_tabs_updated(&self, _tabs: &WindowTabsPayload) {}
+    }
+    impl SubscriptionSync for Quiet {
+        fn resync(&self, _mgr: &ViewManager) {}
+    }
+    impl WindowControl for Quiet {
+        fn apply(&self, _label: &str, _action: WindowAction) -> Result<Applied, String> {
+            Ok(Applied::default())
+        }
+        fn show_all(&self, _how: Activation) -> ShowAll {
+            unreachable!("open_settings never shows every window")
+        }
+        fn hide_all(&self, _origin: HideOrigin) {}
+        fn unload_all(&self) -> UnloadAll {
+            unreachable!("open_settings never unloads windows")
+        }
+        fn state(&self, _label: &str) -> Option<OsWindowState> {
+            None
+        }
+        fn apply_zoom(&self, _label: &str) {}
+    }
+
+    for _ in 0..50 {
+        let state = LayoutState::new();
+        let labels = PopupCounter::default();
+        let host = OneAfterTheOther {
+            calls: Mutex::new(0),
+            came: std::sync::Condvar::new(),
+            opened: Mutex::new(Vec::new()),
+            closed: AtomicUsize::new(0),
+        };
+        let press = || {
+            apply::open_settings(&state, &Quiet, &Quiet, &host, &labels, &Quiet, None, None)
+                .unwrap()
+        };
+        let (one, two) = std::thread::scope(|s| {
+            let (one, two) = (s.spawn(press), s.spawn(press));
+            (one.join().unwrap(), two.join().unwrap())
+        });
+        assert_eq!(host.opened.lock().unwrap().len(), 1);
+        assert_eq!(host.closed.load(Ordering::Relaxed), 0);
+        assert_eq!((one.view, one.slot), (two.view, two.slot));
+        assert_ne!(one.reused, two.reused);
+    }
 }
 
 /// ADR-0447: with no UI nothing is opened or written — the refusal comes before either path.
@@ -4356,6 +4694,7 @@ impl World {
                     minimized: false,
                     maximized,
                     fullscreen: false,
+                    scale: 1.0,
                     bounds,
                 },
             )

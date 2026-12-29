@@ -14,13 +14,14 @@ use crate::daemon_client::DaemonClient;
 use crate::layout::labels::POPUP_LABEL_PREFIX;
 use crate::layout::tab_name::window_title;
 use crate::layout::{
-    LayoutState, MoveFailed, MoveStep, SpareClaim, WindowHost, WindowPlace, MAIN_WINDOW_LABEL,
+    LayoutState, MoveFailed, MoveStep, SpareClaim, WindowBounds, WindowHost, WindowPlace,
+    MAIN_WINDOW_LABEL,
 };
 use crate::output_router::{DropCause, OutputRouter};
 use crate::pc::spare::pool::Opening;
 use crate::pc::windows::first_paint::NewWindowShow;
 use crate::pc::windows::placement;
-use crate::state::landing::{resolve_place, usable_size, Fallback, MonitorArea};
+use crate::state::landing::{self, resolve_place, usable_size, Fallback, MonitorArea};
 use crate::webview_env::{Backdrop, WebviewEnv};
 
 /// The PC's window host — the shell manages the one instance (handed over in the setup of `pc::run`), and every caller takes that one.
@@ -81,6 +82,22 @@ impl WindowHost for TauriWindowHost {
             error,
         })?;
         placement::move_window(&self.app, label, at)
+    }
+
+    // ADR-0587
+    fn place_over(
+        &self,
+        over: Option<&str>,
+        normal: Option<WindowBounds>,
+        size: (f64, f64),
+    ) -> Option<WindowPlace> {
+        let asking = placement::asking(&self.app, over, normal);
+        let desk = placement::desk(&self.app);
+        landing::place_settings_window(asking, size, &desk).map(landing::port_place)
+    }
+
+    fn on_a_monitor(&self, normal: WindowBounds) -> bool {
+        landing::locate(normal, &placement::monitors(&self.app)).is_some()
     }
 
     fn record_placement(&self, label: &str) {
@@ -286,7 +303,7 @@ pub(crate) fn build_spare_window(app: &AppHandle, label: &str) -> Result<Webview
 
 pub(crate) const POPOUT_DEFAULT_SIZE: (f64, f64) = (720.0, 500.0);
 
-// A docking new window (window port `open_at`): if `at` straddles a monitor, give the builder the first place and re-apply it exactly after building (position first — reason at the head of [`placement::place`] · [`build_runtime_window`]); otherwise the label's staircase place; absent or unusable size → default. `activate` = built receiving focus (else raise-only show — `first_paint::hold_built`); `opened` = when the window port began opening.
+// A new window at a chosen place (window port `open_at`: docking, the settings window): if `at` straddles a monitor, give the builder the first place and re-apply it exactly after building (position first — reason at the head of [`placement::place`] · [`build_runtime_window`]); otherwise the label's staircase place; absent or unusable size → default. `activate` = built receiving focus (else raise-only show — `first_paint::hold_built`); `opened` = when the window port began opening.
 // TRD S21-slot-docking §3-9 「`open_at` (handed-over label)」 · 「fallback」
 fn open_runtime_window_at(
     app: &AppHandle,
@@ -1453,6 +1470,7 @@ mod close_request_tests {
                     minimized: false,
                     maximized: false,
                     fullscreen: false,
+                    scale: 1.0,
                     bounds: WindowBounds::new(10.0, 20.0, 640.0, 480.0),
                 },
             )
