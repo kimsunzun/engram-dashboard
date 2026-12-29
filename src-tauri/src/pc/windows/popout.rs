@@ -1452,6 +1452,7 @@ mod close_request_tests {
                 WindowPlacement {
                     minimized: false,
                     maximized: false,
+                    fullscreen: false,
                     bounds: WindowBounds::new(10.0, 20.0, 640.0, 480.0),
                 },
             )

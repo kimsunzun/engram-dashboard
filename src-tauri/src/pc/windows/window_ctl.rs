@@ -324,17 +324,18 @@ pub(crate) fn is_foreground(window: &Window) -> bool {
         .unwrap_or_else(|| matches!(window.is_focused(), Ok(true)))
 }
 
-/// A snapshot of one window's OS state — `None` = that label's OS window does not exist or visible · minimized · maximized could not be read. Field meanings: [`OsWindowState`].
+/// A snapshot of one window's OS state — `None` = that label's OS window does not exist or visible · minimized · maximized · full screen could not be read. Field meanings: [`OsWindowState`].
 fn read_state(app: &AppHandle, label: &str) -> Option<OsWindowState> {
     let window = app.get_webview_window(label)?;
-    let read = || -> tauri::Result<(bool, bool, bool)> {
+    let read = || -> tauri::Result<(bool, bool, bool, bool)> {
         Ok((
             window.is_visible()?,
             window.is_minimized()?,
             window.is_maximized()?,
+            window.is_fullscreen()?,
         ))
     };
-    let (visible, minimized, maximized) = read()
+    let (visible, minimized, maximized, fullscreen) = read()
         .map_err(|e| {
             tracing::debug!(module = "window_ctl", label, error = %e, "could not read the window state");
         })
@@ -343,6 +344,7 @@ fn read_state(app: &AppHandle, label: &str) -> Option<OsWindowState> {
         visible,
         minimized,
         maximized: maximized && !minimized,
+        fullscreen,
         focused: is_foreground(&window.as_ref().window()),
         awaiting_first_paint: crate::pc::windows::first_paint::is_held(app, label),
     })
@@ -390,6 +392,18 @@ impl WindowOps for TauriOps<'_> {
 
     fn unmaximize(&self, label: &str) -> Result<(), String> {
         self.call(label, "restore size", |w| w.unmaximize())
+    }
+
+    fn enter_full_screen(&self, label: &str) -> Result<(), String> {
+        self.call(label, "full screen", |w| {
+            placement::enter_full_screen(&w.as_ref().window())
+        })
+    }
+
+    fn leave_full_screen(&self, label: &str, maximized: bool) -> Result<(), String> {
+        self.call(label, "leaving full screen", |w| {
+            placement::leave_full_screen(&w.as_ref().window(), maximized)
+        })
     }
 
     fn defer_maximized(&self, label: &str, maximized: bool) {

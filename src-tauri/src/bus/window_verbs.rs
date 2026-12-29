@@ -72,6 +72,7 @@ pub(super) fn verb_window_list(ports: &ShellPorts) -> Result<WindowListOk, Comma
                 visible: row.os.visible,
                 minimized: row.os.minimized,
                 maximized: row.os.maximized,
+                fullscreen: row.os.fullscreen,
                 focused: row.os.focused,
                 zoom_level: i32::from(row.zoom_level),
             })

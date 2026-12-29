@@ -295,7 +295,7 @@ async function press(key: string, repeat = false): Promise<void> {
   const parts = key.split('+')
   const base = parts.pop()!
   const shiftKey = parts.includes('shift')
-  const named = { tab: 'Tab', f6: 'F6', enter: 'Enter' }[base]
+  const named = { tab: 'Tab', f6: 'F6', f11: 'F11', enter: 'Enter' }[base]
   const code = named ?? (/\d/.test(base) ? `Digit${base}` : `Key${base.toUpperCase()}`)
   const produced = named !== undefined ? code : shiftKey ? base.toUpperCase() : base
   fireEvent.keyDown(document.activeElement!, { key: produced, code, ctrlKey: parts.includes('ctrl'), shiftKey, repeat })
@@ -1527,6 +1527,69 @@ describe('one slot over the whole tab', () => {
     )
     await act(async () => expect(await run('slot.focusNext')).toEqual({ moved: false }))
     expect(drawnSlots()).toEqual(['t1'])
+  })
+})
+
+// ADR-0580
+describe('full screen, which hides the title row', () => {
+  const FACTS = {
+    restored: null,
+    maximized: false,
+    insets: { t: 0, r: 0, b: 0, l: 0 },
+    focused: true,
+    caption: { buttons: true, leading_inset: 0, snap_overlay: false },
+    zoom: 1,
+  }
+  const facts = async (fullscreen: boolean) => {
+    act(() => emit('window:frame', { ...FACTS, fullscreen }))
+    await settled()
+  }
+  // The facts are the window's, one source for every test here.
+  afterEach(async () => facts(false))
+  const gear = () => screen.getByTestId('tab-settings')
+
+  it('F11 in a terminal: its program gets no key, and it keeps the focus both ways', async () => {
+    await open([tab('v1', beside(agent('t1'), agent('t2')), 't2')], 'term-t2')
+    await press('f11')
+    await press('f11', true)
+    expect(shell.calls.filter(cmd => cmd === 'window_control')).toHaveLength(1)
+    expect(typed.size).toBe(0)
+    for (const on of [true, false]) {
+      await facts(on)
+      expect(focused()).toBe('term-t2')
+    }
+  })
+
+  it('a button of the title row had the focus: the terminal has it, also after leaving', async () => {
+    await open([tab('v1', agent('t1'))], 'term-t1')
+    act(() => gear().focus())
+    await settled()
+    expect(document.activeElement).toBe(gear())
+    await facts(true)
+    expect(focused()).toBe('term-t1')
+    await facts(false)
+    expect(focused()).toBe('term-t1')
+  })
+
+  it('under a dialog the dialog keeps it, and the terminal has it afterwards', async () => {
+    function Host() {
+      const [asking, ask] = useState(true)
+      return (
+        asking && (
+          <Modal onBack="must-answer" testId="dialog" labelledBy="q">
+            <h2 id="q">Question</h2>
+            <button id="answer" onClick={() => ask(false)} />
+          </Modal>
+        )
+      )
+    }
+    await open([tab('v1', agent('t1'))], undefined, <Host />)
+    act(() => at('answer').focus())
+    await facts(true)
+    expect(focused()).toBe('answer')
+    fireEvent.click(at('answer'))
+    await settled()
+    expect(focused()).toBe('term-t1')
   })
 })
 

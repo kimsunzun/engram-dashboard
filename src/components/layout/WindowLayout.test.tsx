@@ -295,6 +295,7 @@ describe('WindowLayout — first screen · first-paint notice', () => {
   const FACTS = {
     restored: null,
     maximized: false,
+    fullscreen: false,
     insets: { t: 0, r: 0, b: 0, l: 0 },
     focused: true,
     caption: { buttons: true, leading_inset: 0, snap_overlay: false },
@@ -1121,6 +1122,7 @@ describe('WindowLayout — title row', () => {
   const FRAME = {
     restored: { w: 800, h: 600 },
     maximized: false,
+    fullscreen: false,
     insets: { t: 0, r: 0, b: 0, l: 0 },
     focused: true,
     caption: { buttons: true, leading_inset: 0, snap_overlay: false },
@@ -1673,6 +1675,7 @@ describe('WindowLayout — tab drag wiring', () => {
         return {
           restored: { w: 1024, h: 768 },
           maximized: false,
+          fullscreen: false,
           insets: { t: 0, r: 0, b: 0, l: 0 },
           focused: true,
           caption: { buttons: true, leading_inset: 0, snap_overlay: false },
@@ -1963,6 +1966,7 @@ describe('WindowLayout — waiting mode (window_role · spare:adopted)', () => {
         return {
           restored: { w: 800, h: 600 },
           maximized: false,
+          fullscreen: false,
           insets: { t: 0, r: 0, b: 0, l: 0 },
           focused: true,
           caption: { buttons: true, leading_inset: 0, snap_overlay: false },

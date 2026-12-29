@@ -834,6 +834,7 @@ mod tests {
         let normal = WindowPlacement {
             minimized: false,
             maximized: false,
+            fullscreen: false,
             bounds: Some(bounds_at(x)),
         };
         mgr.observe_window_placement(label, normal).unwrap();
@@ -841,6 +842,7 @@ mod tests {
             let max = WindowPlacement {
                 minimized: false,
                 maximized: true,
+                fullscreen: false,
                 bounds: None,
             };
             mgr.observe_window_placement(label, max).unwrap();
@@ -1328,6 +1330,7 @@ mod tests {
             WindowPlacement {
                 minimized: false,
                 maximized: true,
+                fullscreen: false,
                 bounds: Some(bounds_at(0.0)),
             },
         )

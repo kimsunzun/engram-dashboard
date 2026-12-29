@@ -37,6 +37,7 @@ const ON_THE_BUS = [
   'tab.next',
   'tab.previous',
   'tab.switchByIndex',
+  'window.toggleFullScreen',
   'window.zoomIn',
   'window.zoomOut',
   'window.zoomReset',

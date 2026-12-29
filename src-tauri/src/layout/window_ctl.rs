@@ -16,6 +16,10 @@ pub enum WindowAction {
     Maximize,
     Unmaximize,
     Raise,
+    EnterFullScreen,
+    ExitFullScreen,
+    /// The F11 key: one of the two above, by what the window is when the job runs.
+    ToggleFullScreen,
 }
 
 /// Branches of show-all-windows (TRD §6-2) — both skip the prewarmed window.
@@ -110,7 +114,8 @@ impl From<NoAnswer> for String {
 }
 
 /// Snapshot of the OS state of one window. All false (`Default`) = the OS window could not be read (`window.list` row — TRD §6-3).
-/// - `maximized` = false while minimized — tao 0.35.3 clears the maximize flag at the minimize `WM_SIZE` (`platform_impl/windows/event_loop.rs`), so whether a minimized window returns maximized cannot be known from it.
+/// - `maximized` = false while minimized — tao 0.35.3 clears the maximize flag at the minimize `WM_SIZE` (`platform_impl/windows/event_loop.rs`), so whether a minimized window returns maximized cannot be known from it. False in full screen too, also when it was entered from maximized; the model's marker says that.
+/// - `fullscreen` stays true while the window is minimized or hidden: it comes back in full screen.
 /// - `focused` = that window is the OS foreground window — on Windows not Tauri `is_focused` (false while the webview holds keyboard focus — TRD §6-2 「foreground window decision」).
 /// - `awaiting_first_paint` = placed on the first-paint gate (`first_paint`, which will show it soon); stays hidden.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -118,6 +123,7 @@ pub struct OsWindowState {
     pub visible: bool,
     pub minimized: bool,
     pub maximized: bool,
+    pub fullscreen: bool,
     pub focused: bool,
     pub awaiting_first_paint: bool,
 }
@@ -128,6 +134,10 @@ pub enum Unseen {
     AwaitingFirstPaint,
     #[error("a hidden window — first window.raise or window.showAll")]
     Hidden,
+    #[error("a minimized window — first window.raise")]
+    Minimized,
+    #[error("full screen would bring this window in front of the one that is there now — first window.raise; if that answers focused false, another app is in front and only a person can bring this window forward")]
+    Behind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,13 +154,17 @@ pub enum Plan {
     ShowAllThenRaise,
     /// A window waiting for first paint — do nothing.
     Pending,
+    EnterFullScreen,
+    /// Back to the window there was before full screen: `Some` = maximized or not, as asked; `None` = as the model's marker says.
+    LeaveFullScreen(Option<bool>),
     Refuse(Unseen),
 }
 
 /// Decision table (TRD S26-window-chrome §5-2) — order: waiting for first paint → visible → hidden. Outside the table:
 /// - A visible window already in that maximize state: OS untouched, only the desire withdrawn ([`Plan::Settle`]). Restoring a visible minimized window is a no-op (`maximized` is false while minimized — [`OsWindowState`], `window.raise` first).
 /// - Maximizing · restoring a non-visible window is not rejected: touching the OS window makes tao reveal it ([`WindowOps`]), so the desire is written down and applied on show. If it is clear the window will be shown in that state already (not minimized), only the written desire is withdrawn; for a minimized window it is always written, since the restore size is unknown.
-// ADR-0302
+/// - Full screen is neither maximized nor the original size: maximize · unmaximize leave it, a non-visible window when it is shown; minimize and hide keep it. Entering activates the window, so it is refused for one that is not in front (ADR-0302 decision 5).
+// ADR-0302 · ADR-0580
 pub fn plan(action: WindowAction, s: OsWindowState) -> Plan {
     let unseen = if s.awaiting_first_paint {
         Some(Unseen::AwaitingFirstPaint)
@@ -159,23 +173,39 @@ pub fn plan(action: WindowAction, s: OsWindowState) -> Plan {
     } else {
         Some(Unseen::Hidden)
     };
-    let shows_maximized = s.maximized && !s.minimized;
-    let shows_normal = !s.maximized && !s.minimized;
+    let shows_maximized = s.maximized && !s.minimized && !s.fullscreen;
+    let shows_normal = !s.maximized && !s.minimized && !s.fullscreen;
+    let action = match action {
+        WindowAction::ToggleFullScreen if s.fullscreen => WindowAction::ExitFullScreen,
+        WindowAction::ToggleFullScreen => WindowAction::EnterFullScreen,
+        named => named,
+    };
     match (action, unseen) {
         (WindowAction::Minimize, None) if s.minimized => Plan::Noop,
         (WindowAction::Minimize, None) => Plan::Minimize,
         (WindowAction::Minimize, Some(why)) => Plan::Refuse(why),
         (WindowAction::Maximize, _) if shows_maximized => Plan::Settle(true),
+        (WindowAction::Maximize, None) if s.fullscreen => Plan::LeaveFullScreen(Some(true)),
         (WindowAction::Maximize, None) => Plan::Maximize,
         (WindowAction::Maximize, Some(_)) => Plan::Defer(true),
         (WindowAction::Unmaximize, None) if shows_maximized => Plan::Unmaximize,
         (WindowAction::Unmaximize, None) if shows_normal => Plan::Settle(false),
+        (WindowAction::Unmaximize, None) if s.fullscreen && !s.minimized => {
+            Plan::LeaveFullScreen(Some(false))
+        }
         (WindowAction::Unmaximize, None) => Plan::Noop,
         (WindowAction::Unmaximize, Some(_)) if shows_normal => Plan::Settle(false),
         (WindowAction::Unmaximize, Some(_)) => Plan::Defer(false),
         (WindowAction::Raise, None) => Plan::Raise,
         (WindowAction::Raise, Some(Unseen::AwaitingFirstPaint)) => Plan::Pending,
-        (WindowAction::Raise, Some(Unseen::Hidden)) => Plan::ShowAllThenRaise,
+        (WindowAction::Raise, Some(_)) => Plan::ShowAllThenRaise,
+        (WindowAction::EnterFullScreen, _) if s.fullscreen => Plan::Noop,
+        (WindowAction::EnterFullScreen, None) if !s.minimized && s.focused => Plan::EnterFullScreen,
+        (WindowAction::ExitFullScreen, _) if !s.fullscreen => Plan::Noop,
+        (WindowAction::ExitFullScreen, None) if !s.minimized => Plan::LeaveFullScreen(None),
+        (_, Some(why)) => Plan::Refuse(why),
+        (_, None) if s.minimized => Plan::Refuse(Unseen::Minimized),
+        (_, None) => Plan::Refuse(Unseen::Behind),
     }
 }
 
@@ -187,6 +217,10 @@ pub trait WindowOps {
     fn minimize(&self, label: &str) -> Result<(), String>;
     fn maximize(&self, label: &str) -> Result<(), String>;
     fn unmaximize(&self, label: &str) -> Result<(), String>;
+    /// Only for a visible window that is not minimized: entering from minimized breaks the window (measured).
+    fn enter_full_screen(&self, label: &str) -> Result<(), String>;
+    /// Gives back the place and size from before full screen, maximized again if `maximized`. Only for a visible window that is not minimized: the OS shows the window with it.
+    fn leave_full_screen(&self, label: &str, maximized: bool) -> Result<(), String>;
     /// Writes down the desired maximize state (overwriting an earlier one); the path that shows the window applies it via [`Self::apply_deferred`]. The model marker is written by [`run_action`] — the real one does not touch the model.
     fn defer_maximized(&self, label: &str, maximized: bool);
     fn drop_deferred(&self, label: &str);
@@ -194,7 +228,7 @@ pub trait WindowOps {
     /// ⓑ Tauri `show` — never raw Win32: if tao's visible flag stays false, the next hide does nothing. Not called for a window waiting for first paint.
     fn show(&self, label: &str) -> Result<(), String>;
     fn unminimize(&self, label: &str) -> Result<(), String>;
-    /// ⓑ After showing · restoring: if a desire is written down, apply it (true = maximize · false = restore size) and withdraw it; if it cannot be applied leave it; none → nothing. The real one's other show paths (first-paint show · tray show) must do the same after showing · restoring — applying before restoring loses a minimized window's false desire (`maximized` of [`OsWindowState`] · `bring_up` header).
+    /// ⓑ After showing · restoring: if a desire is written down, apply it (true = maximize · false = restore size; a window in full screen leaves it for that) and withdraw it; if it cannot be applied leave it; none → nothing. The real one's other show paths (first-paint show · tray show) must do the same after showing · restoring — applying before restoring loses a minimized window's false desire (`maximized` of [`OsWindowState`] · `bring_up` header).
     fn apply_deferred(&self, label: &str);
     fn foreground_is_ours(&self) -> bool;
     fn set_focus(&self, label: &str);
@@ -241,18 +275,26 @@ pub fn run_action<O: WindowOps + ?Sized>(
     run(ops, Some(layout), label, action)
 }
 
-/// Applies `action` to a window outside the model ([`WindowControl::is_unmodeled`]) — the same read → [`plan`] → apply as [`run_action`] but without writing the model's maximize marker (the window is not in the model; the deferred table belongs to the OS window and is used as is). Bringing to the front is not accepted (`Err` — the service does not send it down this path; for a hidden window it would go all the way to show-all). The body the real [`WindowControl::apply_unmodeled`] calls inside one main-thread job (TRD S26-window-chrome §6-2).
+/// Applies `action` to a window outside the model ([`WindowControl::is_unmodeled`]) — the same read → [`plan`] → apply as [`run_action`] but without writing the model's maximize marker (the window is not in the model; the deferred table belongs to the OS window and is used as is). Nothing else is accepted (`Err` — the service does not send it down this path; [`fits_unmodeled`]). The body the real [`WindowControl::apply_unmodeled`] calls inside one main-thread job (TRD S26-window-chrome §6-2).
 pub fn run_unmodeled_action<O: WindowOps + ?Sized>(
     ops: &O,
     label: &str,
     action: WindowAction,
 ) -> Result<Applied, String> {
-    if action == WindowAction::Raise {
+    if !fits_unmodeled(action) {
         return Err(format!(
-            "window not found: {label} — a window outside the model is not brought to the front"
+            "window not found: {label} — a window outside the model takes only minimize, maximize and restore size"
         ));
     }
     run(ops, None, label, action)
+}
+
+// Bringing a hidden window to the front would go all the way to show-all; full screen needs the model's marker to come back maximized.
+fn fits_unmodeled(action: WindowAction) -> bool {
+    matches!(
+        action,
+        WindowAction::Minimize | WindowAction::Maximize | WindowAction::Unmaximize
+    )
 }
 
 // `layout` = the model to write the maximize marker to — `None` = a window outside the model, so it does not write.
@@ -322,6 +364,25 @@ fn run<O: WindowOps + ?Sized>(
             pending: true,
             ..Applied::default()
         }),
+        // A desire a failed show left would stop the placement recording, and with it the page's window fact; the marker keeps what it asked.
+        Plan::EnterFullScreen => {
+            ops.enter_full_screen(label)?;
+            ops.drop_deferred(label);
+            Ok(Applied::default())
+        }
+        Plan::LeaveFullScreen(asked) => {
+            let maximized = match (asked, layout) {
+                (Some(maximized), _) => maximized,
+                (None, Some(layout)) => model_maximized(layout, label)?,
+                (None, None) => false,
+            };
+            if state.minimized {
+                ops.unminimize(label)?;
+            }
+            ops.leave_full_screen(label, maximized)?;
+            ops.drop_deferred(label);
+            Ok(Applied::default())
+        }
         Plan::Refuse(why) => Err(why.to_string()),
     }
 }
@@ -376,6 +437,13 @@ fn no_os_window(label: &str) -> String {
     format!("window not found: {label} — no OS window is open")
 }
 
+fn model_maximized(layout: &LayoutState, label: &str) -> Result<bool, String> {
+    let mgr = layout.0.lock().map_err(|e| e.to_string())?;
+    mgr.window_attrs(label)
+        .map(|attrs| attrs.maximized)
+        .map_err(|e| e.to_string())
+}
+
 fn set_model_maximized(layout: &LayoutState, label: &str, maximized: bool) -> Result<(), String> {
     let mut mgr = layout.0.lock().map_err(|e| e.to_string())?;
     mgr.set_window_maximized(label, maximized)
@@ -393,7 +461,7 @@ pub enum WindowCtlError {
     NotApplied(String),
 }
 
-/// Resolves window argument `window` (TRD §4-5) and applies `action`. The argument is resolved inside the layout lock and the port called after releasing it — if the window closes in between, the port rejects for lack of an OS window. If an argument not in the model is the label of a window outside the model ([`unmodeled`]), minimize · maximize · restore size apply directly to that OS window ([`WindowControl::apply_unmodeled`], model unchanged); bringing to the front stays 「window not found」.
+/// Resolves window argument `window` (TRD §4-5) and applies `action`. The argument is resolved inside the layout lock and the port called after releasing it — if the window closes in between, the port rejects for lack of an OS window. If an argument not in the model is the label of a window outside the model ([`unmodeled`]), minimize · maximize · restore size apply directly to that OS window ([`WindowControl::apply_unmodeled`], model unchanged); the others stay 「window not found」.
 pub fn act(
     state: &LayoutState,
     control: &dyn WindowControl,
@@ -404,7 +472,7 @@ pub fn act(
         Ok(label) => label,
         Err(error) => {
             return match unmodeled(control, &error) {
-                Some(label) if action != WindowAction::Raise => control
+                Some(label) if fits_unmodeled(action) => control
                     .apply_unmodeled(&label, action)
                     .map_err(WindowCtlError::NotApplied),
                 _ => Err(error),
@@ -590,6 +658,7 @@ mod tests {
             visible,
             minimized,
             maximized,
+            fullscreen: false,
             focused: false,
             awaiting_first_paint: awaiting,
         }
@@ -652,6 +721,95 @@ mod tests {
         }
     }
 
+    // ADR-0580: every state a window can be in, by the action. A window in full screen reads `maximized` false; one that waits for its first paint is never in full screen.
+    #[test]
+    fn plan_of_full_screen_for_every_state_and_action() {
+        use WindowAction::{
+            EnterFullScreen as Enter, ExitFullScreen as Exit, Maximize, Minimize, Raise,
+            ToggleFullScreen as Toggle, Unmaximize,
+        };
+        let full = |visible, minimized| OsWindowState {
+            fullscreen: true,
+            ..os(visible, minimized, false, false)
+        };
+        let front = |state| OsWindowState {
+            focused: true,
+            ..state
+        };
+        let (normal, maximized) = (os(true, false, false, false), os(true, false, true, false));
+        let (minimized, hidden) = (os(true, true, false, false), os(false, false, false, false));
+        let hidden_maximized = os(false, false, true, false);
+        let (parked, awaiting) = (os(false, true, false, false), os(false, false, false, true));
+        let refused = Plan::Refuse;
+        let rows = [
+            // Into it: only the window in front.
+            (Enter, front(normal), Plan::EnterFullScreen),
+            (Enter, front(maximized), Plan::EnterFullScreen),
+            (Enter, normal, refused(Unseen::Behind)),
+            (Enter, maximized, refused(Unseen::Behind)),
+            (Enter, minimized, refused(Unseen::Minimized)),
+            (Enter, front(minimized), refused(Unseen::Minimized)),
+            (Enter, hidden, refused(Unseen::Hidden)),
+            (Enter, hidden_maximized, refused(Unseen::Hidden)),
+            (Enter, parked, refused(Unseen::Hidden)),
+            (Enter, awaiting, refused(Unseen::AwaitingFirstPaint)),
+            (Enter, full(true, false), Plan::Noop),
+            (Enter, full(true, true), Plan::Noop),
+            (Enter, full(false, false), Plan::Noop),
+            // Out of it.
+            (Exit, front(full(true, false)), Plan::LeaveFullScreen(None)),
+            (Exit, full(true, false), Plan::LeaveFullScreen(None)),
+            (Exit, full(true, true), refused(Unseen::Minimized)),
+            (Exit, full(false, false), refused(Unseen::Hidden)),
+            (Exit, full(false, true), refused(Unseen::Hidden)),
+            (Exit, front(normal), Plan::Noop),
+            (Exit, maximized, Plan::Noop),
+            (Exit, minimized, Plan::Noop),
+            (Exit, hidden, Plan::Noop),
+            (Exit, awaiting, Plan::Noop),
+            // The key: the one or the other.
+            (Toggle, front(normal), Plan::EnterFullScreen),
+            (Toggle, front(maximized), Plan::EnterFullScreen),
+            (
+                Toggle,
+                front(full(true, false)),
+                Plan::LeaveFullScreen(None),
+            ),
+            (Toggle, normal, refused(Unseen::Behind)),
+            (Toggle, full(false, false), refused(Unseen::Hidden)),
+            // The other actions on a window in full screen.
+            (
+                Maximize,
+                full(true, false),
+                Plan::LeaveFullScreen(Some(true)),
+            ),
+            (
+                Maximize,
+                full(true, true),
+                Plan::LeaveFullScreen(Some(true)),
+            ),
+            (Maximize, full(false, false), Plan::Defer(true)),
+            (Maximize, full(false, true), Plan::Defer(true)),
+            (
+                Unmaximize,
+                full(true, false),
+                Plan::LeaveFullScreen(Some(false)),
+            ),
+            (Unmaximize, full(true, true), Plan::Noop),
+            (Unmaximize, full(false, false), Plan::Defer(false)),
+            (Unmaximize, full(false, true), Plan::Defer(false)),
+            (Minimize, full(true, false), Plan::Minimize),
+            (Minimize, full(true, true), Plan::Noop),
+            (Minimize, full(false, false), refused(Unseen::Hidden)),
+            (Raise, full(true, false), Plan::Raise),
+            (Raise, full(true, true), Plan::Raise),
+            (Raise, full(false, false), Plan::ShowAllThenRaise),
+        ];
+        for (action, state, want) in rows {
+            assert_eq!(plan(action, state), want, "{action:?} {state:?}");
+        }
+    }
+
     // A window placed on the first-paint gate is a waiting window even if the visible flag is set — what shows that window is that gate.
     #[test]
     fn plan_treats_a_held_window_as_awaiting_even_if_it_reads_visible() {
@@ -671,6 +829,8 @@ mod tests {
         minimized: bool,
         /// It was placed maximized — it stays even while minimized and comes back maximized when restored. Reading gives false while minimized, as tao does.
         maximized: bool,
+        /// `maximized` is false meanwhile, as the real one unmaximizes first.
+        fullscreen: bool,
         held: bool,
     }
 
@@ -748,6 +908,7 @@ mod tests {
                 visible: window.visible,
                 minimized: window.minimized,
                 maximized: window.maximized && !window.minimized,
+                fullscreen: window.fullscreen,
                 focused: self.foreground.borrow().as_deref() == Some(label),
                 awaiting_first_paint: window.held,
             })
@@ -770,6 +931,24 @@ mod tests {
             self.change(label, "unmaximize", |w| {
                 w.maximized = false;
                 w.minimized = false;
+            });
+            Ok(())
+        }
+
+        fn enter_full_screen(&self, label: &str) -> Result<(), String> {
+            self.change(label, "enter_full_screen", |w| {
+                assert!(!w.minimized, "entering from minimized breaks the window");
+                w.maximized = false;
+                w.fullscreen = true;
+            });
+            Ok(())
+        }
+
+        fn leave_full_screen(&self, label: &str, maximized: bool) -> Result<(), String> {
+            self.change(label, "leave_full_screen", |w| {
+                assert!(!w.minimized, "left while minimized");
+                w.fullscreen = false;
+                w.maximized = maximized;
             });
             Ok(())
         }
@@ -820,7 +999,10 @@ mod tests {
             let Some(maximized) = self.deferred.borrow_mut().remove(label) else {
                 return;
             };
-            self.change(label, "apply_deferred", |w| w.maximized = maximized);
+            self.change(label, "apply_deferred", |w| {
+                w.fullscreen = false;
+                w.maximized = maximized;
+            });
         }
 
         fn foreground_is_ours(&self) -> bool {
@@ -902,20 +1084,150 @@ mod tests {
         visible: false,
         minimized: false,
         maximized: false,
+        fullscreen: false,
         held: true,
     };
     const HIDDEN: FakeWindow = FakeWindow {
         visible: false,
         minimized: false,
         maximized: false,
+        fullscreen: false,
         held: false,
     };
     const SHOWN: FakeWindow = FakeWindow {
         visible: true,
         minimized: false,
         maximized: false,
+        fullscreen: false,
         held: false,
     };
+
+    // ── full screen (ADR-0580) ──
+
+    // F11 twice, in main and in a pop-out, from both sizes: the window there was.
+    #[test]
+    fn toggling_full_screen_twice_gives_back_the_window_there_was() {
+        for label in [MAIN_WINDOW_LABEL, POP] {
+            for maximized in [false, true] {
+                let window = FakeWindow { maximized, ..SHOWN };
+                let ops = FakeOps::with(&[(MAIN_WINDOW_LABEL, window), (POP, window)]);
+                *ops.foreground.borrow_mut() = Some(label.to_string());
+                let layout = layout_with_popouts(&[POP]);
+                layout
+                    .0
+                    .lock()
+                    .unwrap()
+                    .set_window_maximized(label, maximized)
+                    .unwrap();
+                run_action(&ops, &layout, label, WindowAction::ToggleFullScreen).unwrap();
+                assert!(ops.window(label).fullscreen && !ops.window(label).maximized);
+                assert_eq!(
+                    model_maximized(&layout, label),
+                    maximized,
+                    "the model remembers"
+                );
+                run_action(&ops, &layout, label, WindowAction::ToggleFullScreen).unwrap();
+                assert!(!ops.window(label).fullscreen);
+                assert_eq!(ops.window(label).maximized, maximized, "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn full_screen_is_refused_for_a_window_that_is_not_in_front_and_touches_nothing() {
+        let ops = FakeOps::with(&[(MAIN_WINDOW_LABEL, SHOWN), (POP, SHOWN)]);
+        *ops.foreground.borrow_mut() = Some(MAIN_WINDOW_LABEL.to_string());
+        let layout = layout_with_popouts(&[POP]);
+        let answer = run_action(&ops, &layout, POP, WindowAction::EnterFullScreen);
+        assert_eq!(answer, Err(Unseen::Behind.to_string()));
+        assert!(Unseen::Behind.to_string().contains("window.raise"));
+        assert!(ops.calls().is_empty(), "{:?}", ops.calls());
+    }
+
+    // Asked while the window is hidden or minimized, the size is there when it is on screen again, out of full screen.
+    #[test]
+    fn maximize_and_unmaximize_leave_full_screen_at_once_or_with_the_show() {
+        for (action, want) in [
+            (WindowAction::Maximize, true),
+            (WindowAction::Unmaximize, false),
+        ] {
+            for hidden in [false, true] {
+                let window = FakeWindow {
+                    visible: !hidden,
+                    fullscreen: true,
+                    ..SHOWN
+                };
+                let ops = FakeOps::with(&[(MAIN_WINDOW_LABEL, HIDDEN), (POP, window)]);
+                let layout = layout_with_popouts(&[POP]);
+                let mut main_thread = MainThread::default();
+                let answers = main_thread.push(Job::Act(POP, action)).run(&ops, &layout);
+                let deferred = Applied {
+                    deferred: hidden,
+                    ..Applied::default()
+                };
+                assert_eq!(answers, [Ok(deferred)]);
+                assert_eq!(ops.window(POP).fullscreen, hidden, "hidden: not touched");
+                main_thread.push(Job::ShowAllNoSteal).run(&ops, &layout);
+                let shown = ops.window(POP);
+                assert!(shown.visible && !shown.fullscreen, "{action:?} {hidden}");
+                assert_eq!(shown.maximized, want, "{action:?} hidden={hidden}");
+                assert!(ops.deferred().is_empty());
+            }
+        }
+
+        let ops = FakeOps::with(&[(
+            POP,
+            FakeWindow {
+                minimized: true,
+                fullscreen: true,
+                ..SHOWN
+            },
+        )]);
+        run_action(
+            &ops,
+            &layout_with_popouts(&[POP]),
+            POP,
+            WindowAction::Maximize,
+        )
+        .unwrap();
+        let shown = ops.window(POP);
+        assert!(shown.maximized && !shown.minimized && !shown.fullscreen);
+    }
+
+    #[test]
+    fn minimize_hide_and_show_keep_full_screen() {
+        let window = FakeWindow {
+            fullscreen: true,
+            ..SHOWN
+        };
+        let ops = FakeOps::with(&[(MAIN_WINDOW_LABEL, SHOWN), (POP, window)]);
+        let layout = layout_with_popouts(&[POP]);
+        run_action(&ops, &layout, POP, WindowAction::Minimize).unwrap();
+        assert!(ops.window(POP).minimized && ops.window(POP).fullscreen);
+        ops.windows.borrow_mut().get_mut(POP).unwrap().visible = false;
+        run_action(&ops, &layout, POP, WindowAction::Raise).unwrap();
+        let shown = ops.window(POP);
+        assert!(shown.visible && !shown.minimized && shown.fullscreen);
+    }
+
+    // A desire a failed show left would keep the page from hearing of full screen (`placement::record`).
+    #[test]
+    fn entering_full_screen_drops_a_leftover_wish_and_leaving_does_what_it_asked() {
+        let ops = FakeOps::with(&[(MAIN_WINDOW_LABEL, SHOWN), (POP, SHOWN)]);
+        ops.deferred.borrow_mut().insert(POP.to_string(), true);
+        *ops.foreground.borrow_mut() = Some(POP.to_string());
+        let layout = layout_with_popouts(&[POP]);
+        layout
+            .0
+            .lock()
+            .unwrap()
+            .set_window_maximized(POP, true)
+            .unwrap();
+        run_action(&ops, &layout, POP, WindowAction::EnterFullScreen).unwrap();
+        assert!(ops.deferred().is_empty());
+        run_action(&ops, &layout, POP, WindowAction::ExitFullScreen).unwrap();
+        assert!(ops.window(POP).maximized);
+    }
 
     // (a) First-paint show first — maximize is decided as a shown window and is applied on the spot, and the deferral table is empty.
     #[test]
@@ -1377,8 +1689,15 @@ mod tests {
     fn an_unmodeled_window_is_not_raised_and_one_without_an_os_window_fails() {
         let ops = FakeOps::with(&[(MAIN_WINDOW_LABEL, SHOWN), (POP, HIDDEN)]);
 
-        let err = run_unmodeled_action(&ops, POP, WindowAction::Raise).unwrap_err();
-        assert!(err.contains(POP), "{err}");
+        for action in [
+            WindowAction::Raise,
+            WindowAction::EnterFullScreen,
+            WindowAction::ExitFullScreen,
+            WindowAction::ToggleFullScreen,
+        ] {
+            let err = run_unmodeled_action(&ops, POP, action).unwrap_err();
+            assert!(err.contains(POP), "{err}");
+        }
         assert!(ops.calls().is_empty(), "{:?}", ops.calls());
         let err = run_unmodeled_action(&ops, POP2, WindowAction::Minimize).unwrap_err();
         assert!(err.contains(POP2), "{err}");
@@ -1618,12 +1937,14 @@ mod tests {
                 Ok(Applied::default())
             );
         }
-        assert_eq!(
-            act(&layout, &control, POP, WindowAction::Raise),
-            Err(WindowCtlError::Arg(WindowArgError::NotFound(
-                POP.to_string()
-            )))
-        );
+        for action in [WindowAction::Raise, WindowAction::ToggleFullScreen] {
+            assert_eq!(
+                act(&layout, &control, POP, action),
+                Err(WindowCtlError::Arg(WindowArgError::NotFound(
+                    POP.to_string()
+                )))
+            );
+        }
         assert_eq!(
             act(&layout, &control, POP2, WindowAction::Minimize),
             Err(WindowCtlError::Arg(WindowArgError::NotFound(

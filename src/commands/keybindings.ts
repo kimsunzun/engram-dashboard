@@ -1,6 +1,7 @@
 // ADR-0505: one keymap per webview — the window's capture-phase keydown listener and the resolver entry it shares with the terminal
-//   pre-key hook. Both entry points run the same order: the Modal pause first, then the IME and key-shape checks (`keymap/keyEvent.ts`),
-//   then the area chain from DOM focus and the row choice (`keymap/areas.ts`, `keymap/resolver.ts`). A consumed key has its default
+//   pre-key hook. Both entry points run the same order: the IME and key-shape checks (`keymap/keyEvent.ts`),
+//   then the area chain from DOM focus and the row choice (`keymap/areas.ts`, `keymap/resolver.ts`), then the Modal pause, which lets only an
+//   `underModal` command run (ADR-0580). A consumed key has its default
 //   prevented and its propagation stopped and runs exactly one command (a repeat of one that runs once per press: none); any other key
 //   reaches the element untouched.
 // Rows = default rows (code) + the user rows of the shell's keybindings file (`api/keybindingsClient.ts`).
@@ -19,7 +20,7 @@ const pauses = new Set<symbol>()
 /**
  * Stops shortcut firing in this window until the returned release is called (calling it again does nothing). Owners = the shared
  * `Modal` (ADR-0484), one hold per open modal, so one closing does not resume shortcuts under another still open. If a
- * modal blocked only the mouse, shortcuts would change the screen beneath it. Both entry points check it first. Separate per window
+ * modal blocked only the mouse, shortcuts would change the screen beneath it. A command marked `underModal` still runs. Separate per window
  * (this module is one per webview).
  */
 export function pauseKeybindings(): () => void {
@@ -55,8 +56,8 @@ let spent: string | null = null
 export function handleKeydown(e: KeyboardEvent): boolean {
   noteKeydown(composition, e)
   if (!e.repeat) spent = null
-  if (pauses.size > 0) return false
-  if (spent !== null && e.code === spent) return consume(e)
+  const paused = pauses.size > 0
+  if (!paused && spent !== null && e.code === spent) return consume(e)
   const verdict = classifyKeydown(e, composition)
   if (verdict.kind !== 'key') return false
   const target = e.target instanceof Element ? e.target : null
@@ -65,7 +66,7 @@ export function handleKeydown(e: KeyboardEvent): boolean {
     keymapIndex(userRowsOf(client.snapshot()).rows),
     focusedSlot,
   )
-  if (decision.kind !== 'run') return false
+  if (decision.kind !== 'run' || (paused && !decision.command.underModal)) return false
   if (decision.command.oncePerPress) {
     if (e.repeat) return consume(e)
     spent = e.code

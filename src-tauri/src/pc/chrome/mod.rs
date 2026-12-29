@@ -98,7 +98,7 @@ pub(crate) fn report_min_size(
     Ok(())
 }
 
-/// The window's size changed (`WindowEvent::Resized` — main thread): if it returned to normal size from maximize · minimize and the recorded minimum has not been applied to the OS, apply it, widening and pulling in first if its width grew meanwhile (`book::ChromeBook::on_frame`). Do not call it holding any lock.
+/// The window's size changed (`WindowEvent::Resized` — main thread): if it returned to normal size from maximize · minimize · full screen and the recorded minimum has not been applied to the OS, apply it, widening and pulling in first if its width grew meanwhile (`book::ChromeBook::on_frame`). Do not call it holding any lock.
 // ADR-0303
 pub(crate) fn on_resized(window: &Window) {
     let Some(state) = window.app_handle().try_state::<ChromeState>() else {
@@ -144,10 +144,15 @@ pub(crate) fn forget(app: &AppHandle, label: &str) {
     }
 }
 
-// Tell apart by tao's maximize · minimize flags (the very flags the OS minimum-size setter touches — `book` head). If unreadable, it is on the side of not touching.
+// Tell apart by tao's maximize · minimize · full screen flags (the OS minimum-size setter touches the first two — `book` head). If unreadable, it is on the side of not touching.
+// ADR-0580
 fn frame_state(window: &Window) -> book::FrameState {
-    match (window.is_maximized(), window.is_minimized()) {
-        (Ok(false), Ok(false)) => book::FrameState::Normal,
+    match (
+        window.is_maximized(),
+        window.is_minimized(),
+        window.is_fullscreen(),
+    ) {
+        (Ok(false), Ok(false), Ok(false)) => book::FrameState::Normal,
         _ => book::FrameState::Other,
     }
 }

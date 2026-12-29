@@ -7,7 +7,8 @@ import type { SizeCss } from "./SizeCss";
  * Window fact — shell → that window's event `window:frame` (only when the value changes) · the answer of `window_frame`, pulled at mount.
  *
  * - `restored`: that window's normal (restored) inner size — even while maximized it is the size before maximize. `null` if not yet known.
- * - `maximized`: is it maximized.
+ * - `maximized`: is it maximized; in full screen, whether leaving gives a maximized window.
+ * - `fullscreen`: does it cover its monitor — the page hides the title row then.
  * - `insets`: window frame = outer rectangle − inner rectangle (window px — divided by that window's scale factor · including the invisible resize border).
  * - `zoom`: window px per page px of that window's page (1 = 100%). `restored` and `insets` are window px: the page multiplies its own measures
  *   by `zoom` before it adds them to these or sends them to the shell.
@@ -15,4 +16,4 @@ import type { SizeCss } from "./SizeCss";
  *   that event's value, and a pull · any other push is the OS foreground-window decision at that time — the two values may briefly disagree (unverified · S12).
  * - `caption`: the title-bar chrome shape — an OS constant, so the same for every window · throughout a run.
  */
-export type WindowFrame = { restored: SizeCss | null, maximized: boolean, insets: Insets, focused: boolean, caption: CaptionChrome, zoom: number, };
+export type WindowFrame = { restored: SizeCss | null, maximized: boolean, fullscreen: boolean, insets: Insets, focused: boolean, caption: CaptionChrome, zoom: number, };

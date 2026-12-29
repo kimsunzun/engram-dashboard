@@ -42,8 +42,10 @@ vi.mock('./ViewLayoutRenderer', () => ({
 }))
 
 import '../../commands/tabCommands' // Registration of `window.*` that the buttons call (in production `commands/contributions.ts`)
+import { fakeKeybindingsClient } from '../../api/testing/fakeKeybindingsClient'
 import { createRestoreClient } from '../../api/restoreClient'
 import { fakeRestoreIpc, view } from '../../api/testing/fakeRestoreIpc'
+import { installKeybindings } from '../../commands/keybindings'
 import PopoutPage from '../../pages/PopoutPage'
 import { useViewStore } from '../../store/viewStore'
 import { Modal } from '../ui/Modal'
@@ -54,6 +56,7 @@ const POPOUT = 'slot-popup-1'
 const FRAME = {
   restored: { w: 1200, h: 800 },
   maximized: false,
+  fullscreen: false,
   insets: { t: 0, r: 0, b: 0, l: 0 },
   focused: true,
   caption: { buttons: true, leading_inset: 0, snap_overlay: false },
@@ -193,6 +196,50 @@ describe('a window under an open modal (ADR-0540)', () => {
     expect(height()).toEqual(['28px', '28px'])
     expect(screen.getByTestId('dialog').style.top).toBe('var(--title-row-height, 0px)')
     expect(usable()).toEqual(allowed(MAIN_LIVE))
+  })
+})
+
+// ADR-0580: with the row hidden, F11 is the way back to a window that can be moved.
+describe('full screen and an open modal', () => {
+  const facts = (fullscreen: boolean) => act(() => listeners.get('window:frame')!({ payload: { ...FRAME, fullscreen } }))
+  const row = () => [screen.getByTestId('title-row').style.display, document.documentElement.style.getPropertyValue('--title-row-height')]
+  const asked = () => invokeMock.mock.calls.filter(c => c[0] === 'window_control').map(c => c[1])
+
+  it.each([
+    ['main', 'main', MAIN_LIVE],
+    ['popout', POPOUT, POPOUT_LIVE],
+  ] as const)('%s: F11 in the dialog asks the shell for this window; the dialog then starts at the top edge, and after F11 again the row is usable', async (which, label, live) => {
+    const dispose = installKeybindings(fakeKeybindingsClient().client)
+    try {
+      await openWindow(which, 'tab-bar')
+      facts(true)
+      expect(row()).toEqual(['none', '0px'])
+      openModal()
+      const field = screen.getByTestId('dialog-field')
+      field.focus()
+      expect(fireEvent.keyDown(field, { key: 'F11', code: 'F11' })).toBe(false)
+      await act(async () => {})
+      expect(asked()).toEqual([{ window: label, action: 'toggle_full_screen', ifEmpty: null }])
+      facts(false)
+      expect(row()).toEqual(['flex', '34px'])
+      expect(usable()).toEqual(allowed(live))
+      expect(document.activeElement).toBe(field)
+      facts(true)
+      expect(row()).toEqual(['none', '0px'])
+      expect(screen.getByTestId('dialog')).toBeTruthy()
+    } finally {
+      dispose()
+      facts(false)
+    }
+  })
+
+  it.each(['main', 'popout'] as const)('%s: a boot failure screen shows the row in full screen too', async which => {
+    tabs = 'failing'
+    await openWindow(which, 'window-boot-error')
+    facts(true)
+    expect(row()).toEqual(['flex', '34px'])
+    expect(screen.getByTestId('caption-close')).toBeTruthy()
+    facts(false)
   })
 })
 

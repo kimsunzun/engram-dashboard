@@ -1,5 +1,5 @@
-// One keydown → what the keymap may match (ADR-0505): steps 2–5 of the matching order — IME composition, a bare modifier, AltGr,
-//   then the key candidates. Step 1 (the Modal pause) is the entry point's (`commands/keybindings.ts`), which also owns the
+// One keydown → what the keymap may match (ADR-0505): the first steps of the matching order — IME composition, a bare modifier, AltGr,
+//   then the key candidates. What follows, the Modal pause last (ADR-0580), is the entry point's (`commands/keybindings.ts`), which also owns the
 //   window's composition flag and keeps it current with [`trackComposition`] and [`noteKeydown`].
 // Candidates follow t3code's rule (`apps/web/src/keybindings.ts` `shortcutKeyFromEvent` / `resolveEventKeys`): the produced letter
 //   when it is a–z, else the physical code's character for digits and punctuation, else the named key, and the physical letter
@@ -177,7 +177,7 @@ export function noteKeydown(flag: CompositionFlag, e: Pick<KeyEventLike, 'isComp
 }
 
 /**
- * Steps 2–5 of the matching order. IME rules run in a fixed order and the first that applies decides (MDN keydown_event; paseo
+ * The first steps of the matching order (file head). IME rules run in a fixed order and the first that applies decides (MDN keydown_event; paseo
  * `keyboard-ime.ts`):
  * 1. composing (`isComposing` or the window's flag open) → pass;
  * 2. `229` with ctrl, alt or meta held → a key from `code` (an idle Korean IME can report Ctrl+Shift+Y as `229` + `KeyY`, cf. xterm.js#6065);

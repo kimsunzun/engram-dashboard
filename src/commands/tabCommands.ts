@@ -309,6 +309,29 @@ registerWindowControl('window.hideAll', () => t('window.hideAll'), 'hide_all', (
 // ADR-0443: `ui` (shown · building) is part of the bus `window.showAll` answer — dropping it here would hide a UI still being built.
 registerWindowControl('window.showAll', () => t('window.showAll'), 'show_all', o => ({ focused: o.focused, ui: o.ui }))
 
+// F11 (ADR-0580). The shell reads which of the two it is, so two quick presses end where they began; an LLM names the state it wants with the bus's
+//   `window.enterFullScreen` · `window.exitFullScreen`.
+register({
+  id: 'window.toggleFullScreen',
+  title: () => t('window.toggleFullScreen'),
+  category: 'window',
+  oncePerPress: true,
+  underModal: true,
+  help: {
+    summary:
+      'Lets the dashboard window the call reaches cover its whole screen without its title row and tabs, or ends that when it does already. Refused with the reason when that window is not the one in front. For another window or the state you name, window.enterFullScreen · window.exitFullScreen.',
+    effect: 'write',
+    args: {},
+  },
+  run: () =>
+    tagShellRejection(
+      'window.toggleFullScreen',
+      useViewStore.getState().controlWindow(readWindowLabelFromHash(), 'toggle_full_screen'),
+    ).then(() => ({})),
+})
+// Chrome, Edge, VS Code and Windows Terminal; from a terminal too, as in VS Code and Windows Terminal.
+registerDefaultKeybindings([{ key: 'f11', area: AREA.global, command: 'window.toggleFullScreen' }])
+
 register({
   id: 'window.close',
   title: () => t('window.close'),

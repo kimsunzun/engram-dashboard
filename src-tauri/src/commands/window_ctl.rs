@@ -24,7 +24,7 @@ pub(crate) fn show_all_invoke(shown: ShowAll) -> Result<(bool, String), String> 
 // ── invoke `window_control` (TRD S26-window-chrome §6-4) ─────────────────────────
 /// The action of invoke `window_control` — the meaning is the same as the same-named bus verb (`window.minimize` · `window.maximize` ·
 /// `window.unmaximize` · `window.raise` · `window.hideAll` · `window.showAll` · `window.close`). The wire value is snake_case
-/// (like `hide_all`).
+/// (like `hide_all`). `toggle_full_screen` = the F11 key: `window.enterFullScreen` or `window.exitFullScreen`, by what the window is when the action runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -36,6 +36,8 @@ pub enum WindowControlAction {
     HideAll,
     ShowAll,
     Close,
+    // ADR-0580
+    ToggleFullScreen,
 }
 
 /// The outcome of `close` — the meaning is the same as `outcome` of bus `window.close`: `closed` = a pop-out was closed · `hidden_all` = it was main, so it was not
@@ -154,6 +156,7 @@ fn control(
         WindowControlAction::Maximize => act(WindowAction::Maximize),
         WindowControlAction::Unmaximize => act(WindowAction::Unmaximize),
         WindowControlAction::Raise => act(WindowAction::Raise),
+        WindowControlAction::ToggleFullScreen => act(WindowAction::ToggleFullScreen),
         WindowControlAction::HideAll => {
             control.hide_all(origin);
             Ok(WindowControlOutcome::default())
@@ -260,7 +263,8 @@ mod tests {
             "raise",
             "hide_all",
             "show_all",
-            "close"
+            "close",
+            "toggle_full_screen"
         ]))
         .unwrap();
         assert_eq!(
@@ -273,6 +277,7 @@ mod tests {
                 WindowControlAction::HideAll,
                 WindowControlAction::ShowAll,
                 WindowControlAction::Close,
+                WindowControlAction::ToggleFullScreen,
             ]
         );
         assert_eq!(

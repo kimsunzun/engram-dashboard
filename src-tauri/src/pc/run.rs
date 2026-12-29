@@ -385,7 +385,7 @@ pub(crate) fn run() {
                     ) {
                         crate::pc::windows::placement::record(window);
                     }
-                    // Applies the recorded OS minimum size to a window that returned to normal size from maximized/minimized (not applied while maximized/minimized; reason = the head of the `crate::pc::chrome` ledger). Prewarm windows report too, so they are not excluded. (TRD S26-window-chrome §7-7)
+                    // Applies the recorded OS minimum size to a window that returned to normal size from maximized/minimized/full screen (not applied while in one of them; reason = the head of the `crate::pc::chrome` ledger). Prewarm windows report too, so they are not excluded. (TRD S26-window-chrome §7-7)
                     if matches!(event, tauri::WindowEvent::Resized(_)) {
                         crate::pc::chrome::on_resized(window);
                     }

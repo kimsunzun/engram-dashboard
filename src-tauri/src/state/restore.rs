@@ -496,7 +496,7 @@ pub trait RestoreWindows: Send + Sync {
         zoom_level: i8,
     ) -> Result<(), String>;
     fn visibility(&self, label: &str) -> Option<bool>;
-    /// Apply the copy's normal placement (`at`; `None` = leave current) and maximize to main, and its zoom; maximize is followed both ways (`false` unmaximizes and clears the deferred maximize). A hidden main's maximize is deferred until first shown — set the deferral before applying the placement, else the `Moved` · `Resized` it emits are recorded as 「not maximized」. A visible main uses the same deferral, cleared only if applied: if it could not be applied it stays, main's placement is not recorded meanwhile (including [`Self::record_placement`]) and the next show applies it again.
+    /// Apply the copy's normal placement (`at`; `None` = leave current) and maximize to main, and its zoom; maximize is followed both ways (`false` unmaximizes and clears the deferred maximize). A main in full screen leaves it first (ADR-0580). A hidden main's maximize is deferred until first shown — set the deferral before leaving full screen and applying the placement, else the `Moved` · `Resized` it emits are recorded as 「not maximized」. A visible main uses the same deferral, cleared only if applied: if it could not be applied it stays, main's placement is not recorded meanwhile (including [`Self::record_placement`]) and the next show applies it again.
     fn place_main(&self, at: Option<(WindowBounds, Landing)>, maximized: bool, zoom_level: i8);
     /// Show (`true`) or hide, and tell usage interest — same order as a show or hide of all windows (ADR-0229 · `pc::windows::ui_windows::for_each_ui_window`). The show comes after that window's first paint (at once if already notified, else at the time limit — `first_paint`) and applies the deferred maximize; it activates and fronts the window (`pc::windows::placement::show_placed`). Hiding withdraws the first-paint wait. No window: nothing.
     fn set_shown(&self, label: &str, shown: bool);
@@ -1425,6 +1425,7 @@ mod tests {
         WindowPlacement {
             minimized: false,
             maximized,
+            fullscreen: false,
             bounds: Some(bounds),
         }
     }

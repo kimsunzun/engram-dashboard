@@ -356,7 +356,7 @@ fn open_static(app: &AppHandle, env: &WebviewEnv, window: StaticWindow) -> Resul
     apply_zoom(&built, zoom_level);
     // If the saved size is narrower than the minimum width, the first minimum-size report widens and pulls it in (TRD S26-window-chrome §7-7 · D14).
     crate::pc::chrome::mark_opening(app, MAIN_WINDOW_LABEL);
-    place_main(app, &built.as_ref().window(), at, maximized);
+    place_main(app, &built.as_ref().window(), || {}, at, maximized);
     queue_model_zoom(app, MAIN_WINDOW_LABEL, |_, _| {});
     // Shown at first paint after applying the placement (maximize deferred).
     crate::pc::windows::first_paint::hold_window(&built);
@@ -536,6 +536,54 @@ fn unmaximize(window: &Window) -> bool {
     }
 }
 
+/// Takes a visible window that is not minimized into full screen, inside one main-thread job: `Moved` and `Resized` come after the job and read the window as it is then, so [`record`] writes nothing of the steps in between.
+// ADR-0580
+pub(crate) fn enter_full_screen(window: &Window) -> tauri::Result<()> {
+    // Entered from maximized the normal place is lost for good (measured).
+    if window.is_maximized()? {
+        window.unmaximize()?;
+    }
+    window.set_fullscreen(true)?;
+    // Else tauri's resize strip takes the presses on the top 4 px.
+    window.set_resizable(false)
+}
+
+/// Leaves full screen: the place and size from before it, maximized again if `maximized`. Only for a window that is not minimized; inside one main-thread job, as [`enter_full_screen`]. The minimum size a report brought meanwhile is applied by the `Resized` that follows (`crate::pc::chrome::on_resized`).
+// ADR-0580
+pub(crate) fn leave_full_screen(window: &Window, maximized: bool) -> tauri::Result<()> {
+    // It shows a hidden window; the setter after it hides that one again (tao 0.35.3 `SetWindowPlacement`, then `apply_diff` — source reading).
+    window.set_fullscreen(false)?;
+    window.set_resizable(true)?;
+    if maximized {
+        window.maximize()?;
+    }
+    Ok(())
+}
+
+/// Before window `window` is placed anew: if it is in full screen, leaves it to its normal place (a minimized one is unminimized for that), as a main-thread job that is not waited for — the setters after it take effect after it, as after [`crate::pc::chrome::lift_min`]. Do not call it holding any lock.
+// ADR-0580
+fn leave_full_screen_first(app: &AppHandle, window: &Window) {
+    let owned = window.clone();
+    let queued = app.run_on_main_thread(move || {
+        let leave = || {
+            if !owned.is_fullscreen()? {
+                return Ok(());
+            }
+            // Left while minimized, the window is shown without its normal style: tao 0.35.3 `apply_diff` writes none then.
+            if owned.is_minimized()? {
+                owned.unminimize()?;
+            }
+            leave_full_screen(&owned, false)
+        };
+        if let Err(e) = leave() {
+            tracing::warn!(module = "state", label = owned.label(), error = %e, "could not leave full screen before placing the window");
+        }
+    });
+    if let Err(e) = queued {
+        tracing::warn!(module = "state", label = window.label(), error = %e, "leave full screen — could not hand to the main thread");
+    }
+}
+
 // ── Placement application that returns results — the docking window port's part (TRD S21-slot-docking edition 5.8 §1-2 「apply service」) ──────────
 // [`place`] only logs failures — boot · restore have nothing more to do there. Docking must know which step could not be applied, to withdraw the new window or answer that the move failed, so each setter returns a result; same order, position → size (reason = [`place`]).
 
@@ -600,6 +648,9 @@ pub(crate) fn move_window(
         }
         None => None,
     };
+    if pos.is_some() || size.is_some() {
+        leave_full_screen_first(app, &window);
+    }
     move_steps(&window, pos, size)
 }
 
@@ -619,14 +670,16 @@ fn kept_size(app: &AppHandle, window: &Window, label: &str) -> Option<(f64, f64)
     saved_bounds(0, 0, size.width, size.height, scale).map(|b| (b.w(), b.h()))
 }
 
-// Apply the normal placement and maximize to main — contract: `RestoreWindows::place_main` (boot ⑧ takes the same path). If visibility cannot be read treat it as visible — if deferred on a visible window, the maximize does not happen until the show path is called again.
+// Apply the normal placement and maximize to main — contract: `RestoreWindows::place_main` (boot ⑧ takes the same path). `prepare` = what moves or resizes the window ahead of the placement; it runs once the maximize desire is written, else its `Moved` · `Resized` are recorded over the copy's place and maximize (ADR-0580). If visibility cannot be read treat it as visible — if deferred on a visible window, the maximize does not happen until the show path is called again.
 fn place_main(
     app: &AppHandle,
     window: &Window,
+    prepare: impl FnOnce(),
     at: Option<(WindowBounds, Landing)>,
     maximized: bool,
 ) {
     let place_at = || {
+        prepare();
         if let Some((bounds, at)) = at {
             place(window, bounds, at);
         }
@@ -669,7 +722,7 @@ fn place_main(
     }
 }
 
-/// Called by the show path after it shows the window and also unminimizes it (`unminimize`) — if that window has a maximize desire, apply it (true = maximize · false = original size) and record the current placement ([`DeferredMaximize`]); this fills in the placement not recorded while the desire existed. If it could not be applied keep the desire and do not record ([`DeferredMaximize::apply`]); no desire → no-op.
+/// Called by the show path after it shows the window and also unminimizes it (`unminimize`) — if that window has a maximize desire, apply it (true = maximize · false = original size; out of full screen first — ADR-0580) and record the current placement ([`DeferredMaximize`]); this fills in the placement not recorded while the desire existed. If it could not be applied keep the desire and do not record ([`DeferredMaximize::apply`]); no desire → no-op.
 /// Do not call it before the unminimize: tao 0.35.3 lowers the maximize flag of a minimized window, so applying the original size does nothing but clear the desire, and the later unminimize (`SW_RESTORE`) goes back to the pre-minimize maximize and loses the desire (TRD S26-window-chrome §6-2 ⓑ).
 // TRD S26-window-chrome §5-2 「every show branch applies the deferred maximize」
 pub fn apply_deferred_maximize(window: &Window) {
@@ -678,6 +731,13 @@ pub fn apply_deferred_maximize(window: &Window) {
         .try_state::<DeferredMaximize>()
         .is_some_and(|deferred| {
             deferred.apply(window.label(), |maximized| {
+                if matches!(window.is_fullscreen(), Ok(true)) {
+                    return leave_full_screen(window, maximized)
+                        .inspect_err(|e| {
+                            tracing::warn!(module = "state", label = window.label(), error = %e, "could not leave full screen for the deferred size");
+                        })
+                        .is_ok();
+                }
                 if maximized {
                     maximize(window)
                 } else {
@@ -885,8 +945,11 @@ impl RestoreWindows for TauriRestoreWindows {
         }
         if let Some(window) = self.window(MAIN_WINDOW_LABEL) {
             // If the copy's main width is narrower than the minimum width, widen and pull it in (TRD S26-window-chrome §7-7 · D14 · PRD AC34 「copy accept」): main is not rebuilt, so its page does not report again while its minimum stays (another zoom changes it) and the OS minimum size it already has grows a narrow placement keeping the left end fixed — so lift that minimum size before the placement; the opening mark after the placement widens and pulls in with the value it already holds, then applies again. Hand off the lift job before the placement setter — both take effect in the order handed to the main-thread queue (`crate::pc::chrome::lift_min`).
-            crate::pc::chrome::lift_min(&self.app, MAIN_WINDOW_LABEL);
-            place_main(&self.app, &window, at, maximized);
+            let prepare = || {
+                leave_full_screen_first(&self.app, &window);
+                crate::pc::chrome::lift_min(&self.app, MAIN_WINDOW_LABEL);
+            };
+            place_main(&self.app, &window, prepare, at, maximized);
             crate::pc::chrome::mark_opening(&self.app, MAIN_WINDOW_LABEL);
             queue_model_zoom(&self.app, MAIN_WINDOW_LABEL, |_, _| {});
         }
@@ -982,20 +1045,20 @@ pub(crate) fn monitors(app: &AppHandle) -> Vec<MonitorArea> {
     }
 }
 
-/// One set of window getters. `None` if the minimized · maximized state cannot be read (do not record — the placement during minimize would be recorded as the normal placement). Call it holding no lock.
+/// One set of window getters. `None` if the minimized · maximized · full screen state cannot be read (do not record — the placement during minimize would be recorded as the normal placement). Call it holding no lock.
 fn read(window: &Window) -> Option<WindowPlacement> {
     let label = window.label();
     let flags = window
         .is_minimized()
-        .and_then(|minimized| Ok((minimized, window.is_maximized()?)));
-    let (minimized, maximized) = match flags {
+        .and_then(|minimized| Ok((minimized, window.is_maximized()?, window.is_fullscreen()?)));
+    let (minimized, maximized, fullscreen) = match flags {
         Ok(flags) => flags,
         Err(e) => {
             tracing::debug!(
                 module = "state",
                 label,
                 error = %e,
-                "could not read whether the window is minimized · maximized — not recording this position"
+                "could not read whether the window is minimized · maximized · full screen — not recording this position"
             );
             return None;
         }
@@ -1018,11 +1081,12 @@ fn read(window: &Window) -> Option<WindowPlacement> {
     Some(WindowPlacement {
         minimized,
         maximized,
+        fullscreen,
         bounds,
     })
 }
 
-/// Record one window's current placement in that label's entry of the layout model. A label not in the model (a late event after close · a new window before it entered the model) is dropped — a popout label is not reused, so it is never wrongly recorded on another window (`PopupCounter`); a window whose maximize is deferred is not recorded either ([`DeferredMaximize`]). The rules (minimize · maximize) are in `observe` of [`WindowAttrs`]. If recorded, after releasing the lock push that window's window fact (`window:frame`) only when it changes (`pc::commands::tab_drop::push_window_frame`).
+/// Record one window's current placement in that label's entry of the layout model. A label not in the model (a late event after close · a new window before it entered the model) is dropped — a popout label is not reused, so it is never wrongly recorded on another window (`PopupCounter`); a window whose maximize is deferred is not recorded either ([`DeferredMaximize`]). The rules (minimize · maximize · full screen) are in `observe` of [`WindowAttrs`]. If recorded, after releasing the lock push that window's window fact (`window:frame`) only when it changes (`pc::commands::tab_drop::push_window_frame`).
 pub fn record(window: &Window) {
     let label = window.label();
     let app = window.app_handle();
@@ -1103,6 +1167,7 @@ mod tests {
                 let seen = WindowPlacement {
                     minimized: false,
                     maximized,
+                    fullscreen: false,
                     bounds: Some(at),
                 };
                 mgr.observe_window_placement("slot-popup-2", seen).unwrap();
