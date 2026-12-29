@@ -155,6 +155,11 @@ function profile(
   }
 }
 
+/** The row `label` of the open menu; the key beside it is an element of its own. */
+const menuRow = (label: string) => within(screen.getByRole('menu')).getByText(label, { selector: '[role="menuitem"]' })
+/** A menu row's text without its key. */
+const rowLabel = (row: Element) => row.firstChild?.textContent
+
 beforeEach(() => {
   // One test's dialog is not one the next test's follows (ADR-0547).
   resetModalCloseForTest()
@@ -1373,7 +1378,7 @@ describe('delete (deleteProfile, FIX#3)', () => {
   const button = (answer: 'cancel' | 'confirm') => screen.getByTestId(`agent-delete-${answer}`)
   const press = (id: string) => {
     fireEvent.contextMenu(document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement)
-    fireEvent.click(screen.getByText('Delete'))
+    fireEvent.click(menuRow('Delete'))
   }
 
   it('reserved row right-click → "delete" asks, naming the agent; only its red [Delete] calls deleteProfile(id)', () => {
@@ -1820,7 +1825,7 @@ describe('row menu — Presets… · Show in reference graph · Duplicate (PRD O
   const errorOf = (id: string) => rowOf(id).querySelector('[data-agent-row-error]')?.textContent
   const errorHoverOf = (id: string) => rowOf(id).querySelector('[data-agent-row-error]')?.getAttribute('title')
   const menuLabels = () =>
-    Array.from(document.querySelector(POPUP_SELECTOR)?.children ?? []).map(item => item.textContent)
+    within(screen.getByRole('menu')).getAllByRole('menuitem').map(rowLabel)
   async function flush(): Promise<void> {
     await act(async () => {
       for (let i = 0; i < 5; i++) await Promise.resolve()
@@ -1942,7 +1947,7 @@ describe('row menu — Presets… · Show in reference graph · Duplicate (PRD O
     ['spawnProfile', 'agent.activateMayFinish', () => fireEvent.doubleClick(rowOf('p1'))],
     ['deleteProfile', 'agent.cancelReservedMayFinish', () => {
       fireEvent.contextMenu(rowOf('p1'))
-      fireEvent.click(screen.getByText(t('agent.rowCancelReserved')))
+      fireEvent.click(menuRow(t('agent.rowCancelReserved')))
       fireEvent.click(screen.getByTestId('agent-delete-confirm'))
     }],
     ['renameProfile', 'agent.renameMayFinish', () => {
@@ -2541,7 +2546,7 @@ describe('agent tree polish (S25 edition 1)', () => {
     expect(document.activeElement).toBe(treeitemOf(ID1))
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ContextMenu' })
     const menu = screen.getByRole('menu')
-    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual([
+    expect(within(menu).getAllByRole('menuitem').map(rowLabel)).toEqual([
       'Activate (spawn)', 'Presets…', 'Show in reference graph', 'Duplicate', 'Rename', 'Delete',
     ])
     expect(useAgentStore.getState().selectedAgentId).toBe(ID1)
@@ -2571,7 +2576,7 @@ describe('agent tree polish (S25 edition 1)', () => {
     render(<AgentList />)
     fireEvent.contextMenu(rowOf(ID1))
     const drawn = [...screen.getByRole('menu').querySelectorAll<HTMLElement>('[role="separator"], [role="menuitem"]')]
-    expect(drawn.map(el => (el.getAttribute('role') === 'separator' ? '|' : `${el.textContent}${el.dataset.danger === undefined ? '' : ' (red)'}`))).toEqual(expected)
+    expect(drawn.map(el => (el.getAttribute('role') === 'separator' ? '|' : `${rowLabel(el)}${el.dataset.danger === undefined ? '' : ' (red)'}`))).toEqual(expected)
   })
 
   it('a running row keeps its omission ⚠ while a request on it is in flight (ADR-0503 d1 — always while running)', async () => {
@@ -3002,6 +3007,24 @@ describe("the other PCs' agents", () => {
     expect(item('home').textContent).toContain('someday')
   })
 
+  it("F2 and Del do nothing on a PC, on another PC's agent and on \"N more\"", () => {
+    list(pc('office', { agents: [tester], omitted: 12 }))
+    render(<AgentList />)
+    for (const text of ['This PC', 'tester', '12 more']) {
+      act(() => item(text).focus())
+      // A PC's row folds by a press on what it holds, not on itself.
+      fireEvent.click(item(text))
+      expect(document.activeElement).toBe(item(text))
+      for (const key of ['F2', 'Delete']) fireEvent.keyDown(item(text), { key })
+      expect(document.querySelector('[data-agent-rename-input]')).toBeNull()
+      expect(screen.queryByRole('alertdialog')).toBeNull()
+    }
+    act(() => item('mine').focus())
+    fireEvent.click(item('mine'))
+    fireEvent.keyDown(item('mine'), { key: 'F2' })
+    expect(document.querySelector('[data-agent-rename-input]')).not.toBeNull()
+  })
+
   it("another PC's agent: a press selects it, a double press starts nothing, and its menu only copies its mail address", async () => {
     list(pc('office', { agents: [tester] }))
     render(<AgentList />)
@@ -3263,7 +3286,7 @@ describe('agent tree focus: right press, delete, rename under scrolling', () => 
   const treeitemOf = (id: string) => rowOf(id).closest('[role="treeitem"]') as HTMLElement
   const fieldOf = (id: string) => document.querySelector(`[data-agent-rename-input="${id}"]`) as HTMLInputElement | null
   const menuKey = () => fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'F10', shiftKey: true })
-  const choose = (label: string) => fireEvent.click(within(screen.getByRole('menu')).getByText(label))
+  const choose = (label: string) => fireEvent.click(menuRow(label))
   async function flush(): Promise<void> {
     await act(async () => {
       for (let i = 0; i < 6; i++) await Promise.resolve()
@@ -3639,13 +3662,397 @@ describe('agent tree focus: right press, delete, rename under scrolling', () => 
   })
 })
 
+// ADR-0568: the keys of File Explorer and VS Code's explorer, on the focused row.
+describe('F2 and Del', () => {
+  const A = '00000000-0000-4000-8000-00000000000a'
+  const B = '00000000-0000-4000-8000-00000000000b'
+  const C = '00000000-0000-4000-8000-00000000000c'
+  const rowOf = (id: string, root: ParentNode = document) => root.querySelector(`[data-agent-row="${id}"]`) as HTMLElement
+  const treeitemOf = (id: string, root?: ParentNode) => rowOf(id, root).closest('[role="treeitem"]') as HTMLElement
+  const field = () => document.querySelector<HTMLInputElement>('[data-agent-rename-input]')
+  const question = () => screen.queryByRole('alertdialog')
+  const asked = () => within(question()!).getByRole('heading').textContent
+  /** Presses a key where the focus is; `false` = the app took it. */
+  const key = (name: string, init: KeyboardEventInit = {}) => fireEvent.keyDown(document.activeElement!, { key: name, ...init })
+  const type = (value: string) => fireEvent.change(field()!, { target: { value } })
+  /** A left press and its click, the press moving the focus as a browser does. */
+  const press = (el: HTMLElement) => {
+    if (fireEvent.mouseDown(el)) act(() => (el.closest<HTMLElement>('input, [tabindex]') ?? (document.activeElement as HTMLElement))[el.closest('input, [tabindex]') ? 'focus' : 'blur']())
+    fireEvent.click(el)
+  }
+  const three = () => ({ profiles: [profile(A, 'C:/a', 1, 'builder'), profile(B, 'C:/b', 2, 'reviewer'), profile(C, 'C:/c', 3, 'writer')] })
+  const drop = (id: string) => act(() => useAgentStore.setState(s => ({ profiles: s.profiles.filter(p => p.id !== id) })))
+  const settled = () => act(async () => new Promise<void>(resolve => setTimeout(resolve, 0)))
+  const refusal = (run: () => unknown): CommandFailure => {
+    try {
+      run()
+    } catch (e) {
+      return e as CommandFailure
+    }
+    throw new Error('it was not refused')
+  }
+  // jsdom lays nothing out: every tree but one in a hidden tab counts as shown.
+  let rects: ReturnType<typeof vi.spyOn>
+  beforeEach(() => {
+    rects = vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
+      return (this.closest('[data-hidden-tab]') ? [] : [{}]) as unknown as DOMRectList
+    })
+  })
+  afterEach(() => rects.mockRestore())
+
+  it('F2 opens the name field of the focused row, not of the selected one, with the focus in it; its repeats leave it open; Enter saves', async () => {
+    useAgentStore.setState(three())
+    render(<AgentList />)
+    press(rowOf(A))
+    key('ArrowDown')
+    expect(document.activeElement).toBe(treeitemOf(B))
+    expect(useAgentStore.getState().selectedAgentId).toBe(A)
+    expect(key('F2')).toBe(false)
+    expect(rowOf(B).contains(field())).toBe(true)
+    expect(document.activeElement).toBe(field())
+    expect([field()!.value, field()!.selectionStart, field()!.selectionEnd]).toEqual(['reviewer', 0, 'reviewer'.length])
+    expect(key('F2', { repeat: true })).toBe(false)
+    expect(document.activeElement).toBe(field())
+    type('checker')
+    expect(key('Enter')).toBe(false)
+    expect(clientMock.renameProfile.mock.calls).toEqual([[B, 'checker']])
+    expect(document.activeElement).toBe(treeitemOf(B))
+    await settled()
+    key('F2')
+    expect(document.activeElement).toBe(field())
+  })
+
+  it('F2 names a running agent too', () => {
+    useAgentStore.setState({ agents: [agent(A, 'C:/a')], profiles: [profile(A, 'C:/a')] })
+    render(<AgentList />)
+    press(rowOf(A))
+    key('F2')
+    expect(rowOf(A).contains(document.activeElement)).toBe(true)
+    expect(document.activeElement).toBe(field())
+  })
+
+  it.each([{}, { shiftKey: true }])('Del %j asks about the focused row, not the selected one; [Delete] deletes that one and the focus goes to the next row', async init => {
+    useAgentStore.setState(three())
+    render(<AgentList />)
+    press(rowOf(A))
+    key('ArrowDown')
+    expect(key('Delete', init)).toBe(false)
+    expect(asked()).toBe('Delete “reviewer”?')
+    expect(document.activeElement).toBe(screen.getByTestId('agent-delete-cancel'))
+    fireEvent.click(screen.getByTestId('agent-delete-confirm'))
+    await settled()
+    expect(clientMock.deleteProfile.mock.calls).toEqual([[B]])
+    expect(document.activeElement).toBe(treeitemOf(B))
+    drop(B)
+    expect(document.activeElement).toBe(treeitemOf(C))
+  })
+
+  it('one press, one question: a held or second Del adds none, Enter after it answers the default Cancel, and nothing starts or goes', async () => {
+    useAgentStore.setState(three())
+    render(<AgentList />)
+    press(rowOf(B))
+    key('Delete')
+    key('Delete', { repeat: true })
+    key('Delete')
+    key('F2')
+    expect(screen.getAllByRole('alertdialog')).toHaveLength(1)
+    expect(field()).toBeNull()
+    key('Enter')
+    await settled()
+    expect(question()).toBeNull()
+    expect(document.activeElement).toBe(treeitemOf(B))
+    key('Enter', { repeat: true })
+    expect(clientMock.deleteProfile).not.toHaveBeenCalled()
+    expect(clientMock.spawnProfile).not.toHaveBeenCalled()
+  })
+
+  it('Del on a running agent neither asks nor stops it', () => {
+    useAgentStore.setState({ agents: [agent(A, 'C:/a')], profiles: [profile(A, 'C:/a')] })
+    render(<AgentList />)
+    press(rowOf(A))
+    key('Delete')
+    expect(runAsHuman('agentTree.delete')).toBe(false)
+    expect(question()).toBeNull()
+    expect(clientMock.killAgent).not.toHaveBeenCalled()
+    expect(clientMock.deleteProfile).not.toHaveBeenCalled()
+  })
+
+  it('neither does anything on a row with a request on its way, whose menu has both dimmed', async () => {
+    let answer = () => {}
+    clientMock.renameProfile.mockImplementationOnce(() => new Promise<undefined>(resolve => (answer = () => resolve(undefined))))
+    useAgentStore.setState(three())
+    render(<AgentList />)
+    press(rowOf(B))
+    key('F2')
+    type('checker')
+    key('Enter')
+    key('F2')
+    key('Delete')
+    expect(field()).toBeNull()
+    expect(question()).toBeNull()
+    answer()
+    await settled()
+    key('Delete')
+    expect(question()).not.toBeNull()
+  })
+
+  it("they are the tree's alone: not taken in the name field, in a row's menu, or with the focus elsewhere", () => {
+    useAgentStore.setState(three())
+    render(
+      <>
+        <AgentList />
+        <button data-testid="elsewhere" />
+      </>,
+    )
+    press(rowOf(B))
+    act(() => screen.getByTestId('elsewhere').focus())
+    expect([key('F2'), key('Delete')]).toEqual([true, true])
+    press(rowOf(B))
+    fireEvent.contextMenu(rowOf(B))
+    expect(screen.getByRole('menu').contains(document.activeElement)).toBe(true)
+    expect([key('F2'), key('Delete')]).toEqual([true, true])
+    fireEvent.click(menuRow('Rename'))
+    expect(document.activeElement).toBe(field())
+    expect([key('F2'), key('Delete')]).toEqual([true, true])
+    expect(document.activeElement).toBe(field())
+    expect(question()).toBeNull()
+  })
+
+  it('with the tree in two slots the one with the focus takes the key', () => {
+    useAgentStore.setState(three())
+    const first = render(<AgentList />)
+    const second = render(<AgentList />)
+    // The first one keeps a focused row of its own.
+    press(rowOf(A, first.container))
+    press(rowOf(B, second.container))
+    key('F2')
+    expect(first.container.querySelector('[data-agent-rename-input]')).toBeNull()
+    expect(rowOf(B, second.container).contains(document.activeElement)).toBe(true)
+  })
+
+  it("a row's menu shows the keys beside its entries", () => {
+    useAgentStore.setState(three())
+    render(<AgentList />)
+    fireEvent.contextMenu(rowOf(B))
+    const keys = within(screen.getByRole('menu')).getAllByRole('menuitem').map(row => [rowLabel(row), row.querySelector('[data-agent-row-menu-key]')?.textContent])
+    expect(keys.filter(([, shown]) => shown !== undefined)).toEqual([
+      ['Rename', 'F2'],
+      ['Delete', 'Delete'],
+    ])
+  })
+
+  describe("an agent's run", () => {
+    const rename = (agent: string) => {
+      let answer: unknown
+      act(() => void (answer = run('agentTree.rename', { agent })))
+      return answer
+    }
+
+    it("opens the field and moves neither the focus nor the tree's focused row; a press elsewhere takes the field away and nothing is sent", () => {
+      useAgentStore.setState({ profiles: [profile(A, 'C:/a', 1), profile(B, 'C:/b', 2, 'reviewer', A), profile(C, 'C:/c', 3)] })
+      render(<AgentList />)
+      fireEvent.click(rowOf(A).querySelector('[data-agent-toggle]') as HTMLElement)
+      expect(rowOf(B)).toBeNull()
+      act(() => treeitemOf(C).focus())
+      press(rowOf(C))
+      expect(rename(B)).toBe(true)
+      expect(rowOf(B).contains(field())).toBe(true)
+      expect(document.activeElement).toBe(treeitemOf(C))
+      key('ArrowUp')
+      expect(document.activeElement).toBe(treeitemOf(B))
+      expect(field()).not.toBeNull()
+      press(rowOf(A))
+      expect(field()).toBeNull()
+      expect(clientMock.renameProfile).not.toHaveBeenCalled()
+    })
+
+    it("is refused while a person names something, touching neither the text nor the focus; its own field gives way, until the person goes into it", () => {
+      useAgentStore.setState(three())
+      render(<AgentList />)
+      press(rowOf(B))
+      key('F2')
+      type('half')
+      const refused = refusal(() => run('agentTree.rename', { agent: A }))
+      expect(refused).toBeInstanceOf(CommandFailure)
+      expect(refused.code).toBe('CONFLICT')
+      expect(refused.message).toContain('agent.rename {target, name}')
+      expect(field()!.value).toBe('half')
+      expect(document.activeElement).toBe(field())
+      key('Escape')
+      expect(rename(A)).toBe(true)
+      expect(rename(C)).toBe(true)
+      expect(rowOf(C).contains(field())).toBe(true)
+      act(() => field()!.focus())
+      expect(refusal(() => run('agentTree.rename', { agent: A })).code).toBe('CONFLICT')
+      type('author')
+      key('Enter')
+      expect(clientMock.renameProfile.mock.calls).toEqual([[C, 'author']])
+    })
+
+    it("a person's F2 goes into the field an agent opened there", () => {
+      useAgentStore.setState(three())
+      render(<AgentList />)
+      press(rowOf(B))
+      rename(B)
+      expect(document.activeElement).toBe(treeitemOf(B))
+      key('F2')
+      expect(document.activeElement).toBe(field())
+      expect(field()!.selectionEnd).toBe('reviewer'.length)
+    })
+
+    it('answers false where no shown tree has the row, and refuses what is no agent id', () => {
+      useAgentStore.setState({ profiles: [profile(A, 'C:/a')] })
+      render(
+        <div data-hidden-tab="1">
+          <AgentList />
+        </div>,
+      )
+      expect(rename(A)).toBe(false)
+      expect(rename(B)).toBe(false)
+      expect(field()).toBeNull()
+      expect(refusal(() => run('agentTree.rename', { agent: 'builder' })).code).toBe('INVALID_ARGUMENT')
+    })
+
+    it('of the delete brings up no question: it is refused', () => {
+      useAgentStore.setState(three())
+      render(<AgentList />)
+      press(rowOf(B))
+      const refused = refusal(() => run('agentTree.delete'))
+      expect(refused.code).toBe('CONFLICT')
+      expect(refused.message).toContain('no command deletes an agent')
+      expect(question()).toBeNull()
+    })
+  })
+
+  describe('a half-typed name', () => {
+    const half = (id: string) => {
+      press(rowOf(id))
+      key('F2')
+      type('half')
+    }
+
+    it('Alt+Tab leaves the field open with the text and the focus; Enter sends it after', () => {
+      useAgentStore.setState(three())
+      render(<AgentList />)
+      half(B)
+      // The window loses the focus: the field is told of a blur and stays the page's focused element.
+      fireEvent.blur(field()!)
+      expect(clientMock.renameProfile).not.toHaveBeenCalled()
+      expect(field()!.value).toBe('half')
+      expect(document.activeElement).toBe(field())
+      key('Enter')
+      expect(clientMock.renameProfile.mock.calls).toEqual([[B, 'half']])
+    })
+
+    it('a dialog that comes up over it does not send it and gives the focus back; left without the focus, a press elsewhere sends it', async () => {
+      clientMock.killAgent.mockResolvedValue({ reason: 'working', epoch: 1 })
+      try {
+        useAgentStore.setState({ ...three(), agents: [agent(C, 'C:/c')] })
+        render(
+          <>
+            <AgentList />
+            <StopQuestion />
+          </>,
+        )
+        half(B)
+        await act(async () => fireAndForget('agent.kill', { agentId: C }))
+        expect(question()!.contains(document.activeElement)).toBe(true)
+        expect(clientMock.renameProfile).not.toHaveBeenCalled()
+        fireEvent.click(screen.getByTestId('agent-stop-cancel'))
+        await settled()
+        expect(document.activeElement).toBe(field())
+        expect(field()!.value).toBe('half')
+
+        // Its focus was taken and not given back, with no word of it.
+        const mute = (e: Event) => e.stopImmediatePropagation()
+        window.addEventListener('focusout', mute, true)
+        act(() => field()!.blur())
+        window.removeEventListener('focusout', mute, true)
+        expect(field()).not.toBeNull()
+        press(rowOf(A))
+        expect(field()).toBeNull()
+        expect(clientMock.renameProfile.mock.calls).toEqual([[B, 'half']])
+      } finally {
+        clientMock.killAgent.mockReset()
+        clientMock.killAgent.mockResolvedValue(undefined)
+      }
+    })
+
+    it("stays with the focus in the field while the tree's scroll bar is used; a press beside the bar is elsewhere", () => {
+      useAgentStore.setState(three())
+      render(<AgentList />)
+      half(B)
+      const box = document.querySelector<HTMLElement>('[role="tree"] > div')!
+      // jsdom lays nothing out: 300 px wide with a bar of 15 at the right.
+      box.style.overflowY = 'auto'
+      for (const [name, value] of [['offsetWidth', 300], ['clientWidth', 285]] as const) Object.defineProperty(box, name, { configurable: true, value })
+      expect(fireEvent.mouseDown(box, { clientX: 290 })).toBe(false)
+      expect(document.activeElement).toBe(field())
+      expect(fireEvent.mouseDown(box, { clientX: 100 })).toBe(true)
+    })
+
+    it('is text to select with the mouse: its row is not dragged while the field is open', () => {
+      useAgentStore.setState(three())
+      render(<AgentList />)
+      expect(rowOf(B).draggable).toBe(true)
+      half(B)
+      expect(rowOf(B).draggable).toBe(false)
+      key('Escape')
+      expect(rowOf(B).draggable).toBe(true)
+    })
+
+    it.each([
+      ['the next row', B, C],
+      ['the row before, for the last one', C, B],
+    ])('goes with its row, unsent, and the focus to %s', (_where, gone, heir) => {
+      useAgentStore.setState(three())
+      render(<AgentList />)
+      half(gone)
+      drop(gone)
+      expect(field()).toBeNull()
+      expect(document.activeElement).toBe(treeitemOf(heir))
+      expect(clientMock.renameProfile).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('with no agent left the focus goes to the slot, not to the page', () => {
+    const slot = () => screen.getByTestId('slot-root')
+    beforeEach(() => {
+      useAgentStore.setState({ profiles: [profile(A, 'C:/a')] })
+      render(
+        <div className="engram-slot-frame" data-slot-id="s1">
+          <AgentList />
+          <div tabIndex={-1} data-slot-root="agent_list" data-testid="slot-root" />
+        </div>,
+      )
+      press(rowOf(A))
+    })
+
+    it('after a delete', async () => {
+      key('Delete')
+      fireEvent.click(screen.getByTestId('agent-delete-confirm'))
+      await settled()
+      drop(A)
+      expect(document.activeElement).toBe(slot())
+    })
+
+    it('after the agent being named went', () => {
+      key('F2')
+      type('half')
+      drop(A)
+      expect(document.activeElement).toBe(slot())
+      expect(clientMock.renameProfile).not.toHaveBeenCalled()
+    })
+  })
+})
+
 // T-315
 describe('"may still finish" goes once the lists show that the action worked', () => {
   const rowOf = (id: string) => document.querySelector(`[data-agent-row="${id}"]`) as HTMLElement
   const errorOf = (id: string) => rowOf(id)?.querySelector('[data-agent-row-error]')?.textContent
   const choose = (label: string) => {
     fireEvent.contextMenu(rowOf('p1'))
-    fireEvent.click(within(screen.getByRole('menu')).getByText(label))
+    fireEvent.click(menuRow(label))
   }
   async function flush(): Promise<void> {
     await act(async () => {

@@ -21,6 +21,7 @@ vi.mock('../../api/clientFactory', () => ({
     busCommand: async (name: string) => {
       if (name === 'library.renameMount' && refusal.rename !== null) throw refusal.rename
       if (name === 'host.folders') return { path: '', display: '', parent: null, entries: [], truncated: false, unspellable: 0 }
+      if (name === 'agent.rosterSummary') return { agents: [] }
       if (name === 'library.deletePlan') {
         const plan = { presets: [], agents: [], new_agent_preset: null, default_slot: [], new_agent_preset_unset: false, roles: [] }
         return { items: [{ path: 'team/a.md', would: 'delete', reason: null, plan: null }], plan, plan_digest: 'x' }
@@ -49,11 +50,13 @@ globalThis.IntersectionObserver = class {
 } as unknown as typeof IntersectionObserver
 
 import type { PeerState } from '../../../crates/engram-dashboard-protocol/bindings/PeerState'
+import type { AgentProfile } from '../../api/types'
 import { BusCommandError } from '../../api/agentClient'
 import { installFakeDraftShell, removeFakeDraftShell, type FakeDraftShell } from '../../api/testing/fakeDraftShell'
 import { closeBlockedLaunch, showBlockedLaunch } from '../../device/blockedLaunch'
 import { closeFolderPicker, pickPcFolder } from '../../device/folderPicker'
 import { PhoneDialogs } from '../../device/PhoneDialogs'
+import { mainPointer } from '../../device/testing/finger'
 import type { LibraryActions } from '../../slots/library/libraryActions'
 import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import { resetLibraryViewStoreForTest } from '../../slots/library/libraryViewStore'
@@ -69,8 +72,10 @@ import PhoneConnectionTab from '../../slots/settings/phoneLink/PhoneConnectionTa
 import { PhoneLinkDialogHost } from '../../slots/settings/phoneLink/PhoneLinkDialogHost'
 import { phoneState } from '../../slots/settings/phoneLink/testing/phoneLinkState'
 import { SettingsPanelHost } from '../../slots/settings/SettingsPanelHost'
+import { useAgentStore } from '../../store/agentStore'
 import { usePeerStore } from '../../store/peerStore'
 import { usePhoneLinkStore } from '../../store/phoneLinkStore'
+import AgentList from '../agent/AgentList'
 import StopQuestion from '../agent/StopQuestion'
 import { stopAsPerson } from '../agent/stopAgent'
 import { closeAsking, giveUpClose } from '../preset/draftClose'
@@ -229,7 +234,44 @@ const libraryRow = (row: Pick<Row, 'name' | 'open' | 'close'> & Partial<Row>): R
   ...row,
 })
 
+// ── the agent tree ──
+const AGENT: AgentProfile = {
+  id: 'p1', name: '', display_name: 'builder', parent_id: null, command: { kind: 'Harness', harness: 'claude', mode: 'Terminal', extra_args: [] },
+  cwd: 'C:/a', env: [], backend_session_id: null, old_session_ids: [], epoch: 0, auto_restore: false, restart_policy: 'Never', restart_count: 0,
+  failed_reason: null, last_failure: null, last_failure_reason: null, created_at: 0, last_active: 0, last_start_at: null,
+}
+const firstAgent = () => screen.getAllByRole('treeitem', { hidden: true })[0]
+const agentRow = (row: Pick<Row, 'name' | 'dialog' | 'host' | 'close'>, item: string): Row => ({
+  ...row,
+  Host: AgentList,
+  inTab: true,
+  open: async () => {
+    act(() => firstAgent().focus())
+    fireEvent.contextMenu(firstAgent().querySelector('[data-agent-row]')!)
+    await press(await until(() => document.querySelector<HTMLElement>(`[data-agent-row-menu-item="${item}"]`)))
+  },
+  back: firstAgent,
+  instead: { had: firstAgent, el: treeEl },
+})
+function AgentListByFinger() {
+  useState(() => mainPointer('finger'))
+  return <AgentList />
+}
+
 const DIALOGS: Row[] = [
+  agentRow({ name: 'delete an agent', dialog: 'components/agent/AgentList.tsx', close: clicks('agent-delete-cancel') }, 'cancelReserved'),
+  {
+    ...agentRow(
+      {
+        name: 'the new place of an agent, where a finger does not drag',
+        dialog: 'device/MoveUnderPicker.tsx',
+        host: 'components/agent/AgentList.tsx',
+        close: () => void fireEvent.keyDown(document.activeElement!, { key: 'Escape' }),
+      },
+      'moveUnder',
+    ),
+    Host: AgentListByFinger,
+  },
   pcDialog('add a PC', 'AddPcDialog', { kind: 'add' }, 'pc-add-close'),
   pcDialog('edit a PC', 'EditPcDialog', { kind: 'edit', id: PC_ID }, 'pc-edit-close'),
   pcDialog('add a phone', 'AddPhoneDialog', { kind: 'addPhone', id: 'e'.repeat(64) }, 'phone-add-close'),
@@ -491,6 +533,7 @@ beforeEach(() => {
   daemon.listed = pcState()
   usePhoneLinkStore.setState({ link: phoneState(), pcSilent: false, dialog: null })
   resetLibraryViewStoreForTest()
+  useAgentStore.setState({ agents: [], agentsLoaded: true, profiles: [AGENT, { ...AGENT, id: 'p2', created_at: 1 }], profilesLoaded: true })
   drafts = installFakeDraftShell()
   const plan = { mount: 'team', to: 'crew', files: [], unread: [], agents: [], whole_files: true, already_pointing: { presets: 0, agents: 0 } }
   refusal.rename = new BusCommandError({
@@ -510,6 +553,7 @@ afterEach(() => {
   for (const go of undo.splice(0)) go()
   removeFakeDraftShell()
   clearLibraryQueriesForTest()
+  vi.unstubAllGlobals()
   vi.useRealTimers()
 })
 
@@ -692,10 +736,8 @@ describe('the table', () => {
   const PARTS = ['components/ui/Dialog.tsx', 'components/ui/ConfirmDialog.tsx']
   /** Drawn by a host that is not in the table, and why. */
   const APART: Record<string, string> = {
-    'components/agent/AgentList.tsx': 'the delete question: its own effect over `returnFocus` (`AgentList.test.tsx`)',
     'components/layout/RestoreModal.tsx': 'its host `AppLayout` gives it back (`RestoreModal.test.tsx`)',
     'components/slot/AgentMonitoringPicker.tsx': 'gives it back after a dismissal alone; a choice sends it into the filled slot (ADR-0577)',
-    'device/MoveUnderPicker.tsx': '★gives none★: its host is `AgentList.tsx`',
   }
   // A question asked through `useConfirm` has it without the caller's doing.
   const direct = DIALOGS.filter(({ dialog }) => /<(?:Modal|Dialog|ConfirmDialog)\b/.test(sources.find(({ path }) => path === dialog)?.text ?? ''))

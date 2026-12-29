@@ -80,16 +80,3 @@ export function watchPresses({ onStart, onClick, onEnd }: PressHandlers): PressW
     },
   }
 }
-
-/** Whether `e` is on a scroll bar of the element it is told on. */
-export function onScrollbar(e: MouseEvent): boolean {
-  const el = e.target
-  if (!(el instanceof HTMLElement)) return false
-  const scrolls = (overflow: string) => overflow === 'auto' || overflow === 'scroll'
-  const { overflowX, overflowY } = getComputedStyle(el)
-  const { left, top } = el.getBoundingClientRect()
-  return (
-    (scrolls(overflowY) && el.offsetWidth > el.clientWidth && e.clientX - left - el.clientLeft >= el.clientWidth) ||
-    (scrolls(overflowX) && el.offsetHeight > el.clientHeight && e.clientY - top - el.clientTop >= el.clientHeight)
-  )
-}

@@ -7,7 +7,7 @@
 //!
 //! ★Owns only the ROW right-click menu (ADR-0064)★: a pane-background right-click bubbles to the parent unified slot menu (agent_list "create agent" = agentlist.createAgent command + common slot ops); only a row right-click is intercepted
 //! with stopPropagation to show the item-targeted menu (activate/open, presets/graph/duplicate/rename, kill/delete — delete asks first, kill while the agent works (`stopAgent.ts`)) — the shared `ContextMenu`, also opened from the keyboard on the focused row
-//!   (Menu key / Shift+F10). Actions flow only through agentClient / viewStore and the shell command wrappers
+//!   (Menu key / Shift+F10). F2 and Del do on that row what its Rename and Delete do (`commands/agentTreeCommands.ts`). Actions flow only through agentClient / viewStore and the shell command wrappers
 //!   (`libraryScreenCommand`, `launchBlocked`, `showInReferenceGraph`) — no raw invoke/ptyApi (ADR-0011).
 //! Restart has no matching command → disabled as "coming soon".
 //!
@@ -34,7 +34,7 @@ import type { ProblemRow } from '../../api/busTypes'
 import { agentClient } from '../../api/clientFactory'
 import { showLaunchBlocked, type BlockAnchor } from '../../api/launchBlocked'
 import { runLibraryScreenCommand } from '../../api/libraryScreenCommand'
-import { offerAgentRowSelect } from '../../commands/agentTreeCommands'
+import { AGENT_TREE_COMMANDS, attachAgentTreeKeys, offerAgentRowSelect, type AgentTreeKeyHandlers } from '../../commands/agentTreeCommands'
 import { graphFailureText, showInReferenceGraph } from '../../commands/referenceGraphCommands'
 import MoveUnderPicker from '../../device/MoveUnderPicker'
 import { useCoarsePointer, useRowHeight } from '../../device/pointer'
@@ -81,9 +81,13 @@ import { useBlurOnDragRegionPress } from '../layout/titleRow/dragRegion'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../ui/ContextMenu'
 import { DIMMED } from '../ui/dimmed'
-import { mayTakeFocus } from '../ui/modalStack'
-import { returnFocus } from '../ui/returnFocus'
+import { mayTakeFocus, modalOpen } from '../ui/modalStack'
+import { focusOnBody, SLOT_ROOT_ATTR } from '../ui/returnFocus'
+import { onScrollbar } from '../ui/scrollbarPress'
+import { useDialogReturn } from '../ui/useDialogReturn'
 import { t } from '../../i18n'
+import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
+import { useKeyLabels, usePlaceChain } from '../../keymap/labels'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 // Rotation of the "waiting for an answer" glyph (class `engram-glyph-spin`). The stylesheet owns the keyframes.
 import './agentGlyph.css'
@@ -138,6 +142,9 @@ type RowError =
   | { key: 'agent.activateFailed'; reasons: ProblemRow[] }
   // CP3's wording (`graphFailureText`) — made from the error where shown, with the row's name.
   | { key: 'graphLinks.graphFailed'; error: unknown }
+
+/** An open name field. `start` = the name it opened with; `byPerson` = a person opened it or has been in it: an agent's own takes no focus (ADR-0302). */
+type NameEdit = { id: string; start: string; byPerson: boolean }
 
 /** A refused start that came with block reasons: the text it wrote at its row, and how many summary reads had begun then. */
 type LaunchBlock = { error: RowError; readsBegun: number }
@@ -220,6 +227,10 @@ type AgentRowContextValue = {
   /** `byKey`: ended in the field, by Enter — the focus then goes to the row. */
   commitEdit: (agentId: string, byKey?: boolean) => void
   cancelEdit: () => void
+  /** The field of `agentId` lost the focus. */
+  leaveField: (agentId: string, field: HTMLInputElement) => void
+  /** The field has the focus. */
+  enterField: () => void
   openRowMenu: (row: AgentTreeNode | RemoteAgentRow, at: ContextMenuPlace) => void
 }
 
@@ -408,6 +419,8 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
     openByTap,
     commitEdit,
     cancelEdit,
+    leaveField,
+    enterField,
     openRowMenu,
   } = useAgentRowContext()
   const isReserved = data.kind === 'reserved'
@@ -461,7 +474,8 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
   }, [editing, inputRef, commitEdit, cancelEdit, data.id])
   return (
     <div
-      ref={dragHandle}
+      // Not while its name is edited: selecting text with the mouse would drag the row, and the edit would end.
+      ref={editing ? undefined : dragHandle}
       data-agent-row={data.id}
       // ★Machine-readable channel for selection state★: background color alone is unreadable to CDP/LLM selectors (the "tree selection state" gap of `docs/tracking.md` T-77) and tests miss a color-only regression.
       //   ★Do not put `aria-selected` here★: this div has no role so it is invalid ARIA, and react-arborist already sets `role="treeitem" + aria-selected` on the parent row — if the two differ AT reads the outer value and the wrong state.
@@ -571,7 +585,8 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
           ref={attachField}
           onChange={e => setDraft(e.target.value)}
           // Enter/Esc are keymap rows (handlers provided by this row, above); only the blur commit is the input's own.
-          onBlur={() => commitEdit(data.id)}
+          onBlur={e => leaveField(data.id, e.currentTarget)}
+          onFocus={enterField}
           onClick={e => e.stopPropagation()}
           onDoubleClick={e => e.stopPropagation()}
           style={{
@@ -619,8 +634,6 @@ export default function AgentList() {
   const [movingId, setMovingId] = useState<string | null>(null)
   /** The agent whose delete question is open. */
   const [deleting, setDeleting] = useState<string | null>(null)
-  /** What had the focus when that question opened. */
-  const deleteOpener = useRef<Element | null>(null)
   // Prefix of the ids a row's accessible description points at — unique per tree (two trees can show the same agent).
   const idPrefix = useId()
   // ★react-arborist (react-window) requires explicit width/height★: track the container's measured size with ResizeObserver; jsdom has no ResizeObserver, so the initial value is non-zero and rows draw from the first render (tests observe data-agent-row).
@@ -653,12 +666,13 @@ export default function AgentList() {
   // CP5 `agentTree.select`: the tree's API (scroll) and the element that takes the keyboard focus.
   const treeRef = useRef<TreeApi<TreeRow> | undefined>(undefined)
   const treeHostRef = useRef<HTMLDivElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
 
   // ★Inline-edit local state (frontend-only draft, separate from the backend-authoritative name)★:
   //   renameProfile only on commit (Enter/blur).
   // ADR-0373: `start` = the name the edit started from — the "unchanged" check compares with this, not with a name derived again at
   //   commit, which can change under the edit (a language switch turns a blank-path name into another language's word).
-  const [edit, setEdit] = useState<{ id: string; start: string } | null>(null)
+  const [edit, setEdit] = useState<NameEdit | null>(null)
   const editingId = edit?.id ?? null
   const [draft, setDraft] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
@@ -676,7 +690,7 @@ export default function AgentList() {
   // ★Here, not in the row★: react-arborist focuses the element of its focused row as that is drawn, and the blur would end the edit. A
   //   parent's effect runs after the row's, and `editField` changes only after the commit that drew the row.
   useEffect(() => {
-    if (edit === null || !editField?.isConnected) return
+    if (!edit?.byPerson || !editField?.isConnected) return
     const opened = focusedEdit.current !== edit
     focusedEdit.current = edit
     editField.focus({ preventScroll: !opened })
@@ -718,6 +732,23 @@ export default function AgentList() {
   }, [])
   // Pressing the window-drag area (title row) also ends the edit — commit stays on onBlur.
   useBlurOnDragRegionPress(editingId !== null, inputRef)
+  // A field without the focus tells of no blur when the person presses elsewhere: one an agent opened, or one that did not get the focus back after
+  //   a dialog. One of a person's that is scrolled out of view is left by the focus (above). A scroll bar is not elsewhere.
+  useEffect(() => {
+    if (edit === null) return
+    const onPress = (e: MouseEvent) => {
+      if (modalOpen()) return
+      if (onScrollbar(e)) {
+        e.preventDefault()
+        return
+      }
+      const field = inputRef.current
+      if (field === null ? edit.byPerson : field === document.activeElement || field.contains(e.target as Node)) return
+      latestEdit.current?.commitEdit(edit.id)
+    }
+    window.addEventListener('mousedown', onPress, true)
+    return () => window.removeEventListener('mousedown', onPress, true)
+  }, [edit])
 
   const agents = useAgentStore(s => s.agents)
   const profiles = useAgentStore(s => s.profiles)
@@ -797,40 +828,50 @@ export default function AgentList() {
   useLayoutEffect(() => {
     if (movingId !== null && moving === undefined) setMovingId(null)
   })
-  // And for the agent being renamed: with its row gone nothing could end the edit.
-  const editedGone = editingId !== null && !flatRows.some(r => r.id === editingId)
+  const treeElement = () => treeHostRef.current?.querySelector<HTMLElement>('[role="tree"]') ?? null
+  /** What takes a focus that has no row to go to: the tree, or with no agent left the slot, as F6 enters it (`ShownTabFocus.ts`). */
+  const treeOrSlot = () => treeElement() ?? rootRef.current?.closest(SLOT_FRAME_SELECTOR)?.querySelector<HTMLElement>(`[${SLOT_ROOT_ATTR}]`) ?? null
+  /** The rows as drawn, from top to bottom. */
+  const shownOrder = () => treeRef.current?.visibleNodes.map(node => node.id) ?? []
+  /**
+   * The row of `id` left the tree and took the focus with it: it goes to the row after it in `order` (the one before, for the last row), as in the
+   * preset editor (`removeRow`). A focus the person put elsewhere stays.
+   */
+  const focusHeir = ({ id, order }: { id: string; order: string[] }) => {
+    const tree = treeRef.current
+    const active = document.activeElement
+    const treeEl = treeElement()
+    if (!focusOnBody() && !(active === treeEl && tree?.focusedNode === null)) return
+    const at = order.indexOf(id)
+    const heir = [...order.slice(at + 1), ...order.slice(0, at).reverse()].find(other => tree?.get(other) != null)
+    // The tree itself first, as in `agentTree.select`: the heir may be out of the drawn window.
+    const target = treeOrSlot()
+    if (mayTakeFocus(target)) target.focus()
+    // Not in a hidden tab, where nothing takes the focus.
+    if (heir !== undefined && treeEl?.contains(document.activeElement)) tree?.focus(heir)
+  }
+  // And for the agent being renamed: with its row gone nothing could end the edit, and nothing typed for it is sent.
+  const editedGone = edit !== null && !flatRows.some(r => r.id === edit.id)
+  // Read in render, while the tree has the rows of before.
+  const editLeft = editedGone && edit.byPerson ? { id: edit.id, order: shownOrder() } : null
   useLayoutEffect(() => {
-    if (editedGone) setEdit(null)
-  }, [editedGone])
-  // Passive: the dialog has unmounted by then and the window takes the focus again.
-  useEffect(() => {
-    const opener = deleteOpener.current
-    if (deleting !== null || opener === null) return
-    deleteOpener.current = null
-    returnFocus(opener, null, () => treeHostRef.current?.querySelector<HTMLElement>('[role="tree"]') ?? null)
-  }, [deleting])
+    if (!editedGone) return
+    // The focus below must not end the edit as leaving its field does (the `focusin` above).
+    focusedEdit.current = null
+    setEdit(null)
+    if (editLeft !== null) focusHeir(editLeft)
+  }, [editedGone]) // eslint-disable-line react-hooks/exhaustive-deps
   /** The agent a confirmed delete was sent for, with the rows shown then. */
   const deleted = useRef<{ id: string; order: string[] } | null>(null)
-  // The deleted row takes the focus with it: it goes to the row after it (the one before, for the last row), as in the preset editor
-  //   (`removeRow`). A focus the person put elsewhere stays, and with no row left there is none to take it.
-  useEffect(() => {
+  // Ahead of `useDialogReturn`, which gives a focus lost with the row to the tree alone.
+  useLayoutEffect(() => {
     const was = deleted.current
     if (was === null || !listLoaded || flatRows.some(r => r.id === was.id)) return
     deleted.current = null
-    const tree = treeRef.current
-    const treeEl = treeHostRef.current?.querySelector<HTMLElement>('[role="tree"]')
-    const active = document.activeElement
     // A rename open on a row out of the drawn window leaves the focus on the body: the tree taking it would save a half-typed name.
-    if (!tree || edit !== null || !mayTakeFocus(treeEl)) return
-    if (active !== document.body && !(active === treeEl && tree.focusedNode === null)) return
-    const at = was.order.indexOf(was.id)
-    const heir = [...was.order.slice(at + 1), ...was.order.slice(0, at).reverse()].find(id => tree.get(id) !== null)
-    if (heir === undefined) return
-    // The tree itself first, as in `agentTree.select`: the heir may be out of the drawn window.
-    treeEl.focus()
-    // Not in a hidden tab, where nothing takes the focus.
-    if (treeEl.contains(document.activeElement)) tree.focus(heir)
+    if (edit === null) focusHeir(was)
   })
+  useDialogReturn(deletingNode !== undefined || moving !== undefined, { fallback: treeOrSlot })
 
   const beginInFlight = (id: string): boolean => {
     if (busyRef.current.has(id)) return false
@@ -1166,17 +1207,11 @@ export default function AgentList() {
       .finally(() => endInFlight(agentId))
   }
 
-  /** "Delete" asks every time: a deleted agent cannot be brought back. */
-  const askDelete = (agentId: string) => {
-    deleteOpener.current = document.activeElement
-    setDeleting(agentId)
-  }
-
   // Cancel reservation (delete) — remove the reserved profile from the daemon (agentClient.deleteProfile); no other UI can delete a stale reserved profile.
   const cancelReserved = (agentId: string) => {
     if (!beginInFlight(agentId)) return
     clearError(agentId)
-    deleted.current = { id: agentId, order: treeRef.current?.visibleNodes.map(node => node.id) ?? [] }
+    deleted.current = { id: agentId, order: shownOrder() }
     const shown = deleteShown(agentId)
     agentClient
       .deleteProfile(agentId)
@@ -1213,16 +1248,20 @@ export default function AgentList() {
   }
 
   // Starting a rename seeds the draft with the shown name. The row menu is closed by the caller.
-  const beginEdit = (node: AgentTreeNode) => {
+  const beginEdit = (node: AgentTreeNode, byPerson = true) => {
     if (edit?.id === node.id) {
       // Still open (a window that is not the active one tells of no blur): a new object gives its field the focus again, with what was typed.
-      setEdit({ ...edit })
+      setEdit({ ...edit, byPerson: edit.byPerson || byPerson })
     } else {
       // Another one still open is saved, as by leaving its field.
       if (edit !== null) commitEdit(edit.id)
       const name = treeDisplayName(node)
-      setEdit({ id: node.id, start: name })
+      setEdit({ id: node.id, start: name, byPerson })
       setDraft(name)
+    }
+    if (!byPerson) {
+      void treeRef.current?.scrollTo(node.id)
+      return
     }
     // Scrolls to the row, which out of the drawn window has no field to end the edit in, and makes it react-arborist's focused row:
     //   another one would take the focus from the field whenever scrolling draws it again.
@@ -1255,6 +1294,46 @@ export default function AgentList() {
       .finally(() => endInFlight(agentId))
   }
   latestEdit.current = { edit, commitEdit }
+  // Not when another window came to the front — the page keeps its focused element then — nor when a dialog came up, which gives the focus back: the
+  //   person has not left the field, and a half-typed name is not sent.
+  const leaveField = (agentId: string, field: HTMLInputElement) => {
+    if (document.activeElement !== field && !modalOpen()) commitEdit(agentId)
+  }
+  const enterField = () => {
+    if (edit === null || edit.byPerson) return
+    const entered = { ...edit, byPerson: true }
+    // It has the focus already, and the caret where the press put it.
+    focusedEdit.current = entered
+    setEdit(entered)
+  }
+
+  /** The agent a key or command acts on: `agentId`'s row while the tree is shown, absent = the focused row while the tree has the focus. Only this PC's. */
+  const keyTarget = (agentId: string | undefined): AgentTreeNode | undefined => {
+    const host = treeHostRef.current
+    // A tree in a hidden tab renders no box.
+    if (!host || (agentId === undefined ? !host.contains(document.activeElement) : host.getClientRects().length === 0)) return undefined
+    const id = agentId ?? treeRef.current?.focusedNode?.id
+    return flatRows.find(r => r.id === id)
+  }
+  const treeKeys = useRef<AgentTreeKeyHandlers>(null!)
+  treeKeys.current = {
+    naming: () => edit?.byPerson === true,
+    rename: (agentId, byPerson) => {
+      const node = keyTarget(agentId)
+      if (node === undefined || busyRef.current.has(node.id)) return false
+      beginEdit(node, byPerson)
+      return true
+    },
+    delete: () => {
+      const node = keyTarget(undefined)
+      if (node?.kind !== 'reserved' || busyRef.current.has(node.id)) return false
+      setDeleting(node.id)
+      return true
+    },
+  }
+  useEffect(() => attachAgentTreeKeys(treeKeys), [])
+  const keyLabels = useKeyLabels()
+  const keyPlace = usePlaceChain(rootRef)
 
   const openRowMenu = (row: AgentTreeNode | RemoteAgentRow, at: ContextMenuPlace) => {
     setSelectedAgent(row.id)
@@ -1294,6 +1373,7 @@ export default function AgentList() {
     const rename: ContextMenuItem = {
       id: 'rename',
       label: t('agent.rowRename'),
+      keyLabel: keyLabels(AGENT_TREE_COMMANDS.rename, keyPlace) ?? undefined,
       disabled: busy || !menuNode,
       onSelect: () => menuNode && beginEdit(menuNode),
     }
@@ -1323,7 +1403,9 @@ export default function AgentList() {
           danger: true,
           separatorBefore: true,
           disabled: busy,
-          onSelect: () => askDelete(agentId),
+          keyLabel: keyLabels(AGENT_TREE_COMMANDS.delete, keyPlace) ?? undefined,
+          // It asks every time: a deleted agent cannot be brought back.
+          onSelect: () => setDeleting(agentId),
         },
       ]
     }
@@ -1367,6 +1449,8 @@ export default function AgentList() {
     openByTap,
     commitEdit,
     cancelEdit,
+    leaveField,
+    enterField,
     openRowMenu,
   }
 
@@ -1374,6 +1458,7 @@ export default function AgentList() {
     // ★Structure = label (fixed) outside + only the tree in the area below★ (same as AgentMonitoringPicker, ADR-0053): the label is a flex sibling outside the scroll so it stays fixed. react-arborist (react-window) owns its virtualized scroll,
     //   so it is not wrapped in ScrollArea (scroll-ownership conflict). ★Pane-background marker = this outer flex container (data-agent-list)★: a pane-background right-click bubbles to the parent unified slot menu (ADR-0064); only a row right-click is stopPropagation'd by the row handler.
     <div
+      ref={rootRef}
       // ADR-0526: also the keymap's `agentlist` area marker (`src/keymap/areas.ts`), and the slot menu's key-label place
       //   (`SlotContextMenu.tsx`).
       data-agent-list="1"

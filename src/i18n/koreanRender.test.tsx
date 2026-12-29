@@ -168,7 +168,8 @@ function visibleStrings(root: Element): string[] {
   const out: string[] = []
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) {
-    if (n.parentElement?.closest('style, script')) continue
+    // The key beside a menu row is what is printed on it, in Korean too.
+    if (n.parentElement?.closest('style, script, [data-menu-hint]')) continue
     const text = n.textContent ?? ''
     if (text.trim()) out.push(text)
   }
