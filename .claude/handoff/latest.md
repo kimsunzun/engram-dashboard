@@ -3,7 +3,7 @@
 ## What to know first
 - **S98 is not in master.** Two things come before its merge: the change of the row decided last (below), and master, which moved by two merges (S90 library and tree keys, S92 Stop asks for terminal agents). The full CI run 52505673788 passed at 04ac09b70, before both; it does not count any more.
 - **Do not delete anything under I:/engram-qa, I:/demo or Claude's session records until the user says so.** A question about a test tool that a QA worker compiled there on 2026-12-29 is open on the user's side.
-- **QA workers must not compile and run helper programs of their own** (a window watcher, a starter on a hidden desktop): one set off that question. CDP, the repo's scripts and PowerShell are enough. Put this into every QA brief.
+- **QA workers must not compile and run helper programs of their own** (a window watcher, a starter on a hidden desktop) until the user has decided: one set off that question. .claude/skill-bindings/qa-verify.md (about line 169) still tells them to compile one with csc.exe, and a hook blocks Win32 calls from PowerShell; so write into every QA brief: CDP only, leave out what needs more and report it as not run.
 - The repository is public: no real names, accounts or home paths in pictures and pages.
 - A behaviour the user has to choose is explained with the situation first (who does what, what is seen), then the question; one question at a time.
 - PC limits as before: one heavy run at a time, BelowNormal, --test-threads=4, VITEST_MAX_WORKERS=4. The daemon tests need CI's six --skip names, else a real claude starts.
@@ -18,7 +18,7 @@
 - Then merge origin/master in (conflicts: transport/pty.rs, tests/launch_kits_live.rs, ui-conventions.md, tracking.md), run the affected tests and both lanes, `node scripts/integrate.mjs start`, merge after the user's yes (asked, not answered).
 - Then T-28 (proposal): the title reader it waited for is in master since e0754b73e. The letter waits as for a sleeping agent until the first title starting with `✳ `; measured, decided, not built (docs/research/claude-ready-for-a-letter-2026-12-29.md).
 
-## Repo state (measured 20261230-010546, before this handoff's commit)
+## Repo state (measured 20261230-010546; two handoff commits follow)
 - I:/Engram/apps/engram-dashboard-wt2, branch v0.5.0/fix/missing-working-folder at f696e1526, level with its origin, 6 ahead of and 30 behind origin/master (73ff139bf). No tracked changes; 167 untracked entries, old, of several sessions.
 - S96 (mark of a blocked start) is in master (7e99cbc76). S93 and S94 too.
 - Numbers used here: S98, ADR-0582, ADR-0583, T-374, R50, C59. T-375 was the largest T seen. Take new ones from all refs.
@@ -58,7 +58,8 @@ Claude:
 Open (ask one at a time):
 1. The merge of S98, after R50 is built.
 2. A chat agent that was refused for its folder and then started well: its ⊘ does not come back when it ends. Built so (recommended), marked decision pending; it is an exception to the user's decision of 2026-09-15 that a success does not erase a failure record (ADR-0202). If yes, the reviewer's follow-up applies too: a refusal without rows after "Preparing" (RuntimeFailed) could go the same way.
-3. T-289 (agents after a daemon restart): waits by the user's word. T-349: with the phone's work. T-367 with T-374 (3) and (4): the launch-blocked window is to be looked at with the user.
+3. The helper programs of the QA (above): drop window measuring that CDP cannot do ★, or keep one tool in the repository with its source and hash. Then correct qa-verify.md. A row about it is in the engram-qa skill's feedback.md.
+4. T-289 (agents after a daemon restart): waits by the user's word. T-349: with the phone's work. T-367 with T-374 (3) and (4): the launch-blocked window is to be looked at with the user.
 
 ## Left on this PC
 - I:/engram-qa/s98-before (the old daemon for the "before" pictures), I:/demo/home (empty), sessions of claude and codex from the lanes. All stay for now, see the top.
