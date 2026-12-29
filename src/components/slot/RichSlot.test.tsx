@@ -3024,6 +3024,18 @@ describe('RichSlot(live) — what comes in the quiet time after a drawing', () =
     expect(waiting()).toBe(false)
   })
 
+  it('an interrupt that came before the hand-over does not stay for the turn that starts after it', async () => {
+    await mountInterruptible()
+    feedCompletedTurn()
+    await send()
+    act(() => useInterruptStore.getState().begin(AGENT, Promise.resolve()))
+    step(queuedFrame(2, { kind: 'Queued', id: 'Q', text: 'hello' }))
+    handOver(3, 'Q', 'hello')
+    drawnAll()
+    expect(pendingInterrupt(useInterruptStore.getState(), AGENT)).toBeUndefined()
+    expect(document.querySelector('[data-rich-interruptible="1"]')).not.toBeNull()
+  })
+
   it('a turn ends while an input is queued — the start of the next turn is drawn at once: the row for the list entry, and the wait row', async () => {
     await mountInterruptible()
     deliver(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'working' })))

@@ -229,8 +229,9 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
           if (endsTurn) useInterruptStore.getState().end(agentId)
           const runs = turnRuns()
           // Drawn regardless of what `feed` returned — a frame that does not release the wait may still have changed an earlier row.
-          // ADR-0231: an input queued while no turn runs is handed over a moment later. Drawn before that, it would end the wait of its own send and stand in the list only for that moment.
-          if (!runs && acc.snapshotQueued().length > 0) drawing.defer()
+          // ADR-0231: with an input queued and no turn running, the hand-over comes a moment later. Drawn before that, the input would end the wait of its own send and stand in the list only for that moment.
+          //   Not while interrupting (ADR-0244): an interrupt sent before the hand-over ends no turn, and only the wait row going off lifts it.
+          if (!runs && acc.snapshotQueued().length > 0 && pendingInterrupt(useInterruptStore.getState(), agentId) === undefined) drawing.defer()
           else drawing.changed()
           // A turn's end and its start are drawn at once.
           //   End (ADR-0244): in the same step as the lift above — drawn later, the wait row and `data-rich-interruptible` would come back for a moment.

@@ -1,6 +1,6 @@
 # TRD - a streaming chat leaves the page room between two drawings (S90 item 13)
 
-- Status: draft 2 (reviewed) · 2026-12-30 · keeps ADR-0044, 0145, 0226, 0231, 0239, 0241, 0242, 0244 as they are
+- Status: Implemented · 2026-12-30 · keeps ADR-0044, 0145, 0226, 0231, 0239, 0241, 0242, 0244 as they are
 - Sources: P = `docs/refactoring/page-survey-2026-12-28/performance.md` finding 1; M = `docs/process/S76-chat-rerender/README.md` (measured: main thread per streamed delta 39 / 61 ms at 100 turns, 78 / 116 ms at 300, median / p95; headless Edge, production build, a machine 54 to 96 % busy, not WebView2); A = `.claude/handoff/attachments/20261227-code-cleanup/chat-rig/after.md` "Streaming" (100 deltas 30 ms apart at 300 turns: 37 to 41 drawings, main thread about 100 % busy).
 
 ## 1. What is wrong today
@@ -10,7 +10,7 @@
 1. **After a drawing the chat stays quiet for 50 ms, then draws all that came meanwhile in one step**: rows, queued list, turn done, unended history, the release of `awaiting`. In between only the accumulator is fed. The 50 ms count from React's commit of the last publish, not from the publish, so the page has them free however long a drawing takes: about 44 % busy at 100 turns and 61 % at 300 by M's medians, instead of 100 %.
    50 ms: the documented example of the throttle in the AI SDK's `useChat` (https://ai-sdk.dev/docs/ai-sdk-ui/chatbot); up to 20 drawings a second still read as streaming. To be confirmed by measuring 0 (today), 50 and 100 ms; if 100 is clearly better for a key at 300 turns and not visibly jerkier, main decides.
 2. **The first change after a quiet time is published at once**, in the callback as today. Every publish opens the wait; quiet = a wait that ended with nothing waiting.
-   One exception (found in the code review): an input queued while no turn runs waits for the quiet time first. On an ordinary send `Queued` and `Delivered` come a few ms apart, and `Queued` drawn alone turned the wait row off and put the text into the queued list for a moment.
+   One exception (found in the code review): while no turn runs and an input is queued, a message waits for the quiet time first, unless an interrupt is pending. On an ordinary send `Queued` and `Delivered` come a few ms apart, and `Queued` drawn alone turned the wait row off and put the text into the queued list for a moment.
 3. **What is measured on the message stays on the message**: the seq filter, the tag gate, `acc.feed`, the turn boundary that lifts "interrupting" (ADR-0244), and whether a message may release `awaiting` (ADR-0241), kept as "one of the messages since the last publish may".
 4. **What must not be drawn apart is published at once, in the same step** (it flushes what waits):
    - a turn boundary after the first `'live'`, with the lift of "interrupting": else the wait row and `data-rich-interruptible` come back for a moment;
