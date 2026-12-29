@@ -409,7 +409,6 @@ macro_rules! invoke_handler {
             crate::commands::preset_drafts::draft_save_all,
             crate::commands::preset_drafts::draft_discard_all,
             crate::commands::preset_drafts::draft_apply_map,
-            crate::commands::preset_drafts::draft_forget,
             crate::commands::preset_drafts::draft_list,
             crate::commands::agent_spawn,
             crate::commands::agent_kill,

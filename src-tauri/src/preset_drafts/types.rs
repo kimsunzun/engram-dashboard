@@ -87,7 +87,10 @@ pub struct MapNotice {
     #[ts(type = "number")]
     pub op: u64,
     pub mapping: Vec<MapRow>,
+    /// Paths whose references went, with those to anything under them.
     pub removed: Vec<String>,
+    /// Paths whose references went, the path alone.
+    pub removed_exact: Vec<String>,
     /// The keys that moved, old → new.
     pub moved: Vec<MovedKey>,
     /// The keys whose draft was displaced (forgotten) — their views drop their undo history and open the key again.
@@ -215,12 +218,6 @@ pub struct ApplyMapAnswer {
     pub map: MapNotice,
     /// Keys whose new key still held another draft — they stay at the old key, dirty.
     pub stranded: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
-#[ts(export)]
-pub struct ForgetAnswer {
-    pub forgotten: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]

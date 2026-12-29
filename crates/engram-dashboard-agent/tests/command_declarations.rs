@@ -6,16 +6,16 @@ use engram_dashboard_agent::commands::{
     AgentMoveArgs, AgentNewAgentPresetArgs, AgentNewArgs, AgentNoticesShownArgs, AgentPresetsArgs,
     AgentRenameArgs, AgentReorderPresetsArgs, AgentResolveArgs, AgentRosterSummaryArgs,
     AgentSetNewAgentPresetArgs, AgentSetWorkspaceArgs, AgentSpawnArgs, HarnessListArgs,
-    LibraryAddMountArgs, LibraryCopyArgs, LibraryDeleteArgs, LibraryEmptyTrashArgs,
-    LibraryFoldersArgs, LibraryListArgs, LibraryListTrashArgs, LibraryMoveArgs, LibraryNewFileArgs,
-    LibraryNewFolderArgs, LibraryReadArgs, LibraryReferenceGraphArgs, LibraryRefreshArgs,
-    LibraryRelinkArgs, LibraryRelocateMountArgs, LibraryRemoveMountArgs, LibraryRenameArgs,
-    LibraryRenameMountArgs, LibraryRestoreArgs, LibraryRestoreDefaultArgs,
-    LibraryRestoreDeletedDefaultsArgs, LibrarySkillMemberArgs, LibrarySkillMembersArgs,
-    LibraryStatusArgs, PresetAddArgs, PresetCheckArgs, PresetGetArgs, PresetHarnessTagsArgs,
-    PresetPreviewFolderArgs, PresetRemoveArgs, PresetReorderArgs, PresetSaveArgs,
-    PresetSetHarnessArgs, RuntimeStatusArgs, UsageGetArgs, UsageRefreshArgs, COMMAND_SPECS,
-    INPUT_AFFECTING, SHELL_ONLY,
+    LibraryAddMountArgs, LibraryCopyArgs, LibraryDeleteArgs, LibraryDeletePlanArgs,
+    LibraryEmptyTrashArgs, LibraryFoldersArgs, LibraryListArgs, LibraryListTrashArgs,
+    LibraryMoveArgs, LibraryNewFileArgs, LibraryNewFolderArgs, LibraryReadArgs,
+    LibraryReferenceGraphArgs, LibraryRefreshArgs, LibraryRelinkArgs, LibraryRelocateMountArgs,
+    LibraryRemoveMountArgs, LibraryRenameArgs, LibraryRenameMountArgs, LibraryRestoreArgs,
+    LibraryRestoreDefaultArgs, LibraryRestoreDeletedDefaultsArgs, LibrarySkillMemberArgs,
+    LibrarySkillMembersArgs, LibraryStatusArgs, PresetAddArgs, PresetCheckArgs, PresetGetArgs,
+    PresetHarnessTagsArgs, PresetPreviewFolderArgs, PresetRemoveArgs, PresetReorderArgs,
+    PresetSaveArgs, PresetSetHarnessArgs, RuntimeStatusArgs, UsageGetArgs, UsageRefreshArgs,
+    COMMAND_SPECS, INPUT_AFFECTING, SHELL_ONLY,
 };
 use engram_dashboard_command::DeadlineClass;
 use engram_dashboard_command::{
@@ -56,6 +56,7 @@ fn declared_names_are_the_cli_verbs() {
             "library.addMount",
             "library.copy",
             "library.delete",
+            "library.deletePlan",
             "library.emptyTrash",
             "library.folders",
             "library.list",
@@ -182,6 +183,24 @@ fn the_library_verbs_are_declared_in_generation_9_with_their_effect() {
         assert_eq!(spec.since, 9, "{name}");
         assert_eq!(spec.deadline, DeadlineClass::Ordinary, "{name}");
     }
+}
+
+/// ADR-0581 decision 3: the preview of a delete is a `Read` — it deletes nothing whatever it is given, a retry of it is
+/// harmless — with only the delete's paths and its root generation as arguments.
+#[test]
+fn the_delete_preview_is_a_read_of_generation_12_that_takes_no_confirmation() {
+    let spec = spec_of("library.deletePlan").expect("declaration");
+    assert_eq!(spec.effect, Effect::Read);
+    assert_eq!(spec.since, 12);
+    assert_eq!(spec.deadline, DeadlineClass::Ordinary);
+    let schema: serde_json::Value = serde_json::from_str(spec.args_schema).expect("args schema");
+    let mut args: Vec<&String> = schema["properties"]
+        .as_object()
+        .expect("args")
+        .keys()
+        .collect();
+    args.sort_unstable();
+    assert_eq!(args, ["paths", "root_generation"]);
 }
 
 /// The seven file and trash commands (ADR-0419) — all in catalog 9; the trash view is `Read` and ordinary (its reads are
@@ -333,14 +352,14 @@ fn the_library_list_advertises_the_seven_kinds() {
     );
 }
 
-/// The generation is 11 now — the mode arguments also take `Chat` (T-290). In 10: the built-in mount's name in the summaries (ADR-0489), `library.newFile`'s `Hook`,
+/// The generation is 12 now — `library.deletePlan` was added (ADR-0581). In 11 the mode arguments also take `Chat` (T-290). In 10: the built-in mount's name in the summaries (ADR-0489), `library.newFile`'s `Hook`,
 /// `library.status`'s `writable` and the detail reads (ADR-0492); in the same generation the `harness`
 /// fields carry harness ids, `agent.spawn` gained `harness` · `mode`, `agent.newProgram` was added and the
 /// `harness.list` row grew (ADR-0441), and `runtime.status` joined (ADR-0469). It is bumped by hand when a declaration
 /// changes, so the value is pinned here.
 #[test]
-fn the_catalog_generation_is_11() {
-    assert_eq!(engram_dashboard_agent::commands::CATALOG_VERSION, 11);
+fn the_catalog_generation_is_12() {
+    assert_eq!(engram_dashboard_agent::commands::CATALOG_VERSION, 12);
 }
 
 /// The detail reads (ADR-0492) — the skill listing and its preview came into catalog 10, `Read` and ordinary; `library.read`
@@ -559,6 +578,7 @@ fn error_sets_are_golden() {
         "library.rename",
         "library.copy",
         "library.delete",
+        "library.deletePlan",
         "library.listTrash",
         "library.restore",
     ] {
@@ -876,6 +896,11 @@ fn required_matches_what_deserialization_actually_demands() {
                 "paths": ["a.md"], "yes": true, "detach_refs": true, "plan_digest": "d",
                 "root_generation": 3,
             }),
+        ),
+        (
+            "library.deletePlan",
+            parses::<LibraryDeletePlanArgs>,
+            json!({ "paths": ["a.md"], "root_generation": 3 }),
         ),
         (
             "library.listTrash",

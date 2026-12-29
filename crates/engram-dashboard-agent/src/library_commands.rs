@@ -35,8 +35,8 @@ pub use port::{
     agent_node_id, AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer, GraphFocus,
     LibraryCommandHost, LibraryReadView, MovePortAnswer, NewAgentPresets, PortClass, PortRefusal,
     PresetCandidates, PresetDraftInput, PresetEntries, PresetSection, ReferenceGraphPortView,
-    RosterSummaryPortRow, REMOVE_OUTCOME_REMOVED, REMOVE_OUTCOME_SAVED_ONLY, SEVERITY_BLOCKED,
-    SEVERITY_NONE, SEVERITY_WARNING,
+    RosterSummaryPortRow, UnfixedPort, REMOVE_OUTCOME_REMOVED, REMOVE_OUTCOME_SAVED_ONLY,
+    SEVERITY_BLOCKED, SEVERITY_NONE, SEVERITY_WARNING,
 };
 pub use preset_verbs::{tag_key_fix, ENTRY_LISTS, TAG_KEY_RENAMED};
 pub(crate) use refusals::{coded_error, refusal_error};

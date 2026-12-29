@@ -11,8 +11,8 @@ use super::agent_preset_verbs::{
     verb_reorder_presets, verb_roster_summary, verb_set_new_agent_preset,
 };
 use super::file_verbs::{
-    verb_copy, verb_delete, verb_empty_trash, verb_list_trash, verb_move, verb_rename,
-    verb_restore, verb_restore_default, verb_restore_deleted_defaults,
+    verb_copy, verb_delete, verb_delete_plan, verb_empty_trash, verb_list_trash, verb_move,
+    verb_rename, verb_restore, verb_restore_default, verb_restore_deleted_defaults,
 };
 use super::library_verbs::{
     verb_add_mount, verb_folders, verb_list, verb_new_file, verb_new_folder, verb_read,
@@ -28,14 +28,15 @@ use crate::commands::{
     AgentAttachPresetArgs, AgentCommandHost, AgentDetachPresetArgs, AgentLaunchBlocksArgs,
     AgentNewAgentPresetArgs, AgentPresetsArgs, AgentReorderPresetsArgs, AgentRosterSummaryArgs,
     AgentSetNewAgentPresetArgs, LibraryAddMountArgs, LibraryCopyArgs, LibraryDeleteArgs,
-    LibraryEmptyTrashArgs, LibraryFoldersArgs, LibraryListArgs, LibraryListTrashArgs,
-    LibraryMoveArgs, LibraryNewFileArgs, LibraryNewFolderArgs, LibraryReadArgs,
-    LibraryReferenceGraphArgs, LibraryRefreshArgs, LibraryRelinkArgs, LibraryRelocateMountArgs,
-    LibraryRemoveMountArgs, LibraryRenameArgs, LibraryRenameMountArgs, LibraryRestoreArgs,
-    LibraryRestoreDefaultArgs, LibraryRestoreDeletedDefaultsArgs, LibrarySkillMemberArgs,
-    LibrarySkillMembersArgs, LibraryStatusArgs, PresetAddArgs, PresetCheckArgs, PresetGetArgs,
-    PresetHarnessTagsArgs, PresetHarnessTagsOk, PresetPreviewFolderArgs, PresetRemoveArgs,
-    PresetReorderArgs, PresetSaveArgs, PresetSetHarnessArgs, RosterChanged,
+    LibraryDeletePlanArgs, LibraryEmptyTrashArgs, LibraryFoldersArgs, LibraryListArgs,
+    LibraryListTrashArgs, LibraryMoveArgs, LibraryNewFileArgs, LibraryNewFolderArgs,
+    LibraryReadArgs, LibraryReferenceGraphArgs, LibraryRefreshArgs, LibraryRelinkArgs,
+    LibraryRelocateMountArgs, LibraryRemoveMountArgs, LibraryRenameArgs, LibraryRenameMountArgs,
+    LibraryRestoreArgs, LibraryRestoreDefaultArgs, LibraryRestoreDeletedDefaultsArgs,
+    LibrarySkillMemberArgs, LibrarySkillMembersArgs, LibraryStatusArgs, PresetAddArgs,
+    PresetCheckArgs, PresetGetArgs, PresetHarnessTagsArgs, PresetHarnessTagsOk,
+    PresetPreviewFolderArgs, PresetRemoveArgs, PresetReorderArgs, PresetSaveArgs,
+    PresetSetHarnessArgs, RosterChanged,
 };
 use crate::harness_lookup::{door_ids, HarnessLookup};
 
@@ -284,6 +285,13 @@ pub(crate) fn insert(
         "library.delete",
         blocking_handler(move |args: LibraryDeleteArgs| {
             verb_delete(delete.0.as_ref(), delete.1.as_ref(), args)
+        }),
+    );
+    let delete_plan = Arc::clone(&library);
+    table.plug(
+        "library.deletePlan",
+        blocking_handler(move |args: LibraryDeletePlanArgs| {
+            verb_delete_plan(delete_plan.as_ref(), args)
         }),
     );
     let list_trash = Arc::clone(&library);

@@ -63,6 +63,9 @@ pub use usage_limits::{usage_vendor_of, UsageCommandHost};
 // A new name must not be spelled like one a shell or webview registers (`src-tauri/src/bus/mod.rs`, webview `help` ids): the
 //   daemon then bounces that client's whole registration (`refuse_names_i_answer`), leaving it 0 commands on every reconnect (ADR-0270).
 declare_commands! {
+    // v12: `library.deletePlan` added (ADR-0581). The same unreleased generation: the answers of `library.move` · `rename` ·
+    //   `delete` gain `detached_exact` and `unfixed`, and `detached` of a move or rename names the marker files, no longer
+    //   their folders.
     // v11: the mode arguments of `agent.new` · `agent.spawn` · `preset.previewFolder` also take `Chat`, `harness.list`'s word for
     //   `StreamJson` (T-290).
     // v10: harness ids (ADR-0441) — the `backend` of `agent.new` and `usage.*` became a harness id string (any case, trimmed;
@@ -119,7 +122,7 @@ declare_commands! {
     // v3: the `backend` of `agent.new` went from optional → required — a breaking change removing the silent claude default (reason: that
     //   field's doc). This number is diagnostic; the receiving side does not refuse by it
     //   (the RegisterCommands branch of `connection_core`).
-    catalog_version: 11;
+    catalog_version: 12;
 
     /// One row of the roster. `state` = `live` | `sleeping` | `preparing` (waiting for its runtime adapter before it starts — not
     /// live: mail waits, input is refused).
@@ -608,6 +611,17 @@ declare_commands! {
         message: String,
     }
 
+    /// What a reference fix that stopped part-way left as it was, besides the preset file its `stopped` names: all of it
+    /// still names the old or deleted path.
+    struct UnfixedRow {
+        /// The preset files it did not get to.
+        presets: Vec<String>,
+        /// The agents it did not change.
+        agents: Vec<AgentRefRow>,
+        /// "Preset attached to new agents" is among them.
+        new_agent_preset: bool,
+    }
+
     // ── Files and trash (`library.move` … `library.restore` — ADR-0419) ──────────────────────────────────────
     // ADR-0409
     // ADR-0419
@@ -698,6 +712,56 @@ declare_commands! {
         code: Option<String>,
         /// The code's arguments (keys depend on `code`); `null` when `done`.
         args: Json,
+    }
+
+    /// One given path of a delete as `library.deletePlan` foresees it.
+    // ADR-0581 decision 3
+    struct DeletePlanItemRow {
+        /// As given.
+        path: String,
+        /// `delete` | `skip` | `fail`.
+        would: String,
+        /// `skip` and `fail`: the code and args `library.delete` would answer this path with (a skip:
+        /// `inside-given-folder`); `delete`: `null`.
+        reason: Option<ReasonRow>,
+        /// Who refers to what this path takes away — a preset deleted by the same call is not named; also on a `fail`
+        /// because the path is not there. `null` = nothing does, or it was not judged: a `skip` (the folder's row counts
+        /// it), or a path refused before (one no delete takes, a mount that cannot be read).
+        plan: Option<DeletePlanRow>,
+    }
+
+    /// Who refers to what a delete takes away — the `plan` of a `delete-unconfirmed`, which leaves an empty line out
+    /// where this one says it is empty.
+    // ADR-0581 decision 3
+    struct DeletePlanRow {
+        /// The preset files listing a path that goes.
+        presets: Vec<String>,
+        /// The agents attaching a preset that goes.
+        agents: Vec<AgentRefRow>,
+        /// "Preset attached to new agents" names a preset that goes; `null` = it does not.
+        new_agent_preset: Option<NewAgentPresetGoesRow>,
+        /// The default preset goes: the agents whose Default slot is on. Never rewritten.
+        default_slot: Vec<AgentRefRow>,
+        /// The default preset goes while "Preset attached to new agents" is not set, so it keeps meaning that preset. Never
+        /// rewritten.
+        new_agent_preset_unset: bool,
+        /// The other built-in files that go and stop working until they are back. Never rewritten.
+        roles: Vec<BuiltInRoleRow>,
+    }
+
+    /// "Preset attached to new agents" naming a preset that a delete takes away.
+    struct NewAgentPresetGoesRow {
+        /// The preset it names.
+        path: String,
+        /// The preset it means after a delete with `detach_refs`.
+        detach_resets_to: String,
+    }
+
+    /// A built-in file other features look up, and what it is to them.
+    struct BuiltInRoleRow {
+        /// `priming` | `default-settings`.
+        role: String,
+        path: String,
     }
 
     /// One given trash row of a restore.
@@ -1920,9 +1984,11 @@ declare_commands! {
     /// rewritten, so `yes` goes on (`forms` offers no `detach` when the call takes no such marker or merge). Answers one
     /// row per path in
     /// the order given (`items`), the old → new `mapping` the references followed (apply in order), the preset files
-    /// `written` and `skipped` with why, the git working `trees` they lie in, the `agents` re-pointed, `detached`
-    /// skill and hook folders, and `stopped` when the reference fix stopped part-way (the items stay moved;
-    /// `library.relink` the old path once it is cleared). INVALID_ARGUMENT `item-path-invalid` (`to_folder` is no
+    /// `written` and `skipped` with why, the git working `trees` they lie in, the `agents` re-pointed, with `detach_refs`
+    /// what the removed references named — `detached` (the marker files, by the path they had) and `detached_exact` (the
+    /// folders they left: references to such a folder itself, not to what it still holds) —, and `stopped` when the reference fix stopped at a file it could not read or write, or
+    /// at the agents: the items stay moved, and besides that file everything `unfixed` names still has the old path (
+    /// `library.relink` the old path once it is cleared; with `detach_refs` take the lines out with `preset.remove`). INVALID_ARGUMENT `item-path-invalid` (`to_folder` is no
     /// library path or holds a dot or temp name) · `detach-refs-invalid` (`detach_refs` with no such marker or merge);
     /// CONFLICT `library-unavailable` · `skill-unconfirmed` · `hook-unconfirmed` · `well-known-unconfirmed` ·
     /// `root-generation-stale` (an unconfirmed or stale refusal met after
@@ -1951,11 +2017,13 @@ declare_commands! {
         items: Vec<MoveItemRow>,
         mapping: Vec<MovePairRow>,
         detached: Vec<String>,
+        detached_exact: Vec<String>,
         written: Vec<String>,
         skipped: Vec<PathReasonRow>,
         trees: Vec<GitTreeRow>,
         agents: Vec<AgentRefRow>,
         stopped: Option<RelinkStopRow>,
+        unfixed: Option<UnfixedRow>,
         /// "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed with the
         /// preset, or reset to the default by a detach); `null` = unchanged.
         new_agent_preset: Option<NewAgentPresetRow>,
@@ -1989,11 +2057,13 @@ declare_commands! {
         items: Vec<MoveItemRow>,
         mapping: Vec<MovePairRow>,
         detached: Vec<String>,
+        detached_exact: Vec<String>,
         written: Vec<String>,
         skipped: Vec<PathReasonRow>,
         trees: Vec<GitTreeRow>,
         agents: Vec<AgentRefRow>,
         stopped: Option<RelinkStopRow>,
+        unfixed: Option<UnfixedRow>,
         new_agent_preset: Option<NewAgentPresetRow>,
     } errors [CONFLICT];
 
@@ -2031,8 +2101,12 @@ declare_commands! {
     /// is on), `new_agent_preset_unset` (the setting is not set, so it keeps meaning the default preset) and `roles`
     /// (`priming`, `default-settings` — they stop until restored) to the plan; these are never rewritten. A plan
     /// that changed before the repeat answers the same CONFLICT with the fresh plan, nothing applied. Answers one row per
-    /// path in the order given (`items`), and with `detach_refs` the paths `detached`, the preset files `written` and
-    /// `skipped` with why, the `agents` changed and `stopped` when that fix stopped part-way (the items stay deleted).
+    /// path in the order given (`items`), and with `detach_refs` what the removed references named — `detached` (such a path
+    /// and all under it) and `detached_exact` (the folder of a `SKILL.md` or `hooks.json` deleted alone: references to that
+    /// folder itself, not to what it still holds) —, the preset files `written` and
+    /// `skipped` with why, the `agents` changed and `stopped` when that fix stopped at a file it could not read or write,
+    /// or at the agents: the items stay deleted, and besides that file everything `unfixed` names still refers to them —
+    /// take those lines out with `preset.remove` and `agent.detachPreset`.
     /// CONFLICT `library-unavailable` · `delete-unconfirmed` · `root-generation-stale`, or the agent store's refusal
     /// when it is read-only and agents would change. Emptying the trash is not a command of this list.
     #[effect(Write)]
@@ -2052,13 +2126,39 @@ declare_commands! {
     } -> ok LibraryDeleteOk {
         items: Vec<DeleteItemRow>,
         detached: Vec<String>,
+        detached_exact: Vec<String>,
         written: Vec<String>,
         skipped: Vec<PathReasonRow>,
         agents: Vec<AgentRefRow>,
         stopped: Option<RelinkStopRow>,
+        unfixed: Option<UnfixedRow>,
         /// "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed with the
         /// preset, or reset to the default by a detach); `null` = unchanged.
         new_agent_preset: Option<NewAgentPresetRow>,
+    } errors [CONFLICT];
+
+    /// What `library.delete` of the same `paths` would do as things stand — changes nothing, asks nothing. One row per path
+    /// in the order given (`items`): `would` = `delete`, `skip` or `fail`, with the `reason` the delete would answer and who
+    /// refers to that path (`plan`). Then the `plan` of the whole call — it names nothing = `library.delete` runs without
+    /// `yes` — and the `plan_digest` that `library.delete` takes with `yes` and `detach_refs` for exactly these paths. A
+    /// row's `plan` is `null` when nothing refers to the path, but also when that was not judged: a `skip` (the folder's
+    /// row counts it) and a path refused before (one no delete takes, a mount that cannot be read). A path that is not
+    /// there `fail`s and still names who refers to it: the delete asks about it too. Who refers comes from what Engram
+    /// last read: after editing library files with your own tools, call `library.refresh` first. Only the delete tells
+    /// whether the move into the trash succeeds (a file in use, no permission, a trash that cannot be used), and nothing
+    /// is held for it: what changes after this answer is not in it. CONFLICT `library-unavailable` · `root-generation-stale`.
+    // ADR-0581 decision 3
+    #[effect(Read)]
+    #[since(12)]
+    "library.deletePlan" => args LibraryDeletePlanArgs {
+        /// The library paths `library.delete` would be given.
+        paths: Vec<String>,
+        /// The value `library.status` answered — refuses if a mount changed since. Unspecified = the current mounts.
+        root_generation: Option<u64>,
+    } -> ok LibraryDeletePlanOk {
+        items: Vec<DeletePlanItemRow>,
+        plan: DeletePlanRow,
+        plan_digest: String,
     } errors [CONFLICT];
 
     /// The trash of every registered mount, in mount order: its bundles by id (one per delete per mount), each with

@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use engram_dashboard_agent::profile::{
     AgentLaunch, AgentProfile, AttachedPreset, NewAgentPreset, ProfileRegistry, ProfileStore,
-    StoredProfiles,
+    StoreError, StoredProfiles,
 };
 use engram_dashboard_agent::profile_edit::{
     Attachments, PresetPathRename, ProfileEditError, ProfileEditPort, Rewritten, WorkspaceLock,
@@ -328,9 +328,10 @@ impl LibraryStore for Disk {
 
 /// [`StdFolderOps`] that logs every path whose canonical path is asked — the overlap probes; `canonical_as` `(at,
 /// as)` answers the canonical path of `as` for `at` (an alias the spelling does not show), `no_identity` answers no
-/// identity and `fail_canonical` fails every canonical path.
+/// identity and `fail_canonical` fails every canonical path; `stats` logs every folder stat'ed.
 #[derive(Default)]
 struct Probes {
+    stats: Mutex<Vec<PathBuf>>,
     canonical: Mutex<Vec<PathBuf>>,
     canonical_as: Mutex<Option<(PathBuf, PathBuf)>>,
     /// No file identity (a volume that gives none): every identity answers `Unsupported`.
@@ -341,6 +342,7 @@ struct Probes {
 
 impl FolderOps for Probes {
     fn stat(&self, p: &Path) -> FolderStatus {
+        lock(&self.stats).push(p.to_path_buf());
         StdFolderOps.stat(p)
     }
     fn list(&self, p: &Path, cap: usize) -> Result<FolderListing, FolderStatus> {
@@ -376,10 +378,23 @@ struct Port {
     renamed: Mutex<Vec<Vec<PresetPathRename>>>,
     entered: Mutex<Option<Sender<()>>>,
     release: Mutex<Option<Receiver<()>>>,
+    /// The writes of these agents fail, as a store that cannot save; the nil id = every path rewrite and the reset of
+    /// the setting.
+    fail: Mutex<Vec<AgentId>>,
+}
+
+impl Port {
+    fn save(&self, id: AgentId) -> Result<(), ProfileEditError> {
+        match lock(&self.fail).contains(&id) {
+            true => Err(StoreError::Io(io::Error::other("disk full")).into()),
+            false => Ok(()),
+        }
+    }
 }
 
 impl ProfileEditPort for Port {
     fn set_attachments(&self, id: AgentId, next: Attachments) -> Result<(), ProfileEditError> {
+        self.save(id)?;
         if let Some(entered) = lock(&self.entered).take() {
             entered.send(()).unwrap();
         }
@@ -410,6 +425,7 @@ impl ProfileEditPort for Port {
         &self,
         renames: &[PresetPathRename],
     ) -> Result<Rewritten, ProfileEditError> {
+        self.save(AgentId::nil())?;
         if let Some(entered) = lock(&self.entered).take() {
             entered.send(()).unwrap();
         }
@@ -468,6 +484,7 @@ impl ProfileEditPort for Port {
 
     /// As the manager does: reset only while the setting still names `observed`.
     fn reset_new_agent_preset(&self, observed: &str) -> Result<bool, ProfileEditError> {
+        self.save(AgentId::nil())?;
         let still = matches!(
             self.registry.new_agent_preset(),
             NewAgentPreset::Path(path) if same_path(Path::new(&path), Path::new(observed))
@@ -686,6 +703,7 @@ impl World {
             renamed: Mutex::new(Vec::new()),
             entered: Mutex::new(None),
             release: Mutex::new(None),
+            fail: Mutex::new(Vec::new()),
         });
         let weak: Weak<Port> = Arc::downgrade(&port);
         svc.plug_profile_edit(weak);
@@ -1135,9 +1153,11 @@ fn a_delete_with_detach_refs_drops_every_deleted_path_and_hands_only_preset_path
 
     let bundle = done(&answer.items[0].outcome).bundle;
     assert_eq!(answer.detached, ["library/d"]);
+    assert!(answer.detached_exact.is_empty());
     assert_eq!(answer.written, ["library/P.yaml"]);
     assert_eq!(answer.agents, [id]);
     assert!(answer.stopped.is_none() && answer.skipped.is_empty());
+    assert_eq!(answer.unfixed, None);
     let p = world.text("lib/P.yaml");
     assert!(!p.contains("library/d/"), "{p}");
     assert!(p.contains("library/keep.md"), "{p}");
@@ -1246,6 +1266,67 @@ fn a_lone_skill_md_takes_its_folders_references_never_calls_the_port_and_the_fol
         ["library/P.yaml", "library/s/SKILL.md"],
         "an attached SKILL.md is no agent reference of the delete"
     );
+}
+
+// ADR-0339 · ADR-0525 decision 3: the answer names what it removed so that a reader who drops the paths of `detached` with
+//   all under them and those of `detached_exact` alone is left with the lines the file has — of a lone SKILL.md or
+//   hooks.json deleted, renamed or moved out, the folder's line and the file's own go, the other files' lines stay.
+#[test]
+fn an_answer_that_detached_a_lone_marker_names_exactly_the_lines_the_file_lost() {
+    let skill = "---\nname: s\ndescription: d\n---\n";
+    for (list, marker, text) in [("skills", "SKILL.md", skill), ("hooks", "hooks.json", HOOK)] {
+        for verb in ["delete", "rename", "move"] {
+            let world = World::new();
+            world.put(&format!("lib/s/{marker}"), text);
+            world.put("lib/s/ref.md", "r");
+            world.put("lib/keep.md", "k");
+            world.put("lib/to/x.md", "x");
+            let of_list = |list: &str, paths: &[&str]| {
+                let lines: Vec<String> = paths.iter().map(|path| format!("- {path}\n")).collect();
+                format!("{list}:\n{}", lines.concat())
+            };
+            let file = format!("library/s/{marker}");
+            let refs = ["library/s/ref.md", file.as_str(), "library/keep.md"];
+            world.put(
+                "lib/P.yaml",
+                &preset(&(of_list("instructions", &refs) + &of_list(list, &["library/s"]))),
+            );
+            world.scan();
+            let call = |detach: bool, digest: Option<&str>| {
+                let answered = match verb {
+                    "delete" => world
+                        .svc
+                        .delete(&[&file], detach, detach, digest, None)
+                        .map(|answer| (answer.detached, answer.detached_exact)),
+                    "rename" => world
+                        .svc
+                        .rename(&file, "other.txt", detach, detach, digest, None)
+                        .map(|answer| (answer.detached, answer.detached_exact)),
+                    _ => world
+                        .svc
+                        .move_items(&[&file], "library/to", None, detach, detach, digest, None)
+                        .map(|answer| (answer.detached, answer.detached_exact)),
+                };
+                answered
+            };
+
+            let (_, args) = refused(call(false, None));
+            let (detached, exact) = call(true, Some(&digest_of(&args))).unwrap();
+
+            assert_eq!(detached, [file.as_str()], "{verb} {marker}");
+            assert_eq!(exact, ["library/s"], "{verb} {marker}");
+            let p = world.text("lib/P.yaml");
+            let left: Vec<&str> = p
+                .lines()
+                .filter_map(|line| line.strip_prefix("- "))
+                .collect();
+            assert_eq!(
+                left,
+                ["library/s/ref.md", "library/keep.md"],
+                "{verb} {marker}: {p}"
+            );
+        }
+    }
 }
 
 // ADR-0420 decision 14 · ADR-0339: a lone hooks.json counts its hook folder's references as a lone SKILL.md does —
@@ -2052,6 +2133,513 @@ fn a_trash_step_raises_the_waiting_count_just_before_its_ticket_and_lowers_it_af
     assert_eq!(world.text("lib/a.md"), "a");
 }
 
+// ── the preview of a delete ──
+
+/// Everything below the temp folder, no link followed: the path, a file's bytes and time, a folder's or link's nothing.
+fn disk_state(world: &World) -> Vec<(PathBuf, Option<(Vec<u8>, SystemTime)>)> {
+    let mut state = Vec::new();
+    let mut open = vec![world.base.clone()];
+    while let Some(folder) = open.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let link = meta.file_type().is_symlink();
+            if meta.is_dir() && !link {
+                open.push(path.clone());
+            }
+            let file = (!meta.is_dir() && !link)
+                .then(|| (fs::read(&path).unwrap(), meta.modified().unwrap()));
+            state.push((path, file));
+        }
+    }
+    state.sort();
+    state
+}
+
+/// A library and one call's paths; the folder a `World` borrows is kept with it.
+struct PlanCase {
+    what: &'static str,
+    make: fn() -> (World, Option<TempDir>),
+    paths: &'static [&'static str],
+}
+
+/// An agent attaching `library/P.yaml` and `library/d/inner.yaml`, presets listing one another's items, a skill, a hook
+/// and a file the library does not list; "Preset attached to new agents" names `library/P.yaml`.
+fn referenced_world() -> (World, Option<TempDir>) {
+    let world = World::with(vec![
+        agent(&["library/P.yaml", "library/d/inner.yaml"]),
+        agent(&["library/Q.yaml"]),
+    ]);
+    world.put("lib/a.md", "a");
+    world.put("lib/lone.md", "l");
+    world.put("lib/picture.png", "png");
+    world.put("lib/d/x.md", "x");
+    world.put(
+        "lib/d/inner.yaml",
+        &preset("instructions:\n- library/d/x.md\n"),
+    );
+    world.put(
+        "lib/s/SKILL.md",
+        "---\nname: s\ndescription: d\n---\nbody\n",
+    );
+    world.put("lib/h/hooks.json", HOOK);
+    world.put(
+        "lib/P.yaml",
+        &preset(
+            "presets:\n- library/d/inner.yaml\ninstructions:\n- library/a.md\n- library/gone.md\nskills:\n- library/s\nhooks:\n- library/h\n",
+        ),
+    );
+    world.put("lib/Q.yaml", &preset("instructions:\n- library/a.md\n"));
+    world.put("lib2/b.md", "b");
+    world.scan();
+    world
+        .port
+        .registry
+        .try_set_new_agent_preset(NewAgentPreset::Path("library/P.yaml".into()))
+        .unwrap();
+    (world, None)
+}
+
+/// The built-in mount as shipped, an agent whose Default slot is on, "Preset attached to new agents" not set.
+fn built_in_world() -> (World, Option<TempDir>) {
+    let builtin = crate::defaults::fixtures::full();
+    let mut on = agent(&[]);
+    on.default_preset = true;
+    let world = World::make_with(
+        vec![on],
+        IO_LIMIT,
+        None,
+        Some(builtin.path()),
+        Arc::new(ThreadSpawn),
+    );
+    world.put("lib/a.md", "a");
+    world.scan();
+    (world, Some(builtin))
+}
+
+/// [`referenced_world`] with `team` gone from the disk.
+fn mount_away_world() -> (World, Option<TempDir>) {
+    let (world, keep) = referenced_world();
+    fs::rename(world.at("lib2"), world.at("lib2-away")).unwrap();
+    world.svc.refresh(Some(&lp("team")));
+    (world, keep)
+}
+
+/// [`referenced_world`] with a link in it.
+fn linked_world() -> (World, Option<TempDir>) {
+    let (world, keep) = referenced_world();
+    world.put("keep/x.md", "kept");
+    world.link("keep", "lib/link");
+    (world, keep)
+}
+
+const PLAN_CASES: &[PlanCase] = &[
+    PlanCase {
+        what: "nothing refers",
+        make: referenced_world,
+        paths: &["library/lone.md", "team/b.md"],
+    },
+    PlanCase {
+        what: "two presets refer",
+        make: referenced_world,
+        paths: &["library/a.md"],
+    },
+    PlanCase {
+        what: "referenced and not, mixed",
+        make: referenced_world,
+        paths: &["library/a.md", "library/lone.md", "library/d"],
+    },
+    PlanCase {
+        what: "an item with one of the presets that list it",
+        make: referenced_world,
+        paths: &["library/P.yaml", "library/a.md"],
+    },
+    PlanCase {
+        what: "an item with every preset that lists it",
+        make: referenced_world,
+        paths: &["library/a.md", "library/P.yaml", "library/Q.yaml"],
+    },
+    PlanCase {
+        what: "a lone SKILL.md and a lone hooks.json",
+        make: referenced_world,
+        paths: &["library/s/SKILL.md", "library/h/hooks.json"],
+    },
+    PlanCase {
+        what: "a path twice",
+        make: referenced_world,
+        paths: &["library/lone.md", "library/lone.md"],
+    },
+    PlanCase {
+        what: "paths inside a given folder",
+        make: referenced_world,
+        paths: &["library/d/x.md", "library/d", "library/d/inner.yaml"],
+    },
+    PlanCase {
+        what: "paths no delete takes, with one it does",
+        make: referenced_world,
+        paths: &[
+            "library",
+            "built-in",
+            "../x",
+            "",
+            "library/.trash/20261123T081500Z-a1b2c3/old.md",
+            "library/lone.md",
+        ],
+    },
+    PlanCase {
+        what: "only paths no delete takes",
+        make: referenced_world,
+        paths: &["library", ""],
+    },
+    PlanCase {
+        what: "paths that are not there",
+        make: referenced_world,
+        paths: &["library/missing.md", "nomount/a.md", "library/lone.md"],
+    },
+    PlanCase {
+        what: "a path that is not there and is referred to",
+        make: referenced_world,
+        paths: &["library/gone.md"],
+    },
+    PlanCase {
+        what: "a file the library does not list",
+        make: referenced_world,
+        paths: &["library/picture.png"],
+    },
+    PlanCase {
+        what: "no path",
+        make: referenced_world,
+        paths: &[],
+    },
+    PlanCase {
+        what: "the default preset",
+        make: built_in_world,
+        paths: &["built-in/presets/default.yaml"],
+    },
+    PlanCase {
+        what: "the folders of the built-in mount, one with a role each",
+        make: built_in_world,
+        paths: &["built-in/settings", "built-in/priming", "library/a.md"],
+    },
+    PlanCase {
+        what: "a mount that cannot be read",
+        make: mount_away_world,
+        paths: &["team/b.md", "library/a.md"],
+    },
+    PlanCase {
+        what: "a link and a path through it",
+        make: linked_world,
+        paths: &["library/link/x.md", "library/lone.md"],
+    },
+];
+
+/// A delete's row with what it came to left out — what the preview can say of it.
+fn without_address(outcome: &Outcome<TrashAddress>) -> Outcome<()> {
+    match outcome.clone() {
+        Outcome::Done(_) => Outcome::Done(()),
+        Outcome::Skipped(skip) => Outcome::Skipped(skip),
+        Outcome::Conflict(why) => Outcome::Conflict(why),
+        Outcome::Failed(why) => Outcome::Failed(why),
+    }
+}
+
+// ADR-0581 decision 3: for the same paths and state the delete does what the preview said — it asks with that very plan
+//   when something refers and goes on at once when nothing does; confirmed, by plain yes and by the detach form with the
+//   preview's digest, each path's row is the one foreseen.
+#[test]
+fn a_delete_does_what_its_preview_said() {
+    for PlanCase { what, make, paths } in PLAN_CASES {
+        for detach in [false, true] {
+            let (world, _keep) = make();
+            let generation = Some(world.svc.status().root_generation);
+            let preview = world.svc.plan_delete(paths, generation).unwrap();
+            let shown = preview.plan.to_json();
+            let lines = shown["plan"].as_object().unwrap();
+            let referenced = lines.iter().any(|(_, line)| *line != json!([]));
+
+            let first = world.svc.delete(paths, false, false, None, generation);
+            assert_eq!(first.is_err(), referenced, "{what}: {first:?}");
+            let answer = match first {
+                Ok(answer) => answer,
+                Err(LibraryRefusal::Refused { reason, .. }) => {
+                    assert_eq!(reason.code, DELETE_UNCONFIRMED, "{what}");
+                    assert_eq!(reason.args, shown, "{what}: the plan it asks with");
+                    let digest = preview.plan.plan_digest.as_str();
+                    world
+                        .svc
+                        .delete(paths, true, detach, detach.then_some(digest), generation)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                }
+                Err(e) => panic!("{what}: {e:?}"),
+            };
+
+            let foreseen: Vec<_> = preview
+                .items
+                .iter()
+                .map(|item| (item.path.clone(), item.outcome.clone()))
+                .collect();
+            let came: Vec<_> = answer
+                .items
+                .iter()
+                .map(|item| (item.path.clone(), without_address(&item.outcome)))
+                .collect();
+            assert_eq!(came, foreseen, "{what}");
+        }
+    }
+}
+
+// ADR-0581 decision 3: each path's own plan is its share — together they name what the whole plan names, no more.
+#[test]
+fn the_plans_of_the_items_together_are_the_plan_of_the_call() {
+    for PlanCase { what, make, paths } in PLAN_CASES {
+        let (world, _keep) = make();
+        let DeletePreview { items, plan } = world.svc.plan_delete(paths, None).unwrap();
+        let own: Vec<&DeletePlan> = items.iter().filter_map(|item| item.plan.as_ref()).collect();
+        let sorted = |mut all: Vec<String>| {
+            all.sort();
+            all.dedup();
+            all
+        };
+        let agents = |agents: &[(AgentId, String)]| -> Vec<String> {
+            agents.iter().map(|(id, _)| id.to_string()).collect()
+        };
+        assert_eq!(
+            sorted(own.iter().flat_map(|own| own.presets.clone()).collect()),
+            sorted(plan.presets.clone()),
+            "{what}"
+        );
+        assert_eq!(
+            sorted(own.iter().flat_map(|own| agents(&own.agents)).collect()),
+            sorted(agents(&plan.agents)),
+            "{what}"
+        );
+        assert_eq!(
+            sorted(
+                own.iter()
+                    .flat_map(|own| agents(&own.default_slot))
+                    .collect()
+            ),
+            sorted(agents(&plan.default_slot)),
+            "{what}"
+        );
+        assert_eq!(
+            own.iter().find_map(|own| own.new_agent_preset.clone()),
+            plan.new_agent_preset,
+            "{what}"
+        );
+        assert_eq!(
+            own.iter().any(|own| own.new_agent_preset_unset),
+            plan.new_agent_preset_unset,
+            "{what}"
+        );
+        let mut roles: Vec<&str> = own
+            .iter()
+            .flat_map(|own| own.roles.iter().map(|role| role.word()))
+            .collect();
+        roles.sort_unstable();
+        let mut whole: Vec<&str> = plan.roles.iter().map(|role| role.word()).collect();
+        whole.sort_unstable();
+        assert_eq!(roles, whole, "{what}");
+    }
+}
+
+// ADR-0581 decision 3 · PRD R18: the referrers stand under the path they refer to; a preset that goes in the same call is
+//   nobody's referrer.
+#[test]
+fn a_delete_preview_names_each_paths_own_referrers_and_no_preset_that_goes_too() {
+    let (world, _) = referenced_world();
+    let presets = |paths: &[&str]| -> Vec<Option<Vec<String>>> {
+        world
+            .svc
+            .plan_delete(paths, None)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|item| item.plan.map(|plan| plan.presets))
+            .collect()
+    };
+    let named = |paths: &[&str]| Some(paths.iter().map(|path| (*path).to_owned()).collect());
+
+    assert_eq!(
+        presets(&["library/a.md", "library/lone.md", "library/d"]),
+        [
+            named(&["library/P.yaml", "library/Q.yaml"]),
+            None,
+            named(&["library/P.yaml"]),
+        ]
+    );
+    assert_eq!(
+        presets(&["library/P.yaml", "library/a.md"]),
+        [named(&[]), named(&["library/Q.yaml"])],
+        "P.yaml goes too; what refers to it is an agent and the setting"
+    );
+    assert_eq!(
+        presets(&["library/a.md", "library/P.yaml", "library/Q.yaml"])[0],
+        None,
+        "both presets listing it go"
+    );
+    let p = &world
+        .svc
+        .plan_delete(&["library/P.yaml"], None)
+        .unwrap()
+        .items[0];
+    let p = p.plan.as_ref().unwrap();
+    assert_eq!(p.agents.len(), 1);
+    assert_eq!(p.new_agent_preset.as_deref(), Some("library/P.yaml"));
+}
+
+// ADR-0581 decision 3: nothing changes — no file, no trash folder, no exclude line, no preset, agent or setting, no
+//   changed signal, no change number, no wait of an emptying.
+#[test]
+fn a_delete_preview_changes_nothing() {
+    for PlanCase { what, make, paths } in PLAN_CASES {
+        let (world, _keep) = make();
+        world.put("lib/.git/HEAD", "ref: refs/heads/main\n");
+        let registry = &world.port.registry;
+        let agents = || {
+            let mut agents = registry.attachments();
+            agents.sort_by_key(|(id, _)| *id);
+            (agents, registry.new_agent_preset())
+        };
+        let calls = world.svc.count_changes();
+        let before = (disk_state(&world), agents(), world.svc.change_number());
+
+        world.svc.plan_delete(paths, None).unwrap();
+
+        let after = (disk_state(&world), agents(), world.svc.change_number());
+        assert_eq!(after, before, "{what}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "{what}: signalled");
+        assert!(lock(&world.disk.made).is_empty(), "{what}: a folder made");
+        assert_eq!(world.svc.gate.trash().waiting(), 0, "{what}");
+    }
+}
+
+// ADR-0377 · ADR-0581 decision 2: a generation of before a mount change refuses, as the delete does — which compares it
+//   only when a path passed its entrance.
+#[test]
+fn a_delete_preview_with_a_stale_root_generation_is_refused_as_the_delete_is() {
+    let (world, _) = referenced_world();
+    let old = world.svc.status().root_generation;
+    world
+        .svc
+        .plan_delete(&["library/lone.md"], Some(old))
+        .unwrap();
+    world
+        .svc
+        .add_mount("third", &world.at("third"), true)
+        .unwrap();
+
+    let (code, args) = refused(world.svc.plan_delete(&["library/lone.md"], Some(old)));
+    assert_eq!(code, ROOT_GENERATION_STALE);
+    let deleted = world
+        .svc
+        .delete(&["library/lone.md"], false, false, None, Some(old));
+    assert_eq!(refused(deleted), (code, args));
+
+    let preview = world.svc.plan_delete(&["library"], Some(old)).unwrap();
+    assert_eq!(
+        failed_code(&preview.items[0].outcome),
+        VIRTUAL_ROOT_READ_ONLY
+    );
+    let deleted = world
+        .svc
+        .delete(&["library"], false, false, None, Some(old))
+        .unwrap();
+    assert_eq!(
+        failed_code(&deleted.items[0].outcome),
+        VIRTUAL_ROOT_READ_ONLY
+    );
+}
+
+// ADR-0400 decision 6: a mount that cannot be read is looked at once per call, however many of the paths lie in it —
+//   each look can last a whole wait — and every one of them answers its refusal.
+#[test]
+fn a_delete_and_its_preview_look_at_an_unreadable_mount_once_whatever_the_number_of_paths() {
+    let (world, _) = referenced_world();
+    for (from, to) in [("lib", "lib-away"), ("lib2", "lib2-away")] {
+        fs::rename(world.at(from), world.at(to)).unwrap();
+    }
+    for mount in ["library", "team"] {
+        world.svc.refresh(Some(&lp(mount)));
+    }
+    let paths = [
+        "team/b.md",
+        "library/a.md",
+        "team/c.md",
+        "library/lone.md",
+        "team/d/e.md",
+    ];
+    let looks = || {
+        let stats = std::mem::take(&mut *lock(&world.probes.stats));
+        ["lib", "lib2"].map(|folder| stats.iter().filter(|at| **at == world.at(folder)).count())
+    };
+    looks();
+
+    let preview = world.svc.plan_delete(&paths, None).unwrap();
+    assert_eq!(looks(), [1, 1], "the preview");
+    let deleted = world.delete(&paths);
+    assert_eq!(looks(), [1, 1], "the delete");
+
+    for (i, path) in paths.iter().enumerate() {
+        let foreseen = failure(&preview.items[i].outcome);
+        assert_eq!(foreseen.code, LIBRARY_UNAVAILABLE, "{path}");
+        assert_eq!(
+            foreseen.args["mount"],
+            json!(path.split('/').next().unwrap())
+        );
+        assert_eq!(failure(&deleted.items[i].outcome), foreseen, "{path}");
+    }
+}
+
+// ADR-0409 decision 2: the preview's digest confirms a detach only while its plan stands — a preset that came to refer
+//   meanwhile makes the delete ask again, nothing applied.
+#[test]
+fn a_detach_with_the_previews_digest_is_asked_again_after_a_change() {
+    let (world, _) = referenced_world();
+    let digest = world
+        .svc
+        .plan_delete(&["library/a.md"], None)
+        .unwrap()
+        .plan
+        .plan_digest;
+    world.put("lib/R.yaml", &preset("instructions:\n- library/a.md\n"));
+    world.svc.refresh(Some(&lp("library")));
+
+    let (code, args) =
+        refused(
+            world
+                .svc
+                .delete(&["library/a.md"], true, true, Some(&digest), None),
+        );
+
+    assert_eq!(code, DELETE_UNCONFIRMED);
+    assert_eq!(
+        args["plan"]["presets"],
+        json!(["library/P.yaml", "library/Q.yaml", "library/R.yaml"])
+    );
+    assert!(world.there("lib/a.md"));
+    assert!(world.text("lib/P.yaml").contains("library/a.md"));
+}
+
+// ADR-0581 decision 3: the disk checks of a preview hold no library lock and no ticket — a delete runs to its end while
+//   one waits for a disk that does not answer.
+#[test]
+fn a_write_does_not_wait_for_a_delete_preview_at_the_disk() {
+    let (world, _) = referenced_world();
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel();
+    *lock(&world.disk.stat_door) = Some((world.at("lib/a.md"), entered_tx, release_rx));
+    let preview = on_thread(&world.svc, |svc| svc.plan_delete(&["library/a.md"], None));
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    done(&world.delete(&["library/lone.md"]).items[0].outcome);
+
+    assert!(!preview.is_finished(), "still at the disk");
+    release.send(()).unwrap();
+    let preview = preview.join().unwrap().unwrap();
+    assert_eq!(preview.items[0].outcome, Outcome::Done(()));
+}
+
 // ── restore ──
 
 // ADR-0409 decisions 8 and 9 · G11: the row goes back to its path, missing parents made; the nested root's bundle
@@ -2733,7 +3321,8 @@ fn a_merged_hook_folder_takes_its_references_where_its_hooks_json_made_a_hook_an
     assert_eq!(world.kind("library/s/H"), Some(ItemKind::Skill));
     assert_eq!(world.kind("library/s/H/hooks.json"), None);
     assert!(!world.there("lib/b/H"));
-    assert_eq!(answer.detached, ["library/b/H"]);
+    assert_eq!(answer.detached, ["library/b/H/hooks.json"]);
+    assert_eq!(answer.detached_exact, ["library/b/H"]);
     let p = world.text("lib/P.yaml");
     assert!(!p.contains("library/b/H"), "{p}");
     assert!(p.lines().any(|line| line == "- library/t/H"), "{p}");
@@ -2901,7 +3490,8 @@ fn a_hooks_json_leaving_its_referenced_hook_asks_hook_unconfirmed_and_detaches_o
     let answer = to_sub(true, true, Some(&digest_of(&args))).unwrap();
 
     done(&answer.items[0].outcome);
-    assert_eq!(answer.detached, ["library/h"]);
+    assert_eq!(answer.detached, ["library/h/hooks.json"]);
+    assert_eq!(answer.detached_exact, ["library/h"]);
     assert!(!world.text("lib/P.yaml").contains("library/h"));
     assert!(lock(&world.port.renamed).is_empty(), "no agent step");
     assert_eq!(world.kind("library/h"), None);
@@ -3047,7 +3637,8 @@ fn a_merge_leaving_a_referenced_hook_without_its_hooks_json_asks_first() {
         .unwrap();
 
     done(&answer.items[0].outcome);
-    assert_eq!(answer.detached, ["library/a/H"]);
+    assert_eq!(answer.detached, ["library/a/H/hooks.json"]);
+    assert_eq!(answer.detached_exact, ["library/a/H"]);
     assert_eq!(answer.written, ["library/P.yaml"]);
     assert!(!world.text("lib/P.yaml").contains("library/a/H"));
 }
@@ -3438,6 +4029,104 @@ fn an_agent_new_judged_before_a_move_is_re_pointed_or_judges_again() {
     assert_eq!(again.skipped[0].reason.code, NOT_FOUND);
 }
 
+// ADR-0384 decision 8 (the stop) · ADR-0339 M104: a preset file that cannot be written stops the fix, and the answer names
+//   everything the stop left — the later files, the agents, the setting —, so nobody takes the one file for all of it.
+#[test]
+fn a_stop_at_a_preset_file_names_every_reference_it_left() {
+    for verb in ["delete", "rename", "move"] {
+        let attached = agent(&["library/n.yaml"]);
+        let id = attached.id;
+        let world = World::with(vec![attached, agent(&["library/zz.yaml"])]);
+        world.put("lib/n.yaml", &preset(""));
+        world.put("lib/to/x.md", "x");
+        for p in ["aa", "ro", "xx", "zz"] {
+            world.put(
+                &format!("lib/{p}.yaml"),
+                &preset("presets:\n- library/n.yaml\n"),
+            );
+        }
+        world.scan();
+        world
+            .port
+            .registry
+            .try_set_new_agent_preset(NewAgentPreset::Path("library/n.yaml".into()))
+            .unwrap();
+        lock(&world.disk.fail_write).push(world.at("lib/ro.yaml"));
+
+        let (written, stopped, unfixed) = match verb {
+            "delete" => {
+                let paths = ["library/n.yaml"];
+                let (_, args) = refused(world.svc.delete(&paths, true, true, None, None));
+                let answer = world
+                    .svc
+                    .delete(&paths, true, true, Some(&digest_of(&args)), None)
+                    .unwrap();
+                done(&answer.items[0].outcome);
+                assert!(answer.agents.is_empty());
+                (answer.written, answer.stopped, answer.unfixed)
+            }
+            verb => {
+                let answer = match verb {
+                    "rename" => world.rename("library/n.yaml", "m.yaml"),
+                    _ => world.mv(&["library/n.yaml"], "library/to", None),
+                };
+                done(&answer.items[0].outcome);
+                assert!(answer.agents.is_empty());
+                (answer.written, answer.stopped, answer.unfixed)
+            }
+        };
+
+        assert_eq!(written, ["library/aa.yaml"], "{verb}");
+        assert_eq!(stopped.unwrap().path.as_deref(), Some("library/ro.yaml"));
+        assert_eq!(
+            unfixed,
+            Some(Unfixed {
+                presets: vec!["library/xx.yaml".into(), "library/zz.yaml".into()],
+                agents: vec![id],
+                new_agent_preset: true,
+            }),
+            "{verb}"
+        );
+        assert_eq!(world.presets_of(id), ["library/n.yaml"], "{verb}");
+    }
+}
+
+// As above for a stop at the agents: the one whose write failed and the ones after it, or, of a move, which rewrites
+//   them in one save, all of them.
+#[test]
+fn a_stop_at_the_agents_names_the_ones_it_left() {
+    let mut attached: Vec<AgentProfile> = (0..3).map(|_| agent(&["library/n.yaml"])).collect();
+    attached.sort_by_key(|profile| profile.id);
+    let ids: Vec<AgentId> = attached.iter().map(|profile| profile.id).collect();
+    let world = World::with(attached.clone());
+    world.put("lib/n.yaml", &preset(""));
+    world.scan();
+    lock(&world.port.fail).push(ids[1]);
+    let paths = ["library/n.yaml"];
+    let (_, args) = refused(world.svc.delete(&paths, true, true, None, None));
+
+    let answer = world
+        .svc
+        .delete(&paths, true, true, Some(&digest_of(&args)), None)
+        .unwrap();
+
+    assert_eq!(answer.agents, ids[..1]);
+    assert_eq!(answer.stopped.unwrap().path, None);
+    let left = answer.unfixed.unwrap();
+    assert_eq!(left.agents, ids[1..]);
+    assert!(left.presets.is_empty() && !left.new_agent_preset);
+
+    let world = World::with(attached);
+    world.put("lib/n.yaml", &preset(""));
+    world.scan();
+    lock(&world.port.fail).push(AgentId::nil());
+
+    let answer = world.rename("library/n.yaml", "m.yaml");
+
+    assert!(answer.agents.is_empty() && answer.stopped.is_some());
+    assert_eq!(answer.unfixed.unwrap().agents, ids);
+}
+
 // ADR-0335 decision 2: a move interrupted after its disk step (at the first preset file) or after k of N files
 //   journals nothing — the files not fixed still name the old path, which reads as not found, and one relink of it
 //   fixes them.
@@ -3481,6 +4170,8 @@ fn an_interrupted_move_leaves_unfixed_lines_not_found_and_one_relink_fixes_them(
             .map(|p| format!("library/{p}.yaml"))
             .collect();
         assert_eq!(world.listing("library/r/a.md"), unfixed);
+        let untried = &unfixed[unfixed.iter().position(|p| p.contains(fails)).unwrap() + 1..];
+        assert_eq!(answer.unfixed.as_ref().unwrap().presets, untried);
         let mut names: Vec<String> = fs::read_dir(world.at("lib"))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -3621,7 +4312,8 @@ fn a_skill_md_leaving_its_referenced_skill_asks_first_and_detaches_only_with_the
         .unwrap();
 
     done(&answer.items[0].outcome);
-    assert_eq!(answer.detached, ["library/s"]);
+    assert_eq!(answer.detached, ["library/s/SKILL.md"]);
+    assert_eq!(answer.detached_exact, ["library/s"]);
     assert!(!world.text("lib/P.yaml").contains("library/s"));
     assert!(lock(&world.port.renamed).is_empty(), "no agent step");
     assert_eq!(world.kind("library/s"), None);
@@ -3976,7 +4668,8 @@ fn a_skill_merged_into_a_skill_under_keep_both_asks_first_and_keeps_or_detaches_
         .unwrap();
 
     done(&answer.items[0].outcome);
-    assert_eq!(answer.detached, ["library/src/s"]);
+    assert_eq!(answer.detached, ["library/src/s/SKILL.md"]);
+    assert_eq!(answer.detached_exact, ["library/src/s"]);
     assert!(!world.text("lib/P.yaml").contains("library/src/s"));
     assert_eq!(world.skill("library/t/s").0, "two");
 }
@@ -4512,7 +5205,8 @@ fn a_merge_leaving_a_referenced_skill_without_its_skill_md_asks_first() {
         .unwrap();
 
     done(&answer.items[0].outcome);
-    assert_eq!(answer.detached, ["library/review"]);
+    assert_eq!(answer.detached, ["library/review/SKILL.md"]);
+    assert_eq!(answer.detached_exact, ["library/review"]);
     assert_eq!(answer.written, ["library/P.yaml"]);
     assert!(!world.text("lib/P.yaml").contains("review"));
     assert!(lock(&world.port.renamed).is_empty(), "no agent step");

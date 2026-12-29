@@ -168,7 +168,8 @@ function visibleStrings(root: Element): string[] {
   const out: string[] = []
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) {
-    if (n.parentElement?.closest('style, script')) continue
+    // The key beside a menu row is what is printed on it, in Korean too.
+    if (n.parentElement?.closest('style, script, [data-menu-hint]')) continue
     const text = n.textContent ?? ''
     if (text.trim()) out.push(text)
   }
@@ -183,7 +184,8 @@ function visibleStrings(root: Element): string[] {
 
 /** Asserts the rendered document is Korean and shows no English table text. */
 function expectNoEnglish(): void {
-  const strings = visibleStrings(document.body)
+  // A key's name is what is printed on it, in Korean too: the word before "key" is no English text.
+  const strings = visibleStrings(document.body).map(s => s.replace(/\b(Enter|Esc|Delete) (?=\u{D0A4})/gu, ''))
   expect(strings.some(s => HANGUL.test(s)), 'the surface rendered Korean text').toBe(true)
   const found: string[] = []
   for (const s of strings) {

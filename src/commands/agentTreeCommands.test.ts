@@ -1,7 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { fakeKeybindingsClient } from '../api/testing/fakeKeybindingsClient'
+import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../keymap/rows'
 import { AGENT_ROW_COMMAND } from './agentLinks'
-import { offerAgentRowSelect } from './agentTreeCommands'
+import { AGENT_TREE_COMMANDS, agentTreeKeyRows, attachAgentTreeKeys, offerAgentRowSelect } from './agentTreeCommands'
+import { installKeybindings } from './keybindings'
 import { CommandFailure, getCommand, run, runAsHuman } from './registry'
 
 const A1 = '00000000-0000-4000-8000-000000000001'
@@ -124,5 +127,87 @@ describe('agentTree.select (CP5)', () => {
     })
     run(AGENT_ROW_COMMAND, { agent: ` ${A1} ` })
     expect(asked).toEqual([A1])
+  })
+})
+
+// What a mounted tree does with them is in `AgentList.test.tsx`.
+describe('the keys of the tree', () => {
+  const tree = () => {
+    const handlers = { naming: vi.fn(() => false), rename: vi.fn(() => true), delete: vi.fn(() => true) }
+    const withdraw = attachAgentTreeKeys({ current: handlers })
+    withdrawals.push(withdraw)
+    return { handlers, withdraw }
+  }
+  let dispose: (() => void) | null = null
+  const install = (mac = false) => {
+    __resetDefaultKeybindingsForTest()
+    registerDefaultKeybindings(agentTreeKeyRows(mac))
+    dispose = installKeybindings(fakeKeybindingsClient().client)
+  }
+  afterEach(() => {
+    dispose?.()
+    dispose = null
+    document.body.innerHTML = ''
+  })
+  /** Presses a key on the element `on` of a page with a tree, a library tree and a terminal; `true` = the app took it. */
+  const press = (on: string, init: KeyboardEventInit) => {
+    document.body.innerHTML = `
+      <div data-agent-list="1"><button id="button"></button>
+        <div role="tree" id="tree"><div role="treeitem" id="row"><input id="field" /></div></div></div>
+      <div role="tree"><div role="treeitem" id="folder"></div></div>
+      <div class="xterm"><textarea id="terminal"></textarea></div>`
+    return !document.getElementById(on)!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }))
+  }
+
+  it('F2, Del and Shift+Del on the tree or a row of it, once while held; not in a field or on a button of it, another tree or a terminal', () => {
+    const { handlers } = tree()
+    install()
+    for (const on of ['button', 'field', 'folder', 'terminal']) for (const key of ['F2', 'Delete']) expect(press(on, { key }), `${key} in ${on}`).toBe(false)
+    expect(handlers.rename).not.toHaveBeenCalled()
+    expect(handlers.delete).not.toHaveBeenCalled()
+    for (const on of ['tree', 'row']) {
+      expect(press(on, { key: 'F2' })).toBe(true)
+      expect(press(on, { key: 'F2', repeat: true })).toBe(true)
+      expect(press(on, { key: 'Delete' })).toBe(true)
+      expect(press(on, { key: 'Delete', repeat: true })).toBe(true)
+      expect(press(on, { key: 'Delete', shiftKey: true })).toBe(true)
+    }
+    expect(handlers.rename.mock.calls).toEqual([[undefined, true], [undefined, true]])
+    expect(handlers.delete).toHaveBeenCalledTimes(4)
+    expect(press('row', { key: 'Delete', ctrlKey: true })).toBe(false)
+  })
+
+  it('Mac: neither is taken', () => {
+    tree()
+    install(true)
+    for (const key of ['F2', 'Delete']) expect(press('row', { key })).toBe(false)
+  })
+
+  it('neither is offered on the bus (no help)', () => {
+    for (const id of Object.values(AGENT_TREE_COMMANDS)) expect(getCommand(id)?.help).toBeUndefined()
+  })
+
+  it('the first tree that takes it answers; with none it is false; a withdrawn one is not asked', () => {
+    const first = tree()
+    first.handlers.rename.mockReturnValue(false)
+    const second = tree()
+    expect(runAsHuman(AGENT_TREE_COMMANDS.rename)).toBe(true)
+    expect(second.handlers.rename.mock.calls).toEqual([[undefined, true]])
+    second.withdraw()
+    expect(runAsHuman(AGENT_TREE_COMMANDS.rename)).toBe(false)
+  })
+
+  it("an agent's rename names no person's, and waits while one names something in any tree; its delete is refused", () => {
+    const one = tree()
+    const other = tree()
+    expect(run(AGENT_TREE_COMMANDS.rename, { agent: A1 })).toBe(true)
+    expect(one.handlers.rename.mock.calls).toEqual([[A1, false]])
+    other.handlers.naming.mockReturnValue(true)
+    expect(() => run(AGENT_TREE_COMMANDS.rename, { agent: A1 })).toThrow(/a person is naming an agent/)
+    expect(() => run(AGENT_TREE_COMMANDS.rename, { agent: 'reviewer' })).toThrow(/takes the agent id/)
+    expect(() => run(AGENT_TREE_COMMANDS.delete)).toThrow(/asks the person/)
+    expect(one.handlers.rename).toHaveBeenCalledTimes(1)
+    expect(one.handlers.delete).not.toHaveBeenCalled()
+    expect(runAsHuman(AGENT_TREE_COMMANDS.delete)).toBe(true)
   })
 })

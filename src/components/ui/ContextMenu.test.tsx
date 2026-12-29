@@ -812,6 +812,13 @@ describe('ContextMenu — with the keymap installed', () => {
     back.remove()
   })
 
+  it('a disabled row says why in its tooltip; an enabled one does not', () => {
+    const items = [{ id: 'a', label: 'A', disabled: true, disabledReason: 'Not here' }, { id: 'b', label: 'B', disabledReason: 'Not here' }]
+    render(<ContextMenu x={0} y={0} items={items} onClose={() => {}} />)
+    expect(row('a').title).toBe('Not here')
+    expect(row('b').hasAttribute('title')).toBe(false)
+  })
+
   it('a row shows the key it is given, right-aligned after the label; without one it shows none', () => {
     render(<ContextMenu x={0} y={0} items={[{ id: 'a', label: 'A', keyLabel: 'Ctrl+K' }, { id: 'b', label: 'B' }]} onClose={() => {}} />)
     const key = row('a').querySelector<HTMLElement>('[data-context-menu-key]')

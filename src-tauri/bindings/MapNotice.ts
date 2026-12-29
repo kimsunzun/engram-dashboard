@@ -5,7 +5,15 @@ import type { MovedKey } from "./MovedKey";
 /**
  * One structural rewrite (`draft_apply_map`) — a view applies it to its undo stack once per `op`, whatever the `rev`.
  */
-export type MapNotice = { op: number, mapping: Array<MapRow>, removed: Array<string>, 
+export type MapNotice = { op: number, mapping: Array<MapRow>, 
+/**
+ * Paths whose references went, with those to anything under them.
+ */
+removed: Array<string>, 
+/**
+ * Paths whose references went, the path alone.
+ */
+removed_exact: Array<string>, 
 /**
  * The keys that moved, old → new.
  */

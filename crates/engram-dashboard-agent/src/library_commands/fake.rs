@@ -7,9 +7,9 @@ use serde_json::Value;
 
 use super::*;
 use crate::commands::{
-    AgentOutputFormat, FileTextRow, LibraryAddMountOk, LibraryCopyOk, LibraryEmptyTrashOk,
-    LibraryFoldersOk, LibraryKind, LibraryListOk, LibraryListTrashOk, LibraryNewFileKind,
-    LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk, LibraryRemoveMountOk,
+    AgentOutputFormat, FileTextRow, LibraryAddMountOk, LibraryCopyOk, LibraryDeletePlanOk,
+    LibraryEmptyTrashOk, LibraryFoldersOk, LibraryKind, LibraryListOk, LibraryListTrashOk,
+    LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk, LibraryRemoveMountOk,
     LibraryRenameMountOk, LibraryRestoreDefaultOk, LibraryRestoreDeletedDefaultsOk,
     LibraryRestoreOk, LibrarySkillMemberOk, LibrarySkillMembersOk, LibraryStatusOk, ListRow,
     ListedBundleArg, OpenTargetRow, PresetAddOk, PresetCheckOk, PresetPreviewFolderOk,
@@ -509,6 +509,16 @@ impl LibraryCommandHost for FakeLibrary {
                 "paths": paths, "yes": yes, "detach_refs": detach_refs, "plan_digest": plan_digest,
                 "root_generation": root_generation,
             }),
+        )
+    }
+    fn plan_delete(
+        &self,
+        paths: &[String],
+        root_generation: Option<u64>,
+    ) -> Result<LibraryDeletePlanOk, PortRefusal> {
+        self.answer(
+            "plan_delete",
+            serde_json::json!({ "paths": paths, "root_generation": root_generation }),
         )
     }
     fn list_trash(&self) -> Result<LibraryListTrashOk, PortRefusal> {

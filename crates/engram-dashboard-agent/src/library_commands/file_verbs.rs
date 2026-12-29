@@ -1,19 +1,19 @@
-//! Handlers of the `library.*` file and trash commands: move, rename, copy, delete, the trash list, the restores and the
+//! Handlers of the `library.*` file and trash commands: move, rename, copy, delete and its preview, the trash list, the restores and the
 //! emptying. The agents named in an answer = `answers.rs`, a refusal's code = `refusals.rs`.
 //! What an answer is made of (no second body, nothing read back) = head of `library_commands.rs`.
 // ADR-0384
 
 use engram_dashboard_command::CommandError;
 
-use super::answers::{agent_refs, named_move};
+use super::answers::{agent_refs, named_move, named_unfixed};
 use super::port::{DeletePortAnswer, LibraryCommandHost};
 use super::refusals::refusal_error;
 use crate::commands::{
     reject_blanks, AgentCommandHost, Blank, LibraryCopyArgs, LibraryCopyOk, LibraryDeleteArgs,
-    LibraryDeleteOk, LibraryEmptyTrashArgs, LibraryEmptyTrashOk, LibraryListTrashOk,
-    LibraryMoveArgs, LibraryMoveOk, LibraryRenameArgs, LibraryRenameOk, LibraryRestoreArgs,
-    LibraryRestoreDefaultArgs, LibraryRestoreDefaultOk, LibraryRestoreDeletedDefaultsArgs,
-    LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk,
+    LibraryDeleteOk, LibraryDeletePlanArgs, LibraryDeletePlanOk, LibraryEmptyTrashArgs,
+    LibraryEmptyTrashOk, LibraryListTrashOk, LibraryMoveArgs, LibraryMoveOk, LibraryRenameArgs,
+    LibraryRenameOk, LibraryRestoreArgs, LibraryRestoreDefaultArgs, LibraryRestoreDefaultOk,
+    LibraryRestoreDeletedDefaultsArgs, LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk,
 };
 
 pub(super) fn verb_move(
@@ -97,10 +97,12 @@ pub(super) fn verb_delete(
     let DeletePortAnswer {
         items,
         detached,
+        detached_exact,
         written,
         skipped,
         agents,
         stopped,
+        unfixed,
         new_agent_preset,
     } = library
         .delete(
@@ -111,15 +113,28 @@ pub(super) fn verb_delete(
             args.root_generation,
         )
         .map_err(|refusal| refusal_error("library.delete", refusal))?;
+    let roster = host.roster();
     Ok(LibraryDeleteOk {
         items,
         detached,
+        detached_exact,
         written,
         skipped,
-        agents: agent_refs(&host.roster(), agents),
+        agents: agent_refs(&roster, agents),
         stopped,
+        unfixed: unfixed.map(|left| named_unfixed(&roster, left)),
         new_agent_preset,
     })
+}
+
+// ADR-0581 decision 3
+pub(super) fn verb_delete_plan(
+    library: &dyn LibraryCommandHost,
+    args: LibraryDeletePlanArgs,
+) -> Result<LibraryDeletePlanOk, CommandError> {
+    library
+        .plan_delete(&args.paths, args.root_generation)
+        .map_err(|refusal| refusal_error("library.deletePlan", refusal))
 }
 
 pub(super) fn verb_list_trash(
