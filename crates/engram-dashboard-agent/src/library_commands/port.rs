@@ -3,15 +3,16 @@
 //! - **The port speaks this crate's types.** Its methods take the spellings the caller typed and answer the declared
 //!   rows or a [`PortRefusal`]; asset-library parses the spellings (a path that is not a library path refuses there,
 //!   `item-path-invalid`) and converts its own refusal 1:1. Bus codes are chosen in `refusals.rs`, never there.
-//! - Agents cross by id only: a view here has no agent name, and how the handlers name them = `answers.rs`.
+//! - Agents cross by id only: a view here has no agent name, and how the handlers name them = `answers.rs`. A delete's plan
+//!   is the exception, in a refusal and in `plan_delete`: it carries the names the library judged them by.
 // ADR-0379
 // ADR-0386
 
 use crate::commands::{
     AgentFolderRow, AgentOutputFormat, DeleteItemRow, FileTextRow, GitTreeRow, GraphEdgeRow,
-    GraphNodeRow, LaunchNoticeRow, LibraryAddMountOk, LibraryCopyOk, LibraryEmptyTrashOk,
-    LibraryFoldersOk, LibraryKind, LibraryListOk, LibraryListTrashOk, LibraryNewFileKind,
-    LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk, LibraryRemoveMountOk,
+    GraphNodeRow, LaunchNoticeRow, LibraryAddMountOk, LibraryCopyOk, LibraryDeletePlanOk,
+    LibraryEmptyTrashOk, LibraryFoldersOk, LibraryKind, LibraryListOk, LibraryListTrashOk,
+    LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk, LibraryRemoveMountOk,
     LibraryRenameMountOk, LibraryRestoreDefaultOk, LibraryRestoreDeletedDefaultsOk,
     LibraryRestoreOk, LibrarySkillMemberOk, LibrarySkillMembersOk, LibraryStatusOk, ListRow,
     ListedBundleArg, MoveItemRow, MovePairRow, NewAgentPresetRow, OpenTargetRow, PathReasonRow,
@@ -150,6 +151,16 @@ pub struct NewAgentPresets {
     pub change: Option<u64>,
 }
 
+/// What a stopped reference fix left, as the port answers it — [`UnfixedRow`](crate::commands::UnfixedRow) with the agents
+/// by id.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+pub struct UnfixedPort {
+    pub presets: Vec<String>,
+    pub agents: Vec<AgentId>,
+    pub new_agent_preset: bool,
+}
+
 /// A move's or rename's answer as the port answers it — [`LibraryMoveOk`](crate::commands::LibraryMoveOk) with the
 /// agents by id.
 // ADR-0419
@@ -159,12 +170,14 @@ pub struct MovePortAnswer {
     pub items: Vec<MoveItemRow>,
     pub mapping: Vec<MovePairRow>,
     pub detached: Vec<String>,
+    pub detached_exact: Vec<String>,
     pub written: Vec<String>,
     pub skipped: Vec<PathReasonRow>,
     pub trees: Vec<GitTreeRow>,
     /// The agents re-pointed, in id order.
     pub agents: Vec<AgentId>,
     pub stopped: Option<RelinkStopRow>,
+    pub unfixed: Option<UnfixedPort>,
     pub new_agent_preset: Option<NewAgentPresetRow>,
 }
 
@@ -176,11 +189,13 @@ pub struct MovePortAnswer {
 pub struct DeletePortAnswer {
     pub items: Vec<DeleteItemRow>,
     pub detached: Vec<String>,
+    pub detached_exact: Vec<String>,
     pub written: Vec<String>,
     pub skipped: Vec<PathReasonRow>,
     /// The agents whose attachments lost a deleted preset, in id order.
     pub agents: Vec<AgentId>,
     pub stopped: Option<RelinkStopRow>,
+    pub unfixed: Option<UnfixedPort>,
     pub new_agent_preset: Option<NewAgentPresetRow>,
 }
 
@@ -514,6 +529,13 @@ pub trait LibraryCommandHost: Send + Sync {
         plan_digest: Option<&str>,
         root_generation: Option<u64>,
     ) -> Result<DeletePortAnswer, PortRefusal>;
+    /// What [`LibraryCommandHost::delete`] of the same `paths` would do; changes nothing.
+    // ADR-0581 decision 3
+    fn plan_delete(
+        &self,
+        paths: &[String],
+        root_generation: Option<u64>,
+    ) -> Result<LibraryDeletePlanOk, PortRefusal>;
     // ADR-0419
     fn list_trash(&self) -> Result<LibraryListTrashOk, PortRefusal>;
     /// `keep_both` = a taken name restores under the next free keep-both name instead of answering the row's conflict.

@@ -133,6 +133,11 @@ export function readDraftList(daemonId: string): Promise<boolean> {
   return read(daemonId)
 }
 
+/** The paths of `daemonId`'s dirty drafts as they are kept now — after [`readDraftList`] answered `true`. */
+export function unsavedPaths(daemonId: string): string[] {
+  return Object.values(useStore.getState().daemons[daemonId] ?? {}).map(row => row.path)
+}
+
 /** Reads every watched daemon's list again (the library screens re-read — `invalidateLibrary`). */
 export function rereadDrafts(): void {
   for (const daemonId of watched) void read(daemonId)

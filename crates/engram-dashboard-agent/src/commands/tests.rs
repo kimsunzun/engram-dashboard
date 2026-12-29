@@ -773,6 +773,7 @@ fn table_holds_exactly_the_declared_verbs() {
             "library.addMount",
             "library.copy",
             "library.delete",
+            "library.deletePlan",
             "library.emptyTrash",
             "library.folders",
             "library.list",

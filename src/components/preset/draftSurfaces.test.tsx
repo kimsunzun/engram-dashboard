@@ -204,7 +204,7 @@ describe('the close question (ADR-0338 decision 10)', () => {
 
 describe('a structural reply this window got', () => {
   // A folder prefix row: applied twice it would nest the folder twice.
-  const map = { mapping: [{ from: 'team', to: 'team/sub', exact: false }], removed: [], written: [], trashed: [] }
+  const map = { mapping: [{ from: 'team', to: 'team/sub', exact: false }], removed: [], removedExact: [], written: [], trashed: [] }
   const history = (binding: PresetDraftBinding) => binding.getState().view.history.map(l => l.skills.map(s => s.path))
 
   it('goes to the shell, and its map is applied here from the answer when the answer comes before the notice — once', async () => {

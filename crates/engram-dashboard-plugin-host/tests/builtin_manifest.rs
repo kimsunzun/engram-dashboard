@@ -8,7 +8,8 @@ use std::path::Path;
 
 use engram_dashboard_agent_harness_api::API_VERSION;
 use engram_dashboard_plugin_host::manifest::{
-    parse_manifest, InputTokens, Manifest, SessionIdSource, UsageCost, MANIFEST_FILE,
+    parse_manifest, InputTokens, Manifest, SessionIdSource, SignRange, UsageCost, WorkingReport,
+    MANIFEST_FILE,
 };
 
 fn builtin_manifest() -> Manifest {
@@ -51,6 +52,31 @@ fn the_builtin_manifest_parses_and_names_its_module() {
         );
         let chat = harness.chat.as_ref().expect("a chat table");
         assert!(chat.adapter.is_some(), "{}: chat.adapter", harness.id);
+    }
+}
+
+/// `\u{2800}` is the blank braille pattern: it looks like a space, and an editor may have turned it into one.
+// ADR-0579
+#[test]
+fn each_builtin_terminal_says_how_its_output_tells_that_it_works() {
+    for harness in builtin_manifest().agent_harnesses {
+        let expected = match harness.id.as_str() {
+            "claude" => WorkingReport::TitleSign {
+                signs: vec![
+                    SignRange {
+                        from: '\u{25D0}',
+                        to: '\u{25D3}',
+                    },
+                    SignRange {
+                        from: '\u{2800}',
+                        to: '\u{28FF}',
+                    },
+                ],
+            },
+            _ => WorkingReport::Osc7501 {},
+        };
+        let terminal = harness.terminal.expect("a terminal table");
+        assert_eq!(terminal.working_report, Some(expected), "{}", harness.id);
     }
 }
 

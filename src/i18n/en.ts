@@ -932,7 +932,63 @@ export const en = {
     refreshFailed: 'Could not refresh: {err}',
     refreshErrors: 'Refresh met {count} errors.',
     createFailed: 'Could not create {name}: {err}',
+    rename: 'Rename', // The menu item and the button of its questions (File Explorer, VS Code — from knowledge).
+    // Why the menu item is dimmed; behind a link: `launch.pathThroughLink`. No product's wording was found for these two.
+    renameInTree: 'Rename this folder in the folder tree',
+    renameBuiltin: 'The built-in folder cannot be renamed',
+    // File Explorer's warning, without its question (from knowledge); the title over it is `libraryMount.planTitle`.
+    extensionBody: 'If you change a file name extension, the file might become unusable.',
+    // A rename others refer to. The words are the delete dialog's (PRD R17 and R18) and the plan lines of the S25 TRD, step 11a.
+    renameDetach: 'Rename and remove references too',
+    referencedBy: '{n} items reference it.',
+    referencedByOne: '1 item references it.',
+    withoutSkill: 'Without this file, the skill {name} disappears.',
+    withoutHook: 'Without this file, the hook {name} disappears.',
+    defaultSlotOf: 'Default slot of {n} agents',
+    defaultSlotOfOne: 'Default slot of 1 agent',
+    newAgentPresetUnset: 'Preset attached to new agents (not set)',
+    rolePriming: 'The priming will not load until restored.',
+    roleDefaultSettings: 'The default settings will not apply until restored.',
+    // A rename that went through, as `presetDrafts.notFollowed` says it of the drafts; a line per file with why goes under it.
+    referencesLeft: 'Some references still name the old path:',
+    referencesNotRemoved: 'Some references could not be removed:', // The same after `deleteDetach`, in the words of `whyAgentsNotChanged`.
+    // Under either, when the daemon stopped at one file: all it left as it was. The words are the app's own.
+    presetsNotChanged: 'Presets not changed: {names}',
+    agentsNotChanged: 'Agents not changed: {names}',
+    settingNotChanged: 'Setting not changed: {setting}',
     renameFailed: 'Could not rename {name}: {err}',
+    nameInvalid: 'the name {name} is not valid as a file or folder name', // VS Code (`fileActions.ts`, from knowledge).
+    nameTaken: 'the name {name} is already used',
+    // As File Explorer words a failure it cannot name: "An unexpected error is keeping you from renaming the file" (from knowledge).
+    whyUnexpected: 'an unexpected error occurred',
+    notAsked: 'the library was closed before it could be confirmed', // Reason clause of `commandFailure.failed`.
+    delete: 'Delete', // The menu item and the button of its question (File Explorer, VS Code — from knowledge); as `agent.rowCancelReserved`.
+    // Why the menu item is dimmed, after `renameInTree` and `renameBuiltin`.
+    deleteInTree: 'Remove this folder in the folder tree',
+    deleteBuiltin: 'The built-in folder cannot be deleted',
+    // While it is read what the delete would do. GNOME Files: "Preparing to delete %'d file" (`nautilus-file-operations.c`, read 2026-12-29).
+    deletePreparing: 'Preparing to delete…',
+    // The question before a delete: `agent.deleteTitle`, PRD R18 and the S90 TRD (decision 11).
+    deleteTitle: 'Delete “{name}”?',
+    deleteTitleMany: 'Delete {n} items?',
+    deleteAnyway: 'Delete anyway',
+    deleteDetach: 'Move and remove references too',
+    withContents: '{name} and everything in it',
+    movedToTrash: 'It is moved to the .trash folder of its library folder.',
+    movedToTrashMany: 'They are moved to the .trash folder of their library folder.',
+    referenceThem: '{n} items reference them.', // `referencedBy` for several deleted at once.
+    referenceThemOne: '1 item references them.',
+    newAgentPresetResets: 'Removing the references resets “{setting}” to {preset}.', // PRD R44.
+    unsavedLost: 'Unsaved changes to {names} will be lost.',
+    unsavedUnknown: 'Unsaved changes could not be checked.',
+    shippedBack: '“{command}” brings the shipped version back, not edits.',
+    deleteFailed: 'Could not delete {name}: {err}',
+    deleteFailedMany: 'Could not delete {n} items: {err}',
+    deleteMayFinish: 'Delete may still finish — check the list.', // As `agent.cancelReservedMayFinish`.
+    // Reason clauses of a delete; no product's wording was found, so they follow the other reasons here.
+    whyNoAnswer: 'Engram did not answer in time',
+    whyTrashUnusable: 'its .trash folder cannot be used',
+    whyAgentsNotChanged: 'the references of the agents could not be removed, so nothing was deleted',
     // ADR-0515 decision 4: a built-in file that differs from the one Engram ships, and the two ways back.
     editedDefault: 'Edited — differs from the file Engram ships',
     restoreDefault: 'Restore default',
@@ -1065,6 +1121,7 @@ export const en = {
     revertFailed: 'The changes could not be discarded: {why}',
     cancelFailed: 'The quit could not be cancelled: {why}',
     notFollowed: 'Unsaved drafts still name the old paths: {why}',
+    notFollowedDelete: 'Unsaved drafts may still name the deleted items: {why}', // Nothing says whether a draft names one.
   },
   presetEditorB: {
     cardLabel: 'Details of {name}',
@@ -1396,6 +1453,7 @@ export const en = {
   commandFailure: {
     failed: '{command} failed: {error}',
     mayFinish: '{command} may still finish — check before trying again.',
+    left: '{command} {item}: {left}', // It went through; {left} = `leftBehind` (`newItem.ts`).
     dismiss: 'Dismiss notice',
   },
 } as const

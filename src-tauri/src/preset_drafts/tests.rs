@@ -980,7 +980,7 @@ fn apply(
 ) -> ApplyMapAnswer {
     let own = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect();
     r.drafts
-        .apply_map(D, mapping, own(removed), own(written), own(trashed))
+        .apply_map(D, mapping, own(removed), vec![], own(written), own(trashed))
         .unwrap()
 }
 
@@ -1060,6 +1060,56 @@ fn items_equal_to_or_under_a_removed_path_go() {
     );
     apply(&r, vec![], &["lib/gone"], &[], &[]);
     assert_eq!(current_skills(&r.snapshot(P)), ["lib/gone2", "lib/kept"]);
+}
+
+// ADR-0339: the replies of `library.delete` and `library.rename` with `detach_refs` over a skill's SKILL.md or a hook's
+//   hooks.json — the preset file loses the folder's line and the file's own and keeps the other files' lines.
+#[test]
+fn a_lone_marker_that_went_takes_its_folder_and_itself_from_the_lists_and_leaves_its_neighbours() {
+    for marker in ["m/review/SKILL.md", "m/review/hooks.json"] {
+        for mapping in [vec![], vec![row(marker, "m/review/other.txt", false)]] {
+            let r = rig();
+            let whole = ["m/review", marker, "m/review/ref.md", "m/kept"];
+            for path in [P, "lib/presets/unwritten.yaml"] {
+                r.loaded(MAIN, path, skills(&whole), "r1");
+                r.drafts
+                    .write(
+                        MAIN,
+                        D,
+                        path,
+                        skills(&[&whole[..], &["m/review-old"]].concat()),
+                    )
+                    .unwrap();
+            }
+            let answer = r
+                .drafts
+                .apply_map(
+                    D,
+                    mapping,
+                    vec![marker.into()],
+                    vec!["m/review".into()],
+                    vec![P.into()],
+                    vec![],
+                )
+                .unwrap();
+            assert_eq!(answer.map.removed, [marker]);
+            assert_eq!(answer.map.removed_exact, ["m/review"]);
+            let entry = r.snapshot(P);
+            assert_eq!(
+                current_skills(&entry),
+                ["m/review/ref.md", "m/kept", "m/review-old"],
+                "{marker}"
+            );
+            assert_eq!(
+                baseline_skills(&entry),
+                ["m/review/ref.md", "m/kept"],
+                "{marker}: as its file"
+            );
+            let unwritten = r.snapshot("lib/presets/unwritten.yaml");
+            assert_eq!(current_skills(&unwritten), current_skills(&entry));
+            assert_eq!(baseline_skills(&unwritten), whole, "as its file");
+        }
+    }
 }
 
 #[test]
@@ -1399,7 +1449,7 @@ async fn save_all_saves_a_viewless_draft_whose_file_holds_just_a_structural_rewr
 }
 
 #[test]
-fn forget_drops_drafts_at_or_under_the_paths_with_their_files_and_keeps_the_rest() {
+fn trashed_drops_drafts_at_or_under_the_paths_with_their_files_and_keeps_the_rest() {
     let r = rig();
     let kept = "lib/presets/kept.yaml";
     for path in [
@@ -1412,8 +1462,11 @@ fn forget_drops_drafts_at_or_under_the_paths_with_their_files_and_keeps_the_rest
         r.drafts.write(MAIN, D, path, skills(&["lib/s2"])).unwrap();
     }
     r.drafts.checkpoint(true);
-    let answer = r.drafts.forget(D, vec!["lib/del".into()]).unwrap();
-    assert_eq!(answer.forgotten, ["lib/del/a.yaml", "lib/del/sub/b.yaml"]);
+    let answer = apply(&r, vec![], &[], &[], &["lib/del"]);
+    assert_eq!(
+        answer.map.displaced,
+        ["lib/del/a.yaml", "lib/del/sub/b.yaml"]
+    );
     r.drafts.checkpoint(false);
     assert!(r.disk.file(D, "lib/del/a.yaml").is_none());
     assert!(r.disk.file(D, "lib/del/sub/b.yaml").is_none());
@@ -1666,7 +1719,7 @@ fn a_held_quit_goes_on_only_once_every_held_draft_is_answered() {
         r.events.unblocked().is_empty(),
         "one draft still unanswered"
     );
-    r.drafts.forget(D, vec!["lib/b.yaml".into()]).unwrap();
+    apply(&r, vec![], &[], &[], &["lib/b.yaml"]);
     assert_eq!(r.events.unblocked(), [held.hold]);
     r.drafts
         .write(MAIN, D, "lib/a.yaml", skills(&["lib/s3"]))
@@ -2101,7 +2154,14 @@ fn a_draft_holds_lists_only_and_sizes_are_capped() {
     let too_many = vec!["lib/x".to_owned(); MAX_MAP_PATHS + 1];
     assert_eq!(
         r.drafts
-            .apply_map(D, vec![], too_many, vec![], vec![])
+            .apply_map(D, vec![], too_many.clone(), vec![], vec![], vec![])
+            .unwrap_err()
+            .code,
+        INVALID_ARGUMENT
+    );
+    assert_eq!(
+        r.drafts
+            .apply_map(D, vec![], vec![], too_many, vec![], vec![])
             .unwrap_err()
             .code,
         INVALID_ARGUMENT

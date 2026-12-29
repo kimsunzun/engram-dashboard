@@ -19,22 +19,23 @@ use engram_dashboard_agent::commands::{
     AgentResolveOk, AgentRosterSummaryArgs, AgentRosterSummaryOk, AgentSetNewAgentPresetArgs,
     AgentSetNewAgentPresetOk, AgentSetWorkspaceArgs, AgentSetWorkspaceOk, AgentSpawnArgs,
     AgentSpawnOk, HarnessListArgs, HarnessListOk, LibraryAddMountArgs, LibraryAddMountOk,
-    LibraryCopyArgs, LibraryCopyOk, LibraryDeleteArgs, LibraryDeleteOk, LibraryEmptyTrashArgs,
-    LibraryEmptyTrashOk, LibraryFoldersArgs, LibraryFoldersOk, LibraryListArgs, LibraryListOk,
-    LibraryListTrashArgs, LibraryListTrashOk, LibraryMoveArgs, LibraryMoveOk, LibraryNewFileArgs,
-    LibraryNewFileOk, LibraryNewFolderArgs, LibraryNewFolderOk, LibraryReadArgs, LibraryReadOk,
-    LibraryReferenceGraphArgs, LibraryReferenceGraphOk, LibraryRefreshArgs, LibraryRefreshOk,
-    LibraryRelinkArgs, LibraryRelinkOk, LibraryRelocateMountArgs, LibraryRelocateMountOk,
-    LibraryRemoveMountArgs, LibraryRemoveMountOk, LibraryRenameArgs, LibraryRenameMountArgs,
-    LibraryRenameMountOk, LibraryRenameOk, LibraryRestoreArgs, LibraryRestoreDefaultArgs,
-    LibraryRestoreDefaultOk, LibraryRestoreDeletedDefaultsArgs, LibraryRestoreDeletedDefaultsOk,
-    LibraryRestoreOk, LibrarySkillMemberArgs, LibrarySkillMemberOk, LibrarySkillMembersArgs,
-    LibrarySkillMembersOk, LibraryStatusArgs, LibraryStatusOk, PresetAddArgs, PresetAddOk,
-    PresetCheckArgs, PresetCheckOk, PresetGetArgs, PresetGetOk, PresetHarnessTagsArgs,
-    PresetHarnessTagsOk, PresetPreviewFolderArgs, PresetPreviewFolderOk, PresetRemoveArgs,
-    PresetRemoveOk, PresetReorderArgs, PresetReorderOk, PresetSaveArgs, PresetSaveOk,
-    PresetSetHarnessArgs, PresetSetHarnessOk, RuntimeStatusArgs, RuntimeStatusOk, UsageGetArgs,
-    UsageRefreshArgs, UsageRefreshOk, UsageVendorRow, CATALOG_VERSION,
+    LibraryCopyArgs, LibraryCopyOk, LibraryDeleteArgs, LibraryDeleteOk, LibraryDeletePlanArgs,
+    LibraryDeletePlanOk, LibraryEmptyTrashArgs, LibraryEmptyTrashOk, LibraryFoldersArgs,
+    LibraryFoldersOk, LibraryListArgs, LibraryListOk, LibraryListTrashArgs, LibraryListTrashOk,
+    LibraryMoveArgs, LibraryMoveOk, LibraryNewFileArgs, LibraryNewFileOk, LibraryNewFolderArgs,
+    LibraryNewFolderOk, LibraryReadArgs, LibraryReadOk, LibraryReferenceGraphArgs,
+    LibraryReferenceGraphOk, LibraryRefreshArgs, LibraryRefreshOk, LibraryRelinkArgs,
+    LibraryRelinkOk, LibraryRelocateMountArgs, LibraryRelocateMountOk, LibraryRemoveMountArgs,
+    LibraryRemoveMountOk, LibraryRenameArgs, LibraryRenameMountArgs, LibraryRenameMountOk,
+    LibraryRenameOk, LibraryRestoreArgs, LibraryRestoreDefaultArgs, LibraryRestoreDefaultOk,
+    LibraryRestoreDeletedDefaultsArgs, LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk,
+    LibrarySkillMemberArgs, LibrarySkillMemberOk, LibrarySkillMembersArgs, LibrarySkillMembersOk,
+    LibraryStatusArgs, LibraryStatusOk, PresetAddArgs, PresetAddOk, PresetCheckArgs, PresetCheckOk,
+    PresetGetArgs, PresetGetOk, PresetHarnessTagsArgs, PresetHarnessTagsOk,
+    PresetPreviewFolderArgs, PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk,
+    PresetReorderArgs, PresetReorderOk, PresetSaveArgs, PresetSaveOk, PresetSetHarnessArgs,
+    PresetSetHarnessOk, RuntimeStatusArgs, RuntimeStatusOk, UsageGetArgs, UsageRefreshArgs,
+    UsageRefreshOk, UsageVendorRow, CATALOG_VERSION,
 };
 use engram_dashboard_command::{catalog_json, command_specs, CommandSpec};
 use ts_rs::TS;
@@ -220,6 +221,10 @@ fn export_typescript_bindings() {
     LibraryCopyOk::export_all_to(out).expect("failed to export the LibraryCopyOk bindings");
     LibraryDeleteArgs::export_all_to(out).expect("failed to export the LibraryDeleteArgs bindings");
     LibraryDeleteOk::export_all_to(out).expect("failed to export the LibraryDeleteOk bindings");
+    LibraryDeletePlanArgs::export_all_to(out)
+        .expect("failed to export the LibraryDeletePlanArgs bindings");
+    LibraryDeletePlanOk::export_all_to(out)
+        .expect("failed to export the LibraryDeletePlanOk bindings");
     LibraryListTrashArgs::export_all_to(out)
         .expect("failed to export the LibraryListTrashArgs bindings");
     LibraryListTrashOk::export_all_to(out)

@@ -13,9 +13,9 @@ use engram_dashboard_agent::backend;
 use engram_dashboard_agent::backend::stand_in::StandInHarnesses;
 use engram_dashboard_agent::commands::{
     make_table, AgentCommandHost, AgentOutputFormat as DeclaredOutputFormat, LibraryAddMountOk,
-    LibraryCopyOk, LibraryEmptyTrashOk, LibraryFoldersOk, LibraryKind, LibraryListOk,
-    LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk, LibraryRelinkOk,
-    LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreDefaultOk,
+    LibraryCopyOk, LibraryDeletePlanOk, LibraryEmptyTrashOk, LibraryFoldersOk, LibraryKind,
+    LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk,
+    LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreDefaultOk,
     LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk, LibraryStatusOk, ListedBundleArg, NoRuntime,
     PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection, PresetSetHarnessOk,
     PresetView, ProblemRow, RosterChanged, TrashAddressRow, UsageCommandHost, UsageVendorRow,
@@ -1925,6 +1925,13 @@ impl LibraryCommandHost for NoLibrary {
         _: Option<&str>,
         _: Option<u64>,
     ) -> Result<DeletePortAnswer, PortRefusal> {
+        Self::refused()
+    }
+    fn plan_delete(
+        &self,
+        _: &[String],
+        _: Option<u64>,
+    ) -> Result<LibraryDeletePlanOk, PortRefusal> {
         Self::refused()
     }
     fn list_trash(&self) -> Result<LibraryListTrashOk, PortRefusal> {

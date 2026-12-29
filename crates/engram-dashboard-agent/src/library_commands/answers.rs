@@ -2,21 +2,21 @@
 //! mapped as its body built it (head of `library_commands.rs`).
 //!
 //! - **The port answers agents by id only.** `library.read`, `library.move` / `rename` and `library.delete` name them
-//!   from one roster read and drop an id the roster no longer holds (a `CONFLICT` plan's agents carry the names the
-//!   library judged them by and pass through); the agent-preset commands name the agent from the `target` resolution (an agent-preset
-//!   edit never renames). `library.referenceGraph` hands the port the ids of the one roster read it resolves `target`
+//!   from one roster read and drop an id the roster no longer holds (a delete's plan — in a `CONFLICT` or as
+//!   `library.deletePlan` answers it — carries the names the library judged its agents by, and passes through); the
+//!   agent-preset commands name the agent from the `target` resolution (an agent-preset edit never renames). `library.referenceGraph` hands the port the ids of the one roster read it resolves `target`
 //!   by and names its agent nodes from it (ADR-0427 — `library_verbs.rs` `named_graph`).
 // ADR-0384
 // ADR-0386
 
-use super::port::{AgentPresetsPortView, MovePortAnswer};
+use super::port::{AgentPresetsPortView, MovePortAnswer, UnfixedPort};
 use crate::commands::{
     AgentCommandHost, AgentDetachPresetOk, AgentPresetsOk, AgentPresetsView, AgentRefRow,
     AgentReorderPresetsOk, AgentRosterRow, LibraryAddMountOk, LibraryMoveOk,
     LibraryRelocateMountOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRenameOk,
     LibraryStatusOk, NewAgentPresetRow, PathReasonRow, PointingRow, PresetGetOk, PresetRemoveOk,
     PresetReorderOk, PresetSaveOk, PresetView, ProblemItemRow, ProblemRow, RelinkPairRow,
-    RelinkStopRow,
+    RelinkStopRow, UnfixedRow,
 };
 use crate::launch::BlockReason;
 use crate::types::AgentId;
@@ -227,22 +227,26 @@ impl From<LibraryMoveOk> for LibraryRenameOk {
             items,
             mapping,
             detached,
+            detached_exact,
             written,
             skipped,
             trees,
             agents,
             stopped,
+            unfixed,
             new_agent_preset,
         } = moved;
         Self {
             items,
             mapping,
             detached,
+            detached_exact,
             written,
             skipped,
             trees,
             agents,
             stopped,
+            unfixed,
             new_agent_preset,
         }
     }
@@ -322,26 +326,44 @@ pub fn problem_row(reason: BlockReason) -> ProblemRow {
 /// compilation here.
 // ADR-0419
 pub(super) fn named_move(host: &dyn AgentCommandHost, answer: MovePortAnswer) -> LibraryMoveOk {
+    let roster = host.roster();
     let MovePortAnswer {
         items,
         mapping,
         detached,
+        detached_exact,
         written,
         skipped,
         trees,
         agents,
         stopped,
+        unfixed,
         new_agent_preset,
     } = answer;
     LibraryMoveOk {
         items,
         mapping,
         detached,
+        detached_exact,
         written,
         skipped,
         trees,
-        agents: agent_refs(&host.roster(), agents),
+        agents: agent_refs(&roster, agents),
         stopped,
+        unfixed: unfixed.map(|left| named_unfixed(&roster, left)),
+        new_agent_preset,
+    }
+}
+
+pub(super) fn named_unfixed(roster: &[AgentRosterRow], left: UnfixedPort) -> UnfixedRow {
+    let UnfixedPort {
+        presets,
+        agents,
+        new_agent_preset,
+    } = left;
+    UnfixedRow {
+        presets,
+        agents: agent_refs(roster, agents),
         new_agent_preset,
     }
 }

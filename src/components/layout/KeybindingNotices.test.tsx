@@ -43,6 +43,19 @@ describe('KeyFailureNotices', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
+  it.each([
+    ['en', (command: string) => `${command} b.md: left one\nleft two`],
+    ['ko', (command: string) => `b.md ${command}: left one\nleft two`],
+  ] as const)('what a click left undone (%s): a warning band with its lines, which does not say it failed', (language, text) => {
+    act(() => setLanguage(language))
+    render(<KeyFailureNotices />)
+    act(() => reportKeyFailure({ key: null, commandId: 'tab.next', message: 'left one\nleft two', done: 'b.md' }))
+    const band = screen.getByRole('alert')
+    expect(band.firstElementChild?.textContent).toBe(text(t('tab.next')))
+    expect(band.className).toContain('bg-[var(--band-warning-bg)]')
+    expect(band.querySelector('.whitespace-pre-line')).not.toBeNull()
+  })
+
   // settings-ui rule 6: no answer is not a failure.
   it.each(['en', 'ko'] as const)('no answer (%s): a warning band says the command may still finish, for a click and a key; a later failure replaces it', language => {
     act(() => setLanguage(language))

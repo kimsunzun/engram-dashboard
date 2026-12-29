@@ -191,7 +191,7 @@ describe('PresetDraftBinding — recovering a draft that cannot be opened or rea
     const release = shell.holdAnswer('draft_open')
     removeFirst(binding)
     await waitFor(() => expect(shell.callsOf('draft_open')).toHaveLength(2))
-    binding.applyMap({ op: 1, mapping: [{ from: P, to: 'team/q.yaml', exact: true }], removed: [], moved: [{ from: P, to: 'team/q.yaml' }], displaced: [] })
+    binding.applyMap({ op: 1, mapping: [{ from: P, to: 'team/q.yaml', exact: true }], removed: [], removed_exact: [], moved: [{ from: P, to: 'team/q.yaml' }], displaced: [] })
     release()
     await waitFor(() => expect(shell.callsOf('draft_open')).toHaveLength(3))
     expect(shell.callsOf('draft_open')[2]).toEqual({ daemonId: 'd', path: 'team/q.yaml' })
@@ -226,7 +226,7 @@ describe('PresetDraftBinding — recovering a draft that cannot be opened or rea
 })
 
 describe('PresetDraftBinding — a structural rewrite of the file under an unsaved draft', () => {
-  const relink = { mapping: [{ from: 'team/a', to: 'team/x', exact: true }], removed: [], written: [P], trashed: [] }
+  const relink = { mapping: [{ from: 'team/a', to: 'team/x', exact: true }], removed: [], removedExact: [], written: [P], trashed: [] }
 
   // The file as the next preset.get reads it; the reread answers it a microtask after it starts, as a cache refetch would.
   async function dirtyView(disk: { file: PresetGetOk }) {

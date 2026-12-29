@@ -47,7 +47,7 @@ vi.mock('./tree/LibraryTreePane', () => ({
     <p data-testid="tree-pane" data-number={number} data-folder={view.folder ?? ''} />
   ),
 }))
-vi.mock('./list/LibraryListPane', () => ({ default: () => <p data-testid="list-pane" /> }))
+vi.mock('./list/LibraryListPane', () => ({ default: () => <p data-testid="list-pane" data-library-list-body="" tabIndex={0} /> }))
 vi.mock('./detail/LibraryDetailPane', () => ({ default: () => <p data-testid="detail-pane" /> }))
 vi.mock('../../components/preset/PresetEditor', () => ({
   default: ({
@@ -489,6 +489,22 @@ describe('LibrarySlot — the frame of the library screen (ADR-0428)', () => {
     expect(editor.getAttribute('data-path')).toBe(path)
     expect(editor.getAttribute('data-read-only')).toBe(readOnly)
     expect(pane.querySelector('[data-testid="detail-pane"]')).toBeNull()
+  })
+
+  // ADR-0569: a rename does this to the editor of the old path.
+  it('the focus in an editor that gives way to the one of another path goes to the list; one that has left it stays', async () => {
+    const chosen = (revision: number, path: string) => notice(revision, 'team', { state: { ...notice(revision, 'team').state, selection: [path], selection_kinds: ['preset'] } })
+    await mount(chosen(3, 'team/a.yaml'))
+    const lockButton = () => screen.getByRole('button', { name: 'toggle lock' })
+    const show = (revision: number, path: string) => act(async () => shell.handlers.get('library-view:updated')!({ payload: chosen(revision, path) }))
+    act(() => lockButton().focus())
+    await show(4, 'team/b.yaml')
+    expect(document.querySelector('[data-testid="preset-editor"]')!.getAttribute('data-path')).toBe('team/b.yaml')
+    expect(document.activeElement).toBe(screen.getByTestId('list-pane'))
+    const back = screen.getByRole('region', { name: 'Library 2' })
+    act(() => back.focus())
+    await show(5, 'team/c.yaml')
+    expect(document.activeElement).toBe(back)
   })
 
   it('the preset editor is read-only in a mount library.status does not call writable', async () => {

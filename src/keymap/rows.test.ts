@@ -155,6 +155,9 @@ describe('every default row names a registered command', () => {
     expect(defaults.filter(r => r.area === 'libraryScreen' || r.area === 'presetEditor').map(r => [r.area, r.key, r.command])).toEqual(
       expect.arrayContaining([
         ['libraryScreen', 'f5', 'libraryScreen.refresh'],
+        ['libraryScreen', 'f2', 'libraryScreen.rename'],
+        ['libraryScreen', 'delete', 'libraryScreen.delete'],
+        ['libraryScreen', 'shift+delete', 'libraryScreen.delete'],
         ['presetEditor', 'escape', 'presetEditor.closeCard'],
       ]),
     )

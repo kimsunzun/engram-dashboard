@@ -9,8 +9,10 @@ export interface KeyFailure {
   key: string | null
   /** The band resolves the command's title when it draws, in the current UI language. */
   commandId: string
-  /** The error's text; `null` = no answer came, so the command may have been applied (`isNoAnswer`). */
+  /** The error's text; `null` = no answer came, so the command may have been applied (`isNoAnswer`); with `done` what it left undone. */
   message: string | null
+  /** The command went through for this (an item's name, or several); absent = it failed or its answer was lost. */
+  done?: string
 }
 
 let failures: readonly KeyFailure[] = []

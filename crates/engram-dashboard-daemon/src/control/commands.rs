@@ -18,13 +18,13 @@ use std::sync::Arc;
 use crate::conn_port::ConnId;
 use engram_dashboard_agent::commands::{
     make_table, resolve_in, AgentCommandHost, AgentOutputFormat, AgentRosterRow, LibraryAddMountOk,
-    LibraryCommandHost, LibraryCopyOk, LibraryEmptyTrashOk, LibraryFoldersOk, LibraryKind,
-    LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict, LibraryRefreshOk,
-    LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRestoreDefaultOk,
-    LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk, LibraryStatusOk, ListedBundleArg,
-    PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection, PresetSetHarnessOk,
-    PresetView, ProblemRow, RefreshErrorRow, RosterChanged, RuntimeStatusHost, TrashAddressRow,
-    UsageCommandHost, UsageVendorRow, INPUT_AFFECTING, SHELL_ONLY,
+    LibraryCommandHost, LibraryCopyOk, LibraryDeletePlanOk, LibraryEmptyTrashOk, LibraryFoldersOk,
+    LibraryKind, LibraryListOk, LibraryListTrashOk, LibraryNewFileKind, LibraryOnConflict,
+    LibraryRefreshOk, LibraryRelinkOk, LibraryRemoveMountOk, LibraryRenameMountOk,
+    LibraryRestoreDefaultOk, LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk, LibraryStatusOk,
+    ListedBundleArg, PresetAddOk, PresetCheckOk, PresetPreviewFolderOk, PresetSection,
+    PresetSetHarnessOk, PresetView, ProblemRow, RefreshErrorRow, RosterChanged, RuntimeStatusHost,
+    TrashAddressRow, UsageCommandHost, UsageVendorRow, INPUT_AFFECTING, SHELL_ONLY,
 };
 use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{escape_controls, Reason};
@@ -499,6 +499,13 @@ impl LibraryCommandHost for NoLibrary {
     ) -> Result<DeletePortAnswer, PortRefusal> {
         Self::refused()
     }
+    fn plan_delete(
+        &self,
+        _paths: &[String],
+        _root_generation: Option<u64>,
+    ) -> Result<LibraryDeletePlanOk, PortRefusal> {
+        Self::refused()
+    }
     fn list_trash(&self) -> Result<LibraryListTrashOk, PortRefusal> {
         Self::refused()
     }
@@ -931,7 +938,7 @@ mod tests {
     // ADR-0231
     #[test]
     fn the_daemon_table_holds_every_cli_agent_verb() {
-        const BUS_ONLY: [&str; 54] = [
+        const BUS_ONLY: [&str; 55] = [
             "agent.attachPreset",
             "agent.cancelQueuedInput",
             "agent.detachPreset",
@@ -953,6 +960,7 @@ mod tests {
             "library.addMount",
             "library.copy",
             "library.delete",
+            "library.deletePlan",
             "library.emptyTrash",
             "library.folders",
             "library.list",
@@ -2448,6 +2456,7 @@ mod tests {
             code(library.delete(&paths, false, false, None, None)),
             unavailable
         );
+        assert_eq!(code(library.plan_delete(&paths, None)), unavailable);
         assert_eq!(code(library.list_trash()), unavailable);
         assert_eq!(
             code(library.restore(&[row.clone()], false, None)),
@@ -2732,6 +2741,13 @@ mod tests {
             root_generation: Option<u64>,
         ) -> Result<DeletePortAnswer, PortRefusal> {
             NoLibrary.delete(paths, yes, detach_refs, plan_digest, root_generation)
+        }
+        fn plan_delete(
+            &self,
+            paths: &[String],
+            root_generation: Option<u64>,
+        ) -> Result<LibraryDeletePlanOk, PortRefusal> {
+            NoLibrary.plan_delete(paths, root_generation)
         }
         fn list_trash(&self) -> Result<LibraryListTrashOk, PortRefusal> {
             NoLibrary.list_trash()

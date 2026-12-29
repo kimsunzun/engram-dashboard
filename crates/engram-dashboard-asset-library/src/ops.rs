@@ -52,11 +52,11 @@ use crate::catalog::{key, within, Catalog};
 use crate::edit::lib_path;
 use crate::format::read::ITEM_PATH_INVALID;
 use crate::gate::NOT_FOUND;
-use crate::mounts::{admits_inside, virtual_path, Mount, MountPath};
+use crate::mounts::{admits_inside, virtual_path, Mount, MountPath, Mounts};
 use crate::path::LibPath;
 use crate::relink::{RelinkSkip, RelinkStop};
 use crate::rename::GitTree;
-use crate::{virtual_root_read_only, LibraryRefusal, LibraryService, MountsNow};
+use crate::{virtual_root_read_only, LibraryRefusal, LibraryService};
 
 /// The code of a delete whose items are referenced, refused for the whole call (`Conflict`; `args` = `{plan,
 /// plan_digest, forms}` — the referencing preset files and agents, and the two ways to go on: `yes` keeps the
@@ -176,6 +176,25 @@ pub struct TrashAddress {
     pub path: String,
 }
 
+/// What a reference fix that stopped part-way left as it was, besides the file its stop names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unfixed {
+    /// The preset files it did not get to, in walk (path) order.
+    pub presets: Vec<String>,
+    /// The agents whose attachments still name an old or deleted path, in id order — the one whose write the stop is
+    /// included.
+    pub agents: Vec<AgentId>,
+    /// "Preset attached to new agents" still names one.
+    pub new_agent_preset: bool,
+}
+
+impl Unfixed {
+    /// `None` when nothing is left.
+    fn any(self) -> Option<Self> {
+        (self != Self::default()).then_some(self)
+    }
+}
+
 /// One given path of a delete and what came of it — done: where it went.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeleteItem {
@@ -188,8 +207,12 @@ pub struct DeleteItem {
 pub struct DeleteAnswer {
     /// In the order given.
     pub items: Vec<DeleteItem>,
-    /// With `detach_refs`: the deleted paths whose references were removed (the items that went).
+    /// With `detach_refs`: the deleted paths whose references were removed (the items that went) — each path and all
+    /// under it.
     pub detached: Vec<String>,
+    /// With `detach_refs`: the folders whose references were removed with their lone `SKILL.md` or `hooks.json` — the
+    /// folder's own path alone, never what else it holds.
+    pub detached_exact: Vec<String>,
     /// The preset files written (lines dropped), in walk (path) order.
     pub written: Vec<String>,
     /// The preset files skipped, each with its refusal; a row whose path is a mount's name: that mount could not be read.
@@ -198,10 +221,31 @@ pub struct DeleteAnswer {
     pub agents: Vec<AgentId>,
     /// Why the reference fix stopped part-way (the items stay deleted); `None` = it ran to the end or did not run.
     pub stopped: Option<RelinkStop>,
+    pub unfixed: Option<Unfixed>,
     /// "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed, or reset by a
     /// detach); `None` = unchanged.
     // ADR-0490 decision 6
     pub new_agent_preset: Option<NewAgentPreset>,
+}
+
+/// One given path of a delete as [`LibraryService::plan_delete`] foresees it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlannedDelete {
+    pub path: String,
+    /// As the delete's own row, `Done` = it would go.
+    pub outcome: Outcome<()>,
+    /// Who refers to what this path takes away; `None` = nothing does, or the path is not judged (a skip, a spelling or
+    /// a mount the delete refuses).
+    pub plan: Option<DeletePlan>,
+}
+
+/// The answer of [`LibraryService::plan_delete`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeletePreview {
+    /// In the order given.
+    pub items: Vec<PlannedDelete>,
+    /// The plan of the whole call — the one [`DELETE_UNCONFIRMED`] would carry, empty when nothing refers.
+    pub plan: DeletePlan,
 }
 
 /// One row of a restore and what came of it — done: the virtual path it is back at.
@@ -265,8 +309,11 @@ pub struct MoveAnswer {
     /// destination's. `(old, new, exact)`: `exact` =
     /// only `old` itself maps, nothing below it (such an emptied folder).
     pub mapping: Vec<(String, String, bool)>,
-    /// With `detach_refs`: the skill and hook folders whose references were removed.
+    /// With `detach_refs`: the old paths of the `SKILL.md` and `hooks.json` files whose references were removed.
     pub detached: Vec<String>,
+    /// With `detach_refs`: the skill and hook folders those files left, whose references were removed — the folder's own
+    /// path alone, never what else it holds.
+    pub detached_exact: Vec<String>,
     /// The preset files written, in walk (path) order.
     pub written: Vec<String>,
     /// The preset files skipped, each with its refusal; a row whose path is a mount's name: that mount could not be read.
@@ -278,6 +325,7 @@ pub struct MoveAnswer {
     pub agents: Vec<AgentId>,
     /// Why the reference fix stopped part-way (the items stay moved); `None` = it ran to the end or did not run.
     pub stopped: Option<RelinkStop>,
+    pub unfixed: Option<Unfixed>,
     /// "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed, or reset by a
     /// detach); `None` = unchanged.
     // ADR-0490 decision 6
@@ -440,7 +488,7 @@ impl LibraryService {
     /// Identities follow links, so two links to one target spelled apart read as one entry (not handled).
     fn same_entry_spelling(
         &self,
-        mounts: &MountsNow,
+        mounts: &Mounts,
         given: &LibPath,
         given_disk: PathBuf,
         spelled: LibPath,

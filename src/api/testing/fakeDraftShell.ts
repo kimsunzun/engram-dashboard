@@ -9,7 +9,7 @@
 import { resetDraftSummaryForTest } from '../../components/preset/draftSummary'
 import { resetDraftViewsForTest } from '../../components/preset/draftViews'
 import { listsFromWire, entryArgs, mapLists, sameJson } from '../../components/preset/presetDraft'
-import { pathKey } from '../../lib/libraryPath'
+import { atOrUnder, pathKey } from '../../lib/libraryPath'
 import {
   setDraftIpcForTest,
   type DraftIpc,
@@ -328,10 +328,20 @@ export function createFakeDraftShell(): FakeDraftShell {
         const daemonId = String(args.daemonId)
         const mapping = args.mapping as MapRow[]
         const removed = args.removed as string[]
+        const removed_exact = args.removedExact as string[]
         const written = (args.written as string[]).map(pathKey)
+        const displaced: FakeEntry[] = []
+        for (const e of [...shell.entries.values()].filter(e => e.daemonId === daemonId)) {
+          if (!(args.trashed as string[]).some(gone => atOrUnder(e.path, gone))) continue
+          const before: [boolean, boolean] = [dirty(e), e.saving]
+          shell.entries.delete(keyOf(daemonId, e.path))
+          displaced.push(e)
+          e.current = e.baseline
+          changed(e, before)
+        }
         const moved: { from: string; to: string }[] = []
         for (const e of [...shell.entries.values()].filter(e => e.daemonId === daemonId)) {
-          const rewrite = (lists: WireLists) => entryArgs(mapLists(listsFromWire(lists), mapping, removed)) as unknown as WireLists
+          const rewrite = (lists: WireLists) => entryArgs(mapLists(listsFromWire(lists), mapping, removed, removed_exact)) as unknown as WireLists
           let to = e.path
           for (const row of mapping) {
             if (row.exact ? pathKey(to) === pathKey(row.from) : pathKey(to) === pathKey(row.from) || pathKey(to).startsWith(`${pathKey(row.from)}/`)) {
@@ -359,12 +369,10 @@ export function createFakeDraftShell(): FakeDraftShell {
             shell.entries.set(keyOf(daemonId, to), e)
           }
         }
-        const map: MapNotice = { op: ++lastOp, mapping, removed, moved, displaced: [] }
+        const map: MapNotice = { op: ++lastOp, mapping, removed, removed_exact, moved, displaced: displaced.map(e => e.path) }
         for (const e of shell.entries.values()) if (e.daemonId === daemonId) mirror(e, false, map)
         return { map, stranded: [] }
       }
-      case 'draft_forget':
-        return { forgotten: [] }
       case 'draft_list':
         return {
           drafts: [...shell.entries.values()]

@@ -51,6 +51,7 @@ use engram_dashboard_agent::backend::{
 };
 use engram_dashboard_agent::failure::AgentFailureKind;
 use engram_dashboard_agent::launch::{LaunchArtifacts, LaunchFs, LaunchKit};
+use engram_dashboard_agent::mechanisms::working_report::WorkingRule;
 use engram_dashboard_agent::mechanisms::{self, HeldFileThreadId, PidJson};
 use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
 use engram_dashboard_agent::runtime::snapshot::RuntimeKey;
@@ -660,8 +661,10 @@ impl AgentHarness for PluginHarness {
         })
     }
 
-    // The default `open_spawn` with the `held-file-thread-id` capture added: the lock appears only once the child is up.
+    // The default `open_spawn` with the manifest's mechanisms added: the `held-file-thread-id` capture (the lock appears only once the
+    //   child is up) and the rule the output is read by.
     // ADR-0218
+    // ADR-0579
     fn open_spawn(
         &self,
         command: &AgentLaunch,
@@ -680,6 +683,7 @@ impl AgentHarness for PluginHarness {
         // The session counts submissions in terminal mode; no link-owned turn.
         drop(first_turn_sink);
         let (transport, child_pid) = PtyTransport::open(spec, cols, rows)?;
+        let transport = transport.with_working_rule(self.working_rule());
         if let Some(capture) = self.held_file_capture() {
             let resumes_by_argv =
                 resume_handle(resume_session_id, self.held_file_session_id()).is_some();
@@ -1453,6 +1457,17 @@ impl PluginHarness {
             .map_err(
                 |why| tracing::warn!(harness = %self.id(), "session id capture skipped: {why}"),
             )
+            .ok()
+    }
+
+    /// The rule of the manifest's `working_report`. The parse checked it, so a refusal here is only logged: it costs a question.
+    // ADR-0579
+    fn working_rule(&self) -> Option<WorkingRule> {
+        self.terminal()?
+            .working_report
+            .as_ref()?
+            .rule()
+            .map_err(|why| tracing::warn!(harness = %self.id(), "working report skipped: {why}"))
             .ok()
     }
 }

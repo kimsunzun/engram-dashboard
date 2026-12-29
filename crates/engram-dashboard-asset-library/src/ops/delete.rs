@@ -11,15 +11,21 @@
 //!   that lost its `SKILL.md` is no skill at once).
 //! - After the hold, the `.git/info/exclude` line is checked for
 //!   every mount whose `.trash` was made usable (even when its bundle then failed).
+//! - **The preview** ([`LibraryService::plan_delete`]) changes nothing and takes no ticket. It has no rule of its own:
+//!   the entrance ([`LibraryService::enter`]), the referrers (`referrers.rs`), the recorded mount state and the disk
+//!   check ([`LibraryService::check_on_disk`]) are the delete's — a new check of a delete goes into one of them, or the
+//!   preview promises what the delete then refuses. What only the trash step meets it cannot foresee.
 // ADR-0339
 // ADR-0365
 // ADR-0400 decision 6
 // ADR-0405
 // ADR-0409
 // ADR-0420 decision 14
+// ADR-0581 decision 3
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use engram_dashboard_agent::launch::Reason;
 use engram_dashboard_agent::profile::{NewAgentPreset, StoreError, StoreStatus};
@@ -32,14 +38,18 @@ use super::referrers::{classify, DeletePlan, Referrers, Target};
 use super::trashing::Trashing;
 use super::{
     before_hold, catalog_spelling, deletable, nested, not_found_reason, reason, reason_of,
-    DeleteAnswer, DeleteItem, Outcome, Skip, TrashAddress, DELETE_UNCONFIRMED,
+    DeleteAnswer, DeleteItem, DeletePreview, Outcome, PlannedDelete, Skip, TrashAddress, Unfixed,
+    DELETE_UNCONFIRMED,
 };
 use crate::catalog::Catalog;
 use crate::launch::LIBRARY_READ_FAILED;
-use crate::mounts::{virtual_path, Mount, MountName, MountPath};
+use crate::mounts::{virtual_path, Mount, MountName, MountPath, Mounts};
 use crate::path::LibPath;
 use crate::relink::{RelinkSkip, RelinkStop};
-use crate::{refuse_unusable_now, Hold, LibraryRefusal, LibraryService, MountsNow, RefusalClass};
+use crate::{
+    refuse_unusable_now, stale_root_generation, Hold, LibraryRefusal, LibraryService, MountsNow,
+    RefusalClass,
+};
 
 /// The paths a delete takes away — its targets' own paths.
 fn items_of(targets: &[Target]) -> Vec<LibPath> {
@@ -54,14 +64,23 @@ struct Checked {
     disk: PathBuf,
 }
 
+/// What the entrance of a delete made of its paths ([`LibraryService::enter`]): the answer of each path that goes no
+/// further, by where it was given, and the targets that go on (their `marker_folder` not set yet).
+struct Entered<T> {
+    outcomes: Vec<Option<Outcome<T>>>,
+    targets: Vec<Target>,
+}
+
 /// What a delete's hold did.
 pub(super) struct Deleted {
     items: Vec<(usize, Outcome<TrashAddress>)>,
     pub(super) detached: Vec<String>,
+    pub(super) detached_exact: Vec<String>,
     pub(super) written: Vec<String>,
     pub(super) skipped: Vec<RelinkSkip>,
     pub(super) agents: Vec<AgentId>,
     pub(super) stopped: Option<RelinkStop>,
+    pub(super) unfixed: Option<Unfixed>,
     pub(super) new_agent_preset: Option<NewAgentPreset>,
     /// The mount folders whose trash a step made or put a bundle in — their exclude line is checked after the hold.
     bundled: Vec<PathBuf>,
@@ -92,41 +111,10 @@ impl LibraryService {
         plan_digest: Option<&str>,
         root_generation: Option<u64>,
     ) -> Result<DeleteAnswer, LibraryRefusal> {
-        let mut outcomes: Vec<Option<Outcome<TrashAddress>>> = vec![None; paths.len()];
-        let mut targets: Vec<Target> = Vec::new();
-        for (at, given) in paths.iter().enumerate() {
-            match deletable(given) {
-                Ok(path) => targets.push(Target {
-                    at,
-                    path,
-                    marker_folder: None,
-                }),
-                Err(reason) => outcomes[at] = Some(Outcome::Failed(reason)),
-            }
-        }
-        let inside = {
-            let given: Vec<(usize, &LibPath)> = targets
-                .iter()
-                .map(|target| (target.at, &target.path))
-                .collect();
-            nested(&given)
-        };
-        for (at, folder) in inside {
-            outcomes[at] = Some(Outcome::Skipped(Skip::Inside(folder)));
-        }
-        targets.retain(|target| outcomes[target.at].is_none());
-        if !targets.is_empty() {
-            self.first_scan_join()
-                .map_err(LibraryRefusal::unavailable)?;
-        }
-        // ADR-0400 decision 6: nothing is moved in a mount that cannot be read — its disk is not touched under the lock.
-        targets.retain(|target| match self.refuse_unusable_mount(&target.path) {
-            Ok(()) => true,
-            Err(refusal) => {
-                outcomes[target.at] = Some(Outcome::Failed(reason_of(refusal)));
-                false
-            }
-        });
+        let Entered {
+            mut outcomes,
+            mut targets,
+        } = self.enter(paths)?;
         self.gate
             .with_read(|state| classify(&state.catalog, &mut targets));
         let mut deleted = None;
@@ -191,10 +179,12 @@ impl LibraryService {
         let mut answer = DeleteAnswer {
             items: Vec::new(),
             detached: Vec::new(),
+            detached_exact: Vec::new(),
             written: Vec::new(),
             skipped: Vec::new(),
             agents: Vec::new(),
             stopped: None,
+            unfixed: None,
             new_agent_preset: None,
         };
         if let Some(deleted) = deleted {
@@ -205,10 +195,12 @@ impl LibraryService {
                 outcomes[at] = Some(outcome);
             }
             answer.detached = deleted.detached;
+            answer.detached_exact = deleted.detached_exact;
             answer.written = deleted.written;
             answer.skipped = deleted.skipped;
             answer.agents = deleted.agents;
             answer.stopped = deleted.stopped;
+            answer.unfixed = deleted.unfixed;
             answer.new_agent_preset = deleted.new_agent_preset;
         }
         answer.items = paths
@@ -232,6 +224,140 @@ impl LibraryService {
             "library delete"
         );
         Ok(answer)
+    }
+
+    /// What [`LibraryService::delete`] of the same `paths` would do as things stand, with nothing changed: each path's row
+    /// as the delete would answer it, who refers to it, and the plan of the whole call, whose digest the delete accepts
+    /// for these paths. The plan names the referrers of every path that passed the entrance, of one that is not there
+    /// too — as the delete, which asks before it looks at the disk.
+    ///
+    /// Refusals of the whole call: no first scan applied `Unavailable` · `library-unavailable`; a stale
+    /// `root_generation` `Conflict` · `root-generation-stale` — compared, as by the delete, only when a path passed the
+    /// entrance. An agent store that is read-only is not told: only a detach needs it.
+    // ADR-0581 decision 3
+    pub fn plan_delete(
+        &self,
+        paths: &[&str],
+        root_generation: Option<u64>,
+    ) -> Result<DeletePreview, LibraryRefusal> {
+        let Entered {
+            mut outcomes,
+            mut targets,
+        } = self.enter(paths)?;
+        // The judgement runs on the catalog as it stood, outside the lock: it grows with targets times items, and a
+        //   write must not wait for it.
+        let (catalog, mounts, usable) = self.gate.with_read(|state| {
+            // ADR-0377: compared in the lock that reads what is judged.
+            let current = self.gate.numbers().root;
+            if !targets.is_empty() && root_generation.is_some_and(|given| given != current) {
+                return Err(stale_root_generation(root_generation, current));
+            }
+            let now = state.mounts_now();
+            let usable: Vec<Result<(), Reason>> = targets
+                .iter()
+                .map(|target| refuse_unusable_now(&now, &target.path).map_err(reason_of))
+                .collect();
+            Ok((Arc::clone(&state.catalog), state.mounts.clone(), usable))
+        })?;
+        classify(&catalog, &mut targets);
+        let attachments = self.values.registry.attachments();
+        let setting = self.values.registry.new_agent_preset();
+        let referrers = Referrers::of(
+            &catalog,
+            &attachments,
+            &setting,
+            &targets,
+            &items_of(&targets),
+        );
+        let profiles = self.values.registry.list();
+        let mut plans: Vec<Option<DeletePlan>> = vec![None; paths.len()];
+        let own = referrers.per_target(&catalog, &attachments, &setting, &targets);
+        for (target, own) in targets.iter().zip(own) {
+            plans[target.at] = own.referenced().then(|| own.plan(&profiles, true));
+        }
+        let spelled: Vec<LibPath> = targets
+            .iter()
+            .map(|target| catalog_spelling(&catalog, &target.path))
+            .collect();
+        // Held through the disk checks, it would make a write copy the whole catalog.
+        drop(catalog);
+        for ((target, usable), spelled) in targets.iter().zip(usable).zip(spelled) {
+            let checked = usable.and_then(|()| self.check_on_disk(target, spelled, &mounts));
+            outcomes[target.at] = Some(match checked {
+                Ok(_) => Outcome::Done(()),
+                Err(reason) => Outcome::Failed(reason),
+            });
+        }
+        Ok(DeletePreview {
+            items: paths
+                .iter()
+                .zip(outcomes)
+                .zip(plans)
+                .map(|((path, outcome), plan)| PlannedDelete {
+                    path: (*path).to_owned(),
+                    outcome: outcome.expect("every item answered"),
+                    plan,
+                })
+                .collect(),
+            plan: referrers.plan(&profiles, !targets.is_empty()),
+        })
+    }
+
+    /// The entrance of a delete, before any referrer is looked at: the paths no delete may take, the ones inside another
+    /// given one, and the ones in a mount that cannot be read are answered; `Err` = no first scan applied.
+    fn enter<T: Clone>(&self, paths: &[&str]) -> Result<Entered<T>, LibraryRefusal> {
+        let mut outcomes: Vec<Option<Outcome<T>>> = vec![None; paths.len()];
+        let mut targets: Vec<Target> = Vec::new();
+        for (at, given) in paths.iter().enumerate() {
+            match deletable(given) {
+                Ok(path) => targets.push(Target {
+                    at,
+                    path,
+                    marker_folder: None,
+                }),
+                Err(reason) => outcomes[at] = Some(Outcome::Failed(reason)),
+            }
+        }
+        let inside = {
+            let given: Vec<(usize, &LibPath)> = targets
+                .iter()
+                .map(|target| (target.at, &target.path))
+                .collect();
+            nested(&given)
+        };
+        for (at, folder) in inside {
+            outcomes[at] = Some(Outcome::Skipped(Skip::Inside(folder)));
+        }
+        targets.retain(|target| outcomes[target.at].is_none());
+        if !targets.is_empty() {
+            self.first_scan_join()
+                .map_err(LibraryRefusal::unavailable)?;
+        }
+        // ADR-0400 decision 6: nothing is moved in a mount that cannot be read — its disk is not touched under the lock.
+        //   Each mount is looked at once, however many paths lie in it: a share that does not answer costs its whole wait
+        //   per look, and the preview's caller waits only the ordinary deadline.
+        let mut reached: Vec<MountName> = Vec::new();
+        self.gate.with_read(|state| {
+            for target in &targets {
+                if let Some((mount, _)) = state.mounts.locate(&target.path) {
+                    if !reached.iter().any(|name| name.key() == mount.name.key()) {
+                        reached.push(mount.name.clone());
+                    }
+                }
+            }
+        });
+        self.rewalk_unusable(&reached);
+        self.gate.with_read(|state| {
+            let now = state.mounts_now();
+            targets.retain(|target| match refuse_unusable_now(&now, &target.path) {
+                Ok(()) => true,
+                Err(refusal) => {
+                    outcomes[target.at] = Some(Outcome::Failed(reason_of(refusal)));
+                    false
+                }
+            });
+        });
+        Ok(Entered { outcomes, targets })
     }
 
     /// The body of a delete's hold (module header). `asked` = `(yes, detach_refs, plan_digest)` as the call gave them;
@@ -274,7 +400,13 @@ impl LibraryService {
         let mut items: Vec<(usize, Outcome<TrashAddress>)> = Vec::new();
         let mut checked: Vec<Checked> = Vec::new();
         for target in targets {
-            match self.check_target(target, catalog, mounts) {
+            let checked_target = refuse_unusable_now(mounts, &target.path)
+                .map_err(reason_of)
+                .and_then(|()| {
+                    let spelled = catalog_spelling(catalog, &target.path);
+                    self.check_on_disk(target, spelled, mounts)
+                });
+            match checked_target {
                 Ok(item) => checked.push(item),
                 Err(reason) => items.push((target.at, Outcome::Failed(reason))),
             }
@@ -282,10 +414,12 @@ impl LibraryService {
         let mut deleted = Deleted {
             items: Vec::new(),
             detached: Vec::new(),
+            detached_exact: Vec::new(),
             written: Vec::new(),
             skipped: Vec::new(),
             agents: Vec::new(),
             stopped: None,
+            unfixed: None,
             new_agent_preset: None,
             bundled: Vec::new(),
         };
@@ -354,24 +488,18 @@ impl LibraryService {
         Ok(deleted)
     }
 
-    /// The hold's checks of one target before any disk step (header of `ops.rs`): its mount from the recorded state, the
-    /// link admission (of the given spelling first) and a no-follow stat. Its path in the mount is spelled as the catalog
-    /// spells it ([`catalog_spelling`]) when that is the same disk entry ([`LibraryService::same_entry_spelling`]) — the
-    /// name its trash row and record root keep, and a restore brings back.
-    fn check_target(
+    /// The disk checks of one target before any disk step (header of `ops.rs`), its mount already judged from the recorded
+    /// state: the link admission (of the given spelling first) and a no-follow stat. Reads only. Its path in the mount is
+    /// spelled as the catalog spells it (`spelled`, from [`catalog_spelling`]) when that is the same disk entry
+    /// ([`LibraryService::same_entry_spelling`]) — the name its trash row and record root keep, and a restore brings back.
+    fn check_on_disk(
         &self,
         target: &Target,
-        catalog: &Catalog,
-        mounts: &MountsNow,
+        spelled: LibPath,
+        mounts: &Mounts,
     ) -> Result<Checked, Reason> {
-        refuse_unusable_now(mounts, &target.path).map_err(reason_of)?;
         let given_disk = self.admit(mounts, &target.path).map_err(reason_of)?;
-        let (spelled, disk) = self.same_entry_spelling(
-            mounts,
-            &target.path,
-            given_disk,
-            catalog_spelling(catalog, &target.path),
-        );
+        let (spelled, disk) = self.same_entry_spelling(mounts, &target.path, given_disk, spelled);
         let Some((mount, Some(rest))) = mounts.locate(&spelled) else {
             return Err(not_found_reason(target.path.as_str()));
         };

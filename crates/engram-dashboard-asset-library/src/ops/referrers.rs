@@ -16,14 +16,16 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use engram_dashboard_agent::profile::{NewAgentPreset, DEFAULT_PRESET_PATH};
+use engram_dashboard_agent::profile::{AgentProfile, NewAgentPreset, DEFAULT_PRESET_PATH};
 use engram_dashboard_agent::profile_edit::Attachments;
 use engram_dashboard_agent::types::AgentId;
 use engram_dashboard_platform::fs::{same_path, PathKey};
 use serde_json::{json, Value};
 
 use super::{Request, HOOK_UNCONFIRMED, SKILL_UNCONFIRMED, WELL_KNOWN_UNCONFIRMED};
-use crate::catalog::{folder_marker, key, preset_refs, within, Catalog, ItemContent, ItemKind};
+use crate::catalog::{
+    folder_marker, key, preset_refs, within, Catalog, Item, ItemContent, ItemKind,
+};
 use crate::path::{AssetRef, LibPath, WellKnown};
 use crate::rename::lines_digest;
 use crate::LibraryService;
@@ -205,10 +207,50 @@ impl Referrers {
         targets: &[Target],
         away: &[LibPath],
     ) -> Self {
-        let (mut skill_referenced, mut hook_referenced) = (false, false);
-        let mut presets: Vec<LibPath> = catalog
+        let staying = catalog
             .items()
-            .filter(|item| !targets.iter().any(|target| target.removes(&item.path)))
+            .filter(|item| !targets.iter().any(|target| target.removes(&item.path)));
+        Self::among(staying, catalog, attachments, setting, targets, away)
+    }
+
+    /// Each of `targets`' own share of these referrers of all of them, in their order: together they name what `self`
+    /// names. A preset that goes with another target is in `self` no referrer, so it is none here.
+    // ADR-0581 decision 3
+    pub(super) fn per_target(
+        &self,
+        catalog: &Catalog,
+        attachments: &[(AgentId, Attachments)],
+        setting: &NewAgentPreset,
+        targets: &[Target],
+    ) -> Vec<Self> {
+        targets
+            .iter()
+            .map(|target| {
+                Self::among(
+                    self.presets
+                        .iter()
+                        .filter_map(|path| catalog.get(&key(path))),
+                    catalog,
+                    attachments,
+                    setting,
+                    std::slice::from_ref(target),
+                    std::slice::from_ref(&target.path),
+                )
+            })
+            .collect()
+    }
+
+    /// [`Referrers::of`] with the preset files looked for among `staying` — items the operation leaves in place.
+    fn among<'a>(
+        staying: impl Iterator<Item = &'a Item>,
+        catalog: &Catalog,
+        attachments: &[(AgentId, Attachments)],
+        setting: &NewAgentPreset,
+        targets: &[Target],
+        away: &[LibPath],
+    ) -> Self {
+        let (mut skill_referenced, mut hook_referenced) = (false, false);
+        let mut presets: Vec<LibPath> = staying
             .filter(|item| match &item.content {
                 ItemContent::Preset { doc, .. } => {
                     let mut referred = false;
@@ -262,6 +304,33 @@ impl Referrers {
             || !self.agents.is_empty()
             || self.new_agent_preset.is_some()
             || !self.well_known.is_empty()
+    }
+
+    /// The plan that names these referrers — the agents by their name in `profiles`; one no longer there is left out.
+    pub(super) fn plan(&self, profiles: &[AgentProfile], detach_accepted: bool) -> DeletePlan {
+        let named = |ids: &[AgentId]| {
+            let mut named: Vec<(AgentId, String)> = profiles
+                .iter()
+                .filter(|profile| ids.contains(&profile.id))
+                .map(|profile| (profile.id, profile.canonical_name_when_live()))
+                .collect();
+            named.sort_by_key(|(id, _)| *id);
+            named
+        };
+        DeletePlan {
+            presets: self
+                .presets
+                .iter()
+                .map(|path| path.as_str().to_owned())
+                .collect(),
+            agents: named(&self.agents),
+            new_agent_preset: self.new_agent_preset.clone(),
+            default_slot: named(&self.well_known.default_slot),
+            new_agent_preset_unset: self.well_known.new_agent_preset_unset,
+            roles: self.well_known.roles.clone(),
+            plan_digest: self.digest(),
+            detach_accepted,
+        }
     }
 
     /// The code a move or rename taking referenced things away is refused with: [`HOOK_UNCONFIRMED`] when only hook
@@ -352,7 +421,7 @@ impl Role {
     }
 
     /// The word a plan's role line names it by.
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Role::Priming => "priming",
             Role::DefaultSettings => "default-settings",
@@ -504,32 +573,7 @@ impl LibraryService {
                 away,
             )
         });
-        let profiles = self.values.registry.list();
-        let named = |ids: &[AgentId]| {
-            let mut named: Vec<(AgentId, String)> = profiles
-                .iter()
-                .filter(|profile| ids.contains(&profile.id))
-                .map(|profile| (profile.id, profile.canonical_name_when_live()))
-                .collect();
-            named.sort_by_key(|(id, _)| *id);
-            named
-        };
-        let agents = named(&referrers.agents);
-        let default_slot = named(&referrers.well_known.default_slot);
-        let plan = DeletePlan {
-            presets: referrers
-                .presets
-                .iter()
-                .map(|path| path.as_str().to_owned())
-                .collect(),
-            agents,
-            new_agent_preset: referrers.new_agent_preset.clone(),
-            default_slot,
-            new_agent_preset_unset: referrers.well_known.new_agent_preset_unset,
-            roles: referrers.well_known.roles.clone(),
-            plan_digest: referrers.digest(),
-            detach_accepted: !targets.is_empty(),
-        };
+        let plan = referrers.plan(&self.values.registry.list(), !targets.is_empty());
         (referrers, plan)
     }
 }

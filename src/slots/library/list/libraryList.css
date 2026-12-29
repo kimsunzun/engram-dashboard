@@ -7,22 +7,6 @@
   border-radius: var(--radius-control);
 }
 
-/* The name field's refusal, on the field's own line. */
-.library-list-row .ui-field {
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-}
-.library-list-row .ui-field-error {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 60%;
-  margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .library-list-row:hover {
   background: var(--row-hover-bg);
   outline: var(--row-hover-outline);

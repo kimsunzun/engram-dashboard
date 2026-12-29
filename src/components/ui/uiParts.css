@@ -234,6 +234,14 @@
     margin-right: 6px;
     vertical-align: -2px;
   }
+  .ui-field-error-box {
+    padding: 5px 8px;
+    border-color: var(--status-danger);
+    border-radius: var(--radius-control);
+  }
+  .ui-field-error-box > .ui-field-error {
+    margin-top: 0;
+  }
   .ui-input {
     box-sizing: border-box;
     width: 100%;

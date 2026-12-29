@@ -2246,12 +2246,14 @@ fn move_answer(agents: Vec<AgentId>) -> Value {
             },
         ],
         "mapping": [{ "from": "library/a.md", "to": "library/rules/a.md", "exact": false }],
-        "detached": ["library/s"],
+        "detached": ["library/s/SKILL.md"],
+        "detached_exact": ["library/s"],
         "written": ["library/p.yaml"],
         "skipped": [{ "path": "library/q.yaml", "code": "yaml-syntax", "args": {}, "line": 2 }],
         "trees": [{ "mount": "library", "git": true, "top": "C:/lib" }],
         "agents": agents,
         "stopped": null,
+        "unfixed": null,
         "new_agent_preset": { "preset": "library/rules/a.md", "set": true },
     })
 }
@@ -2264,13 +2266,43 @@ fn delete_answer(agents: Vec<AgentId>) -> Value {
             "code": null, "args": null,
         }],
         "detached": ["library/a.md"],
+        "detached_exact": ["library/h"],
         "written": ["library/p.yaml"],
         "skipped": [],
         "agents": agents,
         "stopped": {
             "path": null, "code": "profile-store-refused", "args": { "why": "w" }, "message": "m",
         },
+        "unfixed": { "presets": ["library/z.yaml"], "agents": agents, "new_agent_preset": true },
         "new_agent_preset": { "preset": "built-in/presets/default.yaml", "set": false },
+    })
+}
+
+fn delete_plan_answer() -> Value {
+    json!({
+        "items": [
+            {
+                "path": "library/a.md", "would": "delete", "reason": null,
+                "plan": {
+                    "presets": ["library/p.yaml"], "agents": [{ "id": "x", "name": "bob" }],
+                    "new_agent_preset": {
+                        "path": "library/a.md", "detach_resets_to": "built-in/presets/default.yaml",
+                    },
+                    "default_slot": [{ "id": "y", "name": "ann" }], "new_agent_preset_unset": true,
+                    "roles": [{ "role": "priming", "path": "built-in/priming/default.md" }],
+                },
+            },
+            {
+                "path": "library/d/x.md", "would": "skip",
+                "reason": { "code": "inside-given-folder", "args": { "folder": "library/d" }, "line": null },
+                "plan": null,
+            },
+        ],
+        "plan": {
+            "presets": [], "agents": [], "new_agent_preset": null, "default_slot": [],
+            "new_agent_preset_unset": false, "roles": [],
+        },
+        "plan_digest": "d4",
     })
 }
 
@@ -2375,6 +2407,20 @@ fn each_file_verb_hands_the_port_the_values_the_caller_typed() {
             }),
         ),
         (
+            "library.deletePlan",
+            json!({ "paths": ["library/a.md", "\"b c.md\""] }),
+            delete_plan_answer(),
+            "plan_delete",
+            json!({ "paths": ["library/a.md", "\"b c.md\""], "root_generation": null }),
+        ),
+        (
+            "library.deletePlan",
+            json!({ "paths": [], "root_generation": 9 }),
+            delete_plan_answer(),
+            "plan_delete",
+            json!({ "paths": [], "root_generation": 9 }),
+        ),
+        (
             "library.listTrash",
             json!({}),
             json!({ "mounts": [] }),
@@ -2446,8 +2492,8 @@ fn each_file_verb_hands_the_port_the_values_the_caller_typed() {
 }
 
 /// ADR-0419: a move, a rename and a delete answer the port's rows unchanged, with the agents named from one roster
-/// read and an id the roster no longer holds dropped; a copy, the trash view, a restore and an emptying are carried as
-/// built.
+/// read and an id the roster no longer holds dropped; a copy, a delete's preview (its agents named by the library), the
+/// trash view, a restore and an emptying are carried as built.
 #[test]
 fn file_answers_are_carried_with_the_agents_named_from_the_roster() {
     let (bob, ann, gone) = (AgentId::new_v4(), AgentId::new_v4(), AgentId::new_v4());
@@ -2481,6 +2527,7 @@ fn file_answers_are_carried_with_the_agents_named_from_the_roster() {
     )
     .expect("delete");
     let mut expected = delete_answer(Vec::new());
+    expected["unfixed"]["agents"] = named.clone();
     expected["agents"] = named;
     assert_eq!(out, expected);
 
@@ -2525,6 +2572,11 @@ fn file_answers_are_carried_with_the_agents_named_from_the_roster() {
             "library.copy",
             json!({ "paths": ["library/a.md"], "to_folder": "library/b" }),
             copied,
+        ),
+        (
+            "library.deletePlan",
+            json!({ "paths": ["library/a.md"] }),
+            delete_plan_answer(),
         ),
         ("library.listTrash", json!({}), trash),
         (
@@ -2589,6 +2641,17 @@ fn a_file_refusal_carries_its_plan_forms_and_stagings_untouched() {
             "library.copy",
             json!({ "paths": ["library/a.md"], "to_folder": "team" }),
             refused(PortClass::Conflict, "root-generation-stale", stagings, None),
+            ErrorCode::Conflict,
+        ),
+        (
+            "library.deletePlan",
+            json!({ "paths": ["library/a.md"], "root_generation": 7 }),
+            refused(
+                PortClass::Conflict,
+                "root-generation-stale",
+                json!({ "given": 7, "current": 8 }),
+                None,
+            ),
             ErrorCode::Conflict,
         ),
         (

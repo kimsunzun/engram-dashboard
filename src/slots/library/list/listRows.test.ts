@@ -2,15 +2,19 @@ import { describe, expect, it } from 'vitest'
 
 import type { LibraryListOk } from '../../../api/busTypes'
 import {
+  changesExtension,
   doubleClickAction,
   filterWireKinds,
   firstFreeNumber,
   listItems,
   matchParts,
+  nameOnDisk,
   NEW_ITEM_KINDS,
   newItemRow,
   numberedName,
   parentFolder,
+  changeBlock,
+  rowAfter,
   selectionKind,
   sortItems,
   toggledFilter,
@@ -159,6 +163,42 @@ describe('row helpers', () => {
       'preset',
       'file',
     ])
+  })
+
+  it("a mount's top and a folder behind a link can be neither renamed nor deleted; everything else can, in the built-in too", () => {
+    const blocked = (path: string, extra: Partial<ListItem> = {}) => changeBlock(item('Folder', { path, ...extra }))
+    expect(blocked('team')).toBe('mount')
+    expect(blocked('built-in')).toBe('builtin')
+    expect(blocked('team/link', { kind: null, problem: { code: 'path-through-link', args: {} } })).toBe('link')
+    expect(blocked('team/broken.yaml', { kind: null, problem: { code: 'yaml-syntax', args: {} } })).toBeNull()
+    expect(blocked('built-in/presets')).toBeNull()
+  })
+
+  it.each([
+    ['a.md', 'a.txt', true],
+    ['a.md', 'a', true],
+    ['a.b.md', 'a.b', true],
+    ['a.md', 'b.md', false],
+    ['a.md', 'a.MD', false],
+    ['LICENSE', 'LICENSE.md', false],
+  ])('a file %s renamed to %s changes or drops its extension: %s; a folder never does', (from, to, changes) => {
+    expect(changesExtension(item('Instruction', { path: `m/${from}`, name: from }), to)).toBe(changes)
+    expect(changesExtension(item('Folder', { path: `m/${from}`, name: from }), to)).toBe(false)
+  })
+
+  it.each([
+    ['the next row', ['a', 'b', 'c', 'd'], 'b', ['a', 'b', 'c', 'd'], 'c'],
+    ['the next one still shown', ['a', 'b', 'c', 'd'], 'b', ['a', 'd'], 'd'],
+    ['the one before the last', ['a', 'b', 'c'], 'c', ['a', 'b'], 'b'],
+    ['none', ['a'], 'a', ['a'], null],
+    ['none for a row that was not there', ['a'], 'x', [], null],
+  ])('after a row left: %s', (_what, before, gone, shown, next) => {
+    expect(rowAfter(before, gone, shown)).toBe(next)
+  })
+
+  it('the name on disk is the last part of the path, whatever name a skill gives itself', () => {
+    expect(nameOnDisk(item('Skill', { path: 'm/review-old', name: 'review' }))).toBe('review-old')
+    expect(nameOnDisk(item('Folder', { path: 'm', name: 'm' }))).toBe('m')
   })
 
   it('a double-click enters a folder, opens a file, does nothing on a preset or a folder behind a link', () => {

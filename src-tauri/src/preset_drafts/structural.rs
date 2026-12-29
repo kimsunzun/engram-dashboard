@@ -11,22 +11,23 @@ use super::entry::{key_for, name_of, Entry, Key, UNKNOWN_FILE};
 use super::notices::{changed_event, Emit};
 use super::rewrite::{self, key as path_key, rewrite_lists, within, MapRow};
 use super::types::{
-    refused, ApplyMapAnswer, DraftNotice, DraftRefusal, DraftSnapshot, ForgetAnswer, MapNotice,
-    MovedKey, INVALID_ARGUMENT,
+    refused, ApplyMapAnswer, DraftNotice, DraftRefusal, DraftSnapshot, MapNotice, MovedKey,
+    INVALID_ARGUMENT,
 };
 use super::PresetDrafts;
 
 impl PresetDrafts {
     /// `draft_apply_map` — one structural reply applied to every draft of `daemon_id`, open or not: drafts at `trashed` keys
-    /// (equal or under) are forgotten first, then every list follows `mapping` / `removed` (`current` always, `baseline` too when
-    /// the key after mapping is in `written`), then mapped keys move with their files and view counts — one whose new key still
-    /// holds another draft stays where it is.
+    /// (equal or under) are forgotten first, then every list follows `mapping` / `removed` / `removed_exact` (`current` always,
+    /// `baseline` too when the key after mapping is in `written`), then mapped keys move with their files and view counts — one
+    /// whose new key still holds another draft stays where it is.
     // ADR-0525 decision 3 (amends ADR-0338 decision 8)
     pub fn apply_map(
         &self,
         daemon_id: &str,
         mapping: Vec<MapRow>,
         removed: Vec<String>,
+        removed_exact: Vec<String>,
         written: Vec<String>,
         trashed: Vec<String>,
     ) -> Result<ApplyMapAnswer, DraftRefusal> {
@@ -48,6 +49,7 @@ impl PresetDrafts {
             })
             .collect::<Result<Vec<_>, DraftRefusal>>()?;
         let removed = check_paths("removed", &removed)?;
+        let removed_exact = check_paths("removed_exact", &removed_exact)?;
         let written = check_paths("written", &written)?;
         let trashed = check_paths("trashed", &trashed)?;
         self.read_files(&daemon_id);
@@ -97,13 +99,15 @@ impl PresetDrafts {
                     if let Some(lists) = entry.lists.as_mut() {
                         let target = path_key(new_path.as_deref().unwrap_or(&entry.path));
                         let file_rewritten = written.iter().any(|path| path_key(path) == target);
-                        if let Some(current) = rewrite_lists(&lists.current, &mapping, &removed) {
+                        if let Some(current) =
+                            rewrite_lists(&lists.current, &mapping, &removed, &removed_exact)
+                        {
                             lists.current = current;
                             changed = true;
                         }
                         if file_rewritten {
                             if let Some(baseline) =
-                                rewrite_lists(&lists.baseline, &mapping, &removed)
+                                rewrite_lists(&lists.baseline, &mapping, &removed, &removed_exact)
                             {
                                 lists.baseline = baseline;
                                 baseline_changed = true;
@@ -227,6 +231,7 @@ impl PresetDrafts {
                 op,
                 mapping,
                 removed,
+                removed_exact,
                 moved,
                 displaced: displaced.iter().map(|(path, _)| path.clone()).collect(),
             };
@@ -266,33 +271,5 @@ impl PresetDrafts {
         };
         self.emit(out);
         Ok(answer)
-    }
-
-    /// `draft_forget` — the drafts of `daemon_id` at `paths` or under them go, with their files (a delete's `done` items).
-    pub fn forget(
-        &self,
-        daemon_id: &str,
-        paths: Vec<String>,
-    ) -> Result<ForgetAnswer, DraftRefusal> {
-        let daemon_id = check_daemon_id(daemon_id)?;
-        let paths = check_paths("paths", &paths)?;
-        self.read_files(&daemon_id);
-        let now = self.now();
-        let mut out = Vec::new();
-        let mut forgotten = Vec::new();
-        {
-            let mut s = sync::lock(&self.state);
-            s.refuse_if_closing()?;
-            for key in s.daemon_keys(&daemon_id) {
-                if paths.iter().any(|path| within(&s.entries[&key].path, path)) {
-                    let entry = s.entries.remove(&key).expect("listed above");
-                    out.push(changed_event(&daemon_id, &entry.path, (false, false)));
-                    forgotten.push(entry.path.clone());
-                    s.drop_files(&key, entry, now);
-                }
-            }
-        }
-        self.emit(out);
-        Ok(ForgetAnswer { forgotten })
     }
 }

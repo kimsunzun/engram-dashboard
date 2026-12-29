@@ -39,6 +39,8 @@ export interface ContextMenuItem {
   danger?: boolean
   /** Drawn dimmed; pressing it neither runs nor closes, and a submenu row does not open. */
   disabled?: boolean
+  /** Why it is disabled — the row's tooltip while it is. Not drawn on a submenu row. */
+  disabledReason?: string
   /** The key that runs the row's action here, drawn right-aligned (ADR-0535 — the caller works it out); absent = none. */
   keyLabel?: string
   onSelect?: () => void
@@ -220,6 +222,7 @@ function LeafRow({ item, prefix, act }: { item: ContextMenuItem; prefix: string;
       {...(item.checked === undefined ? { role: 'menuitem' } : { role: 'menuitemcheckbox', 'aria-checked': item.checked })}
       {...(enabled ? {} : { 'aria-disabled': true, [`data-${prefix}-disabled`]: '' })}
       tabIndex={-1}
+      title={enabled ? undefined : item.disabledReason}
       data-danger={item.danger ? '' : undefined}
       className="ui-menu-row"
       style={ROW_STYLE}

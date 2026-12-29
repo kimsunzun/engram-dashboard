@@ -1145,6 +1145,60 @@ describe('F6 and Shift+F6', () => {
     expect(document.activeElement).toBe(first)
   })
 
+  // A tree's row stops its focus event (react-arborist's `DefaultRow`, `AgentTreeRow`), but for one that React gives back during a commit.
+  describe('the row of a tree that had the focus last', () => {
+    const stopped = (id: string, created_at: number) =>
+      ({ id, name: '', display_name: id, parent_id: null, cwd: `C:/${id}`, command: { kind: 'Program', program: 'x', args: [] }, last_failure: null, last_failure_reason: null, created_at }) as unknown as AgentProfile
+    const row = (id: string) => document.querySelector(`[data-agent-row="${id}"]`)!
+    const item = (id: string) => row(id).closest('[role="treeitem"]')
+    /** The tree beside a terminal, and another tab. mike was pressed, another agent's start moved its row, and then delta was pressed. */
+    async function pressed(): Promise<void> {
+      useAgentStore.setState({ agents: [info('t1')], profiles: [stopped('mike', 1), stopped('delta', 2), stopped('golf', 3)] })
+      await open([tab('v1', beside(agent('t1'), holding('tree', { type: 'agent_list' }))), tab('v2', agent('t1'))], 'term-t1')
+      await mousePress(row('mike'))
+      act(() => useAgentStore.setState(s => ({ agents: [...s.agents, { ...info('x'), id: 'golf' }] })))
+      expect(document.activeElement).toBe(item('mike'))
+      await mousePress(row('delta'))
+      expect(document.activeElement).toBe(item('delta'))
+    }
+
+    it('F6 comes back to it, each time to the last one, and Del asks about it', async () => {
+      await pressed()
+      await mousePress(at('term-t1'))
+      await press('f6')
+      expect(document.activeElement).toBe(item('delta'))
+      fireEvent.keyDown(document.activeElement!, { key: 'Delete', code: 'Delete' })
+      expect(screen.getByRole('alertdialog').textContent).toContain('delta')
+      fireEvent.click(screen.getByTestId('agent-delete-cancel'))
+      await settled()
+      await mousePress(row('golf'))
+      await mousePress(at('term-t1'))
+      await press('f6')
+      expect(document.activeElement).toBe(item('golf'))
+    })
+
+    it('so does the tab, shown again', async () => {
+      await pressed()
+      await press('ctrl+2')
+      await isShown('v2')
+      expect(focused()).toBe('term-t1')
+      await press('ctrl+1')
+      await isShown('v1')
+      expect(document.activeElement).toBe(item('delta'))
+    })
+
+    it('a menu open in another slot closes when F6 takes the focus to it', async () => {
+      await pressed()
+      await mousePress(at('term-t1'))
+      fireEvent.contextMenu(frame('t1'))
+      await settled()
+      expect(screen.getByRole('menu').contains(document.activeElement)).toBe(true)
+      await press('f6')
+      expect(document.activeElement).toBe(item('delta'))
+      expect(screen.queryByRole('menu')).toBeNull()
+    })
+  })
+
   it('the ring stays on the last content slot while the focus is in a control slot, and follows into a content slot', async () => {
     await open([tab('v1', beside(agent('t1'), beside(settings('s'), empty('e1'))))], 'term-t1')
     await press('f6')

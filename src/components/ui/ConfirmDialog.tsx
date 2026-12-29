@@ -39,6 +39,8 @@ interface ConfirmBase {
   title: ReactNode
   /** What goes under the title — a line, or nodes such as a referrer list. */
   body?: ReactNode
+  /** `DialogProps.maxWidth`, for buttons that need more than the default. */
+  maxWidth?: number
   /** The confirmed act's outcome while the dialog stays open — a refusal, no answer (head). */
   notice?: ReactNode
   confirmLabel: string
@@ -87,6 +89,7 @@ export function ConfirmDialog({
   testId,
   title,
   body,
+  maxWidth,
   notice,
   confirmLabel,
   cancelLabel,
@@ -151,6 +154,7 @@ export function ConfirmDialog({
       testId={`${testId}-overlay`}
       role="alertdialog"
       title={title}
+      maxWidth={maxWidth}
       describedBy={body !== undefined ? bodyId : undefined}
       questionKey={questionKey}
       appearedByItself={appearedByItself}

@@ -242,49 +242,57 @@ describe('presetDraft — mapLists follows the shell\'s rewrite rule (rewrite.rs
       skills('lib/a/one', 'lib/a/two/x', 'lib/ab', 'lib/z'),
       [row('lib/a', 'lib/b', false), row('lib/b/one', 'lib/c', true), row('lib/z', 'lib/y', true)],
       [],
+      [],
     )
     expect(skillPaths(out)).toEqual(['lib/c', 'lib/b/two/x', 'lib/ab', 'lib/y'])
   })
 
   it('an exact row maps only the path itself', () => {
-    expect(skillPaths(mapLists(skills('lib/a', 'lib/a/inner'), [row('lib/a', 'lib/b', true)], []))).toEqual(['lib/b', 'lib/a/inner'])
+    expect(skillPaths(mapLists(skills('lib/a', 'lib/a/inner'), [row('lib/a', 'lib/b', true)], [], []))).toEqual(['lib/b', 'lib/a/inner'])
   })
 
   it('folder strings are left alone', () => {
     const start = lists({ skills: [e('lib/a/s')], folders: [e('lib/a'), e('lib/a/x')] })
-    const out = mapLists(start, [row('lib/a', 'lib/b', false)], ['lib/a'])
+    const out = mapLists(start, [row('lib/a', 'lib/b', false)], ['lib/a'], [])
     expect(out.folders).toEqual([e('lib/a'), e('lib/a/x')])
   })
 
   it('two same paths in a rewritten list keep the first place', () => {
-    expect(skillPaths(mapLists(skills('lib/new', 'lib/x', 'lib/old'), [row('lib/old', 'lib/new', true)], []))).toEqual(['lib/new', 'lib/x'])
+    expect(skillPaths(mapLists(skills('lib/new', 'lib/x', 'lib/old'), [row('lib/old', 'lib/new', true)], [], []))).toEqual(['lib/new', 'lib/x'])
   })
 
   it('a list the rewrite does not touch keeps its duplicates', () => {
     const start = lists({ skills: [e('lib/s'), e('lib/s')], presets: [e('lib/old')] })
-    const out = mapLists(start, [row('lib/old', 'lib/new', true)], [])
+    const out = mapLists(start, [row('lib/old', 'lib/new', true)], [], [])
     expect(skillPaths(out)).toEqual(['lib/s', 'lib/s'])
     expect(out.presets).toEqual([e('lib/new')])
   })
 
   it('items equal to or under a removed path go', () => {
-    expect(skillPaths(mapLists(skills('lib/gone', 'lib/gone/inner', 'lib/gone2', 'lib/kept'), [], ['lib/gone']))).toEqual(['lib/gone2', 'lib/kept'])
+    expect(skillPaths(mapLists(skills('lib/gone', 'lib/gone/inner', 'lib/gone2', 'lib/kept'), [], ['lib/gone'], []))).toEqual(['lib/gone2', 'lib/kept'])
+  })
+
+  it('an item equal to a removedExact path goes, what lies under it stays', () => {
+    const start = skills('LIB/Gone', 'lib/gone/inner', 'lib/gone2')
+    expect(skillPaths(mapLists(start, [], [], ['lib/gone']))).toEqual(['lib/gone/inner', 'lib/gone2'])
+    // Judged on the path it had too: the rows would have taken it along.
+    expect(skillPaths(mapLists(start, [row('lib/gone', 'lib/new', false)], [], ['lib/gone']))).toEqual(['lib/new/inner', 'lib/gone2'])
   })
 
   it('a removed item is judged on the path it had, before the rows map it', () => {
-    expect(skillPaths(mapLists(skills('lib/a/s', 'lib/b/t'), [row('lib/b', 'lib/a', false)], ['lib/a']))).toEqual(['lib/a/t'])
+    expect(skillPaths(mapLists(skills('lib/a/s', 'lib/b/t'), [row('lib/b', 'lib/a', false)], ['lib/a'], []))).toEqual(['lib/a/t'])
   })
 
   it('paths compare by the daemon\'s path identity (case folded); a tag stays with its row', () => {
     const start = lists({ presets: [], instructions: [], settings: [], folders: [], skills: [e('LIB/A/one', 'codex'), e('lib/b')] })
-    const out = mapLists(start, [row('lib/a', 'lib/b', false)], [])
+    const out = mapLists(start, [row('lib/a', 'lib/b', false)], [], [])
     expect(out.skills).toEqual([e('lib/b/one', 'codex'), e('lib/b')])
-    expect(skillPaths(mapLists(skills('Lib/X', 'lib/y'), [row('lib/x', 'lib/y', true)], []))).toEqual(['lib/y'])
+    expect(skillPaths(mapLists(skills('Lib/X', 'lib/y'), [row('lib/x', 'lib/y', true)], [], []))).toEqual(['lib/y'])
   })
 
   it('nothing to change answers the same lists', () => {
     const start = skills('lib/a')
-    expect(mapLists(start, [row('lib/z', 'lib/y', false)], ['lib/q'])).toBe(start)
+    expect(mapLists(start, [row('lib/z', 'lib/y', false)], ['lib/q'], [])).toBe(start)
   })
 
   it('applyMap rewrites every snapshot of the history, so an undo never writes an old path back, and follows a moved key', () => {
@@ -293,6 +301,7 @@ describe('presetDraft — mapLists follows the shell\'s rewrite rule (rewrite.rs
     v = applyMap(v, {
       mapping: [row('team/a.md', 'team/z.md', true)],
       removed: [],
+      removed_exact: [],
       moved: [{ from: 'P', to: 'q' }],
     })
     expect(v.path).toBe('q')

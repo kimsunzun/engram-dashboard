@@ -42,7 +42,7 @@ import { slotIds } from './dock/dockedTree'
 import { windowFrame } from './dock/windowFrame'
 import { drawn, FAILED_START, focusContent, giveFocus, terminalInput, textSelectedIn } from './terminalFocus'
 
-/** What had the focus last in each tab and in each slot of this window, by the id of either. */
+/** What had the focus last in each tab and in each slot of this window, by the id of either. Written down the tree: a tree's row stops its focus event on the way up. */
 const lastFocused = new Map<string, Element>()
 
 const SLOT_ROOT = `[${SLOT_ROOT_ATTR}]`
@@ -235,7 +235,9 @@ export default function ShownTabFocus({ shown, bar }: { shown: string | null; ba
         if (!textSelectedIn(place)) want()
       }, 0)
     }
-    document.addEventListener('focusin', onFocusIn)
+    // Down the tree too: react-arborist's rows stop the event before it gets back up here (`AgentTreeRow`, `DefaultRow`), but for a focus React gives back
+    //   during a commit — then that row, not the one pressed since, would be the last.
+    document.addEventListener('focusin', onFocusIn, true)
     // Down the tree: Tauri's drag script stops a press on the drag spot on its way up (`titleRow/dragRegion.ts`).
     document.addEventListener('mousedown', onMouseDown, true)
     document.addEventListener('mouseup', onMouseUp, true)
@@ -248,7 +250,7 @@ export default function ShownTabFocus({ shown, bar }: { shown: string | null; ba
       want()
     })
     return () => {
-      document.removeEventListener('focusin', onFocusIn)
+      document.removeEventListener('focusin', onFocusIn, true)
       document.removeEventListener('mousedown', onMouseDown, true)
       document.removeEventListener('mouseup', onMouseUp, true)
       row?.removeEventListener('dragend', want)

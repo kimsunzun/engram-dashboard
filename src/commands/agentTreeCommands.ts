@@ -6,10 +6,15 @@
 // ADR-0055
 // ADR-0503 d6: `agent` is marked (`agentArgs`), so on the bus the daemon resolves a name to the id before `run`; an in-window call
 //   skips the daemon and stays id-only — `run` keeps its id check.
+// `agentTree.rename` and `agentTree.delete` are the keys of the focused row (F2, Del), window-only (no `help`): over the bus an agent is renamed with
+//   `agent.rename`, and no command deletes one.
 
 import { t } from '../i18n'
+import { AREA } from '../keymap/areas'
+import { isMacPlatform } from '../keymap/platform'
+import { registerDefaultKeybindings, type DefaultRowInput } from '../keymap/rows'
 import { AGENT_ROW_COMMAND } from './agentLinks'
-import { CommandFailure, register } from './registry'
+import { CommandFailure, register, type KeyContext } from './registry'
 
 /**
  * A mounted tree's row select: when the tree is shown (not in a hidden tab) and has `agentId`'s row, selects and scrolls to it —
@@ -70,3 +75,88 @@ register({
     return { selected: false }
   },
 })
+
+/** Command ids of the tree's keys. */
+export const AGENT_TREE_COMMANDS = { rename: 'agentTree.rename', delete: 'agentTree.delete' } as const
+
+/** What a mounted tree does for its keys: the same as the entries of a row's menu, and nothing where that has no such entry or a dimmed one. */
+export interface AgentTreeKeyHandlers {
+  /** A person's name field is open in it. */
+  naming(): boolean
+  /**
+   * Opens the name field on the row of `agentId`, absent = the focused row of the tree that holds the focus; `false` = not in this tree, or not now.
+   * `byPerson` = the field takes the focus; for an agent no focus moves.
+   */
+  rename(agentId: string | undefined, byPerson: boolean): boolean
+  /** Asks the person whether to delete the agent of the focused row; `false` as for `rename`. */
+  delete(): boolean
+}
+
+const trees = new Set<{ readonly current: AgentTreeKeyHandlers }>()
+
+/** Hands the keys to a mounted tree, by a ref to its handlers of the latest render; returns the withdrawal (on unmount). */
+export function attachAgentTreeKeys(handlers: { readonly current: AgentTreeKeyHandlers }): () => void {
+  trees.add(handlers)
+  return () => {
+    trees.delete(handlers)
+  }
+}
+
+/** The focus is on the tree or a row of it, not on what a row holds (the name field): the target of a key is the focused element. */
+const onTreeItself = ({ target }: KeyContext): boolean =>
+  target !== null && target.matches('[role="tree"], [role="treeitem"]') && target.closest('[data-agent-list]') !== null
+
+register({
+  id: AGENT_TREE_COMMANDS.rename,
+  title: () => t('agent.rowRename'),
+  category: 'agent',
+  when: onTreeItself,
+  oncePerPress: true,
+  run: (args, context) => {
+    const agent = args?.agent
+    if (agent !== undefined && (typeof agent !== 'string' || !AGENT_ID.test(agent))) {
+      throw new CommandFailure('INVALID_ARGUMENT', `[${AGENT_TREE_COMMANDS.rename}] agent takes the agent id (a UUID); got ${JSON.stringify(agent)}`)
+    }
+    const byPerson = context?.human === true
+    if (!byPerson && [...trees].some(tree => tree.current.naming())) {
+      throw new CommandFailure(
+        'CONFLICT',
+        `[${AGENT_TREE_COMMANDS.rename}] a person is naming an agent in the tree; call again once that is done, or rename with agent.rename {target, name}`,
+      )
+    }
+    return [...trees].some(tree => tree.current.rename(agent, byPerson))
+  },
+})
+
+register({
+  id: AGENT_TREE_COMMANDS.delete,
+  title: () => t('agent.rowCancelReserved'),
+  category: 'agent',
+  when: onTreeItself,
+  oncePerPress: true,
+  run: (_args, context) => {
+    // As `libraryScreen.delete` (ADR-0581): the question is a dialog over the whole window, so an agent brings up none.
+    if (context?.human !== true) {
+      throw new CommandFailure(
+        'CONFLICT',
+        `[${AGENT_TREE_COMMANDS.delete}] asks the person in this window, so only a person's key runs it; no command deletes an agent — ask the person to do it`,
+      )
+    }
+    return [...trees].some(tree => tree.current.delete())
+  },
+})
+
+/**
+ * ADR-0568: F2 and Del as in File Explorer and VS Code's explorer; Shift+Del too, as in the library list (`libraryKeyRows`), and no rows on a Mac, as
+ * there. In a terminal both keys are the program's: these rows are the tree's alone.
+ */
+export function agentTreeKeyRows(mac: boolean): DefaultRowInput[] {
+  if (mac) return []
+  return [
+    { key: 'f2', area: AREA.agentlist, command: AGENT_TREE_COMMANDS.rename },
+    { key: 'delete', area: AREA.agentlist, command: AGENT_TREE_COMMANDS.delete },
+    { key: 'shift+delete', area: AREA.agentlist, command: AGENT_TREE_COMMANDS.delete },
+  ]
+}
+
+registerDefaultKeybindings(agentTreeKeyRows(isMacPlatform()))

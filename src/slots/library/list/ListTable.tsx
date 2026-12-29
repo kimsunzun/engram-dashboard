@@ -3,11 +3,12 @@
 //   It only draws and reports gestures; the pane owns what they do.
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
-import { useVirtualizer } from '@tanstack/react-virtual'
+import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
 import { ArrowDown, ArrowUp, TriangleAlert } from 'lucide-react'
 
 import { TextLink } from '../../../components/ui/Button'
 import type { ContextMenuItem } from '../../../components/ui/ContextMenu'
+import type { Rect } from '../../../components/ui/floatingPlacement'
 import { useRowHeight } from '../../../device/pointer'
 import { longPressSelects } from '../../../device/presses'
 import { tapOpens } from '../../../device/tapOpen'
@@ -17,10 +18,11 @@ import { SoftDisabledButton } from '../../../components/ui/SoftDisabledButton'
 import { t } from '../../../i18n'
 import { problemReason } from '../../../lib/launchText'
 import { EMPTY_TEXT } from '../emptyLook'
+import { useFocusToList } from '../focusToList'
 import { kindIcon } from '../kindIcon'
 import type { LibrarySortColumn } from '../libraryActions'
 import { mountStateCue } from '../mountState'
-import { matchParts, parentFolder, type ListItem } from './listRows'
+import { matchParts, nameOnDisk, parentFolder, type ListItem } from './listRows'
 
 // ADR-0546: the row of Chrome's history page and of its compact side panel lists.
 const ROW_HEIGHT = 36
@@ -47,10 +49,16 @@ export interface ListTableProps {
   selection: ReadonlySet<string>
   /** The one focused row — kept in view (a key moved it, or an item was just made off-screen). */
   focused: string | null
-  /** The item whose name is being edited right after New — its row shows a name field, starting from `draft`, with `error` beside it. */
-  editing: { path: string; draft: string; error: string | null } | null
-  /** `name` null = Esc; `byEnter` false = Esc, or the focus left the field. */
-  onEditDone(path: string, name: string | null, byEnter: boolean): void
+  /**
+   * The item whose name is being edited — its row shows a name field, starting from `draft`, with `error` under it, is scrolled to and
+   * stays mounted wherever the list is scrolled then. `takesFocus` = the field takes the focus as it is drawn.
+   */
+  editing: { path: string; draft: string; error: string | null; takesFocus: boolean } | null
+  /** Enter, or Esc (`name` null). */
+  onEditDone(path: string, name: string | null): void
+  /** The focus went from the field to somewhere else in this window; whether that ends it is the pane's to say. */
+  onEditLeft(path: string, name: string): void
+  onEditFocused(path: string): void
   /** Each change typed in the name field — kept by the pane, so a field the virtual window draws again starts from it. */
   onEditDraft(path: string, draft: string): void
   onRowClick(item: ListItem, e: ReactMouseEvent): void
@@ -98,6 +106,8 @@ export default function ListTable(props: ListTableProps) {
   const { items, query, emptyLine } = props
   const scrollRef = useRef<HTMLDivElement>(null)
   const rowHeight = useRowHeight(ROW_HEIGHT)
+  const editingPath = props.editing?.path ?? null
+  const editingIndex = editingPath === null ? -1 : items.findIndex(item => item.path === editingPath)
   const virtualizer = useVirtualizer({
     count: emptyLine === null ? items.length : 0,
     getScrollElement: () => scrollRef.current,
@@ -106,13 +116,25 @@ export default function ListTable(props: ListTableProps) {
     paddingStart: HEADER_HEIGHT,
     // A row scrolled to at the top lands under the sticky header, not behind it.
     scrollPaddingStart: HEADER_HEIGHT,
+    // Scrolled out, a field that is taken away would lose the focus and the keys typed next.
+    rangeExtractor: range => {
+      const rows = defaultRangeExtractor(range)
+      return editingIndex < 0 || rows.includes(editingIndex) ? rows : [...rows, editingIndex].sort((a, b) => a - b)
+    },
   })
   useEffect(() => virtualizer.measure(), [rowHeight, virtualizer])
   const focusedIndex = props.focused === null ? -1 : items.findIndex(item => item.path === props.focused)
   useEffect(() => {
     if (focusedIndex >= 0) virtualizer.scrollToIndex(focusedIndex, { align: 'auto' })
   }, [focusedIndex, virtualizer])
+  useEffect(() => {
+    if (editingIndex >= 0) virtualizer.scrollToIndex(editingIndex, { align: 'auto' })
+    // Once per edit: the person may scroll away from the field.
+  }, [editingPath, virtualizer])
   const columns = query === null ? COLUMNS : SEARCH_COLUMNS
+  const drawn = virtualizer.getVirtualItems().map(({ index, start }) => ({ index, start }))
+  // In a hidden tab the box has no height and the window no range: without its row the field would go, and what is typed in it.
+  if (editingIndex >= 0 && !drawn.some(row => row.index === editingIndex)) drawn.push({ index: editingIndex, start: HEADER_HEIGHT + editingIndex * rowHeight })
   return (
     <div role="grid" aria-label={t('libraryList.items')} aria-rowcount={items.length + 1} className="flex min-h-0 flex-1 flex-col">
       <div
@@ -149,7 +171,7 @@ export default function ListTable(props: ListTableProps) {
               </p>
             </div>
           ) : (
-            virtualizer.getVirtualItems().map(v => <Row key={items[v.index].path} {...props} item={items[v.index]} top={v.start} height={rowHeight} columns={columns} />)
+            drawn.map(row => <Row key={items[row.index].path} {...props} item={items[row.index]} top={row.start} height={rowHeight} columns={columns} />)
           )}
         </div>
       </div>
@@ -204,6 +226,8 @@ function Row(props: ListTableProps & { item: ListItem; top: number; height: numb
   const problem = item.problem && t('libraryList.problem', { reason: problemReason(item.problem) })
   const location = parentFolder(item.path)
   const rowRef = useRef<HTMLDivElement>(null)
+  // A search's location link can have the focus.
+  useFocusToList(rowRef)
   return (
     <div
       ref={rowRef}
@@ -227,8 +251,15 @@ function Row(props: ListTableProps & { item: ListItem; top: number; height: numb
       <div role="gridcell" className="flex min-w-0 items-center gap-2 px-2">
         <Icon size={16} aria-hidden="true" className="shrink-0" />
         {editing?.path === item.path ? (
-          <NameField item={item} draft={editing.draft} error={editing.error} onDraft={draft => props.onEditDraft(item.path, draft)}
-            onDone={(name, byEnter) => props.onEditDone(item.path, name, byEnter)}
+          <NameField
+            item={item}
+            draft={editing.draft}
+            error={editing.error}
+            takesFocus={editing.takesFocus}
+            onDraft={draft => props.onEditDraft(item.path, draft)}
+            onDone={name => props.onEditDone(item.path, name)}
+            onLeft={name => props.onEditLeft(item.path, name)}
+            onFocused={() => props.onEditFocused(item.path)}
           />
         ) : (
           // whitespace-pre keeps a name's own spaces; cut with an ellipsis, the whole name stays in the tooltip.
@@ -320,63 +351,80 @@ function Highlighted({ text, query }: { text: string; query: string | null }) {
   )
 }
 
+/** Where the rows around `el` show: the list's box without the header, which stands over them. */
+function rowsArea(el: Element | null): Rect {
+  const { left, top, right, bottom } = (el?.closest('[data-library-list-body]') ?? document.body).getBoundingClientRect()
+  return { left, top: top + HEADER_HEIGHT, right, bottom }
+}
+
 /**
- * The name field of an item made just now (PRD R17): the name without its extension starts selected; Enter or leaving the field
- * keeps what is typed, Esc keeps the default name. It reports once.
+ * The name field of an item (PRD R17): the name without its extension starts selected, a name already typed has the caret at its end.
+ * It reports Enter, Esc and the focus going elsewhere in this window; the pane decides what each of them does.
  */
 function NameField({
   item,
   draft,
   error,
+  takesFocus,
   onDraft,
   onDone,
+  onLeft,
+  onFocused,
 }: {
   item: ListItem
   draft: string
   error: string | null
+  takesFocus: boolean
   onDraft(draft: string): void
-  onDone(name: string | null, byEnter: boolean): void
+  onDone(name: string | null): void
+  onLeft(name: string): void
+  onFocused(): void
 }) {
   // The text as the field opened — a re-fetch while typing brings a new item object and must not select again.
-  const [initial] = useState(() => ({
-    name: draft,
-    stemEnd: item.kind === 'Folder' || item.folderish || draft.lastIndexOf('.') <= 0 ? draft.length : draft.lastIndexOf('.'),
-  }))
+  const [initial] = useState(() => {
+    const dot = draft.lastIndexOf('.')
+    const stemEnd = item.folderish || dot <= 0 ? draft.length : dot
+    return { name: draft, takesFocus, selection: draft === nameOnDisk(item) || error !== null ? [0, stemEnd] : [draft.length, draft.length] }
+  })
   const ref = useRef<HTMLInputElement>(null)
-  const reported = useRef(false)
-  const report = (name: string | null, byEnter: boolean) => {
-    if (reported.current) return
-    reported.current = true
-    onDone(name, byEnter)
-  }
+  // Its row can leave the list with the focus in it, which sends no blur.
+  useFocusToList(ref)
   useEffect(() => {
     const input = ref.current
-    if (!input) return
-    // Drawn again by the virtual window after a scroll, it takes the focus back only from nowhere (<body>) or from the list —
-    //   never from a control the focus has moved to meanwhile.
+    if (!input || !initial.takesFocus) return
+    // It takes the focus only from nowhere (<body>) or from the list — never from a control the focus has moved to meanwhile.
     const active = document.activeElement
     const list = input.closest('[data-library-list-body]')
     if (active !== null && active !== document.body && !list?.contains(active)) return
     input.focus()
-    input.setSelectionRange(0, initial.stemEnd)
+    input.setSelectionRange(initial.selection[0], initial.selection[1])
   }, [initial])
   return (
     <TextField
       ref={ref}
       data-library-name-field=""
       aria-label={t('libraryList.nameField')}
-      // Beside the field, cut to the row (`libraryList.css`): the row has no line under it. The whole text is the field's tooltip.
       error={error}
-      title={error ?? undefined}
+      errorOver={() => rowsArea(ref.current)}
       defaultValue={initial.name}
       onChange={e => onDraft(e.currentTarget.value)}
       onClick={e => e.stopPropagation()}
       onDoubleClick={e => e.stopPropagation()}
+      onFocus={onFocused}
       onKeyDown={e => {
-        if (e.key === 'Enter') report(e.currentTarget.value, true)
-        else if (e.key === 'Escape') report(null, false)
+        // An Enter or Esc of the IME's own composition (isComposing, keyCode 229 in WebView2) is not the field's.
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return
+        if (e.key !== 'Enter' && e.key !== 'Escape') return
+        // The key ends here: its keypress would press what has the focus by then, the [Cancel] of a question that Enter opened.
+        e.preventDefault()
+        // Held on from what opened the field (a menu's row, a dialog's button).
+        if (e.repeat) return
+        onDone(e.key === 'Enter' ? e.currentTarget.value : null)
       }}
-      onBlur={e => report(e.currentTarget.value, false)}
+      onBlur={e => {
+        // Still the page's focus: the window lost it (Alt+Tab), and gives it back to the field.
+        if (document.activeElement !== e.currentTarget) onLeft(e.currentTarget.value)
+      }}
     />
   )
 }

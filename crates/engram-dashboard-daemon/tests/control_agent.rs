@@ -1351,6 +1351,7 @@ async fn the_listing_carries_both_sources_with_the_help_bytes_intact() {
             "library.addMount",
             "library.copy",
             "library.delete",
+            "library.deletePlan",
             "library.folders",
             "library.list",
             "library.listTrash",

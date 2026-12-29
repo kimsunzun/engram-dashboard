@@ -980,7 +980,7 @@ describe('PresetEditor — the shared draft in the shell (ADR-0522 · ADR-0525)'
       saving: false,
       baseline_unknown: false,
       // Folder prefix rows: applied twice they would nest the folder twice.
-      map: { op: 41, mapping: [{ from: 'team', to: 'team/sub', exact: false }], removed: [], moved: [], displaced: [] },
+      map: { op: 41, mapping: [{ from: 'team', to: 'team/sub', exact: false }], removed: [], removed_exact: [], moved: [], displaced: [] },
     }
     await act(async () => {
       shell.emit('preset-draft:updated', notice)

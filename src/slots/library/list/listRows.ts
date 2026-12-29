@@ -5,6 +5,7 @@
 
 import type { LibraryKind, LibraryListOk, LibraryNewFileArgs, ReasonRow } from '../../../api/busTypes'
 import { isPhone } from '../../../device/phone'
+import { lastPart } from '../../../lib/libraryPath'
 import type { LibraryItemKind } from '../kindIcon'
 import type { LibrarySortColumn } from '../libraryActions'
 
@@ -17,6 +18,7 @@ export const BUILTIN_MOUNT = 'built-in'
 /** One drawn row — a plain folder (`ListFolderRow`, a mount at the top) or an item (`ListRow`). */
 export interface ListItem {
   path: string
+  /** As the row shows it: a skill's is the one its SKILL.md gives, not its folder's (`nameOnDisk`). */
   name: string
   /** `'Folder'` for a plain folder or a mount; `null` for a broken file or the row of a folder behind a link. */
   kind: LibraryItemKind
@@ -196,6 +198,43 @@ export function doubleClickAction(item: ListItem): 'enter' | 'open' | null {
   if (item.kind === 'Preset' || item.problem?.code === 'path-through-link') return null
   // A phone has no local copy of a PC's file to open.
   return isPhone() ? null : 'open'
+}
+
+/**
+ * Why an item can be neither renamed nor deleted in the list: a mount's top (the tree renames and removes it; the built-in never), or behind a
+ * link. `null` = it can.
+ */
+export function changeBlock(item: ListItem): 'mount' | 'builtin' | 'link' | null {
+  if (item.path === BUILTIN_MOUNT) return 'builtin'
+  if (parentFolder(item.path) === null) return 'mount'
+  return item.problem?.code === 'path-through-link' ? 'link' : null
+}
+
+/** The name a rename changes and a delete names, whatever name the row shows. */
+export function nameOnDisk(item: ListItem): string {
+  return lastPart(item.path)
+}
+
+function extensionOf(name: string): string {
+  const dot = name.lastIndexOf('.')
+  return dot > 0 ? name.slice(dot).toLowerCase() : ''
+}
+
+/** Whether the file `item` loses or changes its extension as `name`; a folder has none, whatever dots its name holds. */
+export function changesExtension(item: ListItem, name: string): boolean {
+  const extension = extensionOf(nameOnDisk(item))
+  return !item.folderish && extension !== '' && extension !== extensionOf(name)
+}
+
+/**
+ * The row that has the focus once the one at `gone` has left the list: the next of the rows `before` that is still `shown`, else the one
+ * before it; `null` = none is left.
+ */
+export function rowAfter(before: readonly string[], gone: string, shown: readonly string[]): string | null {
+  const at = before.indexOf(gone)
+  const left = new Set(shown)
+  left.delete(gone)
+  return before.slice(at + 1).find(path => left.has(path)) ?? before.slice(0, Math.max(at, 0)).reverse().find(path => left.has(path)) ?? null
 }
 
 /** The parts of `text` matching `query` (case-insensitive, every occurrence), for highlighting a search hit. */

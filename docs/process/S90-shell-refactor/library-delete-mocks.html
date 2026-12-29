@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>라이브러리 삭제 확인 창 - 비교 그림</title>
+<style>
+body{margin:0;background:#161616;color:#ececec;font:15px/1.6 'Segoe UI','Malgun Gothic',sans-serif}
+main{max-width:1240px;margin:0 auto;padding:32px 24px 64px}
+h1{font-size:24px;margin:0 0 8px}h2{font-size:18px;margin:40px 0 4px}p.d{margin:4px 0 14px;color:#c7c7c7}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:stretch}
+figure{margin:0;display:flex;flex-direction:column}figcaption{font-size:13px;color:#a9a9a9;margin-bottom:6px}
+.stage{flex:1;background:#0f0f0f;border:1px solid #3a3a3a;border-radius:6px;padding:28px 20px;display:flex;align-items:center;justify-content:center}
+.dlg{box-sizing:border-box;background:#2a2a2a;border:1px solid #434343;border-radius:10px;box-shadow:0 12px 40px #000a;padding:20px 22px 18px;width:400px;font-size:13px;line-height:20px;color:#a9a9a9}
+.dlg.w{width:500px}.dlg h3{margin:0;font-size:16px;line-height:24px;font-weight:600;color:#ececec}
+.dlg p{margin:6px 0 0}.dlg p+p,.dlg .blk+p,.dlg p+.blk{margin-top:12px}
+.blk{padding:10px 14px;border-radius:8px;background:#1f1f1f;color:#ececec}.blk .s{color:#a9a9a9}.blk .i{padding-left:16px}
+.act{display:flex;justify-content:flex-end;gap:8px;margin-top:22px}
+.b{padding:6px 16px;border-radius:6px;border:1px solid #444;background:#3a3a3a;color:#ececec;font-weight:500;white-space:nowrap}
+.b.f{outline:2px solid #4a9eff;outline-offset:2px}.b.r{background:#d24440;border-color:#d24440;color:#fff}
+.vs{border-radius:4px;background:#252526;border-color:#454545}.vs .b{border-radius:2px;border-color:transparent}.vs .b.m{background:#0e639c;color:#fff}
+.warn{color:#e3b341}ul{padding-left:20px;color:#c7c7c7}a{color:#7db8ff}
+</style></head><body><main>
+<h1>라이브러리 삭제 확인 창</h1>
+<p class="d">라이브러리 목록에서 Del을 누르거나 우클릭 메뉴의 삭제를 고르면 뜨는 창입니다. 지금은 화면에서 삭제하는 방법이 없습니다. 파란 테두리는 처음에 선택되어 있는 버튼이라, Enter를 눌러도 지워지지 않습니다.</p>
+
+<h2>1. 아무도 쓰지 않는 파일 하나</h2>
+<p class="d">파일은 바로 없어지지 않고 라이브러리 폴더 안의 .trash 폴더로 옮겨집니다. 휴지통 화면은 아직 없어서, 되살리려면 그 폴더에서 직접 꺼내야 합니다.</p>
+<div class="pair">
+<figure><figcaption>VS Code</figcaption><div class="stage"><div class="dlg vs"><h3>Are you sure you want to delete 'tone.md'?</h3><p>You can restore this file from the Recycle Bin.</p><div class="act"><span class="b m">Move to Recycle Bin</span><span class="b">Cancel</span></div></div></div></figure>
+<figure><figcaption>만들 창</figcaption><div class="stage"><div class="dlg"><h3>Delete “tone.md”?</h3><p>It is moved to the .trash folder of its library folder.</p><div class="act"><span class="b f">Cancel</span><span class="b r">Delete</span></div></div></div></figure>
+</div>
+
+<h2>2. 프리셋이 쓰고 있는 파일</h2>
+<p class="d">무엇이 이 파일을 쓰는지 보여주고, 프리셋에서 그 줄도 함께 뺄지 고르게 합니다. Delete anyway를 누르면 프리셋에 줄이 남고 “Not found”로 표시됩니다.</p>
+<div class="pair">
+<figure><figcaption>IntelliJ IDEA (Safe Delete)</figcaption><div class="stage"><div class="dlg vs"><h3>Usages Detected</h3><p>tone.md has 2 usages that are not safe to delete.</p><div class="act"><span class="b">Delete Anyway</span><span class="b m">View Usages</span><span class="b">Cancel</span></div></div></div></figure>
+<figure><figcaption>만들 창</figcaption><div class="stage"><div class="dlg w"><h3>Delete “tone.md”?</h3><p>2 items reference it.</p><div class="blk">basic.yaml <span class="s">Preset</span><br>review.yaml <span class="s">Preset</span></div><p>It is moved to the .trash folder of its library folder.</p><div class="act"><span style="margin-right:auto;align-self:center;color:#4a9eff">Move and remove references too</span><span class="b f">Cancel</span><span class="b r">Delete anyway</span></div></div></div></figure>
+</div>
+
+<h2>3. 여러 개, 저장 안 한 편집이 있을 때</h2>
+<p class="d">이름을 모두 보여주고(10개까지, 나머지는 개수), 폴더는 안에 든 것까지 지워진다고 알립니다. 저장하지 않은 프리셋 편집이 있으면 없어진다고 알립니다.</p>
+<div class="pair">
+<figure><figcaption>VS Code (저장 안 한 편집은 따로 한 번 더 묻습니다)</figcaption><div class="stage"><div class="dlg vs"><h3>Are you sure you want to delete the following 3 files/directories and their contents?</h3><p>tone.md<br>basic.yaml<br>changelog</p><p>You can restore these files from the Recycle Bin.</p><div class="act"><span class="b m">Move to Recycle Bin</span><span class="b">Cancel</span></div></div></div></figure>
+<figure><figcaption>만들 창</figcaption><div class="stage"><div class="dlg"><h3>Delete 3 items?</h3><div class="blk" style="margin-top:12px">tone.md<br>basic.yaml<br>changelog <span class="s">and everything in it</span></div><p class="warn">Unsaved changes to basic.yaml will be lost.</p><p>They are moved to the .trash folder of their library folder.</p><div class="act"><span class="b f">Cancel</span><span class="b r">Delete</span></div></div></div></figure>
+</div>
+
+<h2>출처</h2>
+<ul><li>VS Code 문구: <a href="https://github.com/microsoft/vscode/blob/main/src/vs/workbench/contrib/files/browser/fileActions.ts">fileActions.ts</a>. 모양은 비슷하게 그린 것입니다.</li>
+<li>IntelliJ IDEA: <a href="https://github.com/JetBrains/intellij-community/blob/master/platform/lang-impl/src/com/intellij/refactoring/safeDelete/UnsafeUsagesDialog.java">UnsafeUsagesDialog.java</a>. 버튼 구성을 참고했고, 제목·본문·버튼의 영어 문구는 확인하지 못했습니다.</li>
+<li>만들 창의 모양: 이 앱의 에이전트 삭제 창과 같은 공용 부품. 내용: docs/decisions/0581, docs/process/S25-preset-library/prd.md R18</li></ul>
+</main></body></html>
