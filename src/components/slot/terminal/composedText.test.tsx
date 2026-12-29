@@ -97,8 +97,8 @@ beforeEach(async () => {
 })
 afterEach(async () => {
   off()
-  // xterm places its composition box from a timer that sets one more: run on a closed terminal it throws, outside any test.
-  await timers()
+  // A test may leave a composition open. xterm then places its box again at every render, from a timer: run on a closed terminal it throws, outside any test.
+  if (field() !== null) ime('compositionend', '')
   await timers()
   cleanup()
   vi.unstubAllGlobals()
