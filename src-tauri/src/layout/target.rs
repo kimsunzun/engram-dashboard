@@ -12,6 +12,7 @@ use super::manager::{CanvasPx, ViewId, ViewManager, WindowLabel, WindowTabs, MAI
 use super::spatial::{resolve_spatial, SpatialToken};
 use super::tree;
 use super::types::{SlotContent, View};
+use super::zoom::zoom_factor;
 
 /// Upper bound of the candidate · name lists — only as many as can be fixed in one next call (rule §1-3).
 pub const MAX_CANDIDATES: usize = 5;
@@ -272,6 +273,8 @@ pub fn shown_agents(mgr: &ViewManager, max: usize) -> Vec<String> {
 }
 
 /// Default share for seam docking — the mouse's formula, [`bands::attach_share`] (original size = canvas of the source tab's window · area = the target area's px frame, or the whole target window canvas for `Outer`). If either canvas is unknown or there is no target area, [`UNMEASURED_SHARE`]. Differs from the mouse: its original size is the drag size the web measured (the restored size if the source window is maximized) and the model has no such input, so the canvas stands in (TRD S28 §4-2 · §11-6).
+/// The one place that compares two windows' canvases: each is in its own page's pixels, so the original is taken over into the target's through both factors (`WindowAttrs::zoom_level`).
+// ADR-0578
 pub fn seam_share(
     mgr: &ViewManager,
     source: ViewId,
@@ -302,9 +305,10 @@ pub fn seam_share(
             }
         }
     };
+    let to_target = zoom_factor(mgr.zoom_level_of(source)) / zoom_factor(mgr.zoom_level_of(target));
     let original = SizeCss {
-        w: f64::from(original.w),
-        h: f64::from(original.h),
+        w: f64::from(original.w) * to_target,
+        h: f64::from(original.h) * to_target,
     };
     bands::attach_share(original, side, frame)
 }

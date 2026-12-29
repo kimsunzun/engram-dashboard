@@ -122,18 +122,20 @@ pub fn close_slot_at(
 // ★Routing unchanged → no re-sync (so no `SubscriptionSync`)★: moving focus does not change which slot sees which agent (= output routing).
 // The slot that already has the focus notifies nothing (as `set_split_ratio` for `Unchanged`).
 // ★Do not drop the tab notification★ of a focus that moved: the visible name of an auto-named tab is decided by the focus slot, so moving focus changes the tab bar name and the OS window title. (TRD S26-window-chrome §4-2 · §2-4 ②)
-// `pick` · `with_rows` as [`slot_write`].
+// Showing one slot over the whole tab, and all of them again, is the same kind of write (ADR-0574): the tab bar shows whether one does.
+// `pick` · `with_rows` as [`slot_write`]; `act` = the write.
 // ADR-0066
 fn move_focus<P>(
     state: &LayoutState,
     events: &dyn LayoutEvents,
     pick: impl FnOnce(&ViewManager) -> Result<(ViewId, Uuid, P), TargetError>,
     with_rows: bool,
+    act: impl FnOnce(&mut ViewManager, ViewId, Uuid) -> Result<SlotFocusOutcome, LayoutError>,
 ) -> Result<(P, Vec<LayoutRow>), TargetError> {
     let (picked, rows, (layout, tabs)) = {
         let mut mgr = lock_for(state)?;
         let (view, slot, picked) = pick(&mgr)?;
-        let notice = match mgr.set_focused_slot(view, slot).map_err(applied)? {
+        let notice = match act(&mut mgr, view, slot).map_err(applied)? {
             SlotFocusOutcome::Applied => (mgr.snapshot(view).ok(), owner_tabs(&mgr, view)),
             SlotFocusOutcome::Unchanged => (None, None),
         };
@@ -143,13 +145,27 @@ fn move_focus<P>(
     Ok((picked, rows))
 }
 
+fn move_focus_at(
+    state: &LayoutState,
+    events: &dyn LayoutEvents,
+    target: &Target,
+    act: impl FnOnce(&mut ViewManager, ViewId, Uuid) -> Result<SlotFocusOutcome, LayoutError>,
+) -> Result<Wrote<()>, TargetError> {
+    move_focus(state, events, |mgr| pick_slot(mgr, target), true, act).map(|(at, rows)| Wrote {
+        at,
+        out: (),
+        rows,
+    })
+}
+
 pub fn focus_slot(
     state: &LayoutState,
     events: &dyn LayoutEvents,
     view_id: Uuid,
     slot_id: Uuid,
 ) -> Result<(), String> {
-    move_focus(state, events, |_| Ok((view_id, slot_id, ())), false)
+    let pick = |_: &ViewManager| Ok((view_id, slot_id, ()));
+    move_focus(state, events, pick, false, ViewManager::set_focused_slot)
         .map(drop)
         .map_err(|e| e.to_string())
 }
@@ -161,11 +177,70 @@ pub fn focus_slot_at(
     events: &dyn LayoutEvents,
     target: &Target,
 ) -> Result<Wrote<()>, TargetError> {
-    move_focus(state, events, |mgr| pick_slot(mgr, target), true).map(|(at, rows)| Wrote {
-        at,
-        out: (),
-        rows,
+    move_focus_at(state, events, target, ViewManager::set_focused_slot)
+}
+
+/// Lets the target slot fill its tab, with the focus on it. Rows as [`focus_slot_at`].
+// ADR-0574
+pub fn expand_slot_at(
+    state: &LayoutState,
+    events: &dyn LayoutEvents,
+    target: &Target,
+) -> Result<Wrote<()>, TargetError> {
+    move_focus_at(state, events, target, ViewManager::expand_slot)
+}
+
+/// Shows every slot of the target's tab again, whichever of them the target is. Rows as [`focus_slot_at`].
+// ADR-0574
+pub fn collapse_slot_at(
+    state: &LayoutState,
+    events: &dyn LayoutEvents,
+    target: &Target,
+) -> Result<Wrote<()>, TargetError> {
+    move_focus_at(state, events, target, |mgr, view, _| mgr.collapse(view))
+}
+
+/// Shows every slot of tab `view_id` again.
+// ADR-0574
+pub fn collapse_slot(
+    state: &LayoutState,
+    events: &dyn LayoutEvents,
+    view_id: Uuid,
+) -> Result<(), String> {
+    let pick = |_: &ViewManager| Ok((view_id, Uuid::nil(), ()));
+    move_focus(state, events, pick, false, |mgr, view, _| {
+        mgr.collapse(view)
     })
+    .map(drop)
+    .map_err(|e| e.to_string())
+}
+
+/// The key and the slot menu: the slot fills its tab, or all slots show again when it does so already. Answers whether it fills the tab
+/// now — `false` too for a slot that cannot (neither an agent's nor empty, or the tab's only one), and nothing changed then. Decided
+/// under the lock: the page's own picture is one notice behind.
+// ADR-0574
+pub fn toggle_slot_expand(
+    state: &LayoutState,
+    events: &dyn LayoutEvents,
+    view_id: Uuid,
+    slot_id: Uuid,
+) -> Result<bool, String> {
+    let mut fills = false;
+    let pick = |_: &ViewManager| Ok((view_id, slot_id, ()));
+    move_focus(state, events, pick, false, |mgr, view, slot| {
+        let outcome = match mgr.expand_slot(view, slot) {
+            Ok(SlotFocusOutcome::Unchanged) => mgr.collapse(view)?,
+            Ok(SlotFocusOutcome::Applied) => {
+                fills = true;
+                SlotFocusOutcome::Applied
+            }
+            Err(LayoutError::NotExpandable(_)) => SlotFocusOutcome::Unchanged,
+            Err(e) => return Err(e),
+        };
+        Ok(outcome)
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(fills)
 }
 
 // Where a person's divider drag (Tauri `set_split_ratio`) and the LLM's `split.setRatio` land together.

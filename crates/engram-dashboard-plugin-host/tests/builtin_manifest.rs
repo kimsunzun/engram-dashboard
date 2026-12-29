@@ -8,7 +8,7 @@ use std::path::Path;
 
 use engram_dashboard_agent_harness_api::API_VERSION;
 use engram_dashboard_plugin_host::manifest::{
-    parse_manifest, InputTokens, Manifest, SessionIdSource, MANIFEST_FILE,
+    parse_manifest, InputTokens, Manifest, SessionIdSource, UsageCost, MANIFEST_FILE,
 };
 
 fn builtin_manifest() -> Manifest {
@@ -80,4 +80,17 @@ fn the_codex_chat_table_names_its_cli_variable_takes_no_extra_args_and_counts_th
             "ComSpec"
         ]
     );
+}
+
+/// Only claude-agent-acp marks the end of its work with a cost (read in its 0.115.0 source); codex-acp sends none.
+#[test]
+fn only_the_claude_chat_table_takes_a_cost_as_the_end_of_work() {
+    for harness in builtin_manifest().agent_harnesses {
+        let chat = harness.chat.expect("a chat table");
+        let expected = match harness.id.as_str() {
+            "claude" => UsageCost::EndsWork,
+            _ => UsageCost::Figure,
+        };
+        assert_eq!(chat.usage_cost, expected, "{}", harness.id);
+    }
 }

@@ -98,6 +98,7 @@ fn window_entry(id: String, number: u32, kind: WindowKind, attrs: WindowAttrs) -
         theme,
         bounds,
         maximized,
+        zoom_level,
     } = attrs;
     WindowEntry {
         id,
@@ -111,6 +112,7 @@ fn window_entry(id: String, number: u32, kind: WindowKind, attrs: WindowAttrs) -
             h: bounds.h(),
         }),
         maximized,
+        zoom_level,
     }
 }
 
@@ -121,12 +123,14 @@ fn tab_entry(layout: &ViewManager, view: &View) -> TabEntry {
         name,
         layout: node,
         focused_slot_id,
+        expanded,
     } = view;
     TabEntry {
         id: *id,
         name: effective_tab_name(layout, view),
         named: Some(name.is_named()),
         focused_slot_id: *focused_slot_id,
+        expanded: Some(*expanded),
         layout: persisted_node(layout, *id, node),
     }
 }
@@ -407,6 +411,7 @@ impl Restorer {
             theme,
             bounds,
             maximized,
+            zoom_level,
         } = entry;
         match kind {
             WindowKind::Main(strip) => {
@@ -417,7 +422,7 @@ impl Restorer {
                     return self.warn(RestoreWarning::DuplicateWindow { id });
                 }
                 let staged = self.stage(&id, strip);
-                let attrs = self.attrs(&id, theme, bounds, maximized);
+                let attrs = self.attrs(&id, theme, bounds, maximized, zoom_level);
                 self.main = Some(self.commit(attrs, number, staged));
             }
             WindowKind::Popout(strip) => {
@@ -443,7 +448,7 @@ impl Restorer {
                     return self.warn(RestoreWarning::LabelTaken { id, label });
                 }
                 self.popout_ids.insert(uuid);
-                let attrs = self.attrs(&id, theme, bounds, maximized);
+                let attrs = self.attrs(&id, theme, bounds, maximized, zoom_level);
                 let pending = self.commit(attrs, number, staged);
                 self.popouts.push((label, id, pending));
             }
@@ -464,6 +469,7 @@ impl Restorer {
         theme: Option<UiTheme>,
         bounds: Option<Bounds>,
         maximized: bool,
+        zoom_level: i8,
     ) -> WindowAttrs {
         let bounds = bounds.and_then(|Bounds { x, y, w, h }| {
             let usable = WindowBounds::new(x, y, w, h);
@@ -478,6 +484,7 @@ impl Restorer {
             theme,
             bounds,
             maximized,
+            zoom_level,
         }
     }
 
@@ -508,6 +515,7 @@ impl Restorer {
             name,
             named,
             focused_slot_id,
+            expanded,
             layout,
         } = tab;
         if self.views.contains(&id) || staged.tabs.iter().any(|v| v.id == id) {
@@ -564,6 +572,7 @@ impl Restorer {
             name: restored_name(name, named),
             layout,
             focused_slot_id,
+            expanded: expanded.unwrap_or(false),
         });
     }
 
@@ -1047,6 +1056,49 @@ mod tests {
                 (foreign, "Unknown content", Some(false)),
             ]
         );
+    }
+
+    // ADR-0574
+    #[test]
+    fn an_expanded_tab_is_saved_and_only_a_true_flag_expands_it_again() {
+        let mut mgr = ViewManager::new();
+        let view = main_active(&mgr);
+        let slot = first_slot(&mgr, view);
+        mgr.split_slot(view, slot, SplitDir::LeftRight).unwrap();
+        mgr.expand_slot(view, slot).unwrap();
+        let text = codec::encode(&StateFile {
+            panels: Default::default(),
+            version: STATE_VERSION,
+            saved_at_ms: 1,
+            clean_exit: true,
+            resolved_crash_copy: None,
+            windows: to_persisted(&mgr),
+        })
+        .unwrap();
+        let saved: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(saved["windows"][0]["tabs"][0]["expanded"], true);
+        for (flag, expanded) in [
+            (Some(json!(true)), true),
+            (Some(json!(false)), false),
+            (None, false),
+            (Some(json!(null)), false),
+            (Some(json!("true")), false),
+            (Some(json!(1)), false),
+        ] {
+            let mut file = saved.clone();
+            let tab = file["windows"][0]["tabs"][0].as_object_mut().unwrap();
+            match &flag {
+                Some(flag) => tab.insert("expanded".into(), flag.clone()),
+                None => tab.remove("expanded"),
+            };
+            let (decoded, warnings) = codec::decode(&file.to_string()).unwrap();
+            assert_eq!(warnings, vec![], "{flag:?}");
+            let back = ViewManager::from_persisted(decoded.windows, &Labels::default());
+            assert_eq!(back.warnings, vec![], "{flag:?}");
+            let tab = &back.layout.views[&view];
+            assert_eq!(tab.expanded, expanded, "{flag:?}");
+            assert_eq!(tab.focused_slot_id, Some(slot));
+        }
     }
 
     // D16 · AC36 — only tabs whose `named` is true revive the name. The text of an old file (no field) may be an old default like 「View 3」.
@@ -1702,6 +1754,7 @@ mod tests {
             name: "t".into(),
             named: Some(false),
             focused_slot_id: Some(slot),
+            expanded: None,
             layout: PersistedNode::Slot { id: slot, content },
         };
         (tab, slot)
@@ -1736,6 +1789,7 @@ mod tests {
             theme: None,
             bounds: Some(dto_bounds()),
             maximized: false,
+            zoom_level: 0,
         }
     }
 
@@ -1902,6 +1956,7 @@ mod tests {
         let mut main = main_entry(vec![]);
         main.theme = Some(UiTheme::Light);
         main.maximized = true;
+        main.zoom_level = 3;
         let back = restore(vec![main]);
         assert_eq!(back.warnings, vec![RestoreWarning::MainWithoutTabs]);
         assert_eq!(
@@ -1910,6 +1965,7 @@ mod tests {
                 theme: Some(UiTheme::Light),
                 bounds: WindowBounds::new(0.0, 0.0, 800.0, 600.0),
                 maximized: true,
+                zoom_level: 3,
             })
         );
         let only = main_active(&back.layout);
@@ -2164,12 +2220,36 @@ mod tests {
                 theme: Some(UiTheme::Dark),
                 bounds: None,
                 maximized: true,
+                zoom_level: 0,
             })
         );
         assert_eq!(
             back.layout.window_attrs("slot-popup-2").unwrap().bounds,
             None
         );
+    }
+
+    // ADR-0578
+    #[test]
+    fn the_zoom_of_every_window_survives_a_save_and_a_restore() {
+        let mut mgr = ViewManager::new();
+        mgr.create_window("slot-popup-1").unwrap();
+        mgr.create_window("slot-popup-2").unwrap();
+        mgr.set_window_zoom(MAIN_WINDOW_LABEL, 6).unwrap();
+        mgr.set_window_zoom("slot-popup-2", -3).unwrap();
+        // Pop-outs are saved, and get their new labels, in the order of their random ids — so each level is read with its window's number.
+        let saved = to_persisted(&mgr);
+        let mut levels: Vec<_> = saved.iter().map(|w| (w.number, w.zoom_level)).collect();
+        levels.sort_unstable();
+        assert_eq!(levels, [(Some(1), 6), (Some(2), 0), (Some(3), -3)]);
+        let back = restore(saved).layout;
+        let mut levels: Vec<_> = back
+            .windows
+            .values()
+            .map(|w| (w.number, w.attrs.zoom_level))
+            .collect();
+        levels.sort_unstable();
+        assert_eq!(levels, [(1, 6), (2, 0), (3, -3)]);
     }
 
     #[test]

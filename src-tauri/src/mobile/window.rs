@@ -40,11 +40,17 @@ impl WindowHost for OneWindow {
         false
     }
 
-    fn open(&self, _label: &str) -> Result<(), String> {
+    fn open(&self, _label: &str, _zoom_level: i8) -> Result<(), String> {
         Err(ONE_WINDOW.to_owned())
     }
 
-    fn open_at(&self, _label: &str, _at: &WindowPlace, _activate: bool) -> Result<(), String> {
+    fn open_at(
+        &self,
+        _label: &str,
+        _at: &WindowPlace,
+        _activate: bool,
+        _zoom_level: i8,
+    ) -> Result<(), String> {
         Err(ONE_WINDOW.to_owned())
     }
 
@@ -101,6 +107,9 @@ impl WindowControl for PhoneWindow {
         })
     }
 
+    // The page of a phone has one size: the invoke refuses (`super::invokes::zoom_window`), and no bus verb gets here.
+    fn apply_zoom(&self, _label: &str) {}
+
     fn state(&self, label: &str) -> Option<OsWindowState> {
         let shown = self.shown.get();
         (label == MAIN_WINDOW_LABEL).then(|| OsWindowState {
@@ -149,6 +158,7 @@ impl RestoreWindows for OneWindowRestore {
         _label: &str,
         _at: Option<(WindowBounds, Landing)>,
         _maximized: bool,
+        _zoom_level: i8,
     ) -> Result<(), String> {
         Err(ONE_WINDOW.to_owned())
     }
@@ -157,7 +167,7 @@ impl RestoreWindows for OneWindowRestore {
         (label == MAIN_WINDOW_LABEL).then_some(true)
     }
 
-    fn place_main(&self, _at: Option<(WindowBounds, Landing)>, _maximized: bool) {}
+    fn place_main(&self, _at: Option<(WindowBounds, Landing)>, _maximized: bool, _zoom_level: i8) {}
 
     fn set_shown(&self, _label: &str, _shown: bool) {}
 
@@ -185,9 +195,12 @@ mod tests {
             size: None,
         };
         assert!(!OneWindow.can_open());
-        assert_eq!(OneWindow.open("slot-popup-1"), Err(ONE_WINDOW.to_owned()));
         assert_eq!(
-            OneWindow.open_at("slot-popup-1", &place, true),
+            OneWindow.open("slot-popup-1", 0),
+            Err(ONE_WINDOW.to_owned())
+        );
+        assert_eq!(
+            OneWindow.open_at("slot-popup-1", &place, true, 0),
             Err(ONE_WINDOW.to_owned())
         );
         assert_eq!(OneWindow.claim_spare(), None);
@@ -195,7 +208,7 @@ mod tests {
         assert!(!OneWindow.is_open("slot-popup-1"));
         assert_eq!(NoBlockWindows.require_ui(), Err(ONE_WINDOW.to_owned()));
         assert_eq!(
-            OneWindowRestore.open_hidden("slot-popup-1", None, false),
+            OneWindowRestore.open_hidden("slot-popup-1", None, false, 0),
             Err(ONE_WINDOW.to_owned())
         );
     }

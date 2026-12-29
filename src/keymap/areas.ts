@@ -88,7 +88,7 @@ export function innermostAreaElement(root: Element): Element | null {
 export const POPUP_SELECTOR = '[data-engram-overlay]'
 
 /** ADR-0066: a slot frame whose content is a content slot (`isContentSlot`) carries this marker (`LayoutLeaf.tsx`). */
-const CONTENT_SLOT_ATTR = 'data-content-slot'
+export const CONTENT_SLOT_ATTR = 'data-content-slot'
 
 export interface ChainLink {
   area: AreaValue

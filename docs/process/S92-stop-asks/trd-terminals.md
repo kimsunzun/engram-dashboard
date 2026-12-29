@@ -21,6 +21,7 @@ Parent: `trd.md` (stage A, implemented: the question, `Kill` with `unless_workin
 
 ## 3. Rejected alternatives
 
+- **Type `/exit` instead of asking and killing** (user, 2026-12-29): an open question takes it as its answer, a draft is mixed in, claude opens a dialog of its own while it works, codex quits without a question; one app of 15 does it, unattended only (`docs/research/ending-a-terminal-agent-2026-12-29.md`).
 - **Claude's http hooks** (version 1): measured and working (RH), but they miss a turn that starts from a queued prompt or an ended background shell, cost a request per tool call, print an error line in the person's terminal when a post fails, and need a route, a contract field and a hook layer. Kept in reserve: they are documented, the signs are not.
 - **Claude's own OSC 7501:** starts only after a reply that ConPTY discards; an early re-encoded one rests on timing (RO §3).
 - **A newer `conpty.dll`** shipped with the app: a new dependency for one question.

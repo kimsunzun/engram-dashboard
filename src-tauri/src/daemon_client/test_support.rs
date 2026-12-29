@@ -334,10 +334,16 @@ impl WindowHost for NoWindows {
     fn can_open(&self) -> bool {
         true
     }
-    fn open(&self, _label: &str) -> Result<(), String> {
+    fn open(&self, _label: &str, _zoom_level: i8) -> Result<(), String> {
         Err(NO_OS_WINDOW.to_string())
     }
-    fn open_at(&self, _label: &str, _at: &WindowPlace, _activate: bool) -> Result<(), String> {
+    fn open_at(
+        &self,
+        _label: &str,
+        _at: &WindowPlace,
+        _activate: bool,
+        _zoom_level: i8,
+    ) -> Result<(), String> {
         Err(NO_OS_WINDOW.to_string())
     }
     fn close(&self, _label: &str) {}
@@ -370,6 +376,7 @@ impl WindowControl for NoWindowControl {
         ShowAll::Shown { focused: false }
     }
     fn hide_all(&self, _origin: HideOrigin) {}
+    fn apply_zoom(&self, _label: &str) {}
     fn unload_all(&self) -> UnloadAll {
         UnloadAll::Absent
     }
@@ -554,10 +561,16 @@ impl WindowHost for OpenWindows {
     fn can_open(&self) -> bool {
         true
     }
-    fn open(&self, _label: &str) -> Result<(), String> {
+    fn open(&self, _label: &str, _zoom_level: i8) -> Result<(), String> {
         Ok(())
     }
-    fn open_at(&self, _label: &str, _at: &WindowPlace, _activate: bool) -> Result<(), String> {
+    fn open_at(
+        &self,
+        _label: &str,
+        _at: &WindowPlace,
+        _activate: bool,
+        _zoom_level: i8,
+    ) -> Result<(), String> {
         Ok(())
     }
     fn close(&self, _label: &str) {}

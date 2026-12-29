@@ -1664,6 +1664,192 @@ fn the_rename_question_shows_the_old_and_the_new_name() {
     assert!(shown.body.contains(&pc(0x22).grouped()), "{}", shown.body);
 }
 
+fn rename_to(byte: u8, name: &str, address: Option<Option<&str>>) -> Change {
+    Change::Edit {
+        id: pc(byte),
+        edit: PeerEdit {
+            name: Some(name.to_string()),
+            address: address.map(|to| to.map(|text| text.parse().unwrap())),
+        },
+    }
+}
+
+/// The one listed PC as a person changes it meanwhile.
+fn edit_listed(rig: &Rig, change: impl FnOnce(&mut TrustedPeer)) {
+    rig.ops.with(|state| change(&mut state.peers[0]));
+}
+
+/// T-338: a person renamed the PC, or changed its address, while the question waited — it is asked again with the value of now, under a new
+///   number, as the same request: its id, its time left and its agent stay. A yes to the old one, in a dialog the platform could not close or in
+///   the app, changes nothing.
+#[test]
+fn a_rename_question_follows_the_pc_a_person_changed_meanwhile() {
+    type Person = fn(&mut TrustedPeer);
+    let renamed: Person = |peer| peer.name = "laptop".to_string();
+    let moved: Person = |peer| peer.address = None;
+    for (person, was, now) in [
+        (
+            renamed,
+            "PC name: \"home\" → \"office\"",
+            "PC name: \"laptop\" → \"office\"",
+        ),
+        (
+            moved,
+            "Direct address: \"10.0.0.5:47120\" → \"10.0.0.9:47120\"",
+            "Direct address: none → \"10.0.0.9:47120\"",
+        ),
+    ] {
+        let rig = rig();
+        rig.dialogs.ignoring_dismiss();
+        listed(&rig, 0x22, "home");
+        rig.approvals.note_mail_from("a1", "elsewhere");
+        let requested = rig
+            .approvals
+            .request(
+                rename_to(0x22, "office", Some(Some("10.0.0.9:47120"))),
+                agent("a1"),
+            )
+            .unwrap();
+        let old_dialog = next_dialog(&rig.shown);
+        assert!(old_dialog.body.contains(was), "{}", old_dialog.body);
+        let asked = rig.approvals.pending().remove(0);
+        rig.clock.advance(DIALOG_RATE);
+        rig.approvals.sync_state(&rig.ops.snapshot());
+        assert_eq!(
+            rig.approvals.pending()[0].presentation,
+            asked.presentation,
+            "the same state keeps the question"
+        );
+
+        edit_listed(&rig, person);
+        let rings = *rig.approvals.changes().borrow();
+        rig.approvals.sync_state(&rig.ops.snapshot());
+        assert_ne!(*rig.approvals.changes().borrow(), rings, "the app hears it");
+        let mut pending = rig.approvals.pending();
+        assert_eq!(pending.len(), 1, "replaced, not added");
+        let row = pending.remove(0);
+        assert_eq!(row.id, requested.id);
+        assert_ne!(row.presentation, asked.presentation);
+        assert_eq!(
+            (row.agent, row.origin, row.asked_at),
+            (asked.agent, asked.origin, asked.asked_at)
+        );
+        assert_eq!(
+            row.expires_in,
+            Some(REQUEST_TTL - DIALOG_RATE),
+            "the time left goes on"
+        );
+
+        assert_eq!(
+            rig.approvals
+                .answer(&requested.id, Decision::Approve, Some(asked.presentation)),
+            Err(NoRequest::Changed)
+        );
+        old_dialog.answer(ApprovalAnswer::Approve);
+        // The dialog thread shows the next one only after it handed over the old one's answer.
+        let new_dialog = next_dialog(&rig.shown);
+        assert!(new_dialog.body.contains(now), "{}", new_dialog.body);
+        assert_eq!(rig.ops.calls(), Vec::<String>::new());
+        new_dialog.answer(ApprovalAnswer::Approve);
+        eventually("the new question's yes applied it", || {
+            rig.ops.calls() == [format!("edit {}", pc(0x22))]
+        });
+        assert!(rig.approvals.pending().is_empty());
+    }
+}
+
+/// What the question does not show does not ask it again: the address, when only the name was asked for.
+#[test]
+fn a_change_the_rename_question_does_not_show_keeps_it() {
+    let rig = rig();
+    listed(&rig, 0x22, "home");
+    rig.approvals
+        .request(rename_to(0x22, "office", None), agent("a1"))
+        .unwrap();
+    let asked = rig.approvals.pending();
+    edit_listed(&rig, |peer| peer.address = None);
+    rig.approvals.sync_state(&rig.ops.snapshot());
+    assert_eq!(rig.approvals.pending(), asked);
+}
+
+/// T-338: nothing is left to ask once the PC is off the list or already has every value asked for — one value of two is not enough.
+#[test]
+fn a_rename_request_goes_when_nothing_is_left_to_change() {
+    type Person = fn(&mut Vec<TrustedPeer>);
+    let removed: Person = |peers| peers.clear();
+    let renamed: Person = |peers| peers[0].name = "office".to_string();
+    let both: Person = |peers| {
+        peers[0].name = "office".to_string();
+        peers[0].address = None;
+    };
+    for (what, address, person, left) in [
+        ("removed", None, removed, 0),
+        ("renamed so", None, renamed, 0),
+        ("both values there", Some(None), both, 0),
+        ("the address still differs", Some(None), renamed, 1),
+    ] {
+        let rig = rig();
+        listed(&rig, 0x22, "home");
+        let requested = rig
+            .approvals
+            .request(rename_to(0x22, "office", address), agent("a1"))
+            .unwrap();
+        let dialog = next_dialog(&rig.shown);
+        rig.ops.with(|state| person(&mut state.peers));
+        rig.approvals.sync_state(&rig.ops.snapshot());
+        assert_eq!(rig.approvals.pending().len(), left, "{what}");
+        eventually("the old dialog was dismissed", || {
+            rig.dialogs.dismissed() == 1
+        });
+        dialog.answer(ApprovalAnswer::Approve);
+        if left == 0 {
+            assert_eq!(
+                rig.approvals.answer(&requested.id, Decision::Approve, None),
+                Err(NoRequest::Unknown),
+                "{what}"
+            );
+        }
+        assert_eq!(rig.ops.calls(), Vec::<String>::new(), "{what}");
+    }
+}
+
+/// While the trusted list cannot be used its rows say nothing about the PC: the request stays as it was asked.
+#[test]
+fn a_rename_request_stays_while_the_list_is_not_usable() {
+    for status in [
+        PeerStatus::ListChangedOutside,
+        PeerStatus::ListCorrupt("broken".to_string()),
+        PeerStatus::KeyTransient("busy".to_string()),
+    ] {
+        let rig = rig();
+        listed(&rig, 0x22, "home");
+        rig.approvals
+            .request(rename_to(0x22, "office", None), agent("a1"))
+            .unwrap();
+        let asked = rig.approvals.pending().remove(0);
+        rig.ops.with(|state| {
+            state.peers.clear();
+            state.status = status.clone();
+        });
+        rig.approvals.sync_state(&rig.ops.snapshot());
+        assert!(rig.approvals.pending().contains(&asked), "{status:?}");
+    }
+}
+
+/// The follower may be a snapshot behind: a PC listed since, and a request made about it, are not judged by the older state.
+#[test]
+fn a_rename_request_is_not_judged_by_a_state_older_than_it() {
+    let rig = rig();
+    let before = rig.ops.snapshot();
+    listed(&rig, 0x22, "home");
+    rig.approvals
+        .request(rename_to(0x22, "office", None), agent("a1"))
+        .unwrap();
+    let asked = rig.approvals.pending();
+    rig.approvals.sync_state(&before);
+    assert_eq!(rig.approvals.pending(), asked);
+}
+
 /// ADR-0506 decision 4: a PC ignored this run still counts as one that tried to link — ignoring it before asking to add it does not
 ///   take the note off the add question.
 #[test]

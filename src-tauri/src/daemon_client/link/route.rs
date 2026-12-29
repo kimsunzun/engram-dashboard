@@ -2370,6 +2370,7 @@ mod tests {
                 truncated: false,
                 continues_conversation: false,
                 pty: None,
+                pty_sizes: vec![],
             },
             AgentEvent::ReplayComplete {
                 agent_id: agent,

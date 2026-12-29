@@ -107,9 +107,17 @@ pub trait WindowHost: Send + Sync {
     /// Whether this app can have another window at all — the same answer for the whole run. Where it is false, `open` · `open_at` always refuse and `claim_spare` is `None`. Code that needs a new window asks this before it changes the model ([`new_window_label`](super::windows::new_window_label)).
     // ADR-0558
     fn can_open(&self) -> bool;
-    fn open(&self, label: &str) -> Result<(), String>;
+    /// `zoom_level` = the level the window's page starts with; the caller writes the same one into the model with the window's entry.
+    // ADR-0578
+    fn open(&self, label: &str, zoom_level: i8) -> Result<(), String>;
     /// Like [`Self::open`] but picks position · activation. `at.pos` absent or overlapping no monitor → the label's default position; `at.size` absent → the default popout size. `activate = false` = create without taking focus. `Err` = the window could not be created, or its picked position could not be applied and the window was reaped; either way no window is up and the caller ends without changing the model.
-    fn open_at(&self, label: &str, at: &WindowPlace, activate: bool) -> Result<(), String>;
+    fn open_at(
+        &self,
+        label: &str,
+        at: &WindowPlace,
+        activate: bool,
+        zoom_level: i8,
+    ) -> Result<(), String>;
     fn close(&self, label: &str);
     fn is_open(&self, label: &str) -> bool;
     /// Moves an up window to `at`: position → size, ★stops at the first failure★ and returns that step. An empty field or a position overlapping no monitor skips that step. Overlap is measured with the size the window will have after moving (`at.size`, else its normal size). A missing window fails the position step. For a maximized window the position step unmaximizes: a visible window shows at normal size, a hidden one flickers briefly with `SW_RESTORE` then `SW_HIDE` and stays hidden (tao 0.35.3 `platform_impl/windows/window_state.rs` `apply_diff`; not GUI-verified). On failure the window may be half moved or unmaximized and there is no port to revert it (reuse docking leaves it where it was dropped — [`dock_tab`](super::dock_tab)).

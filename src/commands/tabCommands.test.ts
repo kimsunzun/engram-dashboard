@@ -33,7 +33,7 @@ function payload(label: string, window_id: string, number: number, ids: string[]
     window_id,
     number,
     title: '',
-    tabs: ids.map(id => ({ id, name: id.toUpperCase(), named: true })),
+    tabs: ids.map(id => ({ id, name: id.toUpperCase(), named: true, expanded: false })),
     active,
     version: 1,
   }
@@ -866,7 +866,7 @@ describe('the in-page leave seam (person)', () => {
   }
   const cached = (slotId: string, content: Record<string, unknown> = { type: 'empty' }) =>
     ({ layout: { type: 'slot', id: slotId, content } }) as unknown as CachedView
-  const tabsOf = (ids: string[]) => ids.map(id => ({ id, name: id, named: true }))
+  const tabsOf = (ids: string[]) => ids.map(id => ({ id, name: id, named: true, expanded: false }))
   let unregister: () => void = () => {}
   beforeEach(() => {
     unregister = registerPanel('s1', dirty)
@@ -976,7 +976,7 @@ describe('a person\'s command the shell refuses keeps the focus in the text fiel
     })
     const { setSlotContent: original } = useViewStore.getState()
     useViewStore.setState({
-      windows: { [POPUP]: { windowId: POPUP_ID, number: 2, tabs: [{ id: 'v1', name: 'v1', named: true }], active: 'v1', version: 1 } },
+      windows: { [POPUP]: { windowId: POPUP_ID, number: 2, tabs: [{ id: 'v1', name: 'v1', named: true, expanded: false }], active: 'v1', version: 1 } },
       layouts: { v1: { layout: { type: 'slot', id: 's1', content: { type: 'settings', tab: 'pc_connection' } } } as unknown as CachedView },
       setSlotContent,
     })

@@ -335,10 +335,10 @@ fn dock_into_window<E: From<DockError> + Display>(
     pick: impl FnOnce(&ViewManager) -> Result<ViewId, E>,
     recheck: impl FnOnce(&ViewManager, ViewId, Option<&str>) -> Result<(), E>,
 ) -> Result<(DockOutcome, DockNotes), E> {
-    let (view, plan) = {
+    let (view, plan, zoom_level) = {
         let mgr = sync::lock(&state.0);
         let view = pick(&mgr)?;
-        (view, mgr.plan_new_window(view)?)
+        (view, mgr.plan_new_window(view)?, mgr.zoom_level_of(view))
     };
     match plan {
         NewWindowPlan::Reuse { label } => {
@@ -350,7 +350,7 @@ fn dock_into_window<E: From<DockError> + Display>(
                 size: at.size.or(size),
             };
             let out = open_new_window(
-                state, subs, events, host, labels, ask, view, &place, recheck,
+                state, subs, events, host, labels, ask, view, &place, zoom_level, recheck,
             )?;
             Ok((
                 out,
@@ -365,6 +365,7 @@ fn dock_into_window<E: From<DockError> + Display>(
 
 // New window: phase B (outside the lock) opens the window → phase C (lock) redoes the same decision and attaches. If phase C refuses (the window closed in between and a tombstone stands, or the source tab vanished), the opened window is reaped; the source window was never touched.
 // ★A prewarmed window is asked about regardless of `focus`★: even with `Keep` the handed-over window is used, and whether it is activated is written into that handover by `open_at`.
+// `zoom_level` = that of the source window when the plan was made (ADR-0578), for the OS window and the model alike.
 // ★`recheck` comes before `dock` inside the attaching lock★: if it fails there, only the opened window is reaped, as when `dock` refused.
 // ADR-0299 (TRD S21-slot-docking §3-9 I4)
 fn open_new_window<E: From<DockError> + Display>(
@@ -376,10 +377,12 @@ fn open_new_window<E: From<DockError> + Display>(
     ask: &DockAsk,
     view: ViewId,
     place: &WindowPlace,
+    zoom_level: i8,
     recheck: impl FnOnce(&ViewManager, ViewId, Option<&str>) -> Result<(), E>,
 ) -> Result<DockOutcome, E> {
     let (label, claim) = new_window_label(host, labels).map_err(DockError::WindowOpen)?;
-    if let Err(e) = host.open_at(&label, place, ask.focus == FocusPolicy::Reveal) {
+    let activate = ask.focus == FocusPolicy::Reveal;
+    if let Err(e) = host.open_at(&label, place, activate, zoom_level) {
         tracing::warn!(label = %label, "could not open the docking new window — model unchanged: {e}");
         return Err(DockError::WindowOpen(e).into());
     }
@@ -397,6 +400,8 @@ fn open_new_window<E: From<DockError> + Display>(
                 ask.mv.clone(),
             )
             .map(|docked| {
+                // The window went into the model just above, in this lock.
+                let _ = mgr.set_window_zoom(&label, zoom_level);
                 let news = DockNews::collect(&mgr, &before, &docked, view);
                 let identity = NewWindow::in_model(&mgr, &label);
                 subs.resync(&mgr);

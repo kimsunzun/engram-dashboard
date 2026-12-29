@@ -207,6 +207,8 @@ pub(crate) fn run() {
             super::invokes::window_role,
             super::invokes::window_frame,
             super::invokes::tab_drop,
+            super::invokes::toggle_slot_expand,
+            super::invokes::zoom_window,
             super::invokes::show_launch_blocked,
             super::background::app_to_background,
             super::link::invokes::phone_link_state,

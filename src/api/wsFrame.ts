@@ -3,6 +3,7 @@
 // Format (big-endian): [tag:1][agentId:16][epoch:4 BE][seq:8 BE][raw payload...].
 
 import type { PtyFacts } from '../../crates/engram-dashboard-protocol/bindings/PtyFacts'
+import type { PtySizeFrom } from '../../crates/engram-dashboard-protocol/bindings/PtySizeFrom'
 
 // ── codec.rs binary frame constants (must match codec.rs) ─────────────────────────────
 // tag0 = terminal raw bytes (xterm write), tag1 = StructuredEvent JSON (payload=serde_json, ADR-0045).
@@ -15,12 +16,17 @@ const FRAME_HEADER_LEN = 1 + 16 + 4 + 8
 //   end and sends it down the same output Channel, and only the transport (decodeReplayMarker) interprets it. Its seq space differs from daemon binary
 //   frames (tag0/1), so decodeOutputFrame still skips this tag (forward compatibility).
 export const FRAME_TAG_REPLAY_MARKER = 255
-// Marker format (big-endian): [tag=255:1][agentId:16][epoch:4 BE][gen:8 BE][flags:1][replay_from:8 BE][cols:2 BE][rows:2 BE] — length 42.
+// Marker format (big-endian): [tag=255:1][agentId:16][epoch:4 BE][gen:8 BE][flags:1][replay_from:8 BE][cols:2 BE][rows:2 BE] — 42 bytes, then the
+//   sizes: [count:2 BE] and count times [from_seq:8 BE][cols:2 BE][rows:2 BE].
 //   flags: bit0=truncated · bit1=failed · bit2=continues_conversation · bit3=the terminal is a Windows console (matches src-tauri replay_flight).
 //   replay_from = the head of that replay (the same field in SubscribeAck — ADR-0231). Since the shell and webview ship in one build,
-//   a marker shorter than this is not accepted — it falls to non-marker and the view takes the watchdog · ladder.
-//   cols · rows = the terminal the replay was drawn on, both 0 when nothing is known of it and on every failure marker (ADR-0564).
-const MARKER_LEN = 1 + 16 + 4 + 8 + 1 + 8 + 2 + 2
+//   a marker shorter than the 42 bytes is not accepted — it falls to non-marker and the view takes the watchdog · ladder.
+//   cols · rows = the terminal of the replay as it is now, both 0 when nothing is known of it and on every failure marker (ADR-0564).
+//   sizes = those the replay was written at (the `pty_sizes` of SubscribeAck — ADR-0567); count is 0 on every failure marker. Bytes that do not
+//   hold `count` entries read as no sizes: the replay is then drawn at the one size of cols · rows.
+const MARKER_HEAD_LEN = 1 + 16 + 4 + 8 + 1 + 8 + 2 + 2
+const MARKER_COUNT_LEN = 2
+const MARKER_SIZE_LEN = 8 + 2 + 2
 const MARKER_FLAG_TRUNCATED = 0x01
 const MARKER_FLAG_FAILED = 0x02
 // ADR-0226: this incarnation came up to resume a saved conversation — not whether the resume succeeded. A failure marker is always 0.
@@ -96,8 +102,9 @@ export function decodeReplayMarker(
   continuesConversation: boolean
   replayFrom: number
   pty: PtyFacts | null
+  ptySizes: PtySizeFrom[]
 } | null {
-  if (buf.byteLength < MARKER_LEN) return null
+  if (buf.byteLength < MARKER_HEAD_LEN) return null
   const view = new DataView(buf)
   if (view.getUint8(0) !== FRAME_TAG_REPLAY_MARKER) return null
   const agentId = bytesToUuid(new Uint8Array(buf, 1, 16))
@@ -116,7 +123,24 @@ export function decodeReplayMarker(
     // Read at the same width as seq (the seq of decodeOutputFrame is also a number) — flush compares the two.
     replayFrom: Number(view.getBigUint64(30, false)),
     pty: cols > 0 && rows > 0 ? { cols, rows, conpty: (flags & MARKER_FLAG_CONPTY) !== 0 } : null,
+    ptySizes: markerSizes(view),
   }
+}
+
+// ADR-0567
+function markerSizes(view: DataView): PtySizeFrom[] {
+  const first = MARKER_HEAD_LEN + MARKER_COUNT_LEN
+  if (view.byteLength < first) return []
+  const count = view.getUint16(MARKER_HEAD_LEN, false)
+  if (view.byteLength < first + count * MARKER_SIZE_LEN) return []
+  return Array.from({ length: count }, (_, i) => {
+    const at = first + i * MARKER_SIZE_LEN
+    return {
+      from_seq: Number(view.getBigUint64(at, false)),
+      cols: view.getUint16(at + 8, false),
+      rows: view.getUint16(at + 10, false),
+    }
+  })
 }
 
 const HEX: string[] = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'))

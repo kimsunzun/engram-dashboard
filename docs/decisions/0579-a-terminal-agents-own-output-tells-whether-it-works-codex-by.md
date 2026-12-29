@@ -13,6 +13,7 @@ Stop asks a question while a chat agent works (ADR-0576). A terminal agent gives
 4. **It is advice for one question.** No report, an unknown sign or a late report means no question, as before.
 
 ## Rejected alternatives
+- **Type `/exit` instead of asking and killing** (asked by the user) - it can answer an open question, join a draft or open claude's own dialog, and codex quits on it without a question. Grounds: measured, survey (`docs/research/ending-a-terminal-agent-2026-12-29.md`).
 - **Claude's http hooks** - no start event for a turn from a queued prompt or after a background shell, a request per tool call, an error line in the person's terminal when a post fails, and a route, a contract field and a hook layer to build. Grounds: measured. Kept in reserve, because hooks are documented and the signs are not.
 - **Answer claude's OSC 7501 probe early, re-encoded** - rests on undocumented timing. Grounds: measured.
 - **Ship a newer `conpty.dll`** - a new dependency for one question. weak

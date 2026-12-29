@@ -103,9 +103,9 @@ pub enum OutputEvent {
     ///   `MessageDone` would split one turn into several boundaries; folding it into [`Error`](Self::Error) would **stamp a user-aborted
     ///   turn a failure.**
     /// Every turn end comes as this; nothing in production emits `MessageDone` today.
-    /// ★Not every one is a turn that ran★ — a loaded history (`session/load`) that handed out anything ends with one, `turn_id` `None`
-    ///   and [`TurnOutcome::Completed`]. There it means only that nothing is running now, and it writes no turn observation; the old
-    ///   turns inside the history have no boundary of their own. Do not count it as a turn.
+    /// ★Not every one is a turn that ran★ — a loaded history (`session/load`) that handed out anything, and work an ACP agent did on its
+    ///   own outside a prompt, end with one, `turn_id` `None` and [`TurnOutcome::Completed`]. There it means only that nothing is running
+    ///   now, and it writes no turn observation; the old turns inside the history have no boundary of their own. Do not count it as a turn.
     /// ★The outcome is **a neutral enum** — the backend's raw state string is not carried★ (ADR-0004).
     TurnEnd {
         turn_id: Option<String>,
@@ -206,7 +206,7 @@ pub struct DeliveredCopy {
 // ADR-0045
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnOutcome {
-    /// Normal end. Also what closes a loaded history ([`OutputEvent::TurnEnd`]).
+    /// Normal end. Also what closes a loaded history and an agent's own work outside a prompt ([`OutputEvent::TurnEnd`]).
     Completed,
     /// Failure. `detail` = **the human-readable reason the other side made** (may be absent — when only the failure is known without a reason).
     ///   ★Not a neutral vocabulary — do not branch on it, only draw it★ (type doc).
@@ -1123,8 +1123,17 @@ pub enum ReplayKind {
     Resumed,
 }
 
+/// The terminal has this size from output `from_seq` on, until the next entry of the list.
+// ADR-0567
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PtySizeFrom {
+    pub from_seq: u64,
+    pub cols: u16,
+    pub rows: u16,
+}
+
 /// subscribe_from result metadata (the daemon uses it to build the SubscribeAck).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct SubscribeOutcome {
     pub kind: ReplayKind,
     pub sink_id: SinkId,
@@ -1136,6 +1145,10 @@ pub struct SubscribeOutcome {
     pub replay_from: u64,
     /// Number of chunks selected for the replay (can be 0) — a sink that refused a frame received fewer.
     pub replayed: usize,
+    /// The sizes the replay was written at, read under the lock its chunks were: the one in force at `replay_from` first, then every later
+    ///   one. Empty for an agent whose output is not terminal bytes.
+    // ADR-0567
+    pub pty_sizes: Vec<PtySizeFrom>,
 }
 
 /// The **incarnation facts** a subscription response carries — a value type, not a session field.
@@ -1151,7 +1164,8 @@ pub struct Incarnation {
     pub continues_conversation: bool,
 }
 
-/// The size a terminal's replay was drawn for, as the session keeps it, and whether that terminal is a Windows console.
+/// The size a terminal has now, as the session keeps it, and whether that terminal is a Windows console. The sizes its replay was written
+///   at = `SubscribeOutcome::pty_sizes`.
 // ADR-0564
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PtyFacts {
@@ -1165,7 +1179,7 @@ pub struct PtyFacts {
 /// ★All fields come from one session lookup★: separate lookups could change the incarnation in between and the marker would speak of a
 ///   different incarnation than the one that replayed.
 // ADR-0226
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct SubscribeReply {
     pub outcome: SubscribeOutcome,
     pub incarnation: Incarnation,

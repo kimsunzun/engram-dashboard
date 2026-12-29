@@ -658,7 +658,7 @@ struct Core {
     runtime: tokio::runtime::Handle,
     /// The publisher task — aborted by [`PeerLink::stop`].
     publisher_task: Mutex<Option<JoinHandle<()>>>,
-    /// Tests: endpoints brought up so far.
+    /// Tests: endpoints brought up so far, each counted right before its `Up` is published.
     #[cfg(test)]
     bring_ups: std::sync::atomic::AtomicU64,
     /// Tests: links the accept gates let in so far.
@@ -2917,12 +2917,13 @@ impl Actor {
             offer(&running.endpoint, false);
         }
         self.sync_nodes(&published);
-        // Up only once the listed PCs are tracked — a link that comes up is then never taken for an unlisted PC's.
-        self.core.set_endpoint(EndpointView::Up { addrs });
+        // Before Up, so whoever sees this start's Up finds it counted.
         #[cfg(test)]
         self.core
             .bring_ups
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        // Up only once the listed PCs are tracked — a link that comes up is then never taken for an unlisted PC's.
+        self.core.set_endpoint(EndpointView::Up { addrs });
         true
     }
 

@@ -95,19 +95,23 @@ pub(crate) use window_verbs::show_all_reply;
 // Generation 41: the `mode` of `agent.spawnInto` also takes `Chat`, `harness.list`'s word for `StreamJson` (T-290).
 // Generation 42: the settings tab `general` joins the `settings.open` · `layout.setSlotContent` summaries (ADR-0548).
 // Generation 43: the `restore.status` summary names the `state_file` value `folder_unwritable` (a phone only).
+// Generation 44: `slot.expand` · `slot.collapse` join; the area row and the `tab.list` row gain `expanded`; the `tab.dock` summary names the
+//   refusal of a tab that one area fills (ADR-0574).
+// Generation 45: `window.getZoom` · `window.setZoom` join; the `window.list` row gains `zoom_level` (ADR-0578).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 43;
+    catalog_version: 45;
 
-    /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content).
+    /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content) · `expanded` = one area fills the tab (slot.expand).
     struct TabRow {
         id: String,
         name: String,
         named: bool,
+        expanded: bool,
     }
 
     /// The direction to split — the name states the resulting layout (`LeftRight` = left/right, `TopBottom` = top/bottom). // ADR-0140
@@ -179,7 +183,7 @@ declare_commands! {
 
     /// One window — window_id = the same window across restarts (the value to pass as the window argument) · window = label (only within that run) · number = the visible
     /// window number (reused — not accepted as a window argument) · main = whether it is the main window · visible · minimized · maximized = the OS
-    /// state at that moment · focused = whether that window is the OS foreground window. A window whose OS window could not be read has all four false.
+    /// state at that moment · focused = whether that window is the OS foreground window. A window whose OS window could not be read has all four false. zoom_level = its zoom (window.getZoom).
     struct WindowRow {
         window_id: String,
         window: String,
@@ -189,6 +193,7 @@ declare_commands! {
         minimized: bool,
         maximized: bool,
         focused: bool,
+        zoom_level: i32,
     }
 
     /// The outcome of window.close — Closed = closed the popout · HiddenAll = it is main, so instead of closing, all windows were hidden · Kept =
@@ -237,6 +242,7 @@ declare_commands! {
         library: Option<u32>,
         presets_of: Option<String>,
         focused: bool,
+        expanded: bool,
         x: f64,
         y: f64,
         w: f64,
@@ -388,7 +394,7 @@ declare_commands! {
         name: String,
     } -> ok TabRenameOk {} errors [NOT_FOUND, CONFLICT];
 
-    /// The window's tab list + active tab + version. The window in the answer is that window's label.
+    /// The window's tab list + active tab + version. The window in the answer is that window's label. A tab's expanded = one area fills it (slot.expand).
     /// window = window_id from window.list (the same window across restarts) or a label within the same run. Numbers are not accepted (they are
     /// reused — INVALID_ARGUMENT). A label is valid only within that run.
     #[effect(Read)]
@@ -542,6 +548,36 @@ declare_commands! {
         effective: String,
     } errors [CONFLICT];
 
+    // ADR-0578
+    /// Reads the zoom of one window's page. level = -3 to 6, 0 = 100%, each level a fifth more than the one below; percent = the size at that
+    /// level (58 to 299). window is the same as window.getTheme (window_id or a label within the same run · numbers are not accepted). A missing
+    /// window = CONFLICT.
+    #[effect(Read)]
+    #[since(45)]
+    "window.getZoom" => args WindowGetZoomArgs {
+        window: String,
+    } -> ok WindowGetZoomOk {
+        level: i32,
+        percent: u32,
+    } errors [CONFLICT];
+
+    // ADR-0578
+    /// Makes everything in one window larger or smaller, terminals and the title row included — level as in window.getZoom (0 = back to 100%); a
+    /// level out of range becomes the nearest one. The window keeps its size, but grows if it is too small for its title row at that zoom. The
+    /// terminals it shows get fewer or more columns and rows. It is saved with that window and survives restarts; a window made from one of its
+    /// tabs or areas starts with the same zoom, any other new window at 0. window is the same as window.getTheme (window_id or a label within the
+    /// same run · numbers are not accepted).
+    /// Answer = level · percent after the write (a window not up yet receives it when it comes up). A missing window = CONFLICT.
+    #[effect(Write)]
+    #[since(45)]
+    "window.setZoom" => args WindowSetZoomArgs {
+        window: String,
+        level: i32,
+    } -> ok WindowSetZoomOk {
+        level: i32,
+        percent: u32,
+    } errors [CONFLICT];
+
     // ADR-0307
     /// Splits an area in two — dir = LeftRight (two areas left/right) · TopBottom (two areas top/bottom). Area = one of slot_id (if view_id is given too, it must be an area of that
     /// tab) | slot_of (the area holding that agent — name or id) | at (a spatial word — in window's visible tab · main if window
@@ -684,6 +720,55 @@ declare_commands! {
         at: Option<String>,
         window: Option<String>,
     } -> ok SlotFocusOk {
+        layout: Vec<LayoutRow>,
+    } errors [NOT_FOUND, CONFLICT];
+
+    // ADR-0574
+    /// Lets that area fill its tab, with the focus on it; the tab's other areas are hidden and keep running. Only an area with an agent or an empty
+    /// one (else CONFLICT). In a tab with one area nothing changes. It ends with slot.collapse, a split, the close of any area of the tab, the
+    /// focus on another area, content put into another area, content other than an agent or Empty put into this one, or settings.open when it
+    /// shows a settings area of the tab. The visible tab does not change.
+    /// Answer = layout (the area rows of that tab — layout.get rows shape · no ids · expanded = the area that fills it).
+    /// Area = slot_id (if view_id is given too, it must be an area of that tab) |
+    /// slot_of (the area holding that agent — name or id) | at (a spatial word — in window's visible tab · main if window is omitted), one of them.
+    /// at = top-left · top-right · bottom-left · bottom-right (that corner area) · left · right · up · down (that neighbor of the focused area).
+    /// window is used only with at and is a window_id or a label within the same run (numbers are not accepted).
+    /// Errors: CONFLICT for an area that cannot fill its tab · NOT_FOUND if slot_of is in no area or that name does not exist · or if the word picks no area · CONFLICT if slot_of is up in several
+    /// areas (retry with a slot_id= value of the candidates at the end of the text as slot_id) · CONFLICT if there are two or more agents with that name
+    /// (candidates = agent ids — retry with slot_of) · CONFLICT for a missing slot_id · view_id.
+    #[effect(Write)]
+    #[since(44)]
+    "slot.expand" => args SlotExpandArgs {
+        view_id: Option<String>,
+        slot_id: Option<String>,
+        #[agent_ref]
+        slot_of: Option<String>,
+        at: Option<String>,
+        window: Option<String>,
+    } -> ok SlotExpandOk {
+        layout: Vec<LayoutRow>,
+    } errors [NOT_FOUND, CONFLICT];
+
+    // ADR-0574
+    /// Shows every area of that area's tab again — any area of the tab names it, hidden or not. Nothing changes when none fills the tab. The
+    /// focus stays. Answer = layout (the area rows of that tab — layout.get rows shape · no ids).
+    /// Area = slot_id (if view_id is given too, it must be an area of that tab) |
+    /// slot_of (the area holding that agent — name or id) | at (a spatial word — in window's visible tab · main if window is omitted), one of them.
+    /// at = top-left · top-right · bottom-left · bottom-right (that corner area) · left · right · up · down (that neighbor of the focused area).
+    /// window is used only with at and is a window_id or a label within the same run (numbers are not accepted).
+    /// Errors: NOT_FOUND if slot_of is in no area or that name does not exist · or if the word picks no area · CONFLICT if slot_of is up in several
+    /// areas (retry with a slot_id= value of the candidates at the end of the text as slot_id) · CONFLICT if there are two or more agents with that name
+    /// (candidates = agent ids — retry with slot_of) · CONFLICT for a missing slot_id · view_id.
+    #[effect(Write)]
+    #[since(44)]
+    "slot.collapse" => args SlotCollapseArgs {
+        view_id: Option<String>,
+        slot_id: Option<String>,
+        #[agent_ref]
+        slot_of: Option<String>,
+        at: Option<String>,
+        window: Option<String>,
+    } -> ok SlotCollapseOk {
         layout: Vec<LayoutRow>,
     } errors [NOT_FOUND, CONFLICT];
 
@@ -998,7 +1083,7 @@ declare_commands! {
     /// Visible tab · focus · answer are the same as tab.move (tab = the surviving tab at the attach point) — except that attaching the visible tab within the same window shows
     /// the tab at the attach point.
     /// Errors are the same as tab.move — CONFLICT if beside is in several areas (beside_slot= value of the candidates → beside_slot) · INVALID_ARGUMENT if the area to attach to
-    /// is inside the tab being moved · NOT_FOUND if the word picks no area.
+    /// is inside the tab being moved · NOT_FOUND if the word picks no area · CONFLICT if one area fills the tab to attach to (slot.collapse it first).
     #[effect(Write)]
     #[since(21)]
     "tab.dock" => args TabDockArgs {
@@ -1050,8 +1135,9 @@ declare_commands! {
     /// Row = window · window_number · tab_index (position in that window's tab bar · from 0 — (window, tab_index) is the key grouping rows of the same
     /// tab) · tab_name · tab_active (the tab visible in that window) · content (Empty · Agent · AgentList · Usage · ReferenceGraph · Settings · Library ·
     /// AgentPresets · Unknown) · agent (display name — omitted if unknown) · library (a Library area's number) · presets_of (whose presets an AgentPresets
-    /// area edits — name, else id) · focused (the focused area within that tab — not the window · OS focus) · x · y · w ·
-    /// h (normalized coordinates within the tab 0~1 — top-left is 0,0).
+    /// area edits — name, else id) · focused (the focused area within that tab — not the window · OS focus) · expanded (that area fills the tab and
+    /// the others are hidden — slot.expand) · x · y · w · h (normalized coordinates within the tab 0~1 — top-left is 0,0; also while one area
+    /// fills it).
     /// ids = true also includes window_id · tab (the tab id other commands call view_id) · slot_id · agent_id (omitted by default —
     /// areas are called by agent name · spatial word). NOT_FOUND if no agent has that name · CONFLICT if the name matches two or more (candidates at the end of the
     /// text) · CONFLICT for a missing window.

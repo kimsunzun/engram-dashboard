@@ -20,6 +20,7 @@ import { FLOATING_MARGIN, placeFloating, viewportRect } from './floatingPlacemen
 import type { FloatingAnchor, FloatingPlace, Rect } from './floatingPlacement'
 import { LAYER } from './layers'
 import { belowTitleRow, ModalBoxesContext } from './modalStack'
+import { OWNER_SLOT_ATTR, OwnerSlotContext } from './ownerSlot'
 import { useTabShown } from './tabShown'
 
 /**
@@ -76,6 +77,7 @@ export default function FloatingLayer({
   // A window resize changes the default boundary and the cap without any render of the caller.
   const [, onWindowResize] = useReducer((n: number) => n + 1, 0)
   const dialog = useContext(ModalBoxesContext)
+  const ownerSlot = useContext(OwnerSlotContext)
   const area = (typeof boundary === 'function' ? boundary() : boundary) ?? (dialog === null ? viewportRect() : belowTitleRow())
   // The size observer fires outside render, so the latest request is read from here.
   const latest = useRef({ anchor, area, gap })
@@ -152,7 +154,7 @@ export default function FloatingLayer({
     ...(tabShown ? {} : { display: 'none' }),
   }
   const box = (
-    <div ref={setRefs} {...rest} style={{ ...DEFAULT_LOOK, ...style, ...placement }}>
+    <div ref={setRefs} {...rest} {...{ [OWNER_SLOT_ATTR]: ownerSlot ?? undefined }} style={{ ...DEFAULT_LOOK, ...style, ...placement }}>
       {children}
     </div>
   )

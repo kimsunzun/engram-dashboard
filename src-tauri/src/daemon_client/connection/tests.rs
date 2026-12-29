@@ -1348,6 +1348,7 @@ fn ack(agent_id: AgentId, epoch: u32) -> AgentEvent {
         truncated: false,
         continues_conversation: false,
         pty: None,
+        pty_sizes: vec![],
     }
 }
 

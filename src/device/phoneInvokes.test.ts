@@ -49,9 +49,13 @@ const DIFFERS: Record<string, string[]> = {
   report_window_min_width: ['PC only: width: u32', 'PC only: height: u32', 'PC only: seq: u32', 'PC only: epoch: u64'],
   // The page shows the reasons, not a window beside the row.
   show_launch_blocked: ['PC only: anchor: Option<BlockAnchor>'],
+  // Refused: one slot does not fill the tab on a phone (ADR-0574); the slot menu does not offer it there.
+  toggle_slot_expand: ['PC only: view_id: Uuid', 'PC only: slot_id: Uuid'],
   // No window is made ahead of its use.
   webview_painted: ['PC only: generation: Option<u32>'],
   window_role: ['PC only: adoptable: bool'],
+  // Refused: a phone's page has one size (ADR-0578).
+  zoom_window: ['PC only: step: ZoomStep'],
 }
 
 /** The entries of the handler list that starts at `marker`, without paths. */

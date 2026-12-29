@@ -21,6 +21,9 @@ vi.mock('../../../api/settingsClient', async importOriginal => {
   }
 })
 
+// The real client looks for the shell at import and warns on the real clock while it retries: a line too many in the counted ones below.
+vi.mock('../../../api/clientFactory', () => ({ agentClient: {} }))
+
 import { settingsClient } from '../../../api/settingsClient'
 import { setLanguage } from '../../../i18n'
 import { en } from '../../../i18n/en'

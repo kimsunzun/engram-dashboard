@@ -405,6 +405,8 @@ pub(crate) fn run() {
             crate::pc::commands::discovery::read_daemon_info,
             crate::pc::commands::main_ui::show_main_ui,
             crate::pc::commands::main_ui::hide_main_ui,
+            crate::pc::commands::slot_expand::toggle_slot_expand,
+            crate::pc::commands::window_zoom::zoom_window,
             crate::pc::commands::autostart::set_autostart,
             crate::pc::commands::autostart::get_autostart,
             // Measurement reports (webview → shell) — not bus commands (ADR-0227).

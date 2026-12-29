@@ -12,7 +12,7 @@ use engram_dashboard_agent::runtime::snapshot::{
 use engram_dashboard_agent::types::{
     AgentId, AgentInfo as CoreAgentInfo, AgentStatus as CoreStatus, Capabilities as CoreCaps,
     DeliveredCopy as CoreDeliveredCopy, DropCause as CoreDropCause, OutputChunk as CoreOutputChunk,
-    OutputEvent as CoreOutputEvent, PtyFacts as CorePtyFacts,
+    OutputEvent as CoreOutputEvent, PtyFacts as CorePtyFacts, PtySizeFrom as CorePtySizeFrom,
     QueuedInputEvent as CoreQueuedInputEvent, ReplayKind, ToolCategory as CoreToolCategory,
     ToolOutcome as CoreToolOutcome, TurnOutcome as CoreTurnOutcome,
 };
@@ -22,13 +22,14 @@ use engram_dashboard_protocol::{
     AgentSpawnCommand as WireSpawnCommand, Capabilities as WireCaps,
     ControlCaps as WireControlCaps, DeliveredCopy as WireDeliveredCopy, DropCause as WireDropCause,
     InputCaps as WireInputCaps, ModelCaps as WireModelCaps, OutputCaps as WireOutputCaps,
-    PtyFacts as WirePtyFacts, QueuedInputCancel as WireQueuedInputCancel,
-    QueuedInputEvent as WireQueuedInputEvent, QueuedInputRow as WireQueuedInputRow,
-    RestartPolicy as WireRestartPolicy, RestoreOutcome as WireRestoreOutcome, RestoreReport,
-    RuntimeAdapterEntry, RuntimeEntry, RuntimeSnapshot as WireRuntimeSnapshot, RuntimeState,
-    SessionCaps as WireSessionCaps, SnapshotChunk as WireSnapshotChunk,
-    StructuredEvent as WireStructuredEvent, SubscribeAction, ToolCategory as WireToolCategory,
-    ToolOutcome as WireToolOutcome, TurnOutcome as WireTurnOutcome,
+    PtyFacts as WirePtyFacts, PtySizeFrom as WirePtySizeFrom,
+    QueuedInputCancel as WireQueuedInputCancel, QueuedInputEvent as WireQueuedInputEvent,
+    QueuedInputRow as WireQueuedInputRow, RestartPolicy as WireRestartPolicy,
+    RestoreOutcome as WireRestoreOutcome, RestoreReport, RuntimeAdapterEntry, RuntimeEntry,
+    RuntimeSnapshot as WireRuntimeSnapshot, RuntimeState, SessionCaps as WireSessionCaps,
+    SnapshotChunk as WireSnapshotChunk, StructuredEvent as WireStructuredEvent, SubscribeAction,
+    ToolCategory as WireToolCategory, ToolOutcome as WireToolOutcome,
+    TurnOutcome as WireTurnOutcome,
 };
 
 // ── type conversion (core → wire) ─────────────────────────────────────────────────────
@@ -110,6 +111,18 @@ pub(super) fn pty_facts_to_wire(facts: CorePtyFacts) -> WirePtyFacts {
         rows: facts.rows,
         conpty: facts.conpty,
     }
+}
+
+// ADR-0567
+pub(super) fn pty_sizes_to_wire(sizes: &[CorePtySizeFrom]) -> Vec<WirePtySizeFrom> {
+    sizes
+        .iter()
+        .map(|size| WirePtySizeFrom {
+            from_seq: size.from_seq,
+            cols: size.cols,
+            rows: size.rows,
+        })
+        .collect()
 }
 
 /// Launch notices → the `Spawned.notices` rows — `None` for none (the wire never carries an empty list).

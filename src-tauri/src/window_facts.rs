@@ -10,13 +10,16 @@ use ts_rs::TS;
 
 use crate::layout::bands::SizeCss;
 use crate::layout::geometry::Insets;
+use crate::layout::zoom::zoom_factor;
 use crate::layout::WindowAttrs;
 
 /// Window fact — shell → that window's event `window:frame` (only when the value changes) · the answer of `window_frame`, pulled at mount.
 ///
 /// - `restored`: that window's normal (restored) inner size — even while maximized it is the size before maximize. `null` if not yet known.
 /// - `maximized`: is it maximized.
-/// - `insets`: window frame = outer rectangle − inner rectangle (CSS px — divided by that window's scale factor · including the invisible resize border).
+/// - `insets`: window frame = outer rectangle − inner rectangle (window px — divided by that window's scale factor · including the invisible resize border).
+/// - `zoom`: window px per page px of that window's page (1 = 100%). `restored` and `insets` are window px: the page multiplies its own measures
+///   by `zoom` before it adds them to these or sends them to the shell.
 /// - `focused`: is that window the OS foreground window (for dimming the title bar — TRD S26-window-chrome §6-5). The value pushed by that window's focus event is
 ///   that event's value, and a pull · any other push is the OS foreground-window decision at that time — the two values may briefly disagree (unverified · S12).
 /// - `caption`: the title-bar chrome shape — an OS constant, so the same for every window · throughout a run.
@@ -29,6 +32,8 @@ pub struct WindowFrame {
     pub insets: Insets,
     pub focused: bool,
     pub caption: CaptionChrome,
+    // ADR-0578
+    pub zoom: f64,
 }
 
 /// The title-bar chrome shape (TRD S26-window-chrome §3-2 · §7-11).
@@ -56,7 +61,7 @@ pub struct FrameGeom {
     pub scale: f64,
 }
 
-/// Window frame = outer rectangle − inner rectangle (per side · CSS px, divided by that window's scale factor). `window:frame`'s `insets` and the new-window placement's `inset_dip` (`tab_drop::source_frame`) use this. `None` if the scale factor is not a finite positive number.
+/// Window frame = outer rectangle − inner rectangle (per side · window px — divided by that window's scale factor, whatever its zoom). `window:frame`'s `insets` and the new-window placement's `inset_dip` (`tab_drop::source_frame`) use this. `None` if the scale factor is not a finite positive number.
 // TRD S21-slot-docking §3-5 · §3-8
 pub fn frame_insets(g: &FrameGeom) -> Option<Insets> {
     if !(g.scale.is_finite() && g.scale > 0.0) {
@@ -88,6 +93,7 @@ pub fn window_frame(seen: &FrameSeen, insets: Insets) -> WindowFrame {
         insets,
         focused: seen.focused,
         caption: seen.caption,
+        zoom: zoom_factor(seen.attrs.zoom_level),
     }
 }
 
@@ -211,6 +217,7 @@ mod tests {
                     leading_inset: 0.0,
                     snap_overlay: false,
                 },
+                zoom: 1.2,
             })
             .unwrap(),
             json!({
@@ -218,6 +225,7 @@ mod tests {
                 "insets": { "t": 31.0, "r": 8.0, "b": 8.0, "l": 8.0 },
                 "focused": true,
                 "caption": { "buttons": true, "leading_inset": 0.0, "snap_overlay": false },
+                "zoom": 1.2,
             })
         );
     }
@@ -265,6 +273,7 @@ mod tests {
             theme: None,
             bounds: WindowBounds::new(100.0, 50.0, 800.0, 600.0),
             maximized,
+            zoom_level: 0,
         }
     }
 
@@ -397,6 +406,40 @@ mod tests {
         );
     }
 
+    // ADR-0578: the restored size and the insets are window px, whatever the zoom.
+    #[test]
+    fn a_zoom_step_goes_out_with_the_factor_and_leaves_the_window_pixels_alone() {
+        let book = FrameBook::default();
+        let plain = window_frame(&seen(false, Some(GEOM)), frame_insets(&GEOM).unwrap());
+        for (level, zoom) in [(-3, 0.5787), (-1, 0.8333), (0, 1.0), (1, 1.2), (6, 2.9860)] {
+            let zoomed = FrameSeen {
+                attrs: WindowAttrs {
+                    zoom_level: level,
+                    ..attrs(false)
+                },
+                ..seen(false, Some(GEOM))
+            };
+            let mut sent = Vec::new();
+            for _ in 0..2 {
+                push_frame(&book, MAIN, zoomed, |f| sent.push(*f));
+            }
+            assert_eq!(sent.len(), 1, "level {level} goes out once");
+            assert!(
+                (sent[0].zoom - zoom).abs() < 1e-4,
+                "{level}: {}",
+                sent[0].zoom
+            );
+            assert_eq!(
+                WindowFrame {
+                    zoom: plain.zoom,
+                    ..sent[0]
+                },
+                plain
+            );
+            assert_eq!(pull_frame(&book, MAIN, zoomed), sent[0]);
+        }
+    }
+
     #[test]
     fn no_frame_goes_out_while_minimized_or_unreadable() {
         let book = FrameBook::default();
@@ -448,6 +491,7 @@ mod tests {
                 insets: frame_insets(&GEOM).unwrap(),
                 focused: false,
                 caption: CAPTION,
+                zoom: 1.0,
             }
         );
         let unknown = FrameSeen {

@@ -56,8 +56,8 @@ pub struct SizeCss {
     pub h: f64,
 }
 
-/// Point — CSS px (fractions allowed). The origin is decided by the place of use: the webview wire (`TabDrop`, etc.) is that window's viewport top-left · band decisions
-/// are that window's canvas top-left.
+/// Point (fractions allowed). The unit and the origin are decided by the place of use: `grab` of the webview wire (`TabDrop`) is window px from the new window's
+/// viewport top-left · band decisions are CSS px from that window's canvas top-left.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, TS)]
 #[ts(export)]
 pub struct PointCss {

@@ -1,5 +1,5 @@
 //! The webview ↔ shell wire types of the drop command `tab_drop` — ts-rs bakes them into `src-tauri/bindings/`.
-//! Coordinates · sizes are CSS px (logical) of that window's viewport. The cursor · input state the shell reads is not carried here.
+//! Coordinates · sizes are window px (logical): the page multiplies its own by its window's zoom before it sends them (ADR-0578). The cursor · input state the shell reads is not carried here.
 // TRD S21-slot-docking §3-1
 
 use ts_rs::TS;
@@ -41,7 +41,8 @@ pub struct TabDrop {
 ///   even if it was split in the meantime or went to another window, it attaches if `target` and the reference area exist, and if not, `TabNotFound` · `SlotNotFound` (if the reference
 ///   area went to another tab, `SlotNotInTab`).
 /// - `new_window`: a window holding only that tab. `size` = the new window's inner size (if not a finite positive number, the shell default size · `null` = a popout with only
-///   one tab — move that window as is at its size with no new window) · `grab` = the point in the new window's viewport where the cursor will land.
+///   one tab — move that window as is at its size with no new window) · `grab` = the point in the new window's viewport where the cursor will land. Both are
+///   window px, whatever the zoom of the window the tab comes from.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(export)]

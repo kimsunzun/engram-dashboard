@@ -9,7 +9,7 @@ export const TAB_STANDARD_W = 160
 // ADR-0572
 export const TAB_STRIP_INSET = 12
 
-/** Circle diameter of the close (×) button (CSS px). The active minimum width holds it. */
+/** Circle diameter of the buttons in a head (CSS px): close (×), and the one that shows all slots of the tab again (ADR-0574). The active minimum width holds the close button. */
 // ADR-0572
 export const TAB_CLOSE_SIZE = 22
 
@@ -33,6 +33,9 @@ export const TAB_HEAD_GAP = 6
 /** Minimum width of an active head (`A`) = the width in which the close button fits (Chrome `GetMinimumActiveWidth()`): left padding + name 0 + gap + close circle + right padding (ADR-0298 decision 5; the head has no border). */
 export const TAB_MIN_ACTIVE_W = TAB_HEAD_PAD_LEFT + 0 + TAB_HEAD_GAP + TAB_CLOSE_SIZE + TAB_HEAD_PAD_RIGHT
 
+/** Width in which the button that shows all slots of the tab again fits too, before the close button and as large as it (ADR-0574) — our own: Chrome has no such button. */
+export const TAB_EXPANDED_W = TAB_MIN_ACTIVE_W + TAB_HEAD_GAP + TAB_CLOSE_SIZE
+
 /** Minimum width of an inactive head (`I`) = Chrome `GetMinimumInactiveWidth()` ≈ 32 dp: only the name field left between the two paddings; the close button does not fit (a head narrower than `A` hides it). */
 export const TAB_MIN_INACTIVE_W = 32
 
@@ -46,6 +49,7 @@ export interface TabStripLayout {
 /**
  * Width · visibility of `n` heads. `available` = measured "CSS px — tab bar row width − `+` width, floored to an integer"; `null` / non-finite = unmeasurable (before measuring · no `ResizeObserver`) = no limit.
  * `widthCap` = a cap on the width computation only — the fixed width of closing mode (`closingMode.ts` `layoutAvailable`). ★Visibility is measured by `available`, not the cap★: Chrome computes width as `min(frozen, measured)` (tab_container_impl.cc #1189 · #1220-1227) and visibility by the measured width (#1688-1691 · #1732). With neither, all are `S` · nothing hidden.
+ * `activeExpanded` = one slot fills the active tab: its head takes `TAB_EXPANDED_W` from the others where it stays visible with that; else all are as without.
  * `activeIndex` = position of the head the tab bar draws as active (among input heads — the caller removes collapsed ones). Out of range (including `-1`) = no active (all use inactive minimum `I`; the active condition of hiding does not apply).
  */
 export function tabStripLayout(
@@ -53,6 +57,7 @@ export function tabStripLayout(
   n: number,
   activeIndex: number,
   widthCap?: number | null,
+  activeExpanded = false,
 ): TabStripLayout {
   const count = Math.max(0, Math.floor(n))
   const room = floorOrNull(available)
@@ -92,6 +97,12 @@ export function tabStripLayout(
     if (!accepts(i)) continue
     widths[i] += 1
     extra -= 1
+  }
+
+  if (activeExpanded && active >= 0 && widths[active] < TAB_EXPANDED_W) {
+    const others = tabStripLayout(avail - TAB_EXPANDED_W, count - 1, -1).widths
+    const before = others.slice(0, active)
+    if (before.reduce((s, w) => s + w, TAB_EXPANDED_W) <= avail) widths = [...before, TAB_EXPANDED_W, ...others.slice(active)]
   }
 
   // 5. Visibility (by the measured width `room`) — hidden if the right end overflows; if the active is after this head, also hidden if the right end of "the active at this index or before" (= left end + active width) overflows, so the visible set does not wobble when the active changes (Chrome's stable set).

@@ -25,7 +25,7 @@ use engram_dashboard_lib::daemon_client::replay_events::{
     apply_replay_event, plan_subscribe_refusal, ReplayFollowUp,
 };
 use engram_dashboard_lib::daemon_client::replay_flight::{
-    Marker, PtyFacts, ReplayFlightSet, MARKER_FRAME_LEN, MARKER_TAG,
+    Marker, PtyFacts, PtySizeFrom, ReplayFlightSet, MARKER_HEAD_LEN, MARKER_SIZE_LEN, MARKER_TAG,
 };
 use engram_dashboard_lib::layout::{tree, ViewManager, MAIN_WINDOW_LABEL};
 use engram_dashboard_lib::output_router::{OutputRouter, WindowLabel};
@@ -77,9 +77,17 @@ fn flight() -> ReplayFlightSet {
     ReplayFlightSet::new(Duration::from_secs(10))
 }
 
-// Reads gen (BE u64) · flag set (bit0~3) · replay head (BE u64) · terminal size (2 × BE u16) back out of the marker frame — the canonical layout is the `engram_dashboard_lib::daemon_client::replay_flight::encode_marker_frame` paragraph; here the values are only read.
+// Reads gen (BE u64) · flag set (bit0~3) · replay head (BE u64) · terminal size (2 × BE u16) · list of sizes (BE u16 count, then BE u64 + 2 × BE u16 each) back out of the marker frame — the canonical layout is the `engram_dashboard_lib::daemon_client::replay_flight::encode_marker_frame` paragraph; here the values are only read.
 fn decode_marker(frame: &[u8]) -> (AgentId, u32, Marker) {
-    assert_eq!(frame.len(), MARKER_FRAME_LEN, "marker frame length");
+    let (head, list) = frame.split_at(MARKER_HEAD_LEN);
+    let (count, sizes) = list.split_at(2);
+    let count = u16::from_be_bytes(count.try_into().unwrap());
+    assert_eq!(
+        sizes.len(),
+        usize::from(count) * MARKER_SIZE_LEN,
+        "marker frame length"
+    );
+    let frame = head;
     assert_eq!(frame[0], MARKER_TAG, "tag=255");
     let agent = AgentId::from_slice(&frame[1..17]).expect("agentId 16 bytes");
     let epoch = u32::from_be_bytes(frame[17..21].try_into().unwrap());
@@ -103,6 +111,14 @@ fn decode_marker(frame: &[u8]) -> (AgentId, u32, Marker) {
                 rows,
                 conpty: flags & 0b0000_1000 != 0,
             }),
+            pty_sizes: sizes
+                .chunks(MARKER_SIZE_LEN)
+                .map(|size| PtySizeFrom {
+                    from_seq: u64::from_be_bytes(size[..8].try_into().unwrap()),
+                    cols: u16::from_be_bytes(size[8..10].try_into().unwrap()),
+                    rows: u16::from_be_bytes(size[10..].try_into().unwrap()),
+                })
+                .collect(),
         },
     )
 }
@@ -203,7 +219,7 @@ fn refusal_leaves_an_acked_healthy_subscription_alone() {
     let now = Instant::now();
 
     fs.request_replay(agent, now);
-    fs.on_ack(agent, false, false, 0, None, now);
+    fs.on_ack(agent, false, false, 0, None, vec![], now);
 
     let plan = plan_subscribe_refusal(&mut fs, &subs, agent, now);
     assert!(
@@ -340,6 +356,7 @@ fn a_refusal_hands_back_the_coalesced_generations_subscribe() {
             truncated: false,
             continues_conversation: true,
             pty: None,
+            pty_sizes: vec![],
         },
         &mut fs,
         &mut subs,
@@ -424,6 +441,7 @@ fn a_replay_complete_delivers_a_success_marker_to_the_same_windows() {
             truncated: true,
             continues_conversation: false,
             pty: None,
+            pty_sizes: vec![],
         },
         &mut fs,
         &mut subs,
@@ -481,6 +499,7 @@ fn a_replay_complete_carries_the_acks_continues_conversation_in_bit2() {
             truncated: false,
             continues_conversation: true,
             pty: None,
+            pty_sizes: vec![],
         },
         &mut fs,
         &mut subs,
@@ -501,7 +520,6 @@ fn a_replay_complete_carries_the_acks_continues_conversation_in_bit2() {
     assert_eq!(out.0.len(), 1, "one completion = one marker");
     let (labels, frame) = &out.0[0];
     assert_eq!(labels.as_slice(), &[MAIN_WINDOW_LABEL.to_string()]);
-    assert_eq!(frame.len(), MARKER_FRAME_LEN, "one length for every marker");
     assert_eq!(frame[29], 0b0000_0100, "success + continuation = bit2 only");
     let (_, _, marker) = decode_marker(frame);
     assert!(marker.continues_conversation);
@@ -529,6 +547,7 @@ fn a_replay_complete_carries_the_acks_replay_from() {
             truncated: true,
             continues_conversation: false,
             pty: None,
+            pty_sizes: vec![],
         },
         &mut fs,
         &mut subs,
@@ -555,9 +574,9 @@ fn a_replay_complete_carries_the_acks_replay_from() {
     );
 }
 
-// The page draws the replay at the size the Ack named (ADR-0564) — dropped here, it draws at its own and lines are lost.
+// The page draws the replay at the sizes the Ack named (ADR-0564 · ADR-0567) — dropped here, it draws at its own, or at one for all of it, and lines are lost.
 #[test]
-fn a_replay_complete_carries_the_acks_terminal_facts() {
+fn a_replay_complete_carries_the_acks_terminal_facts_and_sizes() {
     let mut fs = flight();
     let mut subs = Subs::new();
     let agent = AgentId::new_v4();
@@ -580,6 +599,18 @@ fn a_replay_complete_carries_the_acks_terminal_facts() {
                 rows: 36,
                 conpty: true,
             }),
+            pty_sizes: vec![
+                engram_dashboard_protocol::PtySizeFrom {
+                    from_seq: 0,
+                    cols: 80,
+                    rows: 24,
+                },
+                engram_dashboard_protocol::PtySizeFrom {
+                    from_seq: 7,
+                    cols: 120,
+                    rows: 36,
+                },
+            ],
         },
         &mut fs,
         &mut subs,
@@ -605,6 +636,21 @@ fn a_replay_complete_carries_the_acks_terminal_facts() {
             rows: 36,
             conpty: true
         })
+    );
+    assert_eq!(
+        marker.pty_sizes,
+        [
+            PtySizeFrom {
+                from_seq: 0,
+                cols: 80,
+                rows: 24
+            },
+            PtySizeFrom {
+                from_seq: 7,
+                cols: 120,
+                rows: 36
+            }
+        ]
     );
 }
 

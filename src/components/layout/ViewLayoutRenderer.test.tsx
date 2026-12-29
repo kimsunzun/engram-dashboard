@@ -977,7 +977,7 @@ describe('ViewLayoutRenderer — click-to-focus gate (control-slot focus exclude
     window.location.hash = '#/'
     useViewStore.setState({
       windows: {
-        main: { windowId: 'main', number: 1, tabs: [{ id: FOCUS_VIEW, name: 'View', named: true }], active: FOCUS_VIEW, version: 1 },
+        main: { windowId: 'main', number: 1, tabs: [{ id: FOCUS_VIEW, name: 'View', named: true, expanded: false }], active: FOCUS_VIEW, version: 1 },
       },
       focusSlot: focusSlotSpy,
     })
@@ -1075,7 +1075,7 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     window.location.hash = '#/'
     useViewStore.setState({
       windows: {
-        main: { windowId: 'main', number: 1, tabs: [{ id: ACTIVE_VIEW, name: 'View', named: true }], active: ACTIVE_VIEW, version: 1 },
+        main: { windowId: 'main', number: 1, tabs: [{ id: ACTIVE_VIEW, name: 'View', named: true, expanded: false }], active: ACTIVE_VIEW, version: 1 },
       },
       split: splitSpy,
       closeSlot: closeSlotSpy,
@@ -1175,20 +1175,29 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     })
   }
 
-  // ★Do not re-attach interaction (ADR-0143 §Impact)★: an empty slot must have no role, tabindex or button —
+  // ★Do not re-attach interaction (ADR-0143 §Impact)★: an empty slot must have no role or button, and nothing Tab reaches —
   //   re-attaching would overlap the container handler and open twice, and revive a path to a menu that cannot be left by keyboard.
+  //   Its root takes the focus from code only (ADR-0571) and no pointer, so a press falls through to the slot as before.
   //   ★Limit★: React delegates handlers to the root, so whether an onClick was re-attached to the icon cannot be seen in the DOM
   //   (with both using the same coordinates they cannot be told apart by behavior either). That clause is left to review.
-  it('an empty slot has no interactive element (no role · tabindex · button)', () => {
+  it('an empty slot has no interactive element (no role · Tab stop · button), and its root takes no pointer', () => {
     render(<ViewLayoutRenderer node={slotNode('slot-inert', null)} focusedSlotId={null} />)
     const wrapper = document.querySelector('[data-slot-id="slot-inert"]') as HTMLElement
-    expect(wrapper.querySelector('button, [role], [tabindex]')).toBeNull()
+    expect(wrapper.querySelector('button, [role]')).toBeNull()
+    const focusable = [...wrapper.querySelectorAll<HTMLElement>('[tabindex]')]
+    expect(focusable.map(el => [el.dataset.slotRoot, el.tabIndex, getComputedStyle(el).pointerEvents])).toEqual([['empty', -1, 'none']])
     const icon = emptyIcons()[0]
     expect(icon.hasAttribute('tabindex')).toBe(false)
     expect(icon.hasAttribute('role')).toBe(false)
     expect(icon.hasAttribute('aria-label')).toBe(false)
     // ADR-0143 decision 2: a pure picture — pointer-events is cut so clicks always reach the container (still valid after ADR-0144).
     expect(getComputedStyle(icon).pointerEvents).toBe('none')
+  })
+
+  // The value per theme = `styles/theme.test.ts`.
+  it('the `+` icon is as faint as the theme says', () => {
+    render(<ViewLayoutRenderer node={slotNode('slot-faint', null)} focusedSlotId={null} />)
+    expect(emptyIcons()[0].style.opacity).toBe('var(--empty-slot-icon-opacity)')
   })
 
   // ★Icon size = over 32px (ADR-0143 decision 3)★: Tailwind `size-N` = N×0.25rem = N×4px (default scale), so

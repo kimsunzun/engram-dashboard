@@ -1,0 +1,19 @@
+/* A slot whose agent is not there, in e-ink (ADR-0546 decision 8): no tint and no fading there. The content stays as readable as it was
+   (ADR-0148), the veil's symbol gets a solid card so it is seen over any of it, and the chat box looks as every unavailable field does (`uiParts.css`).
+   The other themes have their look in the components' own classes; outside every layer, so these win over those. */
+:root[data-theme='e-ink'] .slot-veil {
+  background: none;
+}
+:root[data-theme='e-ink'] .slot-veil-card {
+  padding: 12px;
+  border: 2px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--bg);
+}
+:root[data-theme='e-ink'] .chat-input:disabled {
+  border-style: dashed;
+  background: var(--bg);
+  color: var(--text);
+  font-style: italic;
+  opacity: 1;
+}

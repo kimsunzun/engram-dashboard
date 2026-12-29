@@ -40,7 +40,7 @@ const VALUE = buildTabDragValue({
 
 const HALVES = goldenCase('left-right halves')
 const SLOT_1 = '00000000-0000-0000-0000-000000000001'
-const VIEW_T: DropView = { layout: HALVES.layout, ratioMin: 0.01, ratioMax: 0.99 }
+const VIEW_T: DropView = { layout: HALVES.layout, expanded: false, ratioMin: 0.01, ratioMax: 0.99 }
 const ROW = { x0: 0, y0: 0, x1: 600, y1: 28 }
 
 // Point (viewport) — canvas origin (0, 28).
@@ -67,6 +67,7 @@ interface State {
   views: Record<string, DropView>
   model: DropModel
   canvas: { left: number; top: number; width: number; height: number } | null
+  zoom: number
   geometry: () => StripGeometry | null
 }
 
@@ -96,6 +97,7 @@ function harness(over: Partial<State> = {}, extra: Partial<WindowDropPorts> = {}
     views: { T: VIEW_T },
     model: { tabs: ['T', 'U'], active: 'T' },
     canvas: { left: 0, top: 28, width: 1200, height: 800 },
+    zoom: 1,
     geometry: () => otherStrip(),
     ...over,
   }
@@ -103,6 +105,7 @@ function harness(over: Partial<State> = {}, extra: Partial<WindowDropPorts> = {}
   const ports: WindowDropPorts = {
     app: () => state.app,
     local,
+    zoom: () => state.zoom,
     canvasRect: () => state.canvas,
     shownTab: () => state.shown,
     view: id => state.views[id] ?? null,
@@ -307,6 +310,23 @@ describe('drawing — the canvas previews only on a valid band', () => {
     expect(g?.slot).toEqual(HALVES.slots.find(s => s.id === SLOT_1)!.zones)
   })
 
+  // ADR-0578: the drag says the original size in window px, whatever the zoom of the window it left; this page's canvas and bands stay page px.
+  it.each([-3, -1, 0, 1, 6])('at zoom level %i a tab takes the share it has on the screen, and the canvas is measured as it is', level => {
+    const zoom = 1.2 ** level
+    // 2000 × 1000 on the screen.
+    const canvas = { left: 0, top: 28, width: 2000 / zoom, height: 1000 / zoom }
+    const h = harness({ canvas, zoom })
+    const left = { x: 5, y: 28 + canvas.height / 2 }
+    enter(h, left)
+    const input = windowBands.mock.lastCall![0]
+    expect(input.canvas).toEqual({ w: Math.round(canvas.width), h: Math.round(canvas.height) })
+    expect(input.original).toEqual({ w: 400 / zoom, h: 300 / zoom })
+    h.ctl.drop(ev(left))
+    const { to } = h.sends[0]
+    expect(to).toMatchObject({ type: 'seam', side: 'Left', anchor: { type: 'outer' } })
+    expect(to.type === 'seam' && to.share).toBeCloseTo(0.2, 2)
+  })
+
   it('area center = zone lines only (no preview) · outside the canvas = not drawn', () => {
     const h = harness()
     enter(h, CENTRE)
@@ -319,7 +339,7 @@ describe('drawing — the canvas previews only on a valid band', () => {
     const c = goldenCase('a dragged tab that would leave a zero-area slot on the sides')
     const type = buildTabDragType({ app: APP, drag: DRAG, original: c.original, shape: c.shape })
     const h = harness({
-      views: { T: { layout: c.layout, ratioMin: 0.01, ratioMax: 0.99 } },
+      views: { T: { layout: c.layout, expanded: false, ratioMin: 0.01, ratioMax: 0.99 } },
       canvas: { left: c.canvas_origin.x, top: c.canvas_origin.y, width: c.canvas.w, height: c.canvas.h },
       geometry: () => null,
     })
@@ -354,6 +374,20 @@ describe('drawing — the canvas previews only on a valid band', () => {
     expect(h.ctl.getGuide()).toBeNull()
     over(h, CENTRE)
     expect(h.ctl.getGuide()).toBeNull()
+  })
+
+  // ADR-0574
+  it('a tab that one slot fills = no guide over its canvas and no seam at the drop · its tab bar still takes the tab', () => {
+    const h = harness({ views: { T: { ...VIEW_T, expanded: true } } })
+    for (const p of [OUTER_LEFT, SLOT_TOP, CENTRE]) {
+      enter(h, p)
+      expect(h.ctl.getGuide()).toBeNull()
+    }
+    h.ctl.drop(ev(SLOT_TOP))
+    expect(h.sends.map(s => s.to.type)).toEqual(['new_window'])
+    enter(h, STRIP)
+    h.ctl.drop(ev(STRIP))
+    expect(h.sends[1].to).toEqual({ type: 'tab_bar', index: 2 })
   })
 
   it('the band counts only when dragenter · the visible tab · its cache · the canvas changes — each dragover is only point picking', () => {

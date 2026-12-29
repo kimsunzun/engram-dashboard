@@ -11,7 +11,7 @@ import { folderRefusal, listFolders, type HostFoldersOk } from '../api/hostFolde
 import { Button } from '../components/ui/Button'
 import { SHOW_AFTER_MS } from '../components/ui/daemonWait'
 import { Dialog } from '../components/ui/Dialog'
-import { Checkbox, TextField } from '../components/ui/Field'
+import { Checkbox, FieldError, TextField } from '../components/ui/Field'
 import { ScrollArea } from '../components/ui/scroll-area'
 import { SoftDisabledButton } from '../components/ui/SoftDisabledButton'
 import { Spinner } from '../components/ui/Spinner'
@@ -144,7 +144,7 @@ export function FolderPickerDialog({ question }: { question: FolderQuestion }) {
       </div>
       {refused !== null && (
         <div role="alert" data-testid="folder-picker-refused" className="flex items-center justify-between gap-2">
-          <span className="ui-field-error min-w-0 wrap-anywhere">{refusalLine(refused.error)}</span>
+          <FieldError className="min-w-0">{refusalLine(refused.error)}</FieldError>
           <Button small testId="folder-picker-again" onClick={() => open(refused.path)}>
             {t('folders.tryAgain')}
           </Button>

@@ -907,6 +907,8 @@ describe('RichSlot(live) — ADR-0148 agent absence expression', () => {
     expect(deadOverlay()?.querySelector('svg')).not.toBeNull()
     // The input box keeps its existing disabled handling.
     expect(textarea().disabled).toBe(true)
+    // Its e-ink look hangs on this name (`slotUnavailable.css`).
+    expect(textarea().matches('.chat-input')).toBe(true)
     expect(textarea().placeholder).toBe(t('agent.terminatedPlaceholder'))
   })
 
@@ -920,6 +922,7 @@ describe('RichSlot(live) — ADR-0148 agent absence expression', () => {
     expect(mascot()).not.toBeNull()
     expect(screen.getByText('Claude Code')).toBeTruthy()
     expect(deadOverlay()).not.toBeNull()
+    expect(textarea().matches('.chat-input:disabled')).toBe(true)
   })
 
   // ★The real outcome of a kill★: the reaper collects the session and **removes it from the registry** (the profile stays as a corpse), so status does not catch it; an id still unresolved after the registry is
@@ -2331,7 +2334,7 @@ describe('RichSlot(live) — Enter through the keymap', () => {
 
   it.each([
     ['shift+enter (the native newline)', { shiftKey: true }],
-    ['ctrl+shift+enter', { ctrlKey: true, shiftKey: true }],
+    ['alt+shift+enter', { altKey: true, shiftKey: true }],
     ['ctrl+alt+enter', { ctrlKey: true, altKey: true }],
   ])('%s does not send and is left to the input box', async (_key, mods) => {
     await mountWithDraft()
@@ -2359,6 +2362,17 @@ describe('RichSlot(live) — Enter through the keymap', () => {
     expect(sent()).toEqual([])
     fireEvent.compositionEnd(input())
     expect(fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter', keyCode: 13 })).toBe(false)
+    expect(sent()).toEqual(['hello'])
+  })
+
+  // The Korean IME can send Enter again once it ended a syllable; not measured whether it is marked as a repeat then.
+  it.each([
+    ['229', { key: 'Process', code: 'Enter', keyCode: 229 }],
+    ['isComposing', { key: 'Enter', code: 'Enter', isComposing: true }],
+  ])('an Enter that ended a syllable (%s), then one marked as a repeat, sends', async (_how, composing) => {
+    await mountWithDraft()
+    fireEvent.keyDown(input(), composing)
+    expect(fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter', keyCode: 13, repeat: true })).toBe(false)
     expect(sent()).toEqual(['hello'])
   })
 

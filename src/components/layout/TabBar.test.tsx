@@ -14,6 +14,7 @@ const invokeMock = vi.hoisted(() =>
           insets: { t: 0, r: 0, b: 0, l: 0 },
           focused: true,
           caption: { buttons: true, leading_inset: 0, snap_overlay: false },
+          zoom: 1,
         }
       : undefined,
   ),
@@ -32,6 +33,7 @@ vi.mock('@tauri-apps/api/app', () => ({ getIdentifier: async () => 'com.Engram.T
 import TabBar from './TabBar'
 // Registers `tab.close` and `tab.create`, whose keys the close and + tooltips show.
 import '../../commands/tabCommands'
+import '../../commands/slotExpandCommands'
 // ADR-0505: registers `rename.commit` / `rename.cancel` and their default rows.
 import '../../keymap/coreBindings'
 import type { KeybindingsClient } from '../../api/keybindingsClient'
@@ -39,10 +41,12 @@ import { fakeKeybindingsClient, keybindingsSnapshot } from '../../api/testing/fa
 import { t } from '../../i18n'
 import { installKeybindings } from '../../commands/keybindings'
 import type { ViewMeta } from '../../api/layoutTypes'
+import { DOCK_CONSTANTS } from '../../../src-tauri/bindings/DockConstants'
 import type { TabDrop } from '../../../src-tauri/bindings/TabDrop'
 import { __resetKeyFailuresForTest, keyFailures } from '../../keymap/keyFailures'
 import { localDrag } from './dock/localDrag'
-import { TAB_MIN_ACTIVE_W } from './tabStrip/layout'
+import type { TabDragValue } from './dock/tabDragData'
+import { TAB_EXPANDED_W, TAB_MIN_ACTIVE_W } from './tabStrip/layout'
 import { __resetDragSourceForTest } from './tabStrip/useTabDragSource'
 import { longPress, mainPointer } from '../../device/testing/finger'
 import { clearTabMoveFailure } from '../../device/tabMoveFailure'
@@ -62,8 +66,8 @@ afterEach(() => {
 })
 
 const TABS: ViewMeta[] = [
-  { id: 'v1', name: 'View 1', named: true },
-  { id: 'v2', name: 'View 2', named: true },
+  { id: 'v1', name: 'View 1', named: true, expanded: false },
+  { id: 'v2', name: 'View 2', named: true, expanded: false },
 ]
 
 type Props = Parameters<typeof TabBar>[0]
@@ -77,6 +81,7 @@ function renderBar(active: string | null = 'v1', tabs: ViewMeta[] = TABS, label 
     onCreate: vi.fn(),
     onClose: vi.fn(),
     onRename: vi.fn(),
+    onCollapse: vi.fn(),
   }
   const view = render(<TabBar {...props} />)
   const rerender = (next: Partial<Props>) => {
@@ -97,8 +102,18 @@ function openEdit(id: string) {
 
 const openEditForV1 = () => openEdit('v1')
 
+/** One mouse click on `el` with every event of it, as the browser sends them; `detail` = which one of the run of clicks it is (a pointer event does not say it). */
+function mouseClick(el: Element, detail: number) {
+  fireEvent.pointerDown(el, { button: 0, pointerId: 1 })
+  fireEvent.mouseDown(el, { button: 0, detail })
+  fireEvent.pointerUp(el, { button: 0, pointerId: 1 })
+  fireEvent.mouseUp(el, { button: 0, detail })
+  fireEvent.click(el, { button: 0, detail })
+  if (detail === 2) fireEvent.doubleClick(el, { button: 0, detail })
+}
+
 describe('the menu a long press opens on a tab', () => {
-  const three: ViewMeta[] = [...TABS, { id: 'v3', name: 'View 3', named: true }]
+  const three: ViewMeta[] = [...TABS, { id: 'v3', name: 'View 3', named: true, expanded: false }]
   const item = (name: string) => screen.getByRole('menuitem', { name })
   const drops = () => invokeMock.mock.calls.filter(([cmd]) => cmd === 'tab_drop').map(([, args]) => (args as { drop: TabDrop }).drop)
   const answer = invokeMock.getMockImplementation()!
@@ -416,8 +431,8 @@ describe('TabBar', () => {
   // TRD S26-window-chrome §3-1 — confirming an auto name with exactly those characters still counts as having set the name.
   it('committing the same text of an auto-named tab (Enter) → onRename(id, that text) once', () => {
     const { onRename } = renderBar('v1', [
-      { id: 'v1', name: 'Agent tree', named: false },
-      { id: 'v2', name: 'View 2', named: true },
+      { id: 'v1', name: 'Agent tree', named: false, expanded: false },
+      { id: 'v2', name: 'View 2', named: true, expanded: false },
     ])
     const input = openEditForV1()
     fireEvent.change(input, { target: { value: ' Agent tree ' } })
@@ -428,7 +443,7 @@ describe('TabBar', () => {
   })
 
   it('an auto-named tab also committing empty/blank (Enter) → onRename not called', () => {
-    const { onRename } = renderBar('v1', [{ id: 'v1', name: 'Blank', named: false }])
+    const { onRename } = renderBar('v1', [{ id: 'v1', name: 'Blank', named: false, expanded: false }])
     const input = openEditForV1()
     fireEvent.change(input, { target: { value: '   ' } })
     fireEvent.keyDown(input, { key: 'Enter' })
@@ -439,8 +454,8 @@ describe('TabBar', () => {
   // Unchanged text is sent only with Enter.
   it('auto-named tab — losing focus without changing the text does not call onRename and just ends the edit', () => {
     const { onRename } = renderBar('v1', [
-      { id: 'v1', name: 'Agent tree', named: false },
-      { id: 'v2', name: 'View 2', named: true },
+      { id: 'v1', name: 'Agent tree', named: false, expanded: false },
+      { id: 'v2', name: 'View 2', named: true, expanded: false },
     ])
     const input = openEditForV1()
     fireEvent.change(input, { target: { value: ' Agent tree ' } })
@@ -451,8 +466,8 @@ describe('TabBar', () => {
 
   it('auto-named tab — changed text is also sent on focus loss · once', () => {
     const { onRename } = renderBar('v1', [
-      { id: 'v1', name: 'Agent tree', named: false },
-      { id: 'v2', name: 'View 2', named: true },
+      { id: 'v1', name: 'Agent tree', named: false, expanded: false },
+      { id: 'v2', name: 'View 2', named: true, expanded: false },
     ])
     const input = openEditForV1()
     fireEvent.change(input, { target: { value: ' My tab ' } })
@@ -463,16 +478,16 @@ describe('TabBar', () => {
 
   it('even if the name changes during edit (auto name follows · LLM rename), focus loss · Enter on the untouched field do not write in the old name', () => {
     const bar = renderBar('v1', [
-      { id: 'v1', name: 'Agent tree', named: false },
-      { id: 'v2', name: 'View 2', named: true },
+      { id: 'v1', name: 'Agent tree', named: false, expanded: false },
+      { id: 'v2', name: 'View 2', named: true, expanded: false },
     ])
     let input = openEditForV1()
-    bar.rerender({ tabs: [{ id: 'v1', name: 'claude', named: false }, bar.tabs[1]] })
+    bar.rerender({ tabs: [{ id: 'v1', name: 'claude', named: false, expanded: false }, bar.tabs[1]] })
     fireEvent.blur(input)
     expect(bar.onRename).not.toHaveBeenCalled()
 
     input = openEditForV1()
-    bar.rerender({ tabs: [{ id: 'v1', name: 'LLM name', named: true }, bar.tabs[1]] })
+    bar.rerender({ tabs: [{ id: 'v1', name: 'LLM name', named: true, expanded: false }, bar.tabs[1]] })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(bar.onRename).not.toHaveBeenCalled()
     expect(screen.queryByTestId('tab-rename-input')).toBeNull()
@@ -514,7 +529,7 @@ describe('TabBar', () => {
   })
 
   it('auto name with surrounding whitespace — losing focus untouched does not call onRename', () => {
-    const { onRename } = renderBar('v1', [{ id: 'v1', name: ' proj ', named: false }])
+    const { onRename } = renderBar('v1', [{ id: 'v1', name: ' proj ', named: false, expanded: false }])
     const input = openEditForV1()
     expect(input.value).toBe(' proj ')
     fireEvent.blur(input)
@@ -522,14 +537,14 @@ describe('TabBar', () => {
   })
 
   it('set name with surrounding whitespace — even if the LLM changes it during edit, focus loss · Enter on the untouched field do not write in the old name', () => {
-    const bar = renderBar('v1', [{ id: 'v1', name: ' old ', named: true }])
+    const bar = renderBar('v1', [{ id: 'v1', name: ' old ', named: true, expanded: false }])
     let input = openEditForV1()
-    bar.rerender({ tabs: [{ id: 'v1', name: 'new', named: true }] })
+    bar.rerender({ tabs: [{ id: 'v1', name: 'new', named: true, expanded: false }] })
     fireEvent.blur(input)
 
-    bar.rerender({ tabs: [{ id: 'v1', name: ' old ', named: true }] })
+    bar.rerender({ tabs: [{ id: 'v1', name: ' old ', named: true, expanded: false }] })
     input = openEditForV1()
-    bar.rerender({ tabs: [{ id: 'v1', name: 'new', named: true }] })
+    bar.rerender({ tabs: [{ id: 'v1', name: 'new', named: true, expanded: false }] })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(bar.onRename).not.toHaveBeenCalled()
     expect(screen.queryByTestId('tab-rename-input')).toBeNull()
@@ -610,7 +625,7 @@ describe('TabBar', () => {
   })
 
   it('a divider exists between each pair of drawn neighbours · beside the active and hovered tab it disappears without detaching · the active surface is only on the active tab', () => {
-    const tabs = ['a', 'b', 'c', 'd', 'e', 'f'].map(id => ({ id, name: id, named: true }))
+    const tabs = ['a', 'b', 'c', 'd', 'e', 'f'].map(id => ({ id, name: id, named: true, expanded: false }))
     renderBar('b', tabs)
     // The divider sits on the head's left edge — the divider at head x = between (the neighbor before x | x).
     const sep = (id: string) => head(id).querySelector<HTMLElement>('[data-testid="tab-separator"]')
@@ -635,7 +650,7 @@ describe('TabBar', () => {
 
   // PRD R27 · ADR-0295 decision 1 — top corner 10 · bottom wing 12 · left-right margin 2 · ADR-0298 — divider 1×16.
   it('active tab shape = top corner radius 10 · bottom outer wing radius 12 · divider thickness 1 · height 16 · side margin 2', () => {
-    const tabs = ['a', 'b', 'c'].map(id => ({ id, name: id, named: true }))
+    const tabs = ['a', 'b', 'c'].map(id => ({ id, name: id, named: true, expanded: false }))
     renderBar('b', tabs)
     const part = (id: string, testid: string) => head(id).querySelector<HTMLElement>(`[data-testid="${testid}"]`)!
 
@@ -667,7 +682,7 @@ describe('TabBar', () => {
   it('the divider disappears at once · only the two sides of a head whose hover ended appear with 200 ms EASE_IN · after that and where the active moved, revival is at once', () => {
     vi.useFakeTimers()
     try {
-      const tabs = ['a', 'b', 'c', 'd'].map(id => ({ id, name: id, named: true }))
+      const tabs = ['a', 'b', 'c', 'd'].map(id => ({ id, name: id, named: true, expanded: false }))
       const bar = renderBar('a', tabs)
       const sep = (id: string) => head(id).querySelector<HTMLElement>('[data-testid="tab-separator"]')!
       const FADE_IN = 'opacity 200ms cubic-bezier(0.3333, 0, 0.6667, 0.3333)'
@@ -697,7 +712,7 @@ describe('TabBar', () => {
 
   // The × and + of the last inactive head must not look stuck together.
   it('end divider on the right edge of the last head — only on the last head · centered on the boundary · shown only when inactive · not hovered', () => {
-    const tabs = ['a', 'b', 'c'].map(id => ({ id, name: id, named: true }))
+    const tabs = ['a', 'b', 'c'].map(id => ({ id, name: id, named: true, expanded: false }))
     const bar = renderBar('a', tabs)
     const trail = () => screen.getByTestId('tab-separator-trailing')
     expect(screen.getAllByTestId('tab-separator-trailing')).toHaveLength(1)
@@ -730,6 +745,7 @@ const FRAME = {
   insets: { t: 31, r: 8, b: 8, l: 8 },
   focused: true,
   caption: { buttons: true, leading_inset: 0, snap_overlay: false },
+  zoom: 1,
 }
 
 const ticks = async (): Promise<void> => {
@@ -801,7 +817,7 @@ function drag(type: 'dragStart' | 'dragEnd', el: HTMLElement, dt: FakeDt, x = 19
 }
 
 const typeOf = (dt: FakeDt) => [...dt.data.keys()][0]
-const valueOf = (dt: FakeDt) => JSON.parse(dt.data.get(typeOf(dt))!) as { drag: string; view: string; initial: string | null }
+const valueOf = (dt: FakeDt) => JSON.parse(dt.data.get(typeOf(dt))!) as TabDragValue
 
 /** A task different from dragstart — not a drag the engine folded. */
 const nextTask = () =>
@@ -842,7 +858,7 @@ function holdTransition(): () => Promise<void> {
   }
 }
 
-const ABCD: ViewMeta[] = ['a', 'b', 'c', 'd'].map(id => ({ id, name: id.toUpperCase(), named: true }))
+const ABCD: ViewMeta[] = ['a', 'b', 'c', 'd'].map(id => ({ id, name: id.toUpperCase(), named: true, expanded: false }))
 const BACD = [ABCD[1], ABCD[0], ABCD[2], ABCD[3]]
 
 /**
@@ -922,6 +938,108 @@ describe('TabBar — tab drag (OS drag source)', () => {
     expect(head('b').querySelector('[data-testid="tab-close"]')).toBeNull()
   })
 
+  // ADR-0574
+  it('a tab that one slot fills: its head keeps room for the button, also in a narrow bar; an inactive one shows it where it fits', async () => {
+    rowWidth = 140 // Usable width 100 → 73 for the active one, none fits beside it.
+    const bar = await mount('a', [{ ...ABCD[0], expanded: true }, ...ABCD.slice(1)])
+    const buttonOf = (id: string) => head(id).querySelector<HTMLElement>('[data-testid="tab-collapse"]')
+    expect(head('a').style.width).toBe(`${TAB_EXPANDED_W}px`)
+    expect(headIds()).toEqual(['a'])
+    expect(buttonOf('a')).not.toBeNull()
+    fireEvent.pointerDown(buttonOf('a')!, { button: 0 })
+    fireEvent.click(buttonOf('a')!)
+    expect(bar.onCollapse).toHaveBeenCalledExactlyOnceWith('a')
+    expect(bar.onSwitch).not.toHaveBeenCalled()
+    expect(bar.onClose).not.toHaveBeenCalled()
+    bar.rerender({ active: 'b' })
+    expect(head('a').style.width).toBe('32px')
+    expect(buttonOf('a')).toBeNull()
+  })
+
+  // ADR-0574
+  it('in a bar too full for the button to stay in sight the head of a tab that one slot fills is as without it, and has no button', async () => {
+    rowWidth = 120 // Usable width 80 → 35 and 45.
+    await mount('b', [ABCD[0], { ...ABCD[1], expanded: true }])
+    expect(headIds()).toEqual(['a', 'b'])
+    expect(head('b').style.width).toBe(`${TAB_MIN_ACTIVE_W}px`)
+    expect(screen.queryByTestId('tab-collapse')).toBeNull()
+  })
+
+  // ADR-0574, ADR-0572: a head button like the ×, which stays the last one, 5 px from the head's edge.
+  it('the button of a tab that one slot fills stands before the close button, in a circle and with an icon and stroke of the same size', async () => {
+    await mount('a', [{ ...ABCD[0], expanded: true }, ...ABCD.slice(1)])
+    const [collapse, close] = ['tab-collapse', 'tab-close'].map(id => head('a').querySelector<HTMLElement>(`[data-testid="${id}"]`)!)
+    expect(collapse.nextElementSibling).toBe(close)
+    expect(close.nextElementSibling).toBeNull()
+    expect(close.parentElement!.style.paddingRight).toBe('5px')
+    for (const { style } of [collapse, close]) expect([style.width, style.height, style.borderRadius]).toEqual(['22px', '22px', '50%'])
+    const icon = collapse.querySelector('svg')!
+    expect([icon.style.width, icon.style.height, icon.getAttribute('stroke-width')]).toEqual(['13px', '13px', close.querySelector('svg')!.getAttribute('stroke-width')])
+  })
+
+  // The browser gives each press of a run to what is under the pointer by then.
+  describe('a run of clicks and the button of a tab that one slot fills', () => {
+    const collapseOf = (id: string) => head(id).querySelector('[data-testid="tab-collapse"]')
+    const closeOf = (id: string) => head(id).querySelector('[data-testid="tab-close"]')!
+    const did = (bar: ReturnType<typeof renderBar>) => [bar.onClose, bar.onSwitch, bar.onCreate, bar.onRename].flatMap(fn => vi.mocked(fn).mock.calls)
+
+    it.each<[string, number, () => Element, unknown[][]]>([
+      ['the close button, in a narrow bar', 140, () => closeOf('a'), [['a']]],
+      ['the name', 700, () => nameOf('a'), []],
+      ['another head', 700, () => nameOf('b'), [['b']]],
+      ["another tab's close button", 700, () => closeOf('b'), [['b']]],
+      ['+', 700, () => screen.getByTestId('tab-add'), [[expect.anything()]]],
+    ])('begun on it does nothing more on what takes its place: %s; a single click there works at once', async (_, width, next, acts) => {
+      rowWidth = width
+      const bar = await mount('a', [{ ...ABCD[0], expanded: true }, ABCD[1]])
+      mouseClick(collapseOf('a')!, 1)
+      expect(bar.onCollapse).toHaveBeenCalledExactlyOnceWith('a')
+      bar.rerender({ tabs: ABCD.slice(0, 2) })
+      expect(collapseOf('a')).toBeNull()
+      for (const detail of [2, 3]) mouseClick(next(), detail)
+      expect(did(bar)).toEqual([])
+      expect(screen.queryByTestId('tab-rename-input')).toBeNull()
+
+      mouseClick(next(), 1)
+      expect(did(bar)).toEqual(acts)
+      expect(bar.onCollapse).toHaveBeenCalledOnce()
+    })
+
+    it('begun on it while it still stands there: the tab is asked once', async () => {
+      const bar = await mount('a', [{ ...ABCD[0], expanded: true }, ABCD[1]])
+      for (const detail of [1, 2]) mouseClick(collapseOf('a')!, detail)
+      expect(bar.onCollapse).toHaveBeenCalledOnce()
+      expect(screen.queryByTestId('tab-rename-input')).toBeNull()
+      // After it, the button of a tab in the background is no press on its head.
+      bar.rerender({ tabs: [ABCD[0], { ...ABCD[1], expanded: true }] })
+      mouseClick(collapseOf('b')!, 1)
+      expect(bar.onCollapse).toHaveBeenLastCalledWith('b')
+      expect(bar.onSwitch).not.toHaveBeenCalled()
+    })
+
+    it('begun on the head it appears in: the double click renames the tab and shows no other slot', async () => {
+      rowWidth = 140 // Usable width 100 → a 50 of two; shown, it is 73.
+      const bar = await mount('b', [{ ...ABCD[0], expanded: true }, ABCD[1]])
+      expect(collapseOf('a')).toBeNull()
+      mouseClick(nameOf('a'), 1)
+      expect(bar.onSwitch).toHaveBeenCalledWith('a')
+      bar.rerender({ active: 'a' })
+      mouseClick(collapseOf('a')!, 2)
+      expect(bar.onCollapse).not.toHaveBeenCalled()
+      expect(screen.getByTestId('tab-rename-input').getAttribute('data-view-id')).toBe('a')
+    })
+
+    it('begun on the close button of the tab before it: that tab closes and no slot of the next is shown', async () => {
+      const bar = await mount('a', [ABCD[0], { ...ABCD[1], expanded: true }])
+      mouseClick(closeOf('a'), 1)
+      bar.rerender({ tabs: [{ ...ABCD[1], expanded: true }], active: 'b' })
+      mouseClick(collapseOf('b')!, 2)
+      expect(bar.onClose).toHaveBeenCalledExactlyOnceWith('a')
+      expect(bar.onCollapse).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('tab-rename-input')).toBeNull()
+    })
+  })
+
   // When the window is narrower than the title bar's minimum width — if row width 0 is counted as 「could not measure」, all heads stand at 160 and cover the right of the title bar.
   it('row width 0 (height present) = the measured value — draws no head at all · the tab bar root clips horizontally', async () => {
     rowWidth = 0
@@ -981,7 +1099,7 @@ describe('TabBar — tab drag (OS drag source)', () => {
     bar.rerender({ tabs: [ABCD[0]], active: 'a' })
     expect(head('a').getAttribute('draggable')).toBe('false')
     cleanup()
-    await mount('p', [{ id: 'p', name: 'P', named: true }], 'slot-popup-2')
+    await mount('p', [{ id: 'p', name: 'P', named: true, expanded: false }], 'slot-popup-2')
     expect(head('p').getAttribute('draggable')).toBe('true')
   })
 
@@ -1038,12 +1156,15 @@ describe('TabBar — tab drag (OS drag source)', () => {
     expect(label.isConnected).toBe(false)
   })
 
-  // The row starts 12 px in: new window 100 − 12 − `+` 40 = 48 for its one head.
-  it('the grab point in a narrow new window counts the empty width before its first tab', async () => {
-    invokeMock.mockImplementation(async (cmd: string) => (cmd === 'window_frame' ? { ...FRAME, restored: { w: 100, h: 700 } } : undefined))
+  // The row starts 12 page px in: new window 100 − 12 − `+` 40 = 48 page px for its one head. ADR-0578: the restored size and the grab point are window px.
+  it.each([1, 1.2, 0.5])('the grab point in a narrow new window counts the empty width before its first tab — zoom %f', async zoom => {
+    invokeMock.mockImplementation(async (cmd: string) => (cmd === 'window_frame' ? { ...FRAME, restored: { w: 100 * zoom, h: 700 }, zoom } : undefined))
     const bar = await mount('b')
     const dt = await startA(bar)
-    expect(valueOf(dt)).toMatchObject({ size: { w: 100, h: 700 }, grab: { x: 100 + 0.5 * 48, y: 50 } })
+    const { size, grab } = valueOf(dt)
+    expect(size).toEqual({ w: 100 * zoom, h: 700 })
+    expect(grab.x).toBeCloseTo((100 + 0.5 * 48) * zoom, 6)
+    expect(grab.y).toBeCloseTo(50 * zoom, 6)
   })
 
   // The title row is as high maximized as it is in normal state, so nothing is added for the new window.
@@ -1063,6 +1184,38 @@ describe('TabBar — tab drag (OS drag source)', () => {
     const value = valueOf(dt)
     expect(typeOf(dt)).toBe(`application/x-engram-tab;app=com.engram.test;drag=${value.drag};w=1000;h=660`)
     expect(value).toMatchObject({ size: { w: 1000, h: 700 }, grab: { x: 180, y: 50 } })
+  })
+
+  // ADR-0578 — `restored`, the insets and `screen.avail*` are window px; the viewport, the canvas and the pointer are page px.
+  it.each([-3, -1, 0, 1, 6])('a tab released from a window at zoom level %i — size, grabbed point and original size are window px', async level => {
+    const zoom = 1.2 ** level
+    for (const restored of [FRAME.restored, null]) {
+      cleanup()
+      const facts = { ...FRAME, restored, zoom }
+      invokeMock.mockImplementation(async (cmd: string) => (cmd === 'window_frame' ? facts : undefined))
+      const bar = await mount('b')
+      const canvas = document.createElement('div')
+      canvas.dataset.testid = 'tab-canvas'
+      bar.rerender({ canvas: () => canvas })
+      fireEvent.pointerDown(head('a'), { button: 0, pointerId: 1, clientX: 180, clientY: 50 })
+      bar.rerender({ active: 'a' })
+      const dt = fakeDt()
+      drag('dragStart', head('a'), dt)
+
+      const { size, grab } = valueOf(dt)
+      // jsdom's viewport is 1024 × 768; more than the work area 1920 × 1080 less the insets is cut to it.
+      const { MAXIMIZED_INSET_DIP } = DOCK_CONSTANTS
+      const page = (px: number, area: number) => (px * zoom > area ? area - 2 * MAXIMIZED_INSET_DIP : px * zoom)
+      const want = restored ?? { w: page(1024, 1920 - 16), h: page(768, 1080 - 39) }
+      expect(size!.w).toBeCloseTo(want.w, 6)
+      expect(size!.h).toBeCloseTo(want.h, 6)
+      // Half of the head of 160 that begins at 100, in the new window as in this one.
+      expect(grab.x).toBeCloseTo(180 * zoom, 6)
+      expect(grab.y).toBeCloseTo(50 * zoom, 6)
+      // Less the chrome of 40 page px.
+      const original = [Math.round(want.w), Math.round(want.h - 40 * zoom)]
+      expect(typeOf(dt)).toContain(`;w=${original[0]};h=${original[1]}`)
+    }
   })
 
   it('a drag pressed on the close button (the engine fires it on the head) · a text drag started from the name input → cancelled · no data · reaches window', async () => {
@@ -1161,7 +1314,7 @@ describe('TabBar — tab drag (OS drag source)', () => {
     drag('dragStart', b, fakeDt(), 145)
     await nextTask()
     // While dragging, the LLM inserted one tab in front and b was pushed past the visible end.
-    bar.rerender({ tabs: [{ id: 'z', name: 'Z', named: true }, ABCD[0], ABCD[2], ABCD[1], ABCD[3]], active: 'b' })
+    bar.rerender({ tabs: [{ id: 'z', name: 'Z', named: true, expanded: false }, ABCD[0], ABCD[2], ABCD[1], ABCD[3]], active: 'b' })
     leaveZone()
     expect(head('b')).toBe(b)
   })
@@ -1581,7 +1734,7 @@ describe('TabBar — tab drag (OS drag source)', () => {
 
   it('auto-named tab — pressing a covered neighbour spot without changing the text does not call onRename and only switches to that neighbour', () => {
     rowWidth = 500 // The same place as the test above — while editing, c 230..390 covers the left of d (345..460)
-    const bar = renderBar('c', ABCD.map(tab => ({ ...tab, named: false })))
+    const bar = renderBar('c', ABCD.map(tab => ({ ...tab, named: false, expanded: false })))
     fireEvent.doubleClick(nameOf('c'))
     fireEvent.pointerDown(head('c'), { button: 0, pointerId: 1, clientX: 450, clientY: 50 })
     expect(bar.onRename).not.toHaveBeenCalled()
@@ -1626,8 +1779,8 @@ describe('TabBar — tab drag (OS drag source)', () => {
 // ADR-0505: Enter/Esc in the name field are the keymap's `tabbar > textInput` rows, resolved by the window listener installed above.
 describe('TabBar — rename keys through the keymap', () => {
   const AUTO: ViewMeta[] = [
-    { id: 'v1', name: 'Agent tree', named: false },
-    { id: 'v2', name: 'View 2', named: true },
+    { id: 'v1', name: 'Agent tree', named: false, expanded: false },
+    { id: 'v2', name: 'View 2', named: true, expanded: false },
   ]
 
   it.each([
@@ -1657,7 +1810,7 @@ describe('TabBar — rename keys through the keymap', () => {
   })
 
   it.each([
-    ['ctrl+shift+enter', { key: 'Enter', ctrlKey: true, shiftKey: true }],
+    ['alt+shift+enter', { key: 'Enter', altKey: true, shiftKey: true }],
     ['meta+enter', { key: 'Enter', metaKey: true }],
     ['ctrl+escape', { key: 'Escape', ctrlKey: true }],
   ])('%s, a combination outside the default rows, neither commits nor cancels', (_key, init) => {
@@ -1720,9 +1873,9 @@ describe('TabBar — a refused rename', () => {
 
 // R12: the close and + tooltips show the key that runs their command in the tab bar (`tabbar → global`), live.
 describe('TabBar — key labels in tooltips', () => {
-  const renderWith = (keybindings: KeybindingsClient) =>
+  const renderWith = (keybindings: KeybindingsClient, tabs = TABS) =>
     render(
-      <TabBar label="main" tabs={TABS} active="v1" onSwitch={vi.fn()} onCreate={vi.fn()} onClose={vi.fn()} onRename={vi.fn()} keybindings={keybindings} />,
+      <TabBar label="main" tabs={tabs} active="v1" onSwitch={vi.fn()} onCreate={vi.fn()} onClose={vi.fn()} onRename={vi.fn()} onCollapse={vi.fn()} keybindings={keybindings} />,
     )
   /** Unbinds the default keys of the two commands. */
   const NO_DEFAULTS = [
@@ -1736,6 +1889,15 @@ describe('TabBar — key labels in tooltips', () => {
     expect(screen.getByTestId('tab-add').title).toBe(`${t('tab.create')} (Ctrl+T)`)
     expect(closeOf('v1').title).toBe(`${t('tab.close', { name: 'View 1' })} (Ctrl+W)`)
     expect(closeOf('v2').title).toBe(t('tab.close', { name: 'View 2' }))
+  })
+
+  it('the button of a tab that one slot fills: the key on the active tab only, none while its name is edited', () => {
+    renderWith(fakeKeybindingsClient(null).client, TABS.map(tab => ({ ...tab, expanded: true })))
+    const buttonOf = (id: string) => head(id).querySelector<HTMLElement>('[data-testid="tab-collapse"]')
+    expect(buttonOf('v1')!.title).toBe(`${t('slot.collapse')} (Ctrl+Shift+Enter)`)
+    expect(buttonOf('v2')!.title).toBe(t('slot.collapse'))
+    openEdit('v1')
+    expect(buttonOf('v1')).toBeNull()
   })
 
   it('with no key for their commands the tooltips are the titles alone', () => {
@@ -1795,12 +1957,12 @@ describe('TabBar — key labels in tooltips', () => {
 
   it('a close key is shown only on the tab it closes: the active tab for a row without view, the named tab for one with it', () => {
     const { rerender } = render(
-      <TabBar label="main" tabs={TABS} active="v1" onSwitch={vi.fn()} onCreate={vi.fn()} onClose={vi.fn()} onRename={vi.fn()} keybindings={fakeKeybindingsClient(keybindingsSnapshot(1, [{ key: 'ctrl+w', command: 'tab.close' }])).client} />,
+      <TabBar label="main" tabs={TABS} active="v1" onSwitch={vi.fn()} onCreate={vi.fn()} onClose={vi.fn()} onRename={vi.fn()} onCollapse={vi.fn()} keybindings={fakeKeybindingsClient(keybindingsSnapshot(1, [{ key: 'ctrl+w', command: 'tab.close' }])).client} />,
     )
     expect(closeOf('v1').title).toBe(`${t('tab.close', { name: 'View 1' })} (Ctrl+W)`)
     expect(closeOf('v2').title).toBe(t('tab.close', { name: 'View 2' }))
     rerender(
-      <TabBar label="main" tabs={TABS} active="v1" onSwitch={vi.fn()} onCreate={vi.fn()} onClose={vi.fn()} onRename={vi.fn()} keybindings={fakeKeybindingsClient(keybindingsSnapshot(1, [{ key: 'ctrl+w', command: 'tab.close', args: { view: 'v2' } }])).client} />,
+      <TabBar label="main" tabs={TABS} active="v1" onSwitch={vi.fn()} onCreate={vi.fn()} onClose={vi.fn()} onRename={vi.fn()} onCollapse={vi.fn()} keybindings={fakeKeybindingsClient(keybindingsSnapshot(1, [{ key: 'ctrl+w', command: 'tab.close', args: { view: 'v2' } }])).client} />,
     )
     expect(closeOf('v1').title).toBe(t('tab.close', { name: 'View 1' }))
     expect(closeOf('v2').title).toBe(`${t('tab.close', { name: 'View 2' })} (Ctrl+W)`)

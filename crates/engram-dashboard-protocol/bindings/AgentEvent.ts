@@ -10,6 +10,7 @@ import type { OutputChunk } from "./OutputChunk";
 import type { PeerAgents } from "./PeerAgents";
 import type { PeerState } from "./PeerState";
 import type { PtyFacts } from "./PtyFacts";
+import type { PtySizeFrom } from "./PtySizeFrom";
 import type { QueuedInputRow } from "./QueuedInputRow";
 import type { RequestId } from "./RequestId";
 import type { RestoreReport } from "./RestoreReport";
@@ -47,10 +48,16 @@ truncated: boolean,
  */
 continues_conversation: boolean, 
 /**
- * The terminal this replay was drawn on; `None` for a chat agent. From the same subscribe response as `current_epoch`. An ack
+ * The terminal of this replay as it is now; `None` for a chat agent. From the same subscribe response as `current_epoch`. An ack
  * without the field reads `None` and the page keeps its own size, so [`crate::PROTOCOL_VERSION`] is not bumped (ADR-0226).
  */
-pty: PtyFacts | null, } } | { "SubscribeFailed": { agent_id: string, reason: string, } } | { "OutputLost": { agent_id: string, } } | { "Output": { agent_id: string, epoch: number, seq: number, chunk: OutputChunk, } } | { "ReplayComplete": { agent_id: string, epoch: number, } } | { "StatusChanged": { agent_id: string, status: AgentStatus, epoch: number, } } | { "AgentListUpdated": { agents: Array<AgentInfo>, } } | { "AgentList": { request_id: RequestId, agents: Array<AgentInfo>, } } | { "RestoreResult": { report: RestoreReport, } } | { "InputLeaseChanged": { agent_id: string, held: boolean, } } | { "ProfileListUpdated": { profiles: Array<AgentProfile>, } } | { "ProfileList": { request_id: RequestId, profiles: Array<AgentProfile>, } } | { "LibraryChanged": Record<string, never> } | { "HarnessesChanged": { revision: number, } } | { "RuntimeChanged": { snapshot: RuntimeSnapshot, } } | { "Snapshot": { request_id: RequestId, agent_id: string, chunks: Array<SnapshotChunk>, } } | { "Created": { request_id: RequestId, profile: AgentProfile, } } | { "Spawned": { request_id: RequestId, agent: AgentInfo, 
+pty: PtyFacts | null, 
+/**
+ * The sizes this replay was written at: the one in force at `replay_from` first, then every later one. Empty for a chat agent. An
+ * ack without the field reads as empty and the page draws the whole replay at the size of `pty`, so
+ * [`crate::PROTOCOL_VERSION`] is not bumped (ADR-0226).
+ */
+pty_sizes: Array<PtySizeFrom>, } } | { "SubscribeFailed": { agent_id: string, reason: string, } } | { "OutputLost": { agent_id: string, } } | { "Output": { agent_id: string, epoch: number, seq: number, chunk: OutputChunk, } } | { "ReplayComplete": { agent_id: string, epoch: number, } } | { "StatusChanged": { agent_id: string, status: AgentStatus, epoch: number, } } | { "AgentListUpdated": { agents: Array<AgentInfo>, } } | { "AgentList": { request_id: RequestId, agents: Array<AgentInfo>, } } | { "RestoreResult": { report: RestoreReport, } } | { "InputLeaseChanged": { agent_id: string, held: boolean, } } | { "ProfileListUpdated": { profiles: Array<AgentProfile>, } } | { "ProfileList": { request_id: RequestId, profiles: Array<AgentProfile>, } } | { "LibraryChanged": Record<string, never> } | { "HarnessesChanged": { revision: number, } } | { "RuntimeChanged": { snapshot: RuntimeSnapshot, } } | { "Snapshot": { request_id: RequestId, agent_id: string, chunks: Array<SnapshotChunk>, } } | { "Created": { request_id: RequestId, profile: AgentProfile, } } | { "Spawned": { request_id: RequestId, agent: AgentInfo, 
 /**
  * The launch notices of this activation, one row each: `{"code", "args", "line"?, "text"}` — `args` = the
  * code's free JSON, `line` = the 1-based line in the asset file (only when the notice names one), `text` =

@@ -22,6 +22,8 @@ export const GUIDE_IDLE_MS = 300
 /** Cache of the visible tab — material for the band computation (fields of `viewStore.CachedView`). It must be the same object for the same cache so bands are not recomputed. */
 export interface DropView {
   layout: LayoutNode
+  /** One slot fills the tab (ADR-0574). */
+  expanded: boolean
   ratioMin: number
   ratioMax: number
 }
@@ -37,6 +39,8 @@ export interface WindowDropPorts {
   /** Tauri identifier (lowercase) — `null` = not known yet (no drag is read as ours). */
   app(): string | null
   local: LocalDrag
+  /** Window px per page px of this window (`windowFrame.ts` `windowZoom`). */
+  zoom(): number
   /** Tab canvas area (viewport CSS px) — `null` = none. */
   canvasRect(): { left: number; top: number; width: number; height: number } | null
   /** The tab this window's canvas shows now (including the source window's R15 remaining tab — the value `WindowLayout` draws). */
@@ -91,7 +95,7 @@ interface Bands {
   self: boolean
   zone: RectCss | null
   canvas: Canvas
-  /** `null` = no bands (the canvas where the dragged tab itself is visible — `SelfTarget` · no cache of the visible tab · no canvas). */
+  /** `null` = no bands (the canvas where the dragged tab itself is visible — `SelfTarget` · a tab that one slot fills, which the shell refuses too — `TabExpanded` · no cache of the visible tab · no canvas). */
   bands: WindowBands | null
 }
 
@@ -190,15 +194,18 @@ export function createWindowDrop(ports: WindowDropPorts): WindowDrop {
       return c
     }
     const size = s.canvas.size
+    const { original } = s.head
+    const zoom = ports.zoom()
     const bands =
-      view === null || self || size === null
+      view === null || view.expanded || self || size === null
         ? null
         : windowBands({
             canvas: size,
             layout: view.layout,
             ratio: { min: view.ratioMin, max: view.ratioMax },
             incoming: s.head.shape,
-            original: s.head.original,
+            // ADR-0578: carried in window px, compared with this page's canvas.
+            original: original === null ? null : { w: original.w / zoom, h: original.h / zoom },
             zone,
           })
     const next = { shown, view, self, zone, canvas: s.canvas, bands }

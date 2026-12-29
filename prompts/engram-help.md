@@ -142,7 +142,7 @@ When the dashboard first starts after a crash, it copies the previous screen asi
 Where <window> appears below (--window · --to_window), pass the window_id from window.list's details — it is the same window across restarts. Within the same run, label (a value of windows) is also accepted, and main is always main. The window number (the digit shown on the window · number) is not accepted — a new window reuses a closed window's number, so a bare number is INVALID_ARGUMENT. A missing window · closed window · label from an earlier run is CONFLICT.
 
   {tool} window.list
-      Open windows. windows = all labels. details = per window window_id · window(label) · number · main · visible · minimized · maximized · focused(whether that window is the OS foreground window). number reuses the smallest free number, but a closing window keeps its number until its OS window is gone while no longer appearing in the list — for that moment a number missing from the list may not be free (with 1 · 2 · 3, if the closing 2 still exists, the new window gets 4)
+      Open windows. windows = all labels. details = per window window_id · window(label) · number · main · visible · minimized · maximized · focused(whether that window is the OS foreground window) · zoom_level(window.getZoom). number reuses the smallest free number, but a closing window keeps its number until its OS window is gone while no longer appearing in the list — for that moment a number missing from the list may not be free (with 1 · 2 · 3, if the closing 2 still exists, the new window gets 4)
   {tool} window.create
       A new window holding one empty tab. Returns window(label) · window_id · number
   {tool} window.close --window <window> [--if_empty true]
@@ -155,6 +155,10 @@ Where <window> appears below (--window · --to_window), pass the window_id from 
       Maximizes · restores the original size (unmaximize of a visible minimized window does nothing — window.raise first). A hidden window or a window before its first paint leaves the screen alone, records the desired size, and appears at that size when it becomes visible — then deferred is true. A window already at that size (not minimized) has nothing to record, so deferred is false even when hidden (e.g. unmaximize of a hidden window at original size)
   {tool} window.raise --window <window>
       Brings it to the front. If hidden, shows all windows (shown_all true); if minimized, restores it. Does not steal focus — if another app is in front, it only rises to the top and focused is false. A window before its first paint is left alone (pending true)
+  {tool} window.getZoom --window <window>
+      level(-3 to 6, 0 = 100%, each level a fifth more than the one below) · percent(58 to 299)
+  {tool} window.setZoom --window <window> --level <-3~6>
+      Makes everything in that window larger or smaller, terminals and the title row included; 0 = back to 100%. A level out of range becomes the nearest one. The window keeps its size, but grows if it is too small for its title row at that zoom, and the terminals it shows get fewer or more columns and rows. Reply as window.getZoom. It is saved with that window; a window made from one of its tabs or areas starts with the same zoom, any other new window at 0
   {tool} window.hideAll
       Hides all windows (to the tray). Same as window.close on main
   {tool} window.showAll
@@ -186,19 +190,19 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
 
   {tool} layout.get [--window <window>] [--agent <agent>] [--ids true]
       One line per area, ordered by window number → tab row → area within the tab. --window gives only that window, --agent only the areas holding that agent (an empty list if it is in no area)
-      window · window_number · tab_index(position in the tab row, from 0 — (window, tab_index) is the key that groups the lines of one tab) · tab_name · tab_active(the tab visible in that window) · content(Empty|Agent|AgentList|Usage|ReferenceGraph|Settings|Library|AgentPresets|Unknown) · agent(display name) · library(a Library area's number) · presets_of(whose presets an AgentPresets area edits) · focused(the focused area of that tab) · x · y · w · h(0~1 coordinates within the tab, top-left is 0,0)
+      window · window_number · tab_index(position in the tab row, from 0 — (window, tab_index) is the key that groups the lines of one tab) · tab_name · tab_active(the tab visible in that window) · content(Empty|Agent|AgentList|Usage|ReferenceGraph|Settings|Library|AgentPresets|Unknown) · agent(display name) · library(a Library area's number) · presets_of(whose presets an AgentPresets area edits) · focused(the focused area of that tab) · expanded(that area fills the tab and the others are hidden — slot.expand) · x · y · w · h(0~1 coordinates within the tab, top-left is 0,0; also while one area fills it)
       --ids true also carries window_id · tab(= view_id) · slot_id · agent_id — use it only to point at an area with no agent by id
 
   {tool} tab.move <tab> (--to_window <window> [--index <n>] | --after_tab <id> | --after_tab_of <agent> | --index <n>)
       To another position in the tab row (order within the window · another window). after_tab · after_tab_of put it right after that tab; --index alone reorders within the current window. index starts at 0; omitted or too large means the very end. --window is not accepted (the destination is --to_window)
   {tool} tab.dock <tab> (--beside <agent> | --beside_at <word> [--window <window>] | --beside_slot <id>) --side <Left|Right|Top|Bottom> [--whole true] [--share <0.01~0.5>]
-      Docks on the side of the target area and merges into one tab — the moved tab disappears and its areas go into the target area's tab. With whole, it is the outer edge of that whole tab, not of that area. Without share, the share is measured by the mouse formula (0.5 if the size is unknown · may differ slightly from the mouse when the source window is maximized)
+      Docks on the side of the target area and merges into one tab — the moved tab disappears and its areas go into the target area's tab. CONFLICT if one area fills that tab (slot.collapse it first). With whole, it is the outer edge of that whole tab, not of that area. Without share, the share is measured by the mouse formula (0.5 if the size is unknown · may differ slightly from the mouse when the source window is maximized)
   {tool} tab.detach <tab>
       Detaches into a new window. The new window does not take focus. A popout that is already alone stays as is (changed false)
       These three move the whole tab — the other areas of that tab go along (for a single area, slot.popout). They do not change the visible tab · focus — except that a window whose visible tab left shows a neighbor tab (for tab.dock within the same window, the tab it docked to · if main becomes empty, a new empty tab). Reply = changed (false if the position is the same) · window · window_id · number (the window it landed in) · tab (for tab.dock, the tab it docked to) · tab_index
 
   {tool} tab.list --window <window>
-      The tab list and active tab of that window. Per tab id · name · named (whether the name was set — if false, name follows the content of the focused area)
+      The tab list and active tab of that window. Per tab id · name · named (whether the name was set — if false, name follows the content of the focused area) · expanded (one area fills the tab)
   {tool} tab.create --window <window> [--name <name>]
       Adds an empty tab and activates it. Returns view_id. Without name it gets an automatic name
   {tool} tab.switch <tab>
@@ -214,6 +218,10 @@ Commands that take <area>, and tab.move · tab.dock · tab.detach · tab.close �
       Its sibling takes over the space
   {tool} slot.focus <area>
       Moves focus to that area. Does not change the visible tab — to show it, tab.switch first
+  {tool} slot.expand <area>
+      That area fills its tab and gets the focus; the tab's other areas are hidden and keep running. Only an area with an agent or an empty one — CONFLICT otherwise; in a tab with one area nothing changes. It ends with slot.collapse, a split, the close of any area of the tab, the focus on another area, content put into another area, content other than an agent or Empty put into this one, or settings.open when it shows a settings area of the tab
+  {tool} slot.collapse <area>
+      Shows every area of that area's tab again (<area> = any area of the tab, a hidden one too). The focus stays
   {tool} slot.popout <area> [--to_window <window>]
       Moves one area into a new tab of another window (the original area closes). Without to_window it opens a new window. The reply has window · window_id · number of the window it moved to and the new tab's new_view_id. For the whole tab, tab.detach
   {tool} slot.assignAgent <area> --assign <agent>
@@ -272,18 +280,30 @@ If a pick misses, nothing changes. If an <agent> position misses, candidates at 
 
 If an id you held is gone, there are no candidates — tab.move · tab.dock · tab.detach give NOT_FOUND; commands that take <area> · tab.switch · tab.close · tab.rename give CONFLICT. Read again with layout.get --ids true.
 
-Arguments are accepted only in the --flag value form; --flag=value is refused. The seven below are run by the dashboard window itself (the argument names of slot.empty · slot.closeOrTab are camelCase).
+Arguments are accepted only in the --flag value form; --flag=value is refused. The thirteen below are run by the dashboard window itself (the argument names of slot.empty · slot.closeOrTab · slot.toggleExpand are camelCase).
 
   {tool} slot.empty --viewId <id> --slotId <id>
       Returns the area to an empty area (the area stays). By name: layout.setSlotContent <area> --content Empty
   {tool} slot.closeOrTab --viewId <id> --slotId <id>
       Closes the area as slot.close does, but when it is the tab's only area closes the tab (slot.close leaves an empty area there). Its agent keeps running. Reply = target (slot · tab — which one was closed)
+  {tool} slot.focusNext
+      Moves the keyboard focus to the next area of the visible tab, by the screen from the top down and around at the end, in the dashboard window the call reaches. While one area fills the tab, all of them are shown again. An area with an agent and an empty one also become the focused area. Reply = moved (false = the tab has no other area, or a dialog is open there; nothing changed). To focus an area you name, slot.focus <area>
+  {tool} slot.focusPrevious
+      As slot.focusNext, to the previous area
+  {tool} slot.toggleExpand --viewId <id> --slotId <id>
+      What the key does: slot.expand, or slot.collapse when that area fills the tab already. Reply = expanded (whether it fills the tab now; false too for an area that cannot, with nothing changed). To name the state you want, slot.expand · slot.collapse
   {tool} tab.next [--window <window>]
       Makes the next tab the active tab. Does nothing if there is only one tab
   {tool} tab.previous [--window <window>]
       Makes the previous tab the active tab (the last one from the first). Does nothing if there is only one tab
   {tool} tab.switchByIndex (--index <number> | --last true) [--window <window>]
       Makes the tab at that place in the tab bar the active tab: index counts from 1, last = the last tab. Reply = switched (false = no tab at that index, nothing changed)
+  {tool} window.zoomIn
+      What the keys do: makes everything in the dashboard window the call reaches one level larger. Reply = level · percent. For another window or a level you name, window.setZoom
+  {tool} window.zoomOut
+      As window.zoomIn, one level smaller
+  {tool} window.zoomReset
+      As window.zoomIn, back to 100%
   {tool} referenceGraph.show [--agent <agent> | --item <path or name>] [--mode <select|focus>] [--search <text>] [--fit true]
       Shows that node in one Reference Graph viewer: the one the user touched last (any window), else the first open one (window number → tab → area), else it opens one in an empty area of main's visible tab (none empty → CONFLICT, args reason no-empty-slot, nothing opened — place one with layout.setSlotContent <area> --content ReferenceGraph). select (default) highlights the node and its neighbours; focus draws only the chain through it; search fills the search box; fit fits the view. Other viewers do not change. Reply = window · slot · opened · node — where it was sent, not what the viewer shows yet; a viewer still mounting applies it once ready, and a node its graph does not have yet waits for its next graph (dropped if still missing). NOT_FOUND / CONFLICT (candidates) as library.referenceGraph, before anything opens
   {tool} agentTree.select --agent <agent>
@@ -541,7 +561,7 @@ agent.new --presets and agent.duplicate: after a timeout or an unknown outcome, 
   {tool} peer.regenerateKey
       A PC is named by exactly one of --name and --id. Both PCs must add each other before they link. setNetwork changes only the fields given; a method switched off keeps its value (relay URL, port, lookup URL). --enabled is "Connect with other PCs"; --enabled true, when the switch is off, turns --lan on too, whatever methods are on (give --lan false to keep it off); --lan = local network (finds PCs nearby and announces --lan_name there, default the computer name); --direct = external direct connection on the fixed --port (otherwise the OS picks a port); --lookup_on registers this PC's ID and address with the lookup server. A name or a kept-value change does not restart the peer link; a method, port or server change restarts it. redial asks that PC to be dialed now: requested, or not_needed when it has a live link or an attempt in progress; CONFLICT with args.reason link_off or link_down means the peer link is not running (below). regenerateKey gives this PC a new ID — every other PC must remove the old one and pair again. A PC not on the list that tries to link is refused at once and listed under knocks — it never becomes a request; add it with peer.add only after its owner confirms its ID another way. ignore hides one knocks row (by its ID) until the daemon restarts: the row goes and that PC's later attempts add none; NOT_FOUND when no row has that ID, CONFLICT when too many PCs are ignored this run (nothing changes; a daemon restart clears the list) or when that ID is on the trusted list now (a row left from just before it was added); peer.add of that PC ends its ignore. peer.add answers an entry; peer.remove --id <ID> --entry <entry> removes that PC only while it is still the entry that add made — NOT_FOUND when the PC is no longer listed, CONFLICT when it was added again since or before the daemon restarted; nothing is removed then.
 
-Trust changes need the user. Your peer.add, peer.setNetwork, peer.regenerateKey and a peer.edit with a --new_name other than the PC's name do not apply: they record a request and answer at once with outcome requested and a request id. Do not call again or wait in a loop — tell the user a request waits (the Engram app or a dialog shows it); peer.list shows it under requests until the user answers. peer.approve and peer.deny are the user's — an agent's call is refused. A deny does not block you — a later request is recorded and asked again, but ask again only if the user wants it; the user can also refuse all your requests until the daemon restarts. At most 8 requests wait at once.
+Trust changes need the user. Your peer.add, peer.setNetwork, peer.regenerateKey and a peer.edit with a --new_name other than the PC's name do not apply: they record a request and answer at once with outcome requested and a request id. Do not call again or wait in a loop — tell the user a request waits (the Engram app or a dialog shows it); peer.list shows it under requests while it waits. A request also goes unanswered when it expires or the user stops your requests, and a peer.edit one when its PC is gone or already has the values; nothing changes then. peer.approve and peer.deny are the user's — an agent's call is refused. A deny does not block you — a later request is recorded and asked again, but ask again only if the user wants it; the user can also refuse all your requests until the daemon restarts. At most 8 requests wait at once.
 
 A peer refusal may carry args.reason: link_off (the switch is off — --enabled true turns it on, and --lan with it — or it is on with every connection method off — turn one on), link_down (not running for another reason: starting or restarting — retry in a few seconds —, an endpoint error, a peer state that keeps it off — peer.list state and actions —, or the daemon stopping), reasked (an approved new-key or network request would now do something else than its question showed, nothing changed; args.reask is asked — waits again as args.request · pending — the same change already waits as args.request · not_asked), question_changed (the user's answer was to an earlier asking of the question — it was put off or asked again since; nothing changed, it still waits), applied_failed (approved and used up, but applying failed — approving again is not possible). Other refusals carry no reason.
 

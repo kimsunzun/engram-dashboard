@@ -152,6 +152,8 @@ pub struct Chat {
     pub input_tokens: InputTokens,
     #[serde(default)]
     pub first_turn_evidence: FirstTurnEvidence,
+    #[serde(default)]
+    pub usage_cost: UsageCost,
 }
 
 fn yes() -> bool {
@@ -176,6 +178,15 @@ pub enum FirstTurnEvidence {
     #[default]
     Usage,
     Update,
+}
+
+/// What a `usage_update` with a `cost` means while no prompt is in flight (the agent's `acp::UsageCost`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UsageCost {
+    #[default]
+    Figure,
+    EndsWork,
 }
 
 impl HarnessManifest {
@@ -516,15 +527,18 @@ config_options = { mode = "bypassPermissions" }
         assert!(plain.extra_args);
         assert_eq!(plain.input_tokens, InputTokens::AsSent);
         assert_eq!(plain.first_turn_evidence, FirstTurnEvidence::Usage);
+        assert_eq!(plain.usage_cost, UsageCost::Figure);
         let set = chat(
-            "extra_args = false\ninput_tokens = \"with-cache\"\nfirst_turn_evidence = \"update\"\n",
+            "extra_args = false\ninput_tokens = \"with-cache\"\nfirst_turn_evidence = \"update\"\nusage_cost = \"ends-work\"\n",
         )
         .expect("parses");
         assert!(!set.extra_args);
         assert_eq!(set.input_tokens, InputTokens::WithCache);
         assert_eq!(set.first_turn_evidence, FirstTurnEvidence::Update);
+        assert_eq!(set.usage_cost, UsageCost::EndsWork);
         assert!(chat("input_tokens = \"cached\"\n").is_err());
         assert!(chat("first_turn_evidence = \"text\"\n").is_err());
+        assert!(chat("usage_cost = \"end\"\n").is_err());
     }
 
     /// A plugin id and a chat adapter key name folders in the runtime store, so a Windows device name is refused for

@@ -5,7 +5,7 @@ import { StrictMode } from 'react'
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { OutputChunk, ReplayStartFn, ViewPhase } from '../../api/agentClient'
+import type { OutputChunk, ReplaySizeFn, ReplayStartFn, ViewPhase } from '../../api/agentClient'
 import { FRAME_TAG_TERMINAL_BYTES } from '../../api/wsFrame'
 
 const ro = vi.hoisted(() => ({ cb: null as ((entries: unknown[]) => void) | null, ringOnce: false }))
@@ -49,6 +49,7 @@ const sub = vi.hoisted(() => ({
   onState: null as ((s: ViewPhase) => void) | null,
   onReset: null as (() => void) | null,
   onReplayStart: null as ReplayStartFn | null,
+  onReplaySize: null as ReplaySizeFn | null,
 }))
 vi.mock('../../api/clientFactory', () => ({
   agentClient: {
@@ -60,8 +61,9 @@ vi.mock('../../api/clientFactory', () => ({
         onState: (s: ViewPhase) => void,
         onReset: () => void,
         onReplayStart: ReplayStartFn,
+        onReplaySize: ReplaySizeFn,
       ) => {
-        Object.assign(sub, { onChunk, onState, onReset, onReplayStart })
+        Object.assign(sub, { onChunk, onState, onReset, onReplayStart, onReplaySize })
         return { unsubscribe: vi.fn() }
       },
     ),
@@ -148,6 +150,7 @@ vi.mock('@xterm/addon-webgl', () => ({
 }))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 
+import { agentClient } from '../../api/clientFactory'
 import TerminalSlot from './TerminalSlot'
 
 const AGENT = 'agent-1'
@@ -162,6 +165,11 @@ const phase = (state: ViewPhase) => act(() => sub.onState!(state))
 const bytes = (seq: number, text: string) =>
   sub.onChunk!({ seq, tag: FRAME_TAG_TERMINAL_BYTES, bytes: new TextEncoder().encode(text) })
 const startReplay = (cols: number, rows: number, conpty = true) => act(() => sub.onReplayStart!({ cols, rows, conpty }))
+const replaySize = (cols: number, rows: number) => act(() => sub.onReplaySize!(cols, rows))
+/** xterm parses the next `count` writes. */
+const parseSome = (count: number) => {
+  for (const next of parser.waiting.splice(0, count)) next()
+}
 /** The box takes another size, and the observer rings. */
 const resizeBox = (cols: number, rows: number) => {
   Object.assign(box, { cols, rows })
@@ -324,6 +332,51 @@ describe('an attach draws the replay at the size of its console, then takes the 
     expect(log).toEqual(['reset'])
     log.length = 0
     startReplay(80, 36)
+    unmount()
+    parse()
+    expect(log).toEqual([])
+  })
+
+  // ADR-0567
+  it('a history whose size changed is drawn part by part, then the slot size comes on both sides, once', async () => {
+    await mount()
+    log.length = 0
+    startReplay(80, 24)
+    bytes(0, 'first')
+    replaySize(100, 24)
+    bytes(1, 'wider')
+    replaySize(100, 36)
+    replaySize(90, 36)
+    phase('live')
+    expect(log).toEqual([])
+    parse()
+    expect(log).toEqual([
+      'option conpty 21376',
+      'xterm 80x24',
+      'first',
+      'xterm 100x24',
+      'wider',
+      'xterm 100x36',
+      'xterm 90x36',
+      'xterm 120x50',
+      'pty agent-1 120x50',
+    ])
+  })
+
+  it('a slot that shows another agent, or none any more, does not take the sizes inside a replay of before', async () => {
+    const { show, unmount } = await mount()
+    startReplay(80, 24)
+    replaySize(80, 36)
+    const late = sub.onReplaySize!
+    await show(OTHER)
+    log.length = 0
+    parse()
+    late(70, 30)
+    parse()
+    expect(log).toEqual(['reset'])
+    log.length = 0
+    startReplay(80, 24)
+    replaySize(80, 36)
     unmount()
     parse()
     expect(log).toEqual([])
@@ -526,16 +579,102 @@ describe('a new size of the box reaches both sides in one step, 50 ms after it r
     expect(log).toEqual(['xterm 100x40', 'pty agent-1 100x40'])
   })
 
-  it('a phone neither fits, nor sends, nor takes the size of a replay', async () => {
+  it('a phone neither fits nor sends', async () => {
     document.documentElement.dataset.device = 'phone'
     await mount()
     log.length = 0
-    startReplay(90, 36)
     phase('live')
     resizeBox(100, 40)
     rest(50)
     parse()
-    expect(log).toEqual(['option conpty 21376'])
+    expect(log).toEqual(['xterm 80x24'])
+  })
+})
+
+// ADR-0555 · ADR-0567
+describe('a phone draws a replay at the sizes it was written at', () => {
+  const listed = (cols: number, rows: number) => (store.agents = [{ ...running(AGENT), cols, rows }])
+  const replays = () => vi.mocked(agentClient.replayView).mock.calls.length
+  beforeEach(() => {
+    document.documentElement.dataset.device = 'phone'
+    vi.mocked(agentClient.replayView).mockClear()
+  })
+
+  it('and takes its listed size again behind it, before the cursor is brought into view', async () => {
+    listed(100, 40)
+    const heights = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => {
+      log.push('cursor')
+      return 0
+    })
+    await mount()
+    log.length = 0
+    startReplay(80, 24)
+    bytes(0, 'first')
+    replaySize(90, 36)
+    bytes(1, 'second')
+    phase('live')
+    parse()
+    expect(log).toEqual(['option conpty 21376', 'xterm 80x24', 'first', 'xterm 90x36', 'second', 'xterm 100x40', 'cursor'])
+    heights.mockRestore()
+  })
+
+  it('and keeps the last of them while the listed size is not known; when it comes, the replay is asked for again', async () => {
+    store.agents = []
+    store.agentsLoaded = false
+    const { show } = await mount()
+    log.length = 0
+    startReplay(100, 24)
+    replaySize(100, 40)
+    phase('live')
+    parse()
+    expect(log).toEqual(['option conpty 21376', 'xterm 100x24', 'xterm 100x40'])
+    expect(replays()).toBe(0)
+
+    // It equals the size the terminal has: what is drawn was still drawn without knowing it.
+    listed(100, 40)
+    await show(AGENT)
+    expect(replays()).toBe(1)
+  })
+
+  it.each([
+    ['another one than the terminal has', 120, 50],
+    ['the one the terminal has at that moment', 90, 36],
+  ])('a new listed size that arrives while a replay is parsed, %s: taken behind the replay, and the replay is asked for again', async (_what, cols, rows) => {
+    listed(80, 24)
+    const { show } = await mount()
+    log.length = 0
+    startReplay(90, 36)
+    bytes(0, 'first')
+    replaySize(80, 24)
+    bytes(1, 'second')
+    phase('live')
+    parseSome(1)
+    expect(log).toEqual(['option conpty 21376', 'xterm 90x36'])
+    log.length = 0
+
+    listed(cols, rows)
+    await show(AGENT)
+    expect(log).toEqual([])
+    expect(replays()).toBe(1)
+    parse()
+    expect(log.slice(0, 3)).toEqual(['first', 'xterm 80x24', 'second'])
+    expect(new Set(log.slice(3))).toEqual(new Set([`xterm ${cols}x${rows}`]))
+
+    await show(AGENT)
+    expect(replays()).toBe(1)
+  })
+
+  it('an agent swapped in while a replay is parsed: the terminal does not stay at a size of the past', async () => {
+    store.agents = [running(AGENT), running(OTHER)]
+    const { show } = await mount()
+    startReplay(90, 36)
+    phase('live')
+    parseSome(1)
+    log.length = 0
+    await show(OTHER)
+    parse()
+    expect(log).toEqual(['xterm 80x24', 'reset'])
+    expect(replays()).toBe(0)
   })
 })
 

@@ -44,7 +44,7 @@ mod worker;
 pub(crate) use debug::{json_len, Len, MethodName, Shape};
 pub(crate) use link::open;
 pub use link::{ChatDeclarations, ChatLaunch, McpAttachWatch, McpHttp};
-pub use map::InputTokens;
+pub use map::{InputTokens, UsageCost};
 pub use schema::RequestPermissionRequest;
 pub(crate) use session::ACP_HANDSHAKE_BUDGET;
 pub use session::ATTACH_HEADER;

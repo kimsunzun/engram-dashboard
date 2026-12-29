@@ -1,4 +1,4 @@
-//! Tauri adapter of the window chrome — holds [`book::ChromeBook`] under a leaf lock and applies it to the OS window (TRD S26-window-chrome §2-2 · §4-4 · §5-1 · §7-7): the OS window title · the web-reported minimum window size (OS minimum size · widen-and-pull-in once on opening).
+//! Tauri adapter of the window chrome — holds [`book::ChromeBook`] under a leaf lock and applies it to the OS window (TRD S26-window-chrome §2-2 · §4-4 · §5-1 · §7-7): the OS window title · the web-reported minimum window size (OS minimum size · widen-and-pull-in on opening and when the minimum width grows).
 //! The title's source of truth is the tab notification payload (`title` · `version` of `layout::apply::WindowTabsPayload`); the notification port's Tauri implementation (`commands::layout::TauriEvents`) hands it to the shell surface after the emit, and the PC's (`crate::pc::surface`) calls [`push_title`] — notifications are outside the layout lock, so several threads may see their order reversed; one main-thread line + the ledger's version comparison discards an old version.
 //! The minimum size's source of truth is the web (policy constants live in the screen — precedent ADR-0227). Reports (invoke `report_window_min_width` → [`report_min_size`]) · the opening mark ([`mark_opening`]) · the lift before a new place ([`lift_min`]) · size changes ([`on_resized`]) all look at the ledger and apply inside a single main-thread job — what is applied and when is in the `book` head.
 
@@ -43,7 +43,7 @@ pub(crate) fn push_title(app: &AppHandle, tabs: &WindowTabsPayload) {
     }
 }
 
-/// The shell has just opened window `label` — record the opening mark so widen-and-pull-in is decided once (TRD §7-7 — a window port's fresh build · confirmation of an entrusted prewarmed window · boot-restore window build · copy acceptance's hidden pop-out build · placing copy acceptance's main slot). If that window's minimum size has not been received the next report decides; if received (a window not rebuilt) this job decides and applies (`book::ChromeBook::mark_opening`). Call it after building the window (after applying the place for a window not rebuilt). Recording is handed to a main-thread job without waiting — it records only after seeing that the window exists (`book` head) — and runs before that window's page reports: the main thread is a single line and the report comes on it after the page loads. Called on the main thread it runs on the spot — do not call it holding any lock.
+/// The shell has just opened window `label` — record the opening mark so widen-and-pull-in for the opening is decided once (TRD §7-7 — a window port's fresh build · confirmation of an entrusted prewarmed window · boot-restore window build · copy acceptance's hidden pop-out build · placing copy acceptance's main slot). If that window's minimum size has not been received the next report decides; if received (a window not rebuilt) this job decides and applies (`book::ChromeBook::mark_opening`). Call it after building the window (after applying the place for a window not rebuilt). Recording is handed to a main-thread job without waiting — it records only after seeing that the window exists (`book` head) — and runs before that window's page reports: the main thread is a single line and the report comes on it after the page loads. Called on the main thread it runs on the spot — do not call it holding any lock.
 pub(crate) fn mark_opening(app: &AppHandle, label: &str) {
     let handle = app.clone();
     let owned = label.to_owned();
@@ -71,7 +71,7 @@ pub(crate) fn mark_opening(app: &AppHandle, label: &str) {
     }
 }
 
-/// Record and apply the minimum window size the web reported for window `label` — called by invoke `report_window_min_width`. Out of range → `Err`, previous value kept (`book::MinSize::new`). If that OS window is absent or `order` is not newer than the sequence accepted for it, nothing is recorded and `Ok` (`book::ChromeBook::record_min`). For a normal-size window the OS minimum is applied, widening and pulling in first if the opening mark is up (`book::ChromeBook::on_min_report`). Checking the window · reading the state · recording · applying must be inside one main-thread job so the forgetting on `Destroyed` and size changes cannot come between (`book` head) — a non-async Tauri command runs on the main thread (Tauri 2 docs 「Calling Rust from the Frontend」, which this shell's synchronous commands rely on).
+/// Record and apply the minimum window size the web reported for window `label` — called by invoke `report_window_min_width`. Out of range → `Err`, previous value kept (`book::MinSize::new`). If that OS window is absent or `order` is not newer than the sequence accepted for it, nothing is recorded and `Ok` (`book::ChromeBook::record_min`). For a normal-size window the OS minimum is applied, widening and pulling in first if the opening mark is up or the minimum width grew (`book::ChromeBook::on_min_report`). Checking the window · reading the state · recording · applying must be inside one main-thread job so the forgetting on `Destroyed` and size changes cannot come between (`book` head) — a non-async Tauri command runs on the main thread (Tauri 2 docs 「Calling Rust from the Frontend」, which this shell's synchronous commands rely on).
 pub(crate) fn report_min_size(
     app: &AppHandle,
     label: &str,
@@ -98,7 +98,7 @@ pub(crate) fn report_min_size(
     Ok(())
 }
 
-/// The window's size changed (`WindowEvent::Resized` — main thread): if it returned to normal size from maximize · minimize and the recorded minimum has not been applied to the OS, apply it (`book::ChromeBook::on_frame`). Do not call it holding any lock.
+/// The window's size changed (`WindowEvent::Resized` — main thread): if it returned to normal size from maximize · minimize and the recorded minimum has not been applied to the OS, apply it, widening and pulling in first if its width grew meanwhile (`book::ChromeBook::on_frame`). Do not call it holding any lock.
 // ADR-0303
 pub(crate) fn on_resized(window: &Window) {
     let Some(state) = window.app_handle().try_state::<ChromeState>() else {

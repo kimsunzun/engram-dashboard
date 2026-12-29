@@ -34,6 +34,7 @@ const S25_TOKENS = [
   '--row-selected-font-weight',
   '--row-dimmed-opacity',
   '--row-dimmed-font-style',
+  '--row-waiting-opacity',
   '--cue-warning',
   '--cue-blocking',
   '--cue-unsaved',
@@ -61,8 +62,48 @@ describe('S25 row-state tokens', () => {
     expect(eink).toMatch(/--row-selected-font-weight:\s*600/)
     expect(eink).toMatch(/--row-dimmed-font-style:\s*italic/)
     expect(eink).toMatch(/--row-dimmed-opacity:\s*1;/)
+    // A row that waits for an answer: its turning symbol says it.
+    expect(eink).toMatch(/--row-waiting-opacity:\s*1;/)
     // ADR-0515: an edited built-in file's name is marked by an underline there, not by colour alone.
     expect(eink).toMatch(/--cue-edited-decoration:\s*underline/)
+  })
+})
+
+// ADR-0546 decision 8 · ADR-0148: in e-ink nothing is seen through and nothing is faded.
+describe('a slot without its agent, in e-ink', () => {
+  const unavailable = rules('src/components/slot/slotUnavailable.css')
+  const look = (selector: string) => {
+    const [, body] = unavailable.match(new RegExp(`:root\\[data-theme='e-ink'\\] ${selector} \\{([^}]*)\\}`)) ?? []
+    return new Map([...(body ?? '').matchAll(/([\w-]+):\s*([^;]+);/g)].map(m => [m[1], m[2]] as const))
+  }
+
+  it('changes no other theme', () => {
+    const selectors = [...unavailable.matchAll(/([^{}]+)\{[^{}]*\}/g)].map(m => m[1].trim())
+    expect(selectors).toHaveLength(3)
+    expect(selectors.filter(selector => !selector.startsWith(":root[data-theme='e-ink'] "))).toEqual([])
+  })
+
+  it('the veil has no tint, and its symbol is on a solid card with a 2px border', () => {
+    expect([...look('\\.slot-veil')]).toEqual([['background', 'none']])
+    const card = look('\\.slot-veil-card')
+    expect(card.get('background')).toBe('var(--bg)')
+    expect(card.get('border')).toBe('2px solid var(--border)')
+  })
+
+  it('the chat box is unavailable as every other field is: dashed and italic, at full strength', () => {
+    const field = [...rules('src/components/ui/uiParts.css').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter(m => m[1].includes("[data-theme='e-ink']") && m[1].includes('.ui-input') && m[1].includes("[aria-disabled='true']"))
+      .flatMap(m => [...m[2].matchAll(/([\w-]+):\s*([^;]+);/g)].map(d => [d[1], d[2]] as const))
+    expect(field.length).toBeGreaterThan(0)
+    expect(look('\\.chat-input:disabled')).toEqual(new Map(field))
+  })
+})
+
+// ADR-0546 decision 8
+describe('the + of an empty slot', () => {
+  it('is faint in dark and light, at full strength in e-ink', () => {
+    const opacity = (theme: string) => new Map(declarationsFor(theme)).get('--empty-slot-icon-opacity')
+    expect(Object.fromEntries(THEMES.map(theme => [theme, opacity(theme)]))).toEqual({ dark: '0.5', light: '0.5', 'e-ink': '1' })
   })
 })
 

@@ -495,11 +495,18 @@ export interface ReplayLiveInfo {
 export type ViewResetFn = () => void
 
 /**
- * The terminal the replay that follows was drawn on. It comes after a clear signal and before the first replayed chunk, on the same tick; for an empty replay too. It does not come when
- * nothing is known of the terminal (a chat agent · an older daemon).
+ * The terminal the replay that follows was drawn on, with the size its first chunk was written at. It comes after a clear signal and before the first replayed chunk, on the same tick; for
+ * an empty replay too. It does not come when nothing is known of the terminal (a chat agent · an older daemon).
  */
 // ADR-0564
 export type ReplayStartFn = (pty: PtyFacts) => void
+
+/**
+ * The replayed chunks that follow were written at this size: the terminal's size changed there. Between two chunks of a replay, or behind the last one, on the same tick; never without a
+ * [`ReplayStartFn`] call before. An older daemon does not say where the size changed: then only that call comes, with the size the terminal has now.
+ */
+// ADR-0567
+export type ReplaySizeFn = (cols: number, rows: number) => void
 
 /**
  * Per-view replay state snapshot (§5 LLM control surface — ADR-0046): lets the LLM/automation find error (ladder exhausted), detached etc. by type and decide on restarting. Minimal exposure.
@@ -549,7 +556,7 @@ export interface AgentClient {
   /**
    * Per-view (slot) output subscription (ADR-0046). viewId = slot id — N views on the same agentId each have independent progress. Decoded bytes go to onChunk.
    * onState (optional) = phase notification ([`ViewPhase`]), with [`ReplayLiveInfo`] as the second argument only for `'live'`. onReset (optional) = clear signal ([`ViewResetFn`]).
-   * onReplayStart (optional) = the terminal a replay was drawn on ([`ReplayStartFn`]).
+   * onReplayStart (optional) = the terminal a replay was drawn on ([`ReplayStartFn`]). onReplaySize (optional) = its size changed inside the replay ([`ReplaySizeFn`]).
    * Released with the returned handle's unsubscribe. A missing connection does not reject: the view starts as `detached` and attaches when the agent list comes.
    */
   subscribeOutput(
@@ -559,6 +566,7 @@ export interface AgentClient {
     onState?: (state: ViewPhase, info?: ReplayLiveInfo) => void,
     onReset?: ViewResetFn,
     onReplayStart?: ReplayStartFn,
+    onReplaySize?: ReplaySizeFn,
   ): Promise<OutputSubscription>
 
   /**

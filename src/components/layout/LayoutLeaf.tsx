@@ -8,7 +8,7 @@ import { FileQuestionMark, Plus } from 'lucide-react'
 import type { LayoutNode, SlotContent, SlotRect } from '../../api/layoutTypes'
 import { SLOT_CONTENT_KINDS } from '../../api/slotContentKinds'
 import type { AgentInfo, AgentProfile } from '../../api/types'
-import { useCurrentViewId, useViewStore } from '../../store/viewStore'
+import { selectView, useCurrentViewId, useViewStore } from '../../store/viewStore'
 import { useAgentStore } from '../../store/agentStore'
 import TerminalSlot from '../slot/TerminalSlot'
 import RichSlot from '../slot/RichSlot'
@@ -34,6 +34,9 @@ import { longPressSelects } from '../../device/presses'
 import SlotMoreButton from '../../device/SlotMoreButton'
 import { POPUP_SELECTOR } from '../../keymap/areas'
 import type { ContextMenuPlace } from '../ui/ContextMenu'
+import { OwnerSlotContext } from '../ui/ownerSlot'
+import { SLOT_ROOT_ATTR } from '../ui/returnFocus'
+import { TabShownContext, useTabShown } from '../ui/tabShown'
 import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { FAILED_START, giveFocus, terminalInput, textSelectedIn } from './terminalFocus'
@@ -49,13 +52,16 @@ export default memo(LayoutLeaf)
 function LayoutLeaf({
   node,
   rect,
+  hidden,
   focusedSlotId,
   isForeign,
   viewIdOverride,
 }: {
   node: SlotNode
-  /** This area's rectangle computed by the shell (normalized to the view) — a preview remap may have been applied. */
+  /** This area's rectangle computed by the shell (normalized to the view) — a preview remap may have been applied; the whole canvas for the slot that fills the tab. */
   rect: SlotRect
+  /** Another slot fills the tab: this one stays mounted and is not drawn, as in a hidden tab — its terminal keeps running at the size it has (ADR-0574, ADR-0056). */
+  hidden: boolean
   focusedSlotId: string | null
   /** This slot is in the snapshot's `foreign_slots` — it holds content this version does not know and was loaded as `empty`, but it is not empty. */
   isForeign: boolean
@@ -65,6 +71,7 @@ function LayoutLeaf({
   useLanguage()
   // ★Right-click slot menu state (§5)★: a leaf exists once per slot, so this is that slot's menu coordinates; when open, SlotContextMenu is mounted directly inside this leaf.
   const [contextMenu, setContextMenu] = useState<ContextMenuPlace | null>(null)
+  const tabShown = useTabShown()
   // The reference must be stable for SlotBody's memo to hold.
   const closeMenu = useCallback(() => setContextMenu(null), [])
   // ★The View coordinates this menu operates on (ADR-0064)★: lifted here (where ctx is assembled) from the old SlotContextMenu internal fallback.
@@ -81,6 +88,7 @@ function LayoutLeaf({
     '--y1': rect.y1,
     position: 'absolute',
     overflow: 'hidden',
+    display: hidden ? 'none' : undefined,
   }
   // ★The ⋮ has a strip of its own above the slot, not a corner over it★: whatever a slot of any kind draws at its top right stays free to press,
   //   and the slot does not have to know. The frame keeps the shell's rectangle; only the border element inside it starts lower.
@@ -118,15 +126,20 @@ function LayoutLeaf({
       }}
     >
       {moreAbove && <SlotMoreButton open={contextMenu !== null} onOpen={setContextMenu} />}
-      <SlotBody
-        node={node}
-        isFocused={node.id === focusedSlotId}
-        isForeign={isForeign}
-        targetViewId={targetViewId}
-        contextMenu={contextMenu}
-        belowMore={moreAbove}
-        onCloseMenu={closeMenu}
-      />
+      <OwnerSlotContext value={node.id}>
+        {/* What a hidden slot has open in the window's top layer goes with it, as with a hidden tab. */}
+        <TabShownContext value={tabShown && !hidden}>
+          <SlotBody
+            node={node}
+            isFocused={node.id === focusedSlotId}
+            isForeign={isForeign}
+            targetViewId={targetViewId}
+            contextMenu={contextMenu}
+            belowMore={moreAbove}
+            onCloseMenu={closeMenu}
+          />
+        </TabShownContext>
+      </OwnerSlotContext>
     </div>
   )
 }
@@ -353,9 +366,26 @@ const SlotBody = memo(function SlotBody({
         ) : (
           // ★Pure picture (ADR-0143)★: the target is the slot container. A handler, tabIndex or role on the icon would overlap the container's left-click so the menu opens twice, and revive a menu path that cannot be left by keyboard.
           //   pointer-events is cut so a click on the icon also reaches the slot — inline rather than a utility class because this cut is a behavior contract (a class rule cannot override it, and it is verified as a computed value even without Tailwind).
-          <Plus className="size-11 text-muted" style={{ pointerEvents: 'none', opacity: 0.5 }} />
+          <Plus className="size-11 text-muted" style={{ pointerEvents: 'none', opacity: 'var(--empty-slot-icon-opacity)' }} />
         )}
       </SlotErrorBoundary>
+      {/* ADR-0571 decision 4: the slot's own root, F6's last resort (`enterSlot`) — whatever the slot shows, or fails to show, the focus can be here.
+          ADR-0143: not on the empty slot's icon, and it takes no pointer, so a press falls through to the slot and puts the focus nowhere.
+          The key: other content is another root, so an agent that a command puts into an empty slot gets no focus (ADR-0577 decision 3); for one a person
+          chose `ShownTabFocus` gives it. */}
+      <div
+        key={node.content.type}
+        tabIndex={-1}
+        {...{ [SLOT_ROOT_ATTR]: node.content.type }}
+        style={{
+          position: 'absolute',
+          inset: 0,
+          pointerEvents: 'none',
+          ...(isContentSlot(node.content) ? { outline: 'none' } : {}),
+        }}
+        // The ring marks a content slot; a control slot has none, so there the lists' focus line shows, inside the slot's clipped edge.
+        className="-outline-offset-2 focus-visible:[outline:var(--row-focus-outline)]"
+      />
       {contextMenu && (
         // ADR-0064: unified slot menu — buildSlotMenu(content.type) deterministically sorts and resolves command references (content-specific ∪ common '*') into items and passes ctx (viewId/slotId/agentId/content);
         //   command.run flows through those to the backend-authoritative path (viewStore/agentClient) (§5). The content kind is the visibility gate.
@@ -443,7 +473,7 @@ function presetsAgentName(agentId: string, agents: AgentInfo[], profiles: AgentP
 }
 
 /**
- * The open slot menu — assembles the menu ctx. ★If the menu gains store state to show, subscribe here and carry it in ctx (ADR-0252)★ — menu contributions read only ctx (ADR-0064), and subscribing here makes the open menu redraw with that state, the subscription living only while the menu is open. No store state is carried now.
+ * The open slot menu — assembles the menu ctx. ★If the menu gains store state to show, subscribe here and carry it in ctx (ADR-0252)★ — menu contributions read only ctx (ADR-0064), and subscribing here makes the open menu redraw with that state, the subscription living only while the menu is open.
  */
 function SlotMenu({
   anchor,
@@ -459,11 +489,16 @@ function SlotMenu({
   onClose: () => void
 }) {
   const content = node.content
+  const expanded = useViewStore(s => {
+    const view = selectView(s, targetViewId)
+    return view !== null && view.expanded && view.focusedSlotId === node.id
+  })
+  const alone = useViewStore(s => selectView(s, targetViewId)?.layout.type === 'slot')
   return (
     <SlotContextMenu
       {...anchor}
       items={buildSlotMenu(content.type)}
-      ctx={{ viewId: targetViewId, slotId: node.id, agentId: slotAgentId, content }}
+      ctx={{ viewId: targetViewId, slotId: node.id, agentId: slotAgentId, content, expanded, alone }}
       onClose={onClose}
     />
   )

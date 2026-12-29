@@ -24,7 +24,7 @@ pub(crate) struct Marks {
     pub(crate) low_frames: usize,
 }
 
-/// Trial values — unverified. `high_frames` is part of the sum of `link::server`'s `CONN_TX_CAP`: change both together.
+/// Between VS Code's 100,000 characters and the 500K at most of xterm.js's guide; a viewer on the same PC stays far below them. `high_frames` is part of the sum of `link::server`'s `CONN_TX_CAP`: change both together.
 // ADR-0562
 pub(crate) const MARKS: Marks = Marks {
     high_bytes: 500_000,

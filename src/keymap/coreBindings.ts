@@ -38,7 +38,7 @@ export const KEYMAP_DEFAULT_ROWS: readonly DefaultRowInput[] = [
   // ADR-0530 decision 2–3: outermost, so every deeper Esc row wins first.
   ...rows(AREA.global, 'popup.close', ['escape', 'shift+escape']),
   ...rows(AREA.popup, 'popup.close', ['escape', 'shift+escape']),
-  // Only these modifier combinations, on purpose: any other (Ctrl+Shift+Enter, Meta+Enter, Ctrl+Esc …) reaches the input untouched.
+  // Only these modifier combinations, on purpose: any other (Alt+Shift+Enter, Meta+Enter, Ctrl+Esc …) reaches the input untouched.
   ...RENAME_AREAS.flatMap(area => [
     ...rows(area, 'rename.commit', ['enter', 'shift+enter', 'ctrl+enter', 'alt+enter']),
     ...rows(area, 'rename.cancel', ['escape', 'shift+escape']),

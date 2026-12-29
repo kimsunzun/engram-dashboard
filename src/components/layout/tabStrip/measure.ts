@@ -71,9 +71,11 @@ export interface StripBoundsInput {
   dragged?: number
   /** Fixed width of closing mode (`closingMode.layoutAvailable`) — applied only to the width computation. */
   widthCap?: number | null
+  /** One slot fills the active tab (`tabStripLayout`). */
+  activeExpanded?: boolean
 }
 
 /** Ideal bounds of the tab bar — `layout.ts` width · hiding → `idealBounds`. */
 export function stripBounds(input: StripBoundsInput): StripBounds {
-  return idealBounds(tabStripLayout(input.available, input.count, input.active, input.widthCap), input.dragged)
+  return idealBounds(tabStripLayout(input.available, input.count, input.active, input.widthCap, input.activeExpanded), input.dragged)
 }

@@ -29,11 +29,11 @@ use engram_dashboard_transport::{Address, Frame, Peer, PeerId, PeerState, Policy
 use engram_dashboard_lib::bus::{
     make_table, AgentPresetsShowBlockedArgs, LayoutGetArgs, LibraryViewSetLockArgs,
     RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs, SettingsOpenArgs, SettingsResetArgs,
-    SettingsSchemaArgs, SettingsSetArgs, ShellPorts, SlotPopoutArgs, SplitListArgs,
-    SplitSetRatioArgs, TabDetachArgs, TabDockArgs, TabMoveArgs, WindowCloseArgs,
-    WindowGetThemeArgs, WindowHideAllArgs, WindowListArgs, WindowMaximizeArgs, WindowMinimizeArgs,
-    WindowRaiseArgs, WindowSetThemeArgs, WindowShowAllArgs, WindowUnloadAllArgs,
-    WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
+    SettingsSchemaArgs, SettingsSetArgs, ShellPorts, SlotCollapseArgs, SlotExpandArgs,
+    SlotPopoutArgs, SplitListArgs, SplitSetRatioArgs, TabDetachArgs, TabDockArgs, TabMoveArgs,
+    WindowCloseArgs, WindowGetThemeArgs, WindowGetZoomArgs, WindowHideAllArgs, WindowListArgs,
+    WindowMaximizeArgs, WindowMinimizeArgs, WindowRaiseArgs, WindowSetThemeArgs, WindowSetZoomArgs,
+    WindowShowAllArgs, WindowUnloadAllArgs, WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
 };
 use engram_dashboard_lib::daemon_client::inbound::{
     registration_command, BoxedTask, InboundReceiver, InboundSlot, RuntimeSpawner, TaskSpawner,
@@ -60,6 +60,7 @@ use engram_dashboard_lib::layout::window_ctl::{
     Activation, Applied, HideOrigin, NoAnswer, OsWindowState, ShowAll, UnloadAll, WindowAction,
     WindowControl,
 };
+use engram_dashboard_lib::layout::zoom::{self, ZoomStep};
 use engram_dashboard_lib::layout::SpawnChoice;
 use engram_dashboard_lib::layout::{
     tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, MoveStep, SettingsTabId,
@@ -140,6 +141,8 @@ struct Windows {
     /// Order of the three prewarmed-window calls: `"claim:<label>"` · `"committed:<label>"` · `"release:<label>"`.
     spare_calls: Mutex<Vec<String>>,
     placed: Mutex<Vec<(String, WindowPlace, bool)>>,
+    /// The zoom level each window was opened with.
+    zoomed: Mutex<Vec<(String, i8)>>,
     /// Runs once before the next `open_at` — a write slipping between the two locks of new-window docking.
     on_open: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// No UI exists — the real port's `require_ui` refusal: `require_ui` · `open` · `open_at` · `move_window` refuse with [`NO_UI`] and `claim_spare` asks no pool.
@@ -159,6 +162,7 @@ impl Windows {
             spare: Mutex::new(None),
             spare_calls: Mutex::new(Vec::new()),
             placed: Mutex::new(Vec::new()),
+            zoomed: Mutex::new(Vec::new()),
             on_open: Mutex::new(None),
             no_ui: AtomicBool::new(false),
         }
@@ -179,7 +183,7 @@ impl WindowHost for Windows {
     }
 
     // Must come before entering the model: the bus `window.create` · `slot.popout` also open the window first (TRD S21-slot-docking §3-9 · ADR-0299). It takes no lock — the lock position is measured by `layout_apply.rs`, and waiting here would turn a defect into a hang.
-    fn open(&self, label: &str) -> Result<(), String> {
+    fn open(&self, label: &str, zoom_level: i8) -> Result<(), String> {
         self.ui()?;
         if let Ok(mgr) = self.state.0.try_lock() {
             assert!(
@@ -188,10 +192,20 @@ impl WindowHost for Windows {
             );
         }
         self.opened.lock().unwrap().push(label.to_string());
+        self.zoomed
+            .lock()
+            .unwrap()
+            .push((label.to_string(), zoom_level));
         Ok(())
     }
 
-    fn open_at(&self, label: &str, at: &WindowPlace, activate: bool) -> Result<(), String> {
+    fn open_at(
+        &self,
+        label: &str,
+        at: &WindowPlace,
+        activate: bool,
+        zoom_level: i8,
+    ) -> Result<(), String> {
         self.ui()?;
         let meddle = self.on_open.lock().unwrap().take();
         if let Some(meddle) = meddle {
@@ -201,7 +215,7 @@ impl WindowHost for Windows {
             .lock()
             .unwrap()
             .push((label.to_string(), *at, activate));
-        self.open(label)
+        self.open(label, zoom_level)
     }
 
     fn close(&self, label: &str) {
@@ -319,6 +333,10 @@ impl WindowControl for Control {
             .unwrap()
             .clone()
             .unwrap_or(UnloadAll::Unloading)
+    }
+
+    fn apply_zoom(&self, label: &str) {
+        self.note(format!("apply_zoom:{label}"));
     }
 
     fn state(&self, label: &str) -> Option<OsWindowState> {
@@ -945,6 +963,8 @@ fn the_table_holds_exactly_the_declared_commands() {
             "settings.set",
             "slot.assignAgent",
             "slot.close",
+            "slot.collapse",
+            "slot.expand",
             "slot.focus",
             "slot.focusLast",
             "slot.openUnique",
@@ -964,12 +984,14 @@ fn the_table_holds_exactly_the_declared_commands() {
             "window.close",
             "window.create",
             "window.getTheme",
+            "window.getZoom",
             "window.hideAll",
             "window.list",
             "window.maximize",
             "window.minimize",
             "window.raise",
             "window.setTheme",
+            "window.setZoom",
             "window.showAll",
             "window.unloadAll",
             "window.unmaximize",
@@ -1072,8 +1094,16 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 41: `agent.spawnInto`'s `mode` also takes `Chat` (T-290).
     // 42: the `general` settings tab in the `settings.open` · `layout.setSlotContent` summaries (ADR-0548).
     // 43: `folder_unwritable` in the `restore.status` summary.
-    assert_eq!(CATALOG_VERSION, 43);
-    assert_eq!(COMMAND_SPECS.len(), 53);
+    // 44: `slot.expand` · `slot.collapse` · `expanded` in the area row and the `tab.list` row (ADR-0574).
+    // 45: `window.getZoom` · `window.setZoom` · `zoom_level` in the `window.list` row (ADR-0578).
+    assert_eq!(CATALOG_VERSION, 45);
+    assert_eq!(COMMAND_SPECS.len(), 57);
+    // ADR-0578
+    assert_eq!(WindowGetZoomArgs::SPEC.since, 45);
+    assert_eq!(WindowSetZoomArgs::SPEC.since, 45);
+    // ADR-0574
+    assert_eq!(SlotExpandArgs::SPEC.since, 44);
+    assert_eq!(SlotCollapseArgs::SPEC.since, 44);
     assert_eq!(AgentPresetsShowBlockedArgs::SPEC.since, 34);
     // ADR-0524
     assert_eq!(LibraryViewSetLockArgs::SPEC.since, 37);
@@ -1407,11 +1437,11 @@ async fn tab_list_says_whether_each_tab_name_was_set() {
     let listed = list(&receiver, &queue).await;
     assert_eq!(
         row(&listed, &auto["view_id"]),
-        json!({ "id": auto["view_id"], "name": "Empty slot", "named": false })
+        json!({ "id": auto["view_id"], "name": "Empty slot", "named": false, "expanded": false })
     );
     assert_eq!(
         row(&listed, &named["view_id"]),
-        json!({ "id": named["view_id"], "name": "work", "named": true })
+        json!({ "id": named["view_id"], "name": "work", "named": true, "expanded": false })
     );
 
     call(
@@ -1426,7 +1456,7 @@ async fn tab_list_says_whether_each_tab_name_was_set() {
     .expect("rename with the same text");
     assert_eq!(
         row(&list(&receiver, &queue).await, &auto["view_id"]),
-        json!({ "id": auto["view_id"], "name": "Empty slot", "named": true })
+        json!({ "id": auto["view_id"], "name": "Empty slot", "named": true, "expanded": false })
     );
 }
 
@@ -1851,6 +1881,14 @@ async fn window_list_keeps_windows_and_adds_details_in_number_order() {
         },
     );
 
+    world
+        .state
+        .0
+        .lock()
+        .unwrap()
+        .set_window_zoom(&second, -2)
+        .unwrap();
+
     let listed = call(&receiver, &queue, &world.mail, "window.list", json!({}))
         .await
         .outcome
@@ -1865,6 +1903,7 @@ async fn window_list_keeps_windows_and_adds_details_in_number_order() {
             "minimized": false,
             "maximized": visible,
             "focused": visible,
+            "zoom_level": if visible { -2 } else { 0 },
         })
     };
     let main = json!({ "window_id": "main", "window": MAIN_WINDOW_LABEL });
@@ -1915,6 +1954,8 @@ fn window_arg_calls(
             "window.setTheme",
             json!({ "window": window, "theme": "light" }),
         ),
+        ("window.getZoom", json!({ "window": window })),
+        ("window.setZoom", json!({ "window": window, "level": 1 })),
         (
             "slot.popout",
             json!({ "view_id": view, "slot_id": slot, "to_window": window }),
@@ -1935,6 +1976,11 @@ fn window_arg_calls(
         ("layout.get", json!({ "window": window })),
         // `window` of an area verb — the window to read `at` in (TRD S28 §7).
         ("slot.focus", json!({ "at": "top-left", "window": window })),
+        ("slot.expand", json!({ "at": "top-left", "window": window })),
+        (
+            "slot.collapse",
+            json!({ "at": "top-left", "window": window }),
+        ),
         ("slot.close", json!({ "at": "top-left", "window": window })),
         (
             "slot.split",
@@ -3064,6 +3110,128 @@ async fn a_refused_popout_gives_the_prewarmed_window_back() {
     );
     assert!(world.windows.opened.lock().unwrap().is_empty());
     assert!(world.windows.closed.lock().unwrap().is_empty());
+}
+
+// ── (B) Window zoom — window.getZoom · window.setZoom (ADR-0578) ──────────────
+
+fn zoom_level(world: &World, window: &str) -> i8 {
+    let mgr = world.state.0.lock().unwrap();
+    mgr.window_attrs(window).unwrap().zoom_level
+}
+
+#[tokio::test]
+async fn window_set_zoom_writes_the_level_hands_it_to_the_window_and_get_zoom_reads_it() {
+    let (world, queue, receiver) = queued();
+    let version = world.main_tabs().version;
+    for (given, level, percent) in [
+        (2, 2, 144),
+        (-3, -3, 58),
+        (0, 0, 100),
+        (99, 6, 299),
+        (-99, -3, 58),
+    ] {
+        world.mail.clear();
+        world.control.calls.lock().unwrap().clear();
+        let args = json!({ "window": MAIN_WINDOW_LABEL, "level": given });
+        let set = call(&receiver, &queue, &world.mail, "window.setZoom", args).await;
+        let want = json!({ "level": level, "percent": percent });
+        assert_eq!(set.outcome.expect("success reply"), want, "{given}");
+        assert_eq!(i64::from(zoom_level(&world, MAIN_WINDOW_LABEL)), level);
+        assert_eq!(
+            world.control.calls(),
+            [format!("apply_zoom:{MAIN_WINDOW_LABEL}")]
+        );
+
+        world.mail.clear();
+        let args = json!({ "window": MAIN_WINDOW_LABEL });
+        let get = call(&receiver, &queue, &world.mail, "window.getZoom", args).await;
+        assert_eq!(get.outcome.expect("success reply"), want);
+        assert_eq!(world.control.calls().len(), 1, "a read reaches no window");
+    }
+    assert_eq!(
+        world.main_tabs().version,
+        version,
+        "a zoom does not bump the layout version"
+    );
+}
+
+#[tokio::test]
+async fn window_set_zoom_refuses_a_level_that_is_no_integer_and_both_refuse_an_unknown_window() {
+    let (world, queue, receiver) = queued();
+    for (name, args, code) in [
+        (
+            "window.setZoom",
+            json!({ "window": MAIN_WINDOW_LABEL }),
+            ErrorCode::InvalidArgument,
+        ),
+        (
+            "window.setZoom",
+            json!({ "window": MAIN_WINDOW_LABEL, "level": 1.5 }),
+            ErrorCode::InvalidArgument,
+        ),
+        (
+            "window.setZoom",
+            json!({ "window": "slot-popup-9", "level": 1 }),
+            ErrorCode::Conflict,
+        ),
+        (
+            "window.getZoom",
+            json!({ "window": "slot-popup-9" }),
+            ErrorCode::Conflict,
+        ),
+    ] {
+        world.mail.clear();
+        let err = error_of(call(&receiver, &queue, &world.mail, name, args.clone()).await);
+        assert_eq!(err.code(), code, "{name} {args}");
+    }
+    assert_eq!(zoom_level(&world, MAIN_WINDOW_LABEL), 0);
+    assert!(world.control.calls().is_empty());
+}
+
+/// The keys: one level a press from where the window is, and nothing past either end.
+#[test]
+fn a_zoom_key_steps_the_calling_window_and_stops_at_the_ends() {
+    let (world, _ports) = World::build();
+    let press = |step| {
+        zoom::step_window_zoom(&world.state, &*world.control, MAIN_WINDOW_LABEL, step)
+            .unwrap()
+            .level
+    };
+    let up: Vec<i8> = (0..8).map(|_| press(ZoomStep::In)).collect();
+    assert_eq!(up, [1, 2, 3, 4, 5, 6, 6, 6]);
+    let down: Vec<i8> = (0..10).map(|_| press(ZoomStep::Out)).collect();
+    assert_eq!(down, [5, 4, 3, 2, 1, 0, -1, -2, -3, -3]);
+    assert_eq!(press(ZoomStep::Reset), 0);
+    assert_eq!(zoom_level(&world, MAIN_WINDOW_LABEL), 0);
+    assert!(
+        zoom::step_window_zoom(&world.state, &*world.control, "slot-popup-9", ZoomStep::In)
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_tab_detached_by_command_opens_with_the_zoom_of_its_window() {
+    let (world, queue, receiver) = queued();
+    let args = json!({ "window": MAIN_WINDOW_LABEL });
+    let tab = call(&receiver, &queue, &world.mail, "tab.create", args).await;
+    let tab = tab.outcome.expect("tab")["view_id"].clone();
+    for (name, args) in [
+        (
+            "window.setZoom",
+            json!({ "window": MAIN_WINDOW_LABEL, "level": -1 }),
+        ),
+        ("tab.detach", json!({ "tab": tab })),
+    ] {
+        world.mail.clear();
+        call(&receiver, &queue, &world.mail, name, args)
+            .await
+            .outcome
+            .expect("success reply");
+    }
+    let opened = world.windows.zoomed.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].1, -1);
+    assert_eq!(zoom_level(&world, &opened[0].0), -1);
 }
 
 // ── (B) Window theme — window.getTheme · window.setTheme (TRD S21-storage §5-6) ──────────────
@@ -4212,6 +4380,7 @@ impl RestoreWindows for RestoreScreen {
         label: &str,
         _at: Option<(WindowBounds, Landing)>,
         _maximized: bool,
+        _zoom_level: i8,
     ) -> Result<(), String> {
         self.opened.lock().unwrap().push(label.to_string());
         Ok(())
@@ -4221,7 +4390,7 @@ impl RestoreWindows for RestoreScreen {
         Some(true)
     }
 
-    fn place_main(&self, _at: Option<(WindowBounds, Landing)>, _maximized: bool) {}
+    fn place_main(&self, _at: Option<(WindowBounds, Landing)>, _maximized: bool, _zoom_level: i8) {}
 
     fn set_shown(&self, _label: &str, _shown: bool) {}
 
@@ -7194,6 +7363,8 @@ fn marked_agent_args() -> BTreeMap<&'static str, Vec<&'static str>> {
         ("slot.close", vec!["slot_of"]),
         ("slot.popout", vec!["slot_of"]),
         ("slot.focus", vec!["slot_of"]),
+        ("slot.expand", vec!["slot_of"]),
+        ("slot.collapse", vec!["slot_of"]),
         ("slot.assignAgent", vec!["agent_id", "slot_of", "assign"]),
         (
             "layout.setSlotContent",
@@ -7305,7 +7476,7 @@ async fn a_name_in_an_agent_reference_arg_is_an_invalid_argument_here() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 26);
+    assert_eq!(checked, 28);
     assert_eq!(world.version(), version, "nothing changes");
 }
 
@@ -8130,6 +8301,7 @@ async fn layout_get_lists_every_slot_in_window_tab_tree_order_without_ids() {
             "content": "Agent",
             "agent": "alpha",
             "focused": true,
+            "expanded": false,
             "x": 0.0, "y": 0.0, "w": 0.5, "h": 1.0,
         })
     );
@@ -8256,6 +8428,8 @@ impl World {
 fn slot_verbs() -> Vec<(&'static str, serde_json::Value)> {
     vec![
         ("slot.focus", json!({})),
+        ("slot.expand", json!({})),
+        ("slot.collapse", json!({})),
         ("slot.close", json!({})),
         ("slot.split", json!({ "dir": "LeftRight" })),
         ("slot.popout", json!({})),
@@ -9593,6 +9767,146 @@ impl World {
         let b = apply::split_slot(&self.state, &Subs, &Events, view, a, SplitDir::LeftRight)
             .expect("split");
         (view, a, b)
+    }
+}
+
+// ADR-0574
+#[tokio::test]
+async fn slot_expand_and_collapse_answer_the_rows_and_are_read_in_layout_get_and_tab_list() {
+    let (world, queue, receiver) = queued();
+    let (view, a, b) = world.two_areas();
+    let alpha = agent_id(ALPHA);
+    world.show(view, a, alpha, "alpha");
+    let expanded_rows = |answer: &serde_json::Value, field: &str| -> Vec<serde_json::Value> {
+        rows(answer, field)
+            .iter()
+            .map(|row| row["expanded"].clone())
+            .collect()
+    };
+
+    let answer = ok_of(
+        &receiver,
+        &queue,
+        "slot.expand",
+        json!({ "slot_of": ALPHA }),
+    )
+    .await;
+    assert_eq!(
+        expanded_rows(&answer, "layout"),
+        [json!(true), json!(false)]
+    );
+    assert_no_ids(&rows(&answer, "layout"));
+    assert_eq!(world.focused(view), Some(a));
+    let got = ok_of(&receiver, &queue, "layout.get", json!({})).await;
+    assert_eq!(expanded_rows(&got, "rows"), [json!(true), json!(false)]);
+    assert_eq!(rows(&got, "rows")[0]["w"], 0.5, "the real layout");
+    let list = json!({ "window": MAIN_WINDOW_LABEL });
+    let tabs = ok_of(&receiver, &queue, "tab.list", list.clone()).await;
+    assert_eq!(tabs["tabs"][0]["expanded"], true);
+
+    // Any area of the tab names it, the hidden one too.
+    let answer = ok_of(
+        &receiver,
+        &queue,
+        "slot.collapse",
+        json!({ "slot_id": b.to_string() }),
+    )
+    .await;
+    assert_eq!(
+        expanded_rows(&answer, "layout"),
+        [json!(false), json!(false)]
+    );
+    assert_eq!(world.focused(view), Some(a));
+    let tabs = ok_of(&receiver, &queue, "tab.list", list).await;
+    assert_eq!(tabs["tabs"][0]["expanded"], false);
+}
+
+#[tokio::test]
+async fn slot_expand_refuses_a_control_slot_and_a_tab_does_not_dock_onto_an_expanded_one() {
+    let (world, queue, receiver) = queued();
+    let (view, a, b) = world.two_areas();
+    let put = SlotContent::AgentList;
+    apply::set_slot_content(&world.state, &Subs, &Events, view, b, put).unwrap();
+    let version = world.version();
+    let error = refused(
+        &receiver,
+        &queue,
+        "slot.expand",
+        json!({ "slot_id": b.to_string() }),
+    )
+    .await;
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert!(
+        error.message().contains("cannot fill its tab"),
+        "{}",
+        error.message()
+    );
+    assert_eq!(world.version(), version);
+
+    let expand = json!({ "slot_id": a.to_string() });
+    ok_of(&receiver, &queue, "slot.expand", expand).await;
+    let other = world.add_tab(MAIN_WINDOW_LABEL, view);
+    let error = refused(
+        &receiver,
+        &queue,
+        "tab.dock",
+        json!({ "tab": other.to_string(), "beside_slot": a.to_string(), "side": "Left" }),
+    )
+    .await;
+    assert_eq!(error.code(), ErrorCode::Conflict);
+    assert!(
+        error.message().contains("(TabExpanded)"),
+        "{}",
+        error.message()
+    );
+}
+
+// The openers of the table of writes (ADR-0574): what they show is never left hidden, and an agent put into the filled empty area keeps it.
+#[tokio::test]
+async fn what_opens_or_shows_an_area_ends_an_expansion_that_would_hide_it() {
+    let into = |slot: uuid::Uuid, extra| with(&json!({ "slot_id": slot.to_string() }), extra);
+    let cases: [(&str, fn(uuid::Uuid, uuid::Uuid) -> serde_json::Value, bool); 6] = [
+        // Into the filled empty area `a`: content that can fill it, then content that cannot.
+        (
+            "slot.openUnique",
+            |a, _| json!({ "content": "Agent", "agent": BETA, "slot_id": a.to_string() }),
+            true,
+        ),
+        (
+            "agentPresets.open",
+            |a, _| json!({ "agent": BETA, "slot_id": a.to_string() }),
+            false,
+        ),
+        // No area given: the first empty one, which is `a`.
+        (
+            "libraryView.reveal",
+            |_, _| json!({ "number": 2, "path": "team/skills/x.md" }),
+            false,
+        ),
+        // Into the hidden area `b`.
+        (
+            "slot.openUnique",
+            |_, b| json!({ "content": "Agent", "agent": BETA, "slot_id": b.to_string() }),
+            false,
+        ),
+        // Shown where it is open: the library in `b`.
+        (
+            "slot.openUnique",
+            |_, _| json!({ "content": "Library", "number": 1 }),
+            false,
+        ),
+        ("slot.focusLast", |_, _| json!({ "kind": "Library" }), false),
+    ];
+    for (verb, args, stays) in cases {
+        let (world, queue, receiver) = queued();
+        let (view, a, b) = world.two_areas();
+        let library = json!({ "content": "Library", "number": 1 });
+        ok_of(&receiver, &queue, "layout.setSlotContent", into(b, library)).await;
+        ok_of(&receiver, &queue, "slot.expand", into(a, json!({}))).await;
+        let args = args(a, b);
+        ok_of(&receiver, &queue, verb, args.clone()).await;
+        let expanded = apply::get_view(&world.state, view).unwrap().expanded;
+        assert_eq!(expanded, stays, "{verb} {args}");
     }
 }
 

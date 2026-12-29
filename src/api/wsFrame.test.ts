@@ -90,7 +90,7 @@ describe('decodeOutputFrame', () => {
 
   it('tag=255 (ADR-0046 replay boundary marker) is silently skipped (null) — does not throw, forward compatible (M0)', () => {
     // Marker frame spec src-tauri sends: [tag=255][agentId:16][epoch:4][gen:8 BE][flags:1][replay_from:8 BE][cols:2 BE][rows:2 BE]
-    //   = 42 bytes. decodeOutputFrame does not consume markers (M2), so it must drop an unknown tag as null without an exception.
+    //   = 42 bytes, and the list of sizes. decodeOutputFrame does not consume markers (M2), so it must drop an unknown tag as null without an exception.
     //   Even if the length is at least the header (29), it is filtered at the tag gate (do not mistake it for a payload).
     const marker = new ArrayBuffer(1 + 16 + 4 + 8 + 1 + 8 + 2 + 2)
     const view = new DataView(marker)
@@ -129,8 +129,9 @@ describe('peekFrameHeader · placeholder', () => {
   })
 })
 
-// ── replay boundary marker (the 42 bytes src-tauri replay_flight synthesizes — ADR-0046 · ADR-0226 bit2 · ADR-0231 head · ADR-0564 terminal) ──
-const MARKER_LEN = 42
+// ── replay boundary marker (what src-tauri replay_flight synthesizes — ADR-0046 · ADR-0226 bit2 · ADR-0231 head · ADR-0564 terminal · ADR-0567 sizes) ──
+const MARKER_HEAD_LEN = 42
+type Size = { from_seq: number; cols: number; rows: number }
 function buildMarker(opts: {
   epoch: number
   gen: bigint
@@ -138,9 +139,11 @@ function buildMarker(opts: {
   replayFrom?: bigint
   cols?: number
   rows?: number
+  sizes?: Size[]
   length?: number
 }): ArrayBuffer {
-  const buf = new ArrayBuffer(MARKER_LEN)
+  const sizes = opts.sizes ?? []
+  const buf = new ArrayBuffer(MARKER_HEAD_LEN + 2 + sizes.length * 12)
   const view = new DataView(buf)
   view.setUint8(0, 255)
   const idBytes = uuidToBytes(AGENT)
@@ -151,6 +154,12 @@ function buildMarker(opts: {
   view.setBigUint64(30, opts.replayFrom ?? 0n, false)
   view.setUint16(38, opts.cols ?? 0, false)
   view.setUint16(40, opts.rows ?? 0, false)
+  view.setUint16(42, sizes.length, false)
+  sizes.forEach((size, i) => {
+    view.setBigUint64(44 + i * 12, BigInt(size.from_seq), false)
+    view.setUint16(52 + i * 12, size.cols, false)
+    view.setUint16(54 + i * 12, size.rows, false)
+  })
   return opts.length === undefined ? buf : buf.slice(0, opts.length)
 }
 
@@ -166,6 +175,7 @@ describe('decodeReplayMarker', () => {
       continuesConversation: true,
       replayFrom: 0,
       pty: null,
+      ptySizes: [],
     })
     expect(decodeReplayMarker(buildMarker({ epoch: 7, gen: 42n, flags: 0x05 }))).toMatchObject({
       truncated: true,
@@ -181,7 +191,7 @@ describe('decodeReplayMarker', () => {
     )
   })
 
-  it('the length is 42 — a shorter marker is not a marker', () => {
+  it('a marker shorter than 42 bytes is not a marker', () => {
     expect(decodeReplayMarker(buildMarker({ epoch: 1, gen: 1n, flags: 0x04 }))).not.toBeNull()
     expect(decodeReplayMarker(buildMarker({ epoch: 1, gen: 1n, flags: 0x04, length: 41 }))).toBeNull()
     expect(decodeReplayMarker(buildMarker({ epoch: 1, gen: 1n, flags: 0x04, length: 38 }))).toBeNull()
@@ -207,5 +217,33 @@ describe('decodeReplayMarker', () => {
     expect(at(0x08, 300, 36)).toEqual({ cols: 300, rows: 36, conpty: true })
     expect(at(0x07, 300, 36)).toEqual({ cols: 300, rows: 36, conpty: false })
     expect(at(0x02, 0, 0)).toBeNull()
+  })
+
+  // ADR-0567
+  describe('the sizes the replay was written at', () => {
+    const SIZES: Size[] = [
+      { from_seq: 0, cols: 80, rows: 24 },
+      { from_seq: 0x1_0000_0002, cols: 300, rows: 36 },
+      { from_seq: 0x1_0000_0003, cols: 300, rows: 50 },
+    ]
+    const read = (sizes: Size[], length?: number) => decodeReplayMarker(buildMarker({ epoch: 9, gen: 3n, flags: 0, cols: 300, rows: 50, sizes, length }))
+
+    it.each([0, 1, 3])('%i entries', (count) => {
+      expect(read(SIZES.slice(0, count))?.ptySizes).toEqual(SIZES.slice(0, count))
+    })
+
+    it('a failure marker, whose count is 0, has none', () => {
+      expect(decodeReplayMarker(buildMarker({ epoch: 9, gen: 3n, flags: 0x02 }))).toMatchObject({ failed: true, ptySizes: [] })
+    })
+
+    it.each([
+      ['in its last entry', 44 + 3 * 12 - 1],
+      ['behind its first entry', 44 + 12],
+      ['behind the count', 44],
+      ['in the count', 43],
+      ['before the count', 42],
+    ])('a list cut off %s reads as none, the marker still counts', (_where, length) => {
+      expect(read(SIZES, length)).toMatchObject({ gen: 3n, pty: { cols: 300, rows: 50 }, ptySizes: [] })
+    })
   })
 })

@@ -535,7 +535,7 @@ pub enum KillHeldReason {
     Replaced,
 }
 
-/// The size a terminal's replay was drawn for, and whether that terminal is a Windows console (ConPTY).
+/// The size a terminal has now, and whether that terminal is a Windows console (ConPTY).
 // ADR-0564
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
 #[ts(export)]
@@ -543,6 +543,17 @@ pub struct PtyFacts {
     pub cols: u16,
     pub rows: u16,
     pub conpty: bool,
+}
+
+/// The terminal has this size from output `from_seq` on, until the next entry of the list.
+// ADR-0567
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct PtySizeFrom {
+    #[ts(type = "number")]
+    pub from_seq: u64,
+    pub cols: u16,
+    pub rows: u16,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, TS)]
@@ -596,11 +607,17 @@ pub enum AgentEvent {
         ///   ship in one build. (ADR-0226)
         #[serde(default)]
         continues_conversation: bool,
-        /// The terminal this replay was drawn on; `None` for a chat agent. From the same subscribe response as `current_epoch`. An ack
+        /// The terminal of this replay as it is now; `None` for a chat agent. From the same subscribe response as `current_epoch`. An ack
         /// without the field reads `None` and the page keeps its own size, so [`crate::PROTOCOL_VERSION`] is not bumped (ADR-0226).
         // ADR-0564
         #[serde(default)]
         pty: Option<PtyFacts>,
+        /// The sizes this replay was written at: the one in force at `replay_from` first, then every later one. Empty for a chat agent. An
+        /// ack without the field reads as empty and the page draws the whole replay at the size of `pty`, so
+        /// [`crate::PROTOCOL_VERSION`] is not bumped (ADR-0226).
+        // ADR-0567
+        #[serde(default)]
+        pty_sizes: Vec<PtySizeFrom>,
     },
     /// [`AgentCommand::Subscribe`] was **refused** — the failure pair of [`AgentEvent::SubscribeAck`].
     ///
@@ -1020,8 +1037,8 @@ pub enum StructuredEvent {
         turn_id: Option<String>,
         message_id: Option<String>,
     },
-    /// Turn boundary + **how it ended** (mirror of agent `OutputEvent::TurnEnd`). A loaded history also ends with one (`Completed`), which
-    ///   means only that nothing is running now.
+    /// Turn boundary + **how it ended** (mirror of agent `OutputEvent::TurnEnd`). A loaded history and an agent's own work outside a
+    ///   prompt also end with one (`Completed`), which means only that nothing is running now.
     ///
     /// ★Being a separate type from `MessageDone` is the contract★ — that one is "one message closed", this one is "one turn closed with this
     ///   outcome". In backends with several completed items per turn, the two are not the same event.
@@ -1649,9 +1666,9 @@ mod tests {
         assert!(fed > 0);
     }
 
-    // ── Resume marker (ADR-0226) and terminal facts (ADR-0564) of the subscribe response ──────────────────────────────────────────
+    // ── Resume marker (ADR-0226), terminal facts (ADR-0564) and sizes (ADR-0567) of the subscribe response ──────────────────────────────────────────
     #[test]
-    fn subscribe_ack_json_golden_carries_continues_conversation_and_pty() {
+    fn subscribe_ack_json_golden_carries_continues_conversation_pty_and_its_sizes() {
         let agent_id = Uuid::parse_str("11111111-1111-1111-1111-111111111111").unwrap();
         let json = serde_json::to_string(&AgentEvent::SubscribeAck {
             agent_id,
@@ -1667,17 +1684,29 @@ mod tests {
                 rows: 36,
                 conpty: true,
             }),
+            pty_sizes: vec![
+                PtySizeFrom {
+                    from_seq: 0,
+                    cols: 80,
+                    rows: 24,
+                },
+                PtySizeFrom {
+                    from_seq: 2,
+                    cols: 120,
+                    rows: 36,
+                },
+            ],
         })
         .unwrap();
         assert_eq!(
             json,
-            r#"{"SubscribeAck":{"agent_id":"11111111-1111-1111-1111-111111111111","action":"Reset","current_epoch":7,"oldest_seq":1,"latest_seq":2,"replay_from":0,"truncated":false,"continues_conversation":true,"pty":{"cols":120,"rows":36,"conpty":true}}}"#
+            r#"{"SubscribeAck":{"agent_id":"11111111-1111-1111-1111-111111111111","action":"Reset","current_epoch":7,"oldest_seq":1,"latest_seq":2,"replay_from":0,"truncated":false,"continues_conversation":true,"pty":{"cols":120,"rows":36,"conpty":true},"pty_sizes":[{"from_seq":0,"cols":80,"rows":24},{"from_seq":2,"cols":120,"rows":36}]}}"#
         );
     }
 
-    /// An old daemon knows neither field — its ack must not be refused, so that a new shell attaches to it.
+    /// An old daemon knows none of the fields — its ack must not be refused, so that a new shell attaches to it.
     #[test]
-    fn a_subscribe_ack_from_an_older_daemon_reads_as_not_continuing_and_without_pty() {
+    fn a_subscribe_ack_from_an_older_daemon_reads_as_not_continuing_and_without_pty_or_sizes() {
         let old = r#"{"SubscribeAck":{"agent_id":"11111111-1111-1111-1111-111111111111","action":"Resume","current_epoch":7,"oldest_seq":1,"latest_seq":2,"replay_from":1,"truncated":true}}"#;
         match serde_json::from_str::<AgentEvent>(old)
             .expect("an old ack without the field reads too")
@@ -1687,10 +1716,12 @@ mod tests {
                 truncated,
                 current_epoch,
                 pty,
+                pty_sizes,
                 ..
             } => {
                 assert!(!continues_conversation, "missing field = not resuming");
                 assert_eq!(pty, None, "missing field = nothing known of the terminal");
+                assert_eq!(pty_sizes, [], "missing field = no sizes");
                 assert!(truncated, "the remaining fields read as is");
                 assert_eq!(current_epoch, 7);
             }

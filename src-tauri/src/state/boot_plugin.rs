@@ -1487,13 +1487,20 @@ mod tests {
             _label: &str,
             _at: Option<(WindowBounds, Landing)>,
             _maximized: bool,
+            _zoom_level: i8,
         ) -> Result<(), String> {
             Ok(())
         }
         fn visibility(&self, _label: &str) -> Option<bool> {
             Some(true)
         }
-        fn place_main(&self, _at: Option<(WindowBounds, Landing)>, _maximized: bool) {}
+        fn place_main(
+            &self,
+            _at: Option<(WindowBounds, Landing)>,
+            _maximized: bool,
+            _zoom_level: i8,
+        ) {
+        }
         fn set_shown(&self, _label: &str, _shown: bool) {}
         fn record_placement(&self, _label: &str) {}
         fn focus(&self, _label: &str) {}

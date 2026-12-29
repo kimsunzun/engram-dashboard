@@ -121,6 +121,7 @@ impl AgentManager {
                 instructions_changed: sinks.instructions_changed,
                 input_tokens: declared.input_tokens,
                 first_turn_evidence: declared.first_turn_evidence,
+                usage_cost: declared.usage_cost,
             },
             acp::link::LinkPorts {
                 session_id: Some(sinks.session_id),

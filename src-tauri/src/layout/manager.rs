@@ -92,6 +92,9 @@ pub enum LayoutError {
     // ADR-0428
     #[error("Library {number} is already open in slot {slot} — focus it with libraryView.open {number} (or slot.openUnique), or close it first")]
     LibraryHeld { number: u8, slot: Uuid },
+    // ADR-0574
+    #[error("slot {0} cannot fill its tab — only an agent's or an empty slot can")]
+    NotExpandable(Uuid),
 }
 
 /// The result of `ViewManager::set_split_ratio` — `ratio` is the value the shell holds now (just written if `Applied`, otherwise the untouched original).
@@ -102,7 +105,7 @@ pub struct SplitRatioResult {
     pub outcome: SplitRatioOutcome,
 }
 
-/// The result of `ViewManager::set_focused_slot` — `Unchanged` = that slot already had the focus, so nothing was written and the version stays.
+/// The result of `ViewManager::set_focused_slot` · `expand_slot` · `collapse` — `Unchanged` = it was so already, so nothing was written and the version stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotFocusOutcome {
     Applied,
@@ -184,6 +187,9 @@ pub struct WindowAttrs {
     pub bounds: Option<WindowBounds>,
     /// Restore places it with `bounds` and then maximizes (user decision F8).
     pub maximized: bool,
+    /// The zoom of the window's page, always a level [`super::zoom::clamp_level`] gives. The page alone converts by it: every size and position in the shell is in window pixels, but what a page measures of itself for itself (`WindowTabs::canvas` · `metrics`) is in page pixels, so two windows' canvases compare only after each is multiplied by its own factor (`target::seam_share`). The OS window must have the same level: each place that builds one or takes a prewarmed one sets it.
+    // ADR-0578
+    pub zoom_level: i8,
 }
 
 impl WindowAttrs {
@@ -220,6 +226,13 @@ impl WindowAttrs {
     pub(crate) fn set_theme(&mut self, theme: Option<UiTheme>) -> bool {
         let changed = self.theme != theme;
         self.theme = theme;
+        changed
+    }
+
+    /// `true` if changed.
+    pub(crate) fn set_zoom_level(&mut self, level: i8) -> bool {
+        let changed = self.zoom_level != level;
+        self.zoom_level = level;
         changed
     }
 }
@@ -551,6 +564,7 @@ impl ViewManager {
                 return Err(format!("View {} is duplicated", view.id));
             }
             Self::fixup_focus(&mut view);
+            view.expanded = view.expanded && Self::can_expand(&view);
             self.view_owner.insert(view.id, label.to_string());
             self.views.insert(view.id, view);
         }
@@ -573,6 +587,7 @@ impl ViewManager {
                     id: v.id,
                     name: effective_tab_name(self, v),
                     named: v.name.is_named(),
+                    expanded: v.expanded,
                 })
             })
             .collect();
@@ -600,6 +615,7 @@ impl ViewManager {
             view_id: v.id,
             layout: v.layout.clone(),
             focused_slot_id: v.focused_slot_id,
+            expanded: v.expanded,
             foreign_slots: self.foreign_slots(v),
             slot_spatial: super::spatial::compute_spatial(&v.layout),
             slot_rects: geo.slots,
@@ -816,6 +832,16 @@ impl ViewManager {
         }
     }
 
+    // Whether the focused slot may fill the tab: an agent's or an empty slot, and not the tab's only one.
+    // ADR-0574
+    fn can_expand(view: &View) -> bool {
+        tree::slot_ids(&view.layout).len() > 1
+            && view
+                .focused_slot_id
+                .and_then(|slot| tree::find_slot(&view.layout, slot))
+                .is_some_and(SlotContent::is_content_slot)
+    }
+
     fn bump_version(&mut self) {
         self.version += 1;
         self.prune_graph_viewers();
@@ -878,6 +904,7 @@ impl ViewManager {
                 name: TabName::Auto,
                 layout: first_slot,
                 focused_slot_id: Some(focus),
+                expanded: false,
             },
         );
         id
@@ -1078,6 +1105,7 @@ impl ViewManager {
         match tree::split_in_tree(&mut v.layout, slot_id, dir) {
             Some(new_id) => {
                 v.focused_slot_id = Some(new_id);
+                v.expanded = false; // ADR-0574
                 self.bump_version();
                 Ok(new_id)
             }
@@ -1187,6 +1215,44 @@ impl ViewManager {
             return Ok(SlotFocusOutcome::Unchanged);
         }
         v.focused_slot_id = Some(slot_id);
+        v.expanded = false; // ADR-0574
+        self.bump_version();
+        Ok(SlotFocusOutcome::Applied)
+    }
+
+    /// Lets `slot_id` fill its tab, focusing it in the same write. `Unchanged` when it does already and in a tab of one slot; a slot that is
+    /// neither an agent's nor empty is `NotExpandable`.
+    // ADR-0574
+    pub fn expand_slot(
+        &mut self,
+        view_id: Uuid,
+        slot_id: Uuid,
+    ) -> Result<SlotFocusOutcome, LayoutError> {
+        let v = self.view_mut(view_id)?;
+        let content =
+            tree::find_slot(&v.layout, slot_id).ok_or(LayoutError::SlotNotFound(slot_id))?;
+        if !content.is_content_slot() {
+            return Err(LayoutError::NotExpandable(slot_id));
+        }
+        let fills = v.expanded && v.focused_slot_id == Some(slot_id);
+        if fills || tree::slot_ids(&v.layout).len() == 1 {
+            return Ok(SlotFocusOutcome::Unchanged);
+        }
+        v.focused_slot_id = Some(slot_id);
+        v.expanded = true;
+        self.bump_version();
+        Ok(SlotFocusOutcome::Applied)
+    }
+
+    /// Shows every slot of the tab again. What shows a slot without a write to the focus or its content calls this itself (`show_settings`,
+    /// and on the page F6 and the leave prompt).
+    // ADR-0574
+    pub fn collapse(&mut self, view_id: Uuid) -> Result<SlotFocusOutcome, LayoutError> {
+        let v = self.view_mut(view_id)?;
+        if !v.expanded {
+            return Ok(SlotFocusOutcome::Unchanged);
+        }
+        v.expanded = false;
         self.bump_version();
         Ok(SlotFocusOutcome::Applied)
     }
@@ -1205,6 +1271,7 @@ impl ViewManager {
             return Err(LayoutError::SlotNotFound(slot_id));
         }
         Self::fixup_focus(v);
+        v.expanded = false; // ADR-0574
         self.forget_unknown(view_id, slot_id);
         self.bump_version();
         Ok(())
@@ -1218,9 +1285,7 @@ impl ViewManager {
         slot_id: Uuid,
         agent_id: String,
     ) -> Result<(), LayoutError> {
-        self.write_slot_content(view_id, slot_id, SlotContent::Agent { agent_id })?;
-        self.bump_version();
-        Ok(())
+        self.show_content(view_id, slot_id, SlotContent::Agent { agent_id })
     }
 
     // Replaces the content of slot slot_id in view with `content` (§5 path, ADR-0063 placement control surface). Like assign_agent but takes the whole union. ★Overwrite semantics★: an occupied slot is replaced unconditionally (a placement command intends an explicit replacement; no occupancy defense) — except that a library number already shown by another live slot is refused (`LibraryHeld`); writing it again into the slot that shows it is not a conflict.
@@ -1239,7 +1304,28 @@ impl ViewManager {
                 });
             }
         }
+        self.show_content(view_id, slot_id, content)
+    }
+
+    // A content write that a person or an agent asked for. It ends the tab's expansion unless the slot that fills it takes content that can fill it.
+    //   A usage slot that stays one only changed what it lists.
+    // ADR-0574
+    fn show_content(
+        &mut self,
+        view_id: Uuid,
+        slot_id: Uuid,
+        content: SlotContent,
+    ) -> Result<(), LayoutError> {
+        let is_usage = |c: &SlotContent| matches!(c, SlotContent::Usage { .. });
+        let usage_flags = is_usage(&content)
+            && self
+                .slot_content(view_id, slot_id)
+                .as_ref()
+                .is_ok_and(is_usage);
+        let fits = content.is_content_slot();
         self.write_slot_content(view_id, slot_id, content)?;
+        let v = self.view_mut(view_id)?;
+        v.expanded &= usage_flags || (fits && v.focused_slot_id == Some(slot_id));
         self.bump_version();
         Ok(())
     }
@@ -1393,7 +1479,8 @@ impl ViewManager {
     /// 3. `Seam` target = source → `SelfTarget`. A `TabBar` target window = source window is allowed as a reposition. `TabBar`'s `after` =
     ///    source → `SelfTarget` · `after` not a tab of that window → `TabNotFound(after)`.
     /// 4. If the `Seam` reference slot is not in the target tab — `SlotNotInTab` if it is in another tab, `SlotNotFound` if nowhere.
-    /// 5. `Seam` — `share` not finite or outside `tree::RATIO_MIN..=dock::SHARE_MAX`: `InvalidShare` · the two trees share slot ids:
+    /// 5. `Seam` target tab with a slot that fills it → `TabExpanded` (ADR-0574).
+    /// 6. `Seam` — `share` not finite or outside `tree::RATIO_MIN..=dock::SHARE_MAX`: `InvalidShare` · the two trees share slot ids:
     ///    `SlotIdOverlap` · a new area-0 area in the result: `ZeroArea`.
     ///
     /// Visible tab · focus: with `Keep`, the target window's active tab and the target tab's focus do not change, except that if the source was the target window's active tab (docking within the same window) the target (`Seam` = target tab · `TabBar` = moved tab) becomes active. With `Reveal` the target (`Seam` = target tab · otherwise the moved tab) is active, and `Seam` puts the target tab's focus on the first inserted slot. If the moved tab was the source window's active one and that window remains, `mv.successor` becomes its active tab when it is a remaining tab (and, when `mv.successor_window` is set, only if the source window is that window), otherwise [`succession`] does. (TRD S21-slot-docking §2-1 · §3-3)
@@ -1489,7 +1576,7 @@ impl ViewManager {
         })
     }
 
-    // `dock` decisions 1–5; `&self`, so nothing changes. Returns (source window, what to apply).
+    // `dock` decisions 1–6; `&self`, so nothing changes. Returns (source window, what to apply).
     fn check_dock(&self, view: ViewId, to: &DockTo) -> Result<(WindowLabel, DockPlan), DockError> {
         let source_window = self
             .tab_window(view)
@@ -1548,6 +1635,9 @@ impl ViewManager {
                         DockError::SlotNotFound(slot)
                     });
                 }
+            }
+            if self.views[target].expanded {
+                return Err(DockError::TabExpanded(*target));
             }
         }
 
@@ -1787,6 +1877,17 @@ impl ViewManager {
         theme: Option<UiTheme>,
     ) -> Result<(), LayoutError> {
         self.update_attrs(label, |attrs| attrs.set_theme(theme))
+    }
+
+    /// `level` = a clamped one. It does not reach the OS window ([`super::zoom::set_window_zoom`] does both).
+    pub fn set_window_zoom(&mut self, label: &str, level: i8) -> Result<(), LayoutError> {
+        self.update_attrs(label, |attrs| attrs.set_zoom_level(level))
+    }
+
+    /// The zoom level of the window that has `view` as a tab; 0 for a tab in none.
+    pub(crate) fn zoom_level_of(&self, view: ViewId) -> i8 {
+        self.tab_window(view)
+            .map_or(0, |label| self.windows[label].attrs.zoom_level)
     }
 
     /// Records only the maximize marker; `bounds` stays. Used when deferring or clearing the maximize of a window that is not visible (when that window is shown and the wish is applied, the position record writes the same value again). (TRD S26-window-chrome §5-2)
@@ -2051,6 +2152,9 @@ pub enum DockError {
     SlotNotInTab { slot: Uuid, tab: Uuid },
     #[error("a tab cannot be attached to itself (SelfTarget)")]
     SelfTarget,
+    // ADR-0574
+    #[error("one slot fills tab {0} — slot.collapse it first, or use the tab bar (TabExpanded)")]
+    TabExpanded(Uuid),
     #[error("attaching would create a slot with area 0 (ZeroArea)")]
     ZeroArea,
     /// The new part's share of `Seam` is not finite or outside `tree::RATIO_MIN..=dock::SHARE_MAX` — a defect of the caller. Value = the received share.
@@ -3941,6 +4045,7 @@ mod tests {
                 theme: Some(UiTheme::Light),
                 bounds: Some(bounds(80.0)),
                 maximized: false,
+                zoom_level: 0,
             })
         );
 
@@ -3954,6 +4059,12 @@ mod tests {
         mgr.set_window_theme(MAIN_WINDOW_LABEL, None).unwrap();
         assert_eq!(mgr.attrs_rev(), 3);
         assert_eq!(mgr.window_attrs(MAIN_WINDOW_LABEL).unwrap().theme, None);
+        // ADR-0578
+        for _ in 0..2 {
+            mgr.set_window_zoom(MAIN_WINDOW_LABEL, 2).unwrap();
+            assert_eq!(mgr.attrs_rev(), 4);
+        }
+        assert_eq!(mgr.window_attrs(MAIN_WINDOW_LABEL).unwrap().zoom_level, 2);
         assert_eq!(mgr.version, version);
     }
 
@@ -3963,6 +4074,10 @@ mod tests {
         for label in ["no-such", "slot-popup-9"] {
             assert_eq!(
                 mgr.set_window_theme(label, Some(UiTheme::Dark)),
+                Err(LayoutError::WindowNotFound(label.into()))
+            );
+            assert_eq!(
+                mgr.set_window_zoom(label, 1),
                 Err(LayoutError::WindowNotFound(label.into()))
             );
             assert_eq!(
@@ -4120,6 +4235,338 @@ mod tests {
         );
     }
 
+    // ── One slot over the whole tab (ADR-0574) — one test per row of the table of writes; the rows whose write is in `apply` are in
+    //   `tests/layout_apply.rs` ──
+
+    // main's tab = [a | [b | c]], all empty, `a` fills it.
+    struct Filled {
+        mgr: ViewManager,
+        view: ViewId,
+        a: Uuid,
+        b: Uuid,
+        c: Uuid,
+    }
+
+    impl Filled {
+        fn new() -> Self {
+            let mut mgr = ViewManager::new();
+            let view = main_active(&mgr);
+            let a = first_slot_of(&mgr, view);
+            let b = mgr.split_slot(view, a, SplitDir::LeftRight).unwrap();
+            let c = mgr.split_slot(view, b, SplitDir::LeftRight).unwrap();
+            assert_eq!(mgr.expand_slot(view, a), Ok(SlotFocusOutcome::Applied));
+            let f = Filled { mgr, view, a, b, c };
+            assert!(f.fills(a));
+            f
+        }
+
+        fn expanded(&self) -> bool {
+            self.mgr.views[&self.view].expanded
+        }
+
+        fn fills(&self, slot: Uuid) -> bool {
+            self.expanded() && self.mgr.views[&self.view].focused_slot_id == Some(slot)
+        }
+    }
+
+    fn agent(id: &str) -> SlotContent {
+        SlotContent::Agent {
+            agent_id: id.into(),
+        }
+    }
+
+    fn usage(show_claude: bool) -> SlotContent {
+        SlotContent::Usage {
+            show_claude,
+            show_codex: true,
+        }
+    }
+
+    #[test]
+    fn expanding_a_slot_focuses_it_in_one_write_and_leaves_the_layout_as_it_is() {
+        let mut mgr = ViewManager::new();
+        let view = main_active(&mgr);
+        let a = first_slot_of(&mgr, view);
+        mgr.split_slot(view, a, SplitDir::LeftRight).unwrap();
+        let before = mgr.snapshot(view).unwrap();
+        assert!(!before.expanded);
+        assert_ne!(before.focused_slot_id, Some(a));
+
+        assert_eq!(mgr.expand_slot(view, a), Ok(SlotFocusOutcome::Applied));
+        assert_eq!(
+            mgr.snapshot(view).unwrap(),
+            ViewSnapshot {
+                focused_slot_id: Some(a),
+                expanded: true,
+                version: before.version + 1,
+                ..before
+            }
+        );
+        assert!(mgr.list_tabs(MAIN_WINDOW_LABEL).unwrap().tabs[0].expanded);
+
+        let version = mgr.version;
+        assert_eq!(mgr.expand_slot(view, a), Ok(SlotFocusOutcome::Unchanged));
+        assert_eq!(mgr.version, version);
+        assert_eq!(mgr.collapse(view), Ok(SlotFocusOutcome::Applied));
+        assert_eq!(mgr.collapse(view), Ok(SlotFocusOutcome::Unchanged));
+        assert_eq!(mgr.version, version + 1);
+        assert_eq!(mgr.views[&view].focused_slot_id, Some(a), "the focus stays");
+    }
+
+    #[test]
+    fn expanding_another_slot_takes_the_place_of_the_one_that_fills_the_tab() {
+        let mut f = Filled::new();
+        assert_eq!(
+            f.mgr.expand_slot(f.view, f.b),
+            Ok(SlotFocusOutcome::Applied)
+        );
+        assert!(f.fills(f.b));
+    }
+
+    #[test]
+    fn only_an_agents_or_an_empty_slot_can_fill_the_tab_and_not_its_only_one() {
+        let mut mgr = ViewManager::new();
+        let view = main_active(&mgr);
+        let a = first_slot_of(&mgr, view);
+        let version = mgr.version;
+        assert_eq!(mgr.expand_slot(view, a), Ok(SlotFocusOutcome::Unchanged));
+        assert_eq!((mgr.views[&view].expanded, mgr.version), (false, version));
+
+        let b = mgr.split_slot(view, a, SplitDir::LeftRight).unwrap();
+        let ghost = Uuid::new_v4();
+        assert_eq!(
+            mgr.expand_slot(view, ghost),
+            Err(LayoutError::SlotNotFound(ghost))
+        );
+        for content in [
+            SlotContent::AgentList,
+            usage(true),
+            SlotContent::ReferenceGraph,
+            SlotContent::Settings {
+                tab: "general".into(),
+            },
+            SlotContent::Library { number: 1 },
+            SlotContent::AgentPresets {
+                agent_id: "a".into(),
+            },
+        ] {
+            mgr.set_slot_content(view, a, content).unwrap();
+            let version = mgr.version;
+            assert_eq!(mgr.expand_slot(view, a), Err(LayoutError::NotExpandable(a)));
+            assert_eq!(mgr.version, version);
+            assert_eq!(mgr.views[&view].focused_slot_id, Some(b));
+        }
+        mgr.set_slot_content(view, a, agent("x")).unwrap();
+        assert_eq!(mgr.expand_slot(view, a), Ok(SlotFocusOutcome::Applied));
+    }
+
+    #[test]
+    fn a_split_ends_the_expansion() {
+        for of_the_filled in [true, false] {
+            let mut f = Filled::new();
+            let slot = if of_the_filled { f.a } else { f.b };
+            f.mgr.split_slot(f.view, slot, SplitDir::TopBottom).unwrap();
+            assert!(!f.expanded());
+        }
+    }
+
+    #[test]
+    fn closing_any_slot_of_the_tab_ends_the_expansion() {
+        for of_the_filled in [true, false] {
+            let mut f = Filled::new();
+            let slot = if of_the_filled { f.a } else { f.c };
+            f.mgr.close_slot(f.view, slot).unwrap();
+            assert!(!f.expanded());
+        }
+    }
+
+    #[test]
+    fn the_focus_on_another_slot_ends_the_expansion_and_on_the_filled_one_does_not() {
+        let mut f = Filled::new();
+        f.mgr.set_focused_slot(f.view, f.a).unwrap();
+        assert!(f.fills(f.a));
+        f.mgr.set_focused_slot(f.view, f.b).unwrap();
+        assert!(!f.expanded());
+    }
+
+    #[test]
+    fn content_put_into_another_slot_ends_the_expansion() {
+        let puts: [fn(&mut Filled) -> Result<(), LayoutError>; 4] = [
+            |f| f.mgr.assign_agent(f.view, f.b, "x".into()),
+            |f| f.mgr.set_slot_content(f.view, f.b, agent("x")),
+            |f| f.mgr.set_slot_content(f.view, f.b, SlotContent::Empty),
+            |f| f.mgr.set_slot_content(f.view, f.b, SlotContent::AgentList),
+        ];
+        for (i, put) in puts.into_iter().enumerate() {
+            let mut f = Filled::new();
+            put(&mut f).unwrap();
+            assert!(!f.expanded(), "{i}");
+        }
+    }
+
+    #[test]
+    fn a_refused_content_write_leaves_the_expansion() {
+        let mut f = Filled::new();
+        f.mgr
+            .assign_agent(f.view, Uuid::new_v4(), "x".into())
+            .unwrap_err();
+        assert!(f.fills(f.a));
+    }
+
+    #[test]
+    fn content_put_into_the_filled_slot_keeps_the_expansion_only_when_it_can_fill() {
+        let mut f = Filled::new();
+        f.mgr.assign_agent(f.view, f.a, "x".into()).unwrap();
+        f.mgr.set_slot_content(f.view, f.a, agent("y")).unwrap();
+        f.mgr
+            .set_slot_content(f.view, f.a, SlotContent::Empty)
+            .unwrap();
+        assert!(f.fills(f.a));
+        f.mgr
+            .set_slot_content(f.view, f.a, SlotContent::AgentList)
+            .unwrap();
+        assert!(!f.expanded());
+    }
+
+    #[test]
+    fn the_flags_of_a_usage_slot_keep_the_expansion_and_making_a_slot_one_ends_it() {
+        let mut f = Filled::new();
+        f.mgr.set_slot_content(f.view, f.b, usage(true)).unwrap();
+        assert!(!f.expanded());
+        f.mgr.expand_slot(f.view, f.a).unwrap();
+        f.mgr.set_slot_content(f.view, f.b, usage(false)).unwrap();
+        assert!(f.fills(f.a));
+    }
+
+    #[test]
+    fn a_tab_is_not_docked_onto_the_canvas_of_an_expanded_one() {
+        let mut f = Filled::new();
+        let other = f.mgr.create_tab(MAIN_WINDOW_LABEL, None).unwrap();
+        for anchor in [
+            DockAnchor::Outer,
+            DockAnchor::Slot(f.a),
+            DockAnchor::Slot(f.b),
+        ] {
+            let to = DockTo::Seam {
+                target: f.view,
+                anchor,
+                side: DockSide::Left,
+                share: dock::DOCK_NEW_SHARE,
+            };
+            let before = (f.mgr.version, f.mgr.views[&f.view].clone());
+            assert_eq!(
+                f.mgr
+                    .dock(other, to, FocusPolicy::Reveal, DockMove::default()),
+                Err(DockError::TabExpanded(f.view))
+            );
+            assert_eq!((f.mgr.version, f.mgr.views[&f.view].clone()), before);
+        }
+    }
+
+    #[test]
+    fn the_expansion_goes_with_its_tab() {
+        let mut f = Filled::new();
+        let other = f.mgr.create_tab(MAIN_WINDOW_LABEL, None).unwrap();
+        f.mgr.switch_tab(MAIN_WINDOW_LABEL, other).unwrap();
+        f.mgr.switch_tab(MAIN_WINDOW_LABEL, f.view).unwrap();
+        f.mgr.rename_tab(f.view, "work".into()).unwrap();
+        let split = f.mgr.list_splits(f.view).unwrap()[0].id;
+        f.mgr.set_split_ratio(f.view, split, 0.3).unwrap();
+        assert!(f.fills(f.a));
+
+        for to in [
+            DockTo::TabBar {
+                window: MAIN_WINDOW_LABEL.into(),
+                index: Some(1),
+                after: None,
+            },
+            DockTo::NewWindow {
+                label: "slot-popup-1".into(),
+            },
+        ] {
+            f.mgr
+                .dock(f.view, to, FocusPolicy::Reveal, DockMove::default())
+                .unwrap();
+            assert!(f.fills(f.a));
+        }
+    }
+
+    #[test]
+    fn an_expanded_tab_docked_into_another_leaves_its_expansion_behind() {
+        let mut f = Filled::new();
+        let other = f.mgr.create_tab(MAIN_WINDOW_LABEL, None).unwrap();
+        let to = DockTo::Seam {
+            target: other,
+            anchor: DockAnchor::Outer,
+            side: DockSide::Left,
+            share: dock::DOCK_NEW_SHARE,
+        };
+        f.mgr
+            .dock(f.view, to, FocusPolicy::Reveal, DockMove::default())
+            .unwrap();
+        assert!(!f.mgr.views.contains_key(&f.view));
+        let target = &f.mgr.views[&other];
+        assert_eq!(target.focused_slot_id, Some(f.a));
+        assert!(!target.expanded);
+    }
+
+    #[test]
+    fn a_detached_copy_of_the_filled_slot_is_not_expanded() {
+        let mut f = Filled::new();
+        let (copy, _) = f.mgr.prepare_detached_view(f.view, f.a).unwrap();
+        assert!(!f.mgr.views[&copy].expanded);
+        assert!(f.fills(f.a), "the source closes only with the move's end");
+    }
+
+    #[test]
+    fn a_restore_keeps_the_expansion_of_a_tab_that_can_have_one() {
+        let slot = |content: SlotContent| LayoutNode::Slot {
+            id: Uuid::new_v4(),
+            content,
+        };
+        let expanded = |a: SlotContent, b: Option<SlotContent>, focus_lost: bool| {
+            let a = slot(a);
+            let focus = tree::first_slot_id(&a);
+            let layout = match b {
+                Some(b) => LayoutNode::Split {
+                    id: Uuid::new_v4(),
+                    dir: SplitDir::LeftRight,
+                    ratio: 0.5,
+                    a: Box::new(a),
+                    b: Box::new(slot(b)),
+                },
+                None => a,
+            };
+            View {
+                id: Uuid::new_v4(),
+                name: TabName::Auto,
+                layout,
+                focused_slot_id: (!focus_lost).then_some(focus),
+                expanded: true,
+            }
+        };
+        let tree = SlotContent::AgentList;
+        let cases = [
+            (expanded(agent("x"), Some(tree.clone()), false), true),
+            (expanded(SlotContent::Empty, Some(tree.clone()), true), true),
+            (expanded(tree.clone(), Some(agent("x")), false), false),
+            (expanded(tree, Some(agent("x")), true), false),
+            (expanded(agent("x"), None, false), false),
+        ];
+        let tabs: Vec<View> = cases.iter().map(|(view, _)| view.clone()).collect();
+        let active = Some(tabs[0].id);
+        let copy = ViewManager::from_restored(restored(tabs, active), vec![]).unwrap();
+        for (i, (view, kept)) in cases.iter().enumerate() {
+            assert_eq!(copy.views[&view.id].expanded, *kept, "case {i}");
+        }
+
+        let mut live = ViewManager::new();
+        live.adopt_restored(copy).unwrap();
+        for (i, (view, kept)) in cases.iter().enumerate() {
+            assert_eq!(live.views[&view.id].expanded, *kept, "adopted, case {i}");
+        }
+    }
+
     // ── from_restored ───────────────────────────────────────────────────────
 
     fn view_named(name: &str) -> View {
@@ -4128,6 +4575,7 @@ mod tests {
             id: Uuid::new_v4(),
             name: TabName::Named(name.into()),
             focused_slot_id: Some(tree::first_slot_id(&layout)),
+            expanded: false,
             layout,
         }
     }
@@ -4138,6 +4586,7 @@ mod tests {
                 theme: Some(UiTheme::Dark),
                 bounds: Some(bounds(1.0)),
                 maximized: true,
+                zoom_level: -1,
             },
             tabs,
             active,
@@ -4437,6 +4886,7 @@ mod tests {
             name: TabName::Auto,
             layout: restored_layout.clone(),
             focused_slot_id: None,
+            expanded: false,
         };
         let restored = ViewManager::from_restored(
             RestoredWindow {

@@ -25,6 +25,10 @@ describe('splitOutputMessage', () => {
     expect(lists(frames)).toEqual(golden.frames.map((hex) => Array.from(fromHex(hex))))
     expect(decodeOutputFrame(frames[0])).toMatchObject({ tag: 0, agentId: golden.agent_id, epoch: 3, seq: 5 })
     expect(decodeReplayMarker(frames[1])).toMatchObject({ agentId: golden.agent_id, gen: 9n, truncated: true, replayFrom: 5, pty: { cols: 120, rows: 36, conpty: true } })
+    expect(decodeReplayMarker(frames[1])?.ptySizes).toEqual([
+      { from_seq: 5, cols: 80, rows: 24 },
+      { from_seq: 6, cols: 120, rows: 36 },
+    ])
     expect(decodeOutputFrame(frames[2])).toMatchObject({ tag: 1, agentId: golden.agent_id, epoch: 3, seq: 6 })
   })
 

@@ -12,6 +12,7 @@ import { invoke } from '@tauri-apps/api/core'
 import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings/PeerAgents'
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { PtyFacts } from '../../crates/engram-dashboard-protocol/bindings/PtyFacts'
+import type { PtySizeFrom } from '../../crates/engram-dashboard-protocol/bindings/PtySizeFrom'
 import type { Band } from '../../src-tauri/bindings/Band'
 import type { ConnectionState, UsageSnapshotPull } from './agentClient'
 import type { InboundMessage, Transport } from './transport'
@@ -45,6 +46,7 @@ interface WsReplayEntry {
     continuesConversation: boolean
     replayFrom: number
     pty: PtyFacts | null
+    ptySizes: PtySizeFrom[]
   }
   pending?: {
     gen: bigint
@@ -416,7 +418,7 @@ export class WsTransport implements Transport {
       if (!entry.pending) this.wsReplay.delete(agentId)
       return Promise.reject(e instanceof Error ? e : new Error(String(e)))
     }
-    entry.inflight = { gen, truncated: false, epoch: undefined, continuesConversation: false, replayFrom: 0, pty: null }
+    entry.inflight = { gen, truncated: false, epoch: undefined, continuesConversation: false, replayFrom: 0, pty: null, ptySizes: [] }
     return Promise.resolve(gen)
   }
 
@@ -445,6 +447,7 @@ export class WsTransport implements Transport {
         truncated: boolean
         continues_conversation?: boolean
         pty?: PtyFacts | null
+        pty_sizes?: PtySizeFrom[]
       }
       const entry = this.wsReplay.get(a.agent_id)
       if (entry?.inflight) {
@@ -454,6 +457,8 @@ export class WsTransport implements Transport {
         // ADR-0231: the replay head of the direct path (on the Tauri path the shell carries it on the marker). 0 if the field is absent — left undefined, the `Math.max` in flush would become NaN.
         entry.inflight.replayFrom = typeof a.replay_from === 'number' ? a.replay_from : 0
         entry.inflight.pty = a.pty ?? null
+        // ADR-0567: an old daemon does not carry the sizes.
+        entry.inflight.ptySizes = a.pty_sizes ?? []
       }
       return
     }
@@ -474,6 +479,7 @@ export class WsTransport implements Transport {
         continuesConversation: false,
         replayFrom: entry.inflight.replayFrom,
         pty: null,
+        ptySizes: [],
       })
       return
     }
@@ -492,6 +498,7 @@ export class WsTransport implements Transport {
         continuesConversation: done.continuesConversation,
         replayFrom: done.replayFrom,
         pty: done.pty,
+        ptySizes: done.ptySizes,
       })
     }
   }
@@ -508,6 +515,7 @@ export class WsTransport implements Transport {
       continuesConversation: boolean
       replayFrom: number
       pty: PtyFacts | null
+      ptySizes: PtySizeFrom[]
     },
   ): void {
     entry.inflight = undefined
@@ -524,6 +532,7 @@ export class WsTransport implements Transport {
           continuesConversation: false,
           replayFrom: 0,
           pty: null,
+          ptySizes: [],
         }
       } catch {
         // Send failure (disconnect) — cannot set up an in-flight. Waiters get the gen (the contract returns one) but the marker comes from the re-request the reconnect transition drives. The entry is reused on the next request.

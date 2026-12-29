@@ -3,6 +3,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+// The real client looks for the shell at import and warns on the real clock while it retries: a line too many in the counted ones below.
+vi.mock('../api/clientFactory', () => ({ agentClient: {} }))
+
 import { BusCommandError, LaunchRefusedError, OutcomeUnknownError } from '../api/agentClient'
 import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
 import { fireAndForget, reportClickFailure, runAutomatic, runFromKey } from './dispatch'

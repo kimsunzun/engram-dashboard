@@ -12,4 +12,8 @@ name: string,
  * Whether a name was set — if false, `name` changes following slot content and focus. Sending a rename with the same text makes it
  * a set name (TRD S26-window-chrome §3-1).
  */
-named: boolean, };
+named: boolean, 
+/**
+ * As [`View::expanded`].
+ */
+expanded: boolean, };

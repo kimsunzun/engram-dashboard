@@ -30,7 +30,7 @@ use engram_dashboard_command::{CommandError, CommandReply, OwnerToken};
 use engram_dashboard_protocol::{
     AgentBackendKind as WireBackendKind, AgentOutputFormat as WireAgentOutputFormat,
     AgentSpawnCommand as WireSpawnCommand, CommandListEntry, DeliveredCopy as WireDeliveredCopy,
-    DropCause as WireDropCause, OwnerToken as WireOwnerToken, PtyFacts,
+    DropCause as WireDropCause, OwnerToken as WireOwnerToken, PtyFacts, PtySizeFrom,
     QueuedInputCancel as WireQueuedInputCancel, QueuedInputEvent as WireQueuedInputEvent,
     QueuedInputRow as WireQueuedInputRow, RequestId, SpawnDelivery, SubscribeAction,
     ToolCategory as WireToolCategory, ToolOutcome as WireToolOutcome,
@@ -1315,6 +1315,67 @@ async fn subscribe_ack_carries_the_terminal_facts() {
     assert_eq!(ack_facts(&core, chat).await, None);
 }
 
+/// The Ack lists the sizes the replay behind it was written at, the one in force at its head first.
+// ADR-0567
+#[tokio::test]
+async fn subscribe_ack_carries_the_sizes_the_replay_was_written_at() {
+    async fn ack_sizes(
+        core: &ConnectionCore,
+        agent_id: AgentId,
+        after_seq: Option<u64>,
+    ) -> (u64, Vec<PtySizeFrom>) {
+        let (tx, _conn_rx) = crate::test_doubles::frame_channel(REPLAY_ROOM);
+        let mock = MockOutboundSink::new(tx);
+        core.dispatch(
+            AgentCommand::Subscribe {
+                agent_id,
+                epoch: Some(0),
+                after_seq,
+            },
+            &ConnectionSession::new(1),
+            &mock,
+        )
+        .await;
+        match mock.events().first() {
+            Some(AgentEvent::SubscribeAck {
+                replay_from,
+                pty_sizes,
+                ..
+            }) => (*replay_from, pty_sizes.clone()),
+            other => panic!("the first event must be SubscribeAck: {other:?}"),
+        }
+    }
+    let size = |from_seq, cols, rows| PtySizeFrom {
+        from_seq,
+        cols,
+        rows,
+    };
+
+    let (core, _rx) = test_core();
+    let (terminal, out) = queued_seam::insert_terminal(&core.manager);
+    let print = || out.emit(CoreOutputEvent::TerminalBytes(b"x".to_vec()));
+    print();
+    print();
+    core.manager.resize(terminal, 101, 37).expect("resize");
+    print();
+    core.manager.resize(terminal, 120, 50).expect("resize");
+    assert_eq!(
+        ack_sizes(&core, terminal, None).await,
+        (0, vec![size(0, 80, 24), size(2, 101, 37), size(3, 120, 50)])
+    );
+    assert_eq!(
+        ack_sizes(&core, terminal, Some(1)).await,
+        (2, vec![size(2, 101, 37), size(3, 120, 50)]),
+        "a tail"
+    );
+
+    let chat = queued_seam::insert(&core.manager, 0, Vec::new(), &[]);
+    core.manager
+        .resize(chat, 101, 37)
+        .expect("the seam takes it");
+    assert_eq!(ack_sizes(&core, chat, None).await, (0, vec![]));
+}
+
 // ── Spawn: a nonexistent profile ──────────────────────────────────────────────────────
 #[tokio::test]
 async fn spawn_missing_profile_errors() {
@@ -1725,7 +1786,10 @@ pub(crate) mod queued_seam {
     }
 
     /// A channel that answers only ids it holds as acceptance unknown — writes are swallowed.
+    #[derive(Default)]
     struct SeamTransport {
+        /// Its output is terminal bytes.
+        terminal: bool,
         unconfirmed: Vec<String>,
         /// Runs inside `shutdown()` — lets a test hold the kill path on whichever thread runs it.
         on_shutdown: Option<Box<dyn Fn() + Send + Sync>>,
@@ -1762,8 +1826,8 @@ pub(crate) mod queued_seam {
                     attachment: false,
                 },
                 output: OutputCaps {
-                    terminal_bytes: false,
-                    structured: true,
+                    terminal_bytes: self.terminal,
+                    structured: !self.terminal,
                     markdown: false,
                     tool_events: false,
                     usage: false,
@@ -1792,8 +1856,7 @@ pub(crate) mod queued_seam {
             events,
             SeamTransport {
                 unconfirmed: unconfirmed.iter().map(|id| id.to_string()).collect(),
-                on_shutdown: None,
-                on_resize: None,
+                ..Default::default()
             },
         )
     }
@@ -1808,9 +1871,8 @@ pub(crate) mod queued_seam {
             0,
             Vec::new(),
             SeamTransport {
-                unconfirmed: Vec::new(),
                 on_shutdown: Some(Box::new(on_shutdown)),
-                on_resize: None,
+                ..Default::default()
             },
         )
     }
@@ -1825,19 +1887,22 @@ pub(crate) mod queued_seam {
             0,
             Vec::new(),
             SeamTransport {
-                unconfirmed: Vec::new(),
-                on_shutdown: None,
                 on_resize: Some(Box::new(on_resize)),
+                ..Default::default()
             },
         )
     }
 
     /// A live session and the core its output is emitted through.
     pub(crate) fn insert_writing(manager: &Arc<AgentManager>) -> (AgentId, Arc<OutputCore>) {
+        insert_with_core(manager, 0, Vec::new(), SeamTransport::default())
+    }
+
+    /// The same for an agent whose output is terminal bytes; its terminal starts at 80 × 24.
+    pub(super) fn insert_terminal(manager: &Arc<AgentManager>) -> (AgentId, Arc<OutputCore>) {
         let transport = SeamTransport {
-            unconfirmed: Vec::new(),
-            on_shutdown: None,
-            on_resize: None,
+            terminal: true,
+            ..Default::default()
         };
         insert_with_core(manager, 0, Vec::new(), transport)
     }
@@ -6228,6 +6293,7 @@ async fn subscribe_control_order_ack_then_complete() {
         truncated: false,
         continues_conversation: false,
         pty: None,
+        pty_sizes: vec![],
     })
     .unwrap();
     tx.send(Frame::Text(ack)).await.unwrap();

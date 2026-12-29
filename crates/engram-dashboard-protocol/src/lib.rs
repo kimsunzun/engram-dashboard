@@ -52,8 +52,9 @@ pub use domain::{
 pub use ids::{AgentId, OwnerToken, ProfileId, RequestId};
 pub use messages::{
     AgentCommand, AgentEvent, CommandListEntry, DeliveredCopy, DropCause, KillHeldReason,
-    OutputChunk, PtyFacts, QueuedInputCancel, QueuedInputEvent, QueuedInputRow, RequestIdAt,
-    SpawnDelivery, StructuredEvent, SubscribeAction, ToolCategory, ToolOutcome, TurnOutcome,
+    OutputChunk, PtyFacts, PtySizeFrom, QueuedInputCancel, QueuedInputEvent, QueuedInputRow,
+    RequestIdAt, SpawnDelivery, StructuredEvent, SubscribeAction, ToolCategory, ToolOutcome,
+    TurnOutcome,
 };
 pub use peer::{
     PeerAgents, PeerAgentsPc, PeerState, PeerStateAgent, PeerStateChange, PeerStateDetail,
