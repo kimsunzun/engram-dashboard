@@ -13,7 +13,7 @@ An agent whose working folder was deleted or renamed started in the user's home 
 4. **The terminal link refuses a folder that is not there as well,** so no path into it, and no folder that goes between the check and the start, reaches `portable-pty`'s fallback.
 5. **Every refused start keeps its launch-only rows** (`last_refusal`), whoever asked for it. **Rows and the last failure are one record:** a refusal writes both together, and any later failure drops the rows of the refusal before it. So kept rows always give the reason of the last failure, never an older one. What disproves the rows ends the record, both parts of it:
    - A start that opens a process, also on a link that reports ready: ADR-0202 keeps a last failure there because being ready says nothing about it, but a refusal is answered by the start itself. Any other failure is kept as ADR-0202 says.
-   - A later block without launch-only rows, since that check looked at them again (amends ADR-0582 decision 1). Not when it refused for a mount that cannot be read: that check ends before it looks at them.
+   - A later block without launch-only rows, since that check looked at them again (amends ADR-0582 decision 1). Not when it refused for a mount that cannot be read: that check ends before most of them.
    - **A changed working folder ends what was said about the old one:** when `agent.setWorkspace` changes the folder, the working-folder rows go, and when no row is left the last failure of that refusal goes too (amends ADR-0172 decision 4, success as the only clearing).
 6. A create with a folder that is not there is refused before the agent is registered, like every other launch block (ADR-0348 decision 2).
 
@@ -31,6 +31,7 @@ An agent whose working folder was deleted or renamed started in the user's home 
 - ★No start may hand `portable-pty` a folder nobody looked at★: a second way to open a terminal needs the same refusal.
 - A folder that comes back does not take the mark away by itself; the next start does.
 - A network share that cannot be reached is not "missing" for the check; the terminal link then refuses with the system's words, and a create leaves its agent behind.
+- Known gap: a later block ends a row it could not judge fully - a command line measured without a broken preset's text, a folder that did not answer in time. The next start finds it again.
 - Known gap: a change of the folder in the instant between a refusal and its record leaves the old folder's row until the next start.
 - Known gap: a folder that goes in the instant between the link's look and `portable-pty`'s own still ends in the home folder.
 - An unreadable library mount refuses a launch without folder reads (ADR-0400 decision 19); the look at the working folder is the one exception.

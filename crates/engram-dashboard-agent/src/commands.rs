@@ -1117,7 +1117,7 @@ declare_commands! {
         omissions: Vec<LaunchNoticeRow>,
         /// The rows only a launch finds — the working folder, the command line, a folder entry or library file it could
         /// not read, a harness that did not answer — its last launch was refused with, whoever asked for it, less those in
-        /// `reasons`. A launch refused for a mount that cannot be read looks at none of these, so the rows of the one before
+        /// `reasons`. A launch refused for a mount that cannot be read does not check most of these, so the rows of the one before
         /// it stay. Empty = its last launch started a process or failed for another reason, its working folder was
         /// changed since (the working-folder rows), or no launch was refused since the daemon started.
         last_refusal: Vec<ProblemRow>,
@@ -2454,7 +2454,7 @@ declare_commands! {
     /// (`agent.launchBlocks`) — and the rows only a launch finds (those two checks, a folder entry or library file it could
     /// not read, a harness that did not answer) that its last launch was refused with, whoever asked for it
     /// (`last_refusal`, less those in `reasons`; kept in memory until a launch of it starts a process or fails for another
-    /// reason — other than a mount that cannot be read, where none of these is looked at —, or the daemon restarts; `agent.setWorkspace` to another folder drops the working-folder rows). `severity` = `blocked` (a launch would be refused — `reasons`, the launch refusal's rows — or
+    /// reason — other than a mount that cannot be read, where most of these are not checked —, or the daemon restarts; `agent.setWorkspace` to another folder drops the working-folder rows). `severity` = `blocked` (a launch would be refused — `reasons`, the launch refusal's rows — or
     /// `last_refusal` is not empty) | `warning` (only rows a launch skips —
     /// `skipped` — or what its backend and mode leave out — `omissions`, e.g. a codex terminal agent's instructions and
     /// skills) | `none`. `takes_presets` false = its backend takes no preset (`reasons`, `skipped` and `omissions`
