@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>Structure viewer — mockup</title>
+<style>
+  :root {
+    --bg: #11131c; --panel: #1a1d29; --bar: #222636; --line: #2e3348;
+    --text: #c8cde6; --dim: #7c839f; --accent: #7aa2f7; --red: #f7768e;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: "Segoe UI", "Malgun Gothic", system-ui, sans-serif; font-size: 13px; }
+  .page { width: 1160px; margin: 0 auto; padding: 18px 0 24px; }
+  .caption { margin: 0 0 14px; line-height: 1.6; font-size: 14px; color: #dfe3f5; }
+  .caption b { color: #fff; }
+  .caption .how { color: var(--dim); font-size: 13px; }
+  .caption kbd { background: #262b3d; border: 1px solid #3a4060; border-radius: 4px; padding: 0 5px; font-family: inherit; color: #dfe3f5; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; margin: 6px 0 2px; font-size: 12px; color: var(--dim); }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .legend i { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+  .legend i.broken { background: transparent; border: 1.5px dashed var(--red); }
+  .label { margin: 16px 0 6px; font-size: 14px; font-weight: 600; color: #e6e9f8; }
+  .label small { font-weight: 400; color: var(--dim); margin-left: 6px; }
+  .slot { width: 1140px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--panel); }
+  .titlebar { height: 24px; background: #161925; border-bottom: 1px solid var(--line); display: flex; align-items: center;
+    padding: 0 10px; font-size: 12px; color: #aab1cf; gap: 8px; }
+  .titlebar .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+  .titlebar .ro { margin-left: auto; color: var(--dim); font-size: 11px; }
+  .toolbar { height: 36px; background: var(--bar); border-bottom: 1px solid var(--line); display: flex; align-items: center;
+    gap: 8px; padding: 0 10px; font-size: 12px; white-space: nowrap; }
+  .search { width: 150px; height: 24px; border: 1px solid #3a4060; border-radius: 4px; background: #161925; color: var(--dim);
+    display: flex; align-items: center; padding: 0 8px; gap: 6px; }
+  .chip { height: 22px; padding: 0 7px; border-radius: 11px; display: inline-flex; align-items: center; gap: 4px;
+    border: 1px solid #3a4060; background: #1b1f2e; color: #cfd4ec; font-size: 11px; }
+  .chip i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+  .sep { width: 1px; height: 20px; background: #3a4060; }
+  .toggle { display: inline-flex; align-items: center; gap: 5px; color: #cfd4ec; }
+  .toggle .sw { width: 24px; height: 13px; border-radius: 7px; background: #3a4060; position: relative; }
+  .toggle .sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 9px; height: 9px; border-radius: 50%; background: #9aa1bd; }
+  .depth { display: inline-flex; align-items: center; gap: 5px; color: #cfd4ec; }
+  .depth .track { width: 46px; height: 3px; background: #3a4060; border-radius: 2px; position: relative; }
+  .depth .fill { position: absolute; left: 0; top: 0; height: 3px; background: var(--accent); border-radius: 2px; }
+  .depth .knob { position: absolute; top: -4px; width: 11px; height: 11px; border-radius: 50%; background: #dfe3f5; margin-left: -5px; }
+  .btn { height: 24px; padding: 0 10px; border: 1px solid #3a4060; border-radius: 4px; background: #262b3d; color: #dfe3f5;
+    display: inline-flex; align-items: center; margin-left: auto; }
+  .graph { position: relative; width: 1100px; height: 420px; margin: 0 auto; }
+  .graphwrap { padding: 0 19px; background:
+    radial-gradient(circle, #23273a 1px, transparent 1px) 0 0 / 22px 22px, var(--panel); }
+  svg { display: block; }
+  .node { cursor: pointer; transition: opacity .15s; }
+  .edge { transition: opacity .15s; }
+  .focuschip { position: absolute; left: 10px; top: 10px; height: 24px; padding: 0 6px 0 10px; border-radius: 12px;
+    background: #2a3352; border: 1px solid var(--accent); color: #dfe3f5; display: inline-flex; align-items: center; gap: 8px;
+    font-size: 12px; cursor: pointer; }
+  .focuschip b { font-weight: 600; }
+  .focuschip .x { width: 16px; height: 16px; border-radius: 50%; background: #3a4570; display: inline-flex; align-items: center;
+    justify-content: center; font-size: 12px; line-height: 1; }
+  .hint { position: absolute; left: 12px; bottom: 6px; color: var(--dim); font-size: 11px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <p class="caption">
+    <b>Structure 뷰어 목업</b> — 에이전트 → 붙은 프리셋 → 안에 든 프리셋 → 항목(지시 파일·스킬·훅·설정·폴더)의 참조 관계를 왼쪽에서 오른쪽으로 보여 주는 읽기 전용 화면입니다. 그림만 보는 용도이고, 아래 세 칸은 같은 그래프를 세 가지 상태로 그린 것입니다.<br>
+    <span class="how"><kbd>클릭</kbd> = 연결된 것만 밝게(나머지 흐리게) · <kbd>더블클릭</kbd> = 연결된 것만 남기기 · <kbd>빈 곳 클릭</kbd> = 원래대로 — 맨 위 (1)번 칸은 실제로 눌러 볼 수 있습니다.</span>
+  </p>
+  <div class="legend" id="legend"></div>
+
+  <div class="label">(1) 기본 — 전체 보기 <small>(눌러 보기 가능)</small></div>
+  <div id="p1"></div>
+
+  <div class="label">(2) 클릭 (A) — rust-dev 선택: 연결된 노드만 밝게, 나머지 흐리게</div>
+  <div id="p2"></div>
+
+  <div class="label">(3) 더블클릭 (B) — rust-dev 포커스: 연결된 것만 남김</div>
+  <div id="p3"></div>
+</div>
+
+<script>
+const TYPES = {
+  agent:    { tag: "AGENT",        color: "#f0c674", chip: "Agent" },
+  preset:   { tag: "PRESET",       color: "#7aa2f7", chip: "Preset" },
+  instr:    { tag: "INSTRUCTIONS", color: "#9ece6a", chip: "Instructions" },
+  skill:    { tag: "SKILL",        color: "#bb9af7", chip: "Skill" },
+  hook:     { tag: "HOOK",         color: "#ff9e64", chip: "Hook" },
+  settings: { tag: "SETTINGS",     color: "#a9b1d6", chip: "Settings" },
+  folder:   { tag: "FOLDER",       color: "#73daca", chip: "Folder" },
+};
+const W = 1100, H = 420, NW = 170, NH = 36;
+const COLX = [30, 260, 490, 720];
+// col = layer (0 Agents, 1 Presets, 2 Nested presets, 3 Items); y = top in the full layout
+const NODES = [
+  { id: "reviewer", type: "agent", col: 0, y: 60 },
+  { id: "coder", type: "agent", col: 0, y: 200 },
+  { id: "scout", type: "agent", col: 0, y: 344 },
+  { id: "review-kit", type: "preset", col: 1, y: 40 },
+  { id: "rust-dev", type: "preset", col: 1, y: 170, warn: true },
+  { id: "codex-hooks", type: "preset", col: 1, y: 262 },
+  { id: "base-rules", type: "preset", col: 1, y: 344 },
+  { id: "common-skills", type: "preset", col: 2, y: 80, nested: true },
+  { id: "engram-review", type: "skill", col: 3, y: 14 },
+  { id: "engram-qa", type: "skill", col: 3, y: 58 },
+  { id: "code-conventions", type: "skill", col: 3, y: 102 },
+  { id: "CLAUDE.md", type: "instr", col: 3, y: 146 },
+  { id: "settings.json", type: "settings", col: 3, y: 190 },
+  { id: "old-lint", type: "skill", col: 3, y: 234, missing: true },
+  { id: "pre-commit-check", type: "hook", col: 3, y: 278 },
+  { id: "worker-rules.md", type: "instr", col: 3, y: 322 },
+  { id: "references/", type: "folder", col: 3, y: 366 },
+];
+const EDGES = [
+  ["reviewer","review-kit"],["reviewer","base-rules"],
+  ["coder","rust-dev"],["coder","base-rules"],["coder","codex-hooks"],
+  ["scout","base-rules"],
+  ["review-kit","common-skills"],["review-kit","engram-review"],
+  ["rust-dev","common-skills"],["rust-dev","settings.json"],["rust-dev","CLAUDE.md"],["rust-dev","pre-commit-check"],
+  ["rust-dev","old-lint"],
+  ["codex-hooks","pre-commit-check"],
+  ["base-rules","worker-rules.md"],["base-rules","references/"],
+  ["common-skills","engram-qa"],["common-skills","code-conventions"],
+];
+const byId = Object.fromEntries(NODES.map(n => [n.id, n]));
+const isBroken = (a, b) => byId[b].missing;
+function neighbours(id) {
+  const s = new Set([id]);
+  for (const [a, b] of EDGES) { if (a === id) s.add(b); if (b === id) s.add(a); }
+  return s;
+}
+const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+
+function fullLayout() {
+  const pos = {};
+  for (const n of NODES) pos[n.id] = { x: COLX[n.col], y: n.y };
+  return pos;
+}
+// Focus layout: three columns — what uses the node | the node | what it uses — spread to fill the area left of the minimap.
+function focusLayout(keep, id) {
+  const ins = [], outs = [];
+  for (const [a, b] of EDGES) { if (b === id) ins.push(a); if (a === id) outs.push(b); }
+  const order = (l) => l.map(x => byId[x]).sort((p, q) => p.col - q.col || p.y - q.y).map(n => n.id);
+  const cols = [order(ins), [id], order(outs)].filter(c => c.length);
+  const left = 80, right = 900 - NW, pos = {};
+  cols.forEach((col, i) => {
+    const x = cols.length === 1 ? (left + right) / 2 : left + (right - left) * i / (cols.length - 1);
+    const step = Math.min(78, (H - 70) / col.length);
+    const top = (H - step * (col.length - 1) - NH) / 2 + 12;
+    col.forEach((n, j) => pos[n] = { x, y: top + step * j });
+  });
+  return pos;
+}
+
+function edgePath(p, q) {
+  const x1 = p.x + NW, y1 = p.y + NH / 2, x2 = q.x, y2 = q.y + NH / 2;
+  const dx = Math.max(40, (x2 - x1) * 0.5);
+  return "M" + x1 + "," + y1 + " C" + (x1 + dx) + "," + y1 + " " + (x2 - dx) + "," + y2 + " " + x2 + "," + y2;
+}
+
+function nodeSvg(n, p, cls, op) {
+  const t = TYPES[n.type], c = n.missing ? "#f7768e" : t.color;
+  const label = n.missing ? n.id + " (missing)" : n.id;
+  const tag = n.nested ? "PRESET · NESTED" : t.tag;
+  let s = '<g class="node" data-id="' + esc(n.id) + '" transform="translate(' + p.x + ',' + p.y + ')" opacity="' + op + '">';
+  if (cls === "sel") s += '<rect x="-4" y="-4" width="' + (NW + 8) + '" height="' + (NH + 8) + '" rx="10" fill="none" stroke="#7aa2f7" stroke-width="2" filter="url(#glow-PID)"/>';
+  s += '<rect width="' + NW + '" height="' + NH + '" rx="7" fill="' + (n.missing ? "#2a1a22" : "#20243a") + '" stroke="' + c + '" stroke-opacity="' + (n.missing ? 1 : 0.55) + '" stroke-width="1.3"' + (n.missing ? ' stroke-dasharray="5 3"' : '') + '/>';
+  if (!n.missing) s += '<rect x="0.6" y="5" width="3.5" height="' + (NH - 10) + '" rx="1.5" fill="' + c + '"/>';
+  s += '<text x="11" y="13" font-size="8.5" letter-spacing="0.8" font-weight="600" fill="' + c + '" fill-opacity="0.9">' + tag + '</text>';
+  s += '<text x="11" y="28" font-size="12.5" fill="' + (n.missing ? "#ffb4c0" : "#e6e9f8") + '">' + esc(label) + '</text>';
+  if (n.missing) s += '<text x="' + (NW - 18) + '" y="24" font-size="14" fill="#f7768e">⚠</text>';
+  if (n.warn) s += '<g transform="translate(' + (NW - 9) + ',-7)"><circle r="8.5" fill="#f7768e" stroke="#1a1d29" stroke-width="2"/><text x="0" y="3.6" font-size="10" text-anchor="middle" font-weight="700" fill="#1a1d29">!</text></g>';
+  return s + "</g>";
+}
+
+function minimapSvg(pos, keep) {
+  const mx = W - 160, my = H - 100, mw = 150, mh = 90, k = Math.min((mw - 10) / W, (mh - 10) / H);
+  let s = '<g class="minimap"><rect x="' + mx + '" y="' + my + '" width="' + mw + '" height="' + mh + '" rx="5" fill="#141722" fill-opacity="0.92" stroke="#3a4060"/>';
+  const ox = mx + 5 + ((mw - 10) - W * k) / 2, oy = my + 5 + ((mh - 10) - H * k) / 2;
+  for (const n of NODES) {
+    if (!pos[n.id]) continue;
+    const c = n.missing ? "#f7768e" : TYPES[n.type].color;
+    const op = keep && !keep.has(n.id) ? 0.25 : 0.85;
+    s += '<rect x="' + (ox + pos[n.id].x * k).toFixed(1) + '" y="' + (oy + pos[n.id].y * k).toFixed(1) + '" width="' + (NW * k).toFixed(1) + '" height="' + (NH * k).toFixed(1) + '" rx="1" fill="' + c + '" opacity="' + op + '"/>';
+  }
+  s += '<rect x="' + (ox + 1) + '" y="' + (oy + 1) + '" width="' + (W * k - 2) + '" height="' + (H * k - 2) + '" fill="none" stroke="#7aa2f7" stroke-width="1" stroke-opacity="0.8"/>';
+  return s + "</g>";
+}
+
+// state: { mode: "none" | "select" | "focus", id }
+function drawGraph(pid, state) {
+  const focus = state.mode === "focus", select = state.mode === "select";
+  const near = state.id ? neighbours(state.id) : null;
+  const pos = focus ? focusLayout(near, state.id) : fullLayout();
+  const DIM = 0.18;
+  let s = '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" font-family="Segoe UI, system-ui, sans-serif">';
+  s += '<defs><filter id="glow-' + pid + '" x="-30%" y="-60%" width="160%" height="220%"><feDropShadow dx="0" dy="0" stdDeviation="4" flood-color="#7aa2f7" flood-opacity="0.9"/></filter>';
+  s += '<marker id="arr-' + pid + '" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#6b7396"/></marker>';
+  s += '<marker id="arrh-' + pid + '" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#c0caf5"/></marker>';
+  s += '<marker id="arrr-' + pid + '" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#f7768e"/></marker></defs>';
+  s += '<rect class="bg" width="' + W + '" height="' + H + '" fill="transparent"/>';
+  if (!focus) {
+    const heads = ["Agents", "Presets", "Nested presets", "Items"];
+    // column headers sit in the gaps above the top nodes
+    heads.forEach((h, i) => s += '<text x="' + (COLX[i] + 2) + '" y="' + (i === 3 ? 10 : (i === 2 ? 66 : (i === 1 ? 28 : 48))) + '" font-size="10" letter-spacing="1" fill="#5d6483">' + h.toUpperCase() + '</text>');
+  }
+  for (const [a, b] of EDGES) {
+    if (!pos[a] || !pos[b]) continue;
+    const broken = isBroken(a, b);
+    const hot = near && (a === state.id || b === state.id);
+    const op = select ? (hot ? 1 : DIM) : 1;
+    const col = broken ? "#f7768e" : (hot ? "#c0caf5" : "#4c5475");
+    const mk = broken ? "arrr" : (hot ? "arrh" : "arr");
+    s += '<path class="edge" d="' + edgePath(pos[a], pos[b]) + '" fill="none" stroke="' + col + '" stroke-width="' + (hot ? 1.8 : 1.3) + '"' + (broken ? ' stroke-dasharray="6 4"' : '') + ' opacity="' + op + '" marker-end="url(#' + mk + '-' + pid + ')"/>';
+  }
+  for (const n of NODES) {
+    if (!pos[n.id]) continue;
+    const sel = (select || focus) && n.id === state.id;
+    const op = select && !near.has(n.id) ? DIM : 1;
+    s += nodeSvg(n, pos[n.id], sel ? "sel" : "", op);
+  }
+  s += minimapSvg(pos, select ? near : null);
+  s = s.replace(/glow-PID/g, "glow-" + pid);
+  return s + "</svg>" + (focus ? '<div class="focuschip" data-reset="1">Focus: <b>' + esc(state.id) + '</b><span class="x">×</span></div>' : "");
+}
+
+function toolbar() {
+  const chips = Object.values(TYPES).map(t => '<span class="chip"><i style="background:' + t.color + '"></i>' + t.chip + '</span>').join("");
+  return '<div class="toolbar"><span class="search">⌕ <span>Search…</span></span>' + chips +
+    '<span class="sep"></span><span class="toggle"><span class="sw"></span>Problems only</span>' +
+    '<span class="sep"></span><span class="depth">Used by ◀ <span class="track"><span class="fill" style="width:50%"></span><span class="knob" style="left:50%"></span></span> 2</span>' +
+    '<span class="depth">Uses ▶ <span class="track"><span class="fill" style="width:75%"></span><span class="knob" style="left:75%"></span></span> 3</span>' +
+    '<span class="btn">Fit</span></div>';
+}
+
+function mountPanel(el, pid, state, interactive) {
+  el.innerHTML = '<div class="slot"><div class="titlebar"><span class="dot"></span>Structure<span class="ro">read-only</span></div>' + toolbar() +
+    '<div class="graphwrap"><div class="graph"></div></div></div>';
+  const g = el.querySelector(".graph");
+  const render = () => { g.innerHTML = drawGraph(pid, state) + (interactive ? '<div class="hint">click · double-click · click empty to reset</div>' : ""); };
+  render();
+  if (!interactive) return;
+  let timer = null;
+  g.addEventListener("click", e => {
+    const node = e.target.closest(".node"), reset = e.target.closest("[data-reset]");
+    clearTimeout(timer);
+    if (reset || !node) { state = { mode: "none" }; render(); return; }
+    const id = node.dataset.id;
+    timer = setTimeout(() => { if (state.mode !== "focus") { state = { mode: "select", id }; render(); } }, 200);
+  });
+  g.addEventListener("dblclick", e => {
+    const node = e.target.closest(".node");
+    if (!node) return;
+    clearTimeout(timer);
+    state = { mode: "focus", id: node.dataset.id }; render();
+  });
+}
+
+document.getElementById("legend").innerHTML =
+  Object.values(TYPES).map(t => '<span><i style="background:' + t.color + '"></i>' + t.chip + '</span>').join("") +
+  '<span><i class="broken"></i>Missing reference (broken)</span><span style="color:#f7768e">⚠ = has a problem</span>';
+mountPanel(document.getElementById("p1"), "p1", { mode: "none" }, true);
+mountPanel(document.getElementById("p2"), "p2", { mode: "select", id: "rust-dev" }, false);
+mountPanel(document.getElementById("p3"), "p3", { mode: "focus", id: "rust-dev" }, false);
+</script>
+</body>
+</html>

@@ -44,4 +44,4 @@ The phone app was built in one go so that every basic function works (user 2026-
 
 ## Mocks
 
-Alternatives for every screen above, beside other apps: `.claude/explain/2026-12-27-phone-link-and-touch-mocks.html` in the worktree `engram-dashboard-wt-mobile` (not committed: it embeds other products' screenshots).
+Alternatives for every screen above, beside other apps: `phone-link-and-touch-mocks.html`; the later page in the order of use = `mobile-timeline.html`.

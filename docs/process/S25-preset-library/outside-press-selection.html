@@ -1,0 +1,22 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><title>T-217 (6) 장면</title><style>body{background:#16181d;color:#d6d9e0;font:14px/1.5 "Segoe UI","Malgun Gothic",sans-serif;margin:24px}
+h1{font-size:18px;margin:0 0 4px}p.s{color:#9aa1ad;margin:0 0 18px}
+.row{display:flex;gap:18px;flex-wrap:wrap;margin-bottom:26px}.st{flex:1;min-width:330px}
+.cap{font-weight:600;margin-bottom:6px}.cap b{color:#4a8cff}
+.slot{display:flex;border:1px solid #2c313a;border-radius:8px;overflow:hidden;background:#1e2128;height:230px}
+.list{width:42%;border-right:1px solid #2c313a;padding:8px}.ed{flex:1;padding:8px}
+.h{color:#9aa1ad;font-size:12px;margin:2px 0 4px}.i{padding:3px 6px;border-radius:4px;position:relative}
+.sel{background:#0d3a66;outline:1px solid #4a8cff}.lsel{background:#2f3540}
+.new{background:#1f4d2a;outline:1px solid #3fb950}
+.click{position:absolute;right:6px;top:2px;font-size:16px}
+.btn{display:inline-block;border:1px solid #4a8cff;color:#4a8cff;border-radius:4px;padding:0 6px;font-size:12px;margin-left:6px}
+.note{color:#9aa1ad;font-size:13px;margin-top:6px}.bad{color:#ffb3bd}.good{color:#7ee787}</style>
+<h1>T-217 (6) — 편집 칸에서 고른 줄, 바깥을 누르면?</h1>
+<p class="s">하려는 일: preset "리뷰어"의 Instructions에서 <b>"리뷰 규칙" 바로 아래</b>에 "보안 규칙"을 넣고 싶다. "보안 규칙"은 왼쪽 목록에 있다.</p>
+<div class="row">
+<div class="st"><div class="cap"><b>①</b> 편집 칸의 "리뷰 규칙"을 누름 → 파랗게 선택됨 (= 넣을 자리)</div><div class="slot"><div class="list"><div class="h">Library 1 — 가운데 목록 (왼쪽 트리는 생략)</div><div class="i ">📄 보안 규칙</div><div class="i">📄 메모</div><div class="i">✨ code-review</div></div><div class="ed"><div class="h">편집 칸 — preset "리뷰어"</div><div class="h">Instructions</div><div class="i ">📄 코딩 규칙</div><div class="i sel">📄 리뷰 규칙<span class="click">🖱️</span></div><div class="i ">📄 커밋 규칙</div></div></div></div>
+<div class="st"><div class="cap"><b>②</b> 왼쪽 목록(편집 칸 <u>바깥</u>)에서 "보안 규칙"을 누름</div><div class="slot"><div class="list"><div class="h">Library 1 — 가운데 목록 (왼쪽 트리는 생략)</div><div class="i lsel">📄 보안 규칙<span class="click">🖱️</span></div><div class="i">📄 메모</div><div class="i">✨ code-review</div></div><div class="ed"><div class="h">편집 칸 — preset "리뷰어"</div><div class="h">Instructions</div><div class="i ">📄 코딩 규칙</div><div class="i sel">📄 리뷰 규칙</div><div class="i ">📄 커밋 규칙</div></div></div><div class="note">여기가 질문: 이때 편집 칸의 "리뷰 규칙" 선택이 남아 있나?</div></div>
+</div>
+<div class="row">
+<div class="st"><div class="cap"><b>③-유지</b> (지금 · 권장) ⇐ 누름</div><div class="slot"><div class="list"><div class="h">Library 1 — 가운데 목록 (왼쪽 트리는 생략)</div><div class="i lsel">📄 보안 규칙</div><div class="i">📄 메모</div><div class="i">✨ code-review</div></div><div class="ed"><div class="h">편집 칸 — preset "리뷰어"<span class="btn">⇐ 추가</span></div><div class="h">Instructions</div><div class="i ">📄 코딩 규칙</div><div class="i sel">📄 리뷰 규칙</div><div class="i new">📄 보안 규칙 ← 새로 들어감</div><div class="i ">📄 커밋 규칙</div></div></div><div class="note good">"리뷰 규칙" 선택이 남아 있으므로 그 바로 아래에 들어감 — 원하던 대로</div></div>
+<div class="st"><div class="cap"><b>③-해제</b> (agent 슬롯 PRD 문장대로라면) ⇐ 누름</div><div class="slot"><div class="list"><div class="h">Library 1 — 가운데 목록 (왼쪽 트리는 생략)</div><div class="i lsel">📄 보안 규칙</div><div class="i">📄 메모</div><div class="i">✨ code-review</div></div><div class="ed"><div class="h">편집 칸 — preset "리뷰어"<span class="btn">⇐ 추가</span></div><div class="h">Instructions</div><div class="i ">📄 코딩 규칙</div><div class="i ">📄 리뷰 규칙</div><div class="i ">📄 커밋 규칙</div><div class="i new">📄 보안 규칙 ← 새로 들어감</div></div></div><div class="note bad">②에서 선택이 풀렸으므로 넣을 자리가 없어 맨 끝에 들어감 — 다시 옮겨야 함</div></div>
+</div></html>

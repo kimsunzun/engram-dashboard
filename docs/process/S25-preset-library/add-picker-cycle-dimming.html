@@ -1,0 +1,53 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><title>T-217 (4) — "+" 목록에서 문제 후보 미리 흐리게?</title>
+<style>
+body{background:#16181d;color:#d6d9e0;font:14px/1.5 "Segoe UI","Malgun Gothic",sans-serif;margin:24px}
+h1{font-size:18px;margin:0 0 6px}p.s{color:#9aa1ad;margin:0 0 20px}
+.row{display:flex;gap:28px;flex-wrap:wrap}.col{flex:1;min-width:360px}
+h2{font-size:15px;margin:0 0 10px}h2 small{color:#9aa1ad;font-weight:400}
+.ed{background:#1e2128;border:1px solid #2c313a;border-radius:8px;padding:12px}
+.sec{color:#9aa1ad;font-size:12px;margin:6px 0 4px;display:flex;justify-content:space-between}
+.plus{border:1px solid #4a8cff;color:#4a8cff;border-radius:4px;padding:0 6px}
+.it{padding:3px 8px;border-radius:4px}
+.pop{background:#262a33;border:1px solid #3a404c;border-radius:8px;padding:8px;margin:6px 0 10px 20px;box-shadow:0 6px 18px #0008}
+.q{background:#16181d;border:1px solid #3a404c;border-radius:4px;padding:3px 8px;color:#7d8491;margin-bottom:6px}
+.o{padding:4px 8px;border-radius:4px;display:flex;justify-content:space-between}
+.o:hover{background:#2f3540}.dim{opacity:.4}.tag{font-size:12px;color:#9aa1ad}
+.pick{outline:2px solid #4a8cff}
+.prob{background:#3a1d22;border:1px solid #7a2e38;border-radius:6px;padding:6px 10px;margin-bottom:10px;color:#ffb3bd}
+.note{margin-top:10px;color:#9aa1ad;font-size:13px}
+.step{color:#4a8cff;font-weight:600}
+</style>
+<h1>T-217 (4) — preset 편집기 「presets」 칸의 "+" 목록</h1>
+<p class="s">상황: preset <b>A</b>를 편집 중. 라이브러리에는 B, C, X가 있고, <b>B는 이미 안에 A를 포함</b>하고 있다 (B → A). X는 이미 A에 추가돼 있다.</p>
+<div class="row">
+<div class="col"><h2>지금 (기본안) <small>— 고른 뒤에 문제로 보임</small></h2>
+<div class="ed">
+ <div class="sec"><span>presets</span><span class="plus">+</span></div>
+ <div class="it">X</div>
+ <div class="pop"><div class="q">검색…</div>
+  <div class="o dim"><span>A</span><span class="tag">자기 자신</span></div>
+  <div class="o pick"><span>B</span><span class="tag"></span></div>
+  <div class="o"><span>C</span><span class="tag"></span></div>
+  <div class="o dim"><span>X</span><span class="tag">Already added</span></div>
+ </div>
+ <div class="note"><span class="step">① B를 고름</span> → 아무 표시 없이 들어감</div>
+</div>
+<div class="ed" style="margin-top:12px">
+ <div class="prob">⛔ 순환 참조 — A → B → A</div>
+ <div class="sec"><span>presets</span><span class="plus">+</span></div>
+ <div class="it">X</div><div class="it" style="color:#ffb3bd">⛔ B</div>
+ <div class="note"><span class="step">② 넣은 직후</span> 편집기 위 문제 목록에 ⛔가 뜨고, B 줄에도 ⛔. 사용자가 B를 지우면 끝.</div>
+</div></div>
+<div class="col"><h2>바꾸면 <small>— 목록에서 미리 흐리게</small></h2>
+<div class="ed">
+ <div class="sec"><span>presets</span><span class="plus">+</span></div>
+ <div class="it">X</div>
+ <div class="pop"><div class="q">검색…</div>
+  <div class="o dim"><span>A</span><span class="tag">자기 자신</span></div>
+  <div class="o dim"><span>B</span><span class="tag">넣으면 순환 (B → A)</span></div>
+  <div class="o"><span>C</span><span class="tag"></span></div>
+  <div class="o dim"><span>X</span><span class="tag">Already added</span></div>
+ </div>
+ <div class="note">B는 처음부터 흐리게 + 이유 표시. 대신 목록을 열 때마다 후보마다 "넣으면 문제?"를 daemon에 물어야 함 — 후보가 많으면 목록이 늦게 뜰 수 있음.</div>
+</div></div>
+</div></html>

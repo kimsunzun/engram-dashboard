@@ -17,7 +17,7 @@ The phone and tablet client of the user's own daemon. Canonical decisions: ADR-0
 - Registering a phone and approving another PC happen on the PC only: 「ㅇㅇ 맞긴한데」.
 - For now the phone opens with the PC's screens and connects from the settings the way PCs do (paste the ID, press Add on the PC); no QR yet: 「첫 페이지는 그냥 pc 같이 뜨고, iorh 옵션? 에서 그냥 똑같이 연결하면되나? 일단은?」.
 - Phone or tablet by size: 「니말대로 해상도 기준? 으로 나누는건 맞는데」.
-- Everything that can be built now is built, provisionally where a choice is open; the rework comes afterwards in one go and is mostly UI (2026-12-28): 「일단 할수있는건 임시로하고, 나중에 한꺼번에 리팩토링 하는 방향으로 하자. 어차피 리펙토링은 UI 위주일테니 기본기능은 다 얹으면 될것같음.」 Where a screen has several forms (`.claude/explain/2026-12-27-phone-link-and-touch-mocks.html`), the one closest to the PC app is built.
+- Everything that can be built now is built, provisionally where a choice is open; the rework comes afterwards in one go and is mostly UI (2026-12-28): 「일단 할수있는건 임시로하고, 나중에 한꺼번에 리팩토링 하는 방향으로 하자. 어차피 리펙토링은 UI 위주일테니 기본기능은 다 얹으면 될것같음.」 Where a screen has several forms (`phone-link-and-touch-mocks.html`), the one closest to the PC app is built.
 - Notifications (agreed 2026-12-28, built after the basic functions, talked over then): what to tell and when is shared code, because Windows needs it too; showing it is a part per device, on a phone under `src-tauri/src/mobile/<feature>/` with `android.rs` and `ios.rs`. 「알림이란게 난 푸쉬 알림말한거긴한데 윈도우에서도 그런 행위 자체는 있어야되니 어쨋든 공용으로 한다는거지.」 Push to a closed iOS app needs a server and meets ADR-0392: open.
 - Checking (2026-12-28): inner functions properly, screens roughly, because they are tested again after the rework; the user tries a real phone; main decides open points by itself and lists them: 「결정하지 않고 이렇게 하는 이유는 바빠서 컨트롤할 시간없어서 대충 너가 먼저 만들라고 하는거.」
 - Data use on a mobile network is dealt with later: 「이건 리펙토링 가능한 부분이면 이후에 수정하면 될듯」.
@@ -56,4 +56,4 @@ The phone and tablet client of the user's own daemon. Canonical decisions: ADR-0
 - `../../research/mobile-client-survey-2026-12-13.md` — framework, iroh, notifications, distribution.
 - `../../research/mobile-usage-patterns-2026-12-22.md` — how other tools use the phone. Its section on Engram was read before S52 merged.
 - `../../research/mobile-ui-sharing-2026-12-24.md` — which UI layers ten products share.
-- Three more pages stay uncommitted in `.claude/explain/` of the worktree `engram-dashboard-wt-mobile` because they embed other products' store screenshots: `2026-12-22-mobile-usage.html`, `2026-12-24-mobile-slots.html` (slots and tabs on a phone; older than the proposals), `2026-12-27-mobile-ui-proposals.html` (other apps beside our proposal, 13 items).
+- Pages with other apps beside our own screens: `mobile-usage.html` · `mobile-slots.html` (older than the proposals) · `mobile-ui-proposals.html` (13 items) · `phone-link-and-touch-mocks.html` · `mobile-timeline.html` (the latest).
