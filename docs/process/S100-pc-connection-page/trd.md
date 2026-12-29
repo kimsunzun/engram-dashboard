@@ -1,25 +1,22 @@
 # S100 TRD — the PC connection page that says why, and a settings window that opens where the person is
 
-- Status: draft 3, reviewed · **the section "Changes after the review" wins over the rest and is not worked in or reviewed yet** · 2026-12-30 · canonical ADRs: ADR-0585 (piece 1). To be written after the review: one for part A (amends ADR-0519 decisions 1 and 3, ADR-0549 decision 5, ADR-0463 decision 2 as the page shows it, ADR-0548 decision 2 for a refusal of the whole page), one for part B (adds to ADR-0462, amends ADR-0303 decision 9 on the cap of the minimum).
+- Status: draft 4, the user's changes of 2026-12-30 worked in, delta not reviewed yet · 2026-12-30 · canonical ADRs: ADR-0585 (piece 1) · ADR-0586 (part A) · ADR-0587 (part B); 0586 and 0587 are brought in line with this draft after its review, before coding.
 - What · why: `docs/tracking.md` T-377 – T-381, T-370, the PC-link part of T-228. No PRD: the user stated what is wanted there and on 2026-12-30 「ㅇㅇ 쭉 진행해」.
 - Evidence: `docs/research/settings-window-and-blocked-page-2026-12-30.md` (cited as RES + part). Pictures shown to the user: `settings-mocks.html`.
 - Piece 1 (a new key signs the verified list again) is coded and has its own review.
 
-## Changes after the review (2026-12-30, by the user; to be worked into draft 4)
+## What the user decided (2026-12-30)
 
-1. **No question is answered inside the settings page.** 「레이아웃이 왜저러냐고 저기 들어가는거 맞아?」: a question in the settings row's frame squeezes its text to the left half and floats its buttons. All of them go into a dialog: text on top in full width, buttons at the bottom.
-2. **"Requests to confirm" goes from the page** (「구지 이렇게 해야됨?」). An agent's request is asked by the approval popup only, which cannot be closed without an answer and counts the rest. So that nothing waits behind the pace of one per minute: after an answer the next waiting one shows at once (changes ADR-0468 decision 3's pacing for the app; the OS dialog keeps it).
-3. **A state that changes by itself never changes the page's length** (T-384, decided). So A1's bar in the flow is out: **the card of the switch "Connect with other PCs" becomes the notice**, same height, its two description lines become title and cause, with the button and the greyed switch at the right. A4's lines and every other moving part as in the table of `docs/research/still-pages-and-active-pane-2026-12-30.md` part 1; the relay hint leaves the PC rows and always stands in the Relay server row (changes R31). PCs and phones asking to connect: one row that is always there, with a count and a button that opens the list. PCs nearby: a box of fixed height with its own scroll. Test: the page's `scrollHeight` is the same in every link and block state, in a real browser. The rule goes into `ui-rules.md` for every settings page.
-4. **The adopt question** ("an identity of this account saved under another machine ID") asks in plain words: "Do you still use Engram on the old PC?" / 「예전 PC에서도 Engram을 계속 쓰나요?」, answers "Start with a new ID" / 「새 ID로 시작」 and "Keep using the old ID" / 「예전 ID 계속 쓰기」, and [Cancel]. No "Not this run": closing it leaves the button on the page. The user met it on the other PC right away, so it is not rare; it needs the same account number on both PCs (work or school account) and a copied folder.
-5. **The Windows dialog for a list changed outside is cut down** (「이건 뭐길레 번잡해」): one sentence and "check it in Engram"; the list, the IDs and [Accept] only in the app (replaces ADR-0549 decision 8; its rule "never Accept what is not shown whole" holds since it offers no Accept).
-6. **T-383**: "Starting…" right after the name, dimmed, cut before the name (report part 3).
-7. **T-301**: a PC removed from the list shows under PCs nearby again; cause and next step in `docs/tracking.md`.
-8. **T-382**: the focus frame. Report part 2 recommends 1 px `#737373`, only with two or more content slots. The user dislikes the blue; build the recommendation and show it on the result page beside the old one.
-9. Not in this batch: T-385 (agents of another PC), a new feature with its own design.
+- The settings window: 970 × 750 (「970 × 750 가 좋아보이고」), opened again in the middle of main (「ㅇㅇ 다시 가운데로 열고」), size remembered.
+- The check that finds a list changed outside stays (「어쨋든 있는게 좋다는거잖아. 만들어져도 있고.」). No special notice for it, neither a bar nor the switch card turned into one: no product does the latter, and the state is rare (「다른곳 안했으면 구지 안해도 될것가틍ㄴ데」). The yellow line that is there today gets the button; the user was told that the page is one line longer while it stands.
+- No question is answered inside the settings page (「레이아웃이 왜저러냐고 저기 들어가는거 맞아?」); "Requests to confirm" goes from it (「구지 이렇게 해야됨?」).
+- A state that changes by itself never changes the page's length (T-384); the block line above is the one exception.
+- The switch off: do as real products do; where they split, grey with one line per group (「실제 제품대로 해봐. 니말대로 회색 + 묶음마다가 좋다고 생각되면 그것도 나쁘지 않은듯.」).
+- The Windows dialog is cut down (「이건 뭐길레 번잡해」). "Starting…" stands right of the name (T-383). The blue focus frame is not liked (T-382).
 
 ## Scope
 
-In: the PC connection page on the PC, the daemon words it needs, the settings pop-out's size, place and minimum.
+In: the PC connection page on the PC, the daemon words it needs, the settings pop-out's size, place and minimum, the word beside a starting agent in the tree (T-383), the focus frame of a slot (T-382).
 Out: other settings tabs (they get the shared parts, no change of look), other pop-outs, the phone's page beyond what the shared parts bring, light and e-ink looks beyond "a distinction must survive" (T-337), errors as codes outside the PC link (T-228).
 
 ## Part A — the page
@@ -27,7 +24,7 @@ Out: other settings tabs (they get the shared parts, no change of look), other p
 ### A1. One cause for the whole page is said once
 
 - `pageBlock(state)` (frontend, pure, one place) maps the daemon's `state` word to a block or none. `ready` and `no_identity` are none; every other word is a block, an unknown word too (without a button).
-- While there is a block, a **bar** stands above the first group: title "PC connection settings can't be changed now" / 「지금은 PC 연결 설정을 바꿀 수 없습니다」, one or two sentences of cause and way out, and the button that ends it where a person can end it. It has no ✕. Look = the notice band's tints and icon in a card's shape (C15, RES B). A new shared part in `src/components/ui/` (`SettingsNotice`), no colours of its own.
+- While there is a block, **the state line at the top of "This PC"** (it exists today) says the cause and, at its right, has the button that ends it where a person can. Nothing else on the page says it. The line is there only while the block lasts: the one exception to A7.
 
 | `state` | Button | Opens |
 |---|---|---|
@@ -37,12 +34,13 @@ Out: other settings tabs (they get the shared parts, no change of look), other p
 | `key_transient` · `identity_in_use` · `list_refused` · `unavailable` · `not_started` | none | the sentence says that Engram keeps trying, or what to do outside |
 
 - The sentences stay true for every cause behind a word: "Engram keeps trying" only where the store retries (`key_transient`, `identity_in_use`, `list_refused` after a failed read). The daemon sends beside the word whether it retries (`retrying`), from `PeerStore::retries`.
-- The state line and the system question cards leave "This PC".
-- **The question's dialog is the approval popup's own dialog, opened by the person.** One component, so these rules hold: the number of the asking it shows, a question that changed meanwhile (that one holds its first second), a refused answer that stays readable, close when the state ends. **Opened by the person it differs:** no hold of the first second and the focus as in any dialog a person opened (R24, ADR-0547 decision 1); a question already put off shows and can be answered; [Later] is not there once the question is put off; it can be closed without an answer ([Cancel], Esc); it also has "Not this run", which so far stood on the card only. In main it and the popup are one place, so never two dialogs: the popup shows the opened question. A settings window of its own shows it there; the popup may stand in main at the same time, and the first answer ends both, as today with the card. While the bar has a button but no question is listed (an answer is being applied, or it failed and is asked again), the button is busy and comes back with the question.
-- States with no button: bar **and grey** come only after the state has lasted 1 s, so the start of the app flashes neither (Microsoft's InfoBar text, RES B, says not to flash; 1 s is the app's own wait, `daemonWait.tsx`).
-- **While blocked, everything the daemon refuses is off and grey, values readable, no reason at the controls:** the switch, Name, Other PCs with [Add PC] and the row menus' Edit and Remove, PCs nearby, asking PCs and phones, Phones, methods, and [Allow] of an agent's request ([Deny] stays; [Allow] of a new-key request stays where a new key is offered). ID, [Copy], a row's Copy ID and "Make a new ID key" (where `NO_REGENERATE` allows it) stay.
-- A dialog open when a block begins keeps what was typed; its main button goes off and the bar's title stands in its error line.
-- While `pageBlock` gives a block, a refusal that says `blocked` (A3) is not drawn at its control: the bar says it, and the setting goes back to the saved value. **With no block on the page every refusal is drawn at its control**, `blocked` too, so none can vanish.
+- **The question's dialog is the approval popup's own dialog, opened by the person**: text on top in full width, buttons at the bottom. One component, so these rules hold: the number of the asking it shows, a question that changed meanwhile (that one holds its first second), a refused answer that stays readable, close when the state ends. **Opened by the person it differs:** no hold of the first second and the focus as in any dialog a person opened (R24, ADR-0547 decision 1); a question already put off shows and can be answered; [Later] is not there once the question is put off; it can be closed without an answer ([Cancel], Esc); it also has "Not this run", which so far stood on the card only. In main it and the popup are one place, so never two dialogs: the popup shows the opened question. A settings window of its own shows it there; the popup may stand in main at the same time, and the first answer ends both. While the line has a button but no question is listed (an answer is being applied, or it failed and is asked again), the button is busy and comes back with the question.
+- **The adopt question asks in plain words**: "Do you still use Engram on the old PC?" / 「예전 PC에서도 Engram을 계속 쓰나요?」, answers "Start with a new ID" / 「새 ID로 시작」 and "Keep using the old ID" / 「예전 ID 계속 쓰기」, and [Cancel]. No "Not this run" there: closing it leaves the button on the page.
+- States with no button: line **and grey** come only after the state has lasted 1 s, so the start of the app flashes neither (Microsoft's InfoBar text, RES B, says not to flash; 1 s is the app's own wait, `daemonWait.tsx`).
+- **While blocked, everything the daemon refuses is off and grey, values readable, no reason at the controls:** the switch, Name, Other PCs with [Add PC] and the row menus' Edit and Remove, PCs nearby, asking PCs and phones, Phones, methods. ID, [Copy], a row's Copy ID and "Make a new ID key" (where `NO_REGENERATE` allows it) stay; where it does not, that row stays in its place, greyed.
+- In the approval popup [Allow] of an agent's request is off while blocked, [Deny] stays; [Allow] of a new-key request stays where a new key is offered.
+- A dialog open when a block begins keeps what was typed; its main button goes off and the state sentence stands in its error line.
+- While `pageBlock` gives a block, a refusal that says `blocked` (A3) is not drawn at its control, and the setting goes back to the saved value. **With no block on the page every refusal is drawn at its control**, `blocked` too, so none can vanish.
 
 ### A2. A system question stays listed while its state lasts
 
@@ -52,6 +50,8 @@ Found in piece 1: "Not this run" puts the accept question into `held_back`, and 
 - **The silence belongs to the kind of question for the run, not to one request**: `held_back` stays for that. A question made anew because the list, the adopt candidate or a failed answer changed it is listed at once, already silenced, under a new number. A running "Later" passes to the new one the same way. A failed apply asks again at once, not at the next state change or the 60 s tick.
 - The row says which of the two it is: `put_off` becomes the word `later` or `run` (wire, `peer.list`, the page's sentence, `prompts/engram-help.md`).
 - So: **while the state needs a human, exactly one system question is listed.** `peer.list`'s action texts for "put off for this run" follow. Changes ADR-0549 decision 5 (what "Not this run" does), and moves its button from the card to that dialog (A1).
+- **The approval popup is the only place that asks an agent's request.** It cannot be closed without an answer and counts the rest. After an answer the next waiting one shows at once (changes the pace of ADR-0468 decision 3 for the app; the OS dialog keeps one per minute).
+- **The Windows dialog for a list changed outside** is one sentence and "check it in Engram". It has no Accept, no list and no IDs; accepting is done in the app only (replaces ADR-0549 decision 8; "never Accept what is not shown whole" still holds).
 
 ### A3. Refusals the page can word (T-370, T-228 for the PC link)
 
@@ -69,9 +69,9 @@ Found in piece 1: "Not this run" puts the accept question into `held_back`, and 
 - Other PCs and PCs nearby are grey and off; the connection methods too, unless phone access is on (it shares them). This PC and Phones stay. Values stay visible.
 - In a PC's row menu Copy ID and Remove stay usable, Edit is off. [Add PC] is off.
 - **A method whose typed value has not landed stays usable** (refused, or no answer): the switch refuses to go on until that value is corrected (ADR-0548 decision 3), so greying it would leave no way back. It turns grey once the value lands or is taken back. The same for "Allow phones to connect" when both switches are off.
-- One line per grey group (RES C; the placement per group is ours): under Other PCs "They connect when you turn on “Connect with other PCs”." / 「「다른 PC와 연결」을 켜면 연결됩니다.」; PCs nearby says in its card "Turn on “Connect with other PCs” to find PCs nearby." / 「「다른 PC와 연결」을 켜면 근처 PC를 찾습니다.」; methods "Turn on “Connect with other PCs” or “Allow phones to connect” to change these." / 「「다른 PC와 연결」이나 「휴대폰 연결 허용」을 켜면 바꿀 수 있습니다.」 in place of the group's note. The line under Other PCs only while the list has a PC. The switch's second line (`switchHow`) reads "Once on, choose how under Connection methods." / 「켠 뒤에 아래 「연결 방법」에서 방법을 고릅니다.」 after its first half.
+- One line per grey group (RES C; the placement per group is ours): under Other PCs "They connect when you turn on “Connect with other PCs”." / 「「다른 PC와 연결」을 켜면 연결됩니다.」; PCs nearby says in its card "Turn on “Connect with other PCs” to find PCs nearby." / 「「다른 PC와 연결」을 켜면 근처 PC를 찾습니다.」; methods "Turn on “Connect with other PCs” or “Allow phones to connect” to change these." / 「「다른 PC와 연결」이나 「휴대폰 연결 허용」을 켜면 바꿀 수 있습니다.」 in place of the group's note. The line under Other PCs only while the list has a PC; its place is there in every link state (A7), empty when there is nothing to say. The switch's second line (`switchHow`) reads "Once on, choose how under Connection methods." / 「켠 뒤에 아래 「연결 방법」에서 방법을 고릅니다.」 after its first half.
 - `turnOnHint` goes, in the Add dialog too (`AddPcDialog`: with the switch off the dialog cannot open; when the link goes down while it is open it says the reason the page has; opened with every method off or on an endpoint error it says that one). With the switch on and every method off, Other PCs says "Turn on a connection method to connect." / 「연결하려면 연결 방법을 하나 켜세요.」; an endpoint error is said by the switch row alone.
-- A block (A1) wins over this: one bar, no lines per group.
+- A block (A1) wins over this: its one line, no lines per group.
 - Changes ADR-0463 decision 2 as the page shows it (values editable while off). The daemon keeps accepting them: an agent's request and a phone's page do not change.
 
 ### A5. Grey groups are one shared part
@@ -84,12 +84,29 @@ Found in piece 1: "Not this run" puts the accept question into `held_back`, and 
 - A knock or nearby row without a name has the ID end as its title; its second line then leaves the ID end out.
 - Address lookup's second line: "The server gets this PC’s ID and relay address, and its operator can see its IP address." / 「켜면 ID와 릴레이 주소가 서버에 등록되고, 운영자가 IP를 볼 수 있습니다.」 (iroh's pkarr publisher sends relay addresses only: `PkarrPublisher` default filter `relay_only`.)
 - Not changed, no outside basis: the tree's short state word beside the page's sentence.
+- T-383, agent tree: symbol, name, then "Starting…" right after the name, dimmed. In a narrow tree the word is cut first, then the name (STILL part 3: VS Code, JetBrains).
+- T-382, focus frame: 1 px `--grey-field-line` (dark `#737373`) at full strength instead of the accent at 40 %, only while two or more content slots are visible in the tab; e-ink keeps its black line (STILL part 2). Amends ADR-0066 decision 4. Shown to the user beside the old one on the result page.
+- T-301, a PC removed from the list shows under PCs nearby again: after a removal the PC's record is taken from what the mDNS library already holds. Cause and next step in `docs/tracking.md`; a test covers "listed first, then removed" in the library's real event order.
+
+### A7. The page keeps still (T-384)
+
+STILL = `docs/research/still-pages-and-active-pane-2026-12-30.md`; its part 1 table lists every moving part, and its proposals hold but for the rows named here.
+
+- **A state that changes by itself never changes the page's length.** Every text a place can have stands in the same grid cell, all but one with `visibility: hidden`, so the cell is as tall as the longest at every width and in both languages. One shared part in `src/components/ui/`. Text of the daemon of unknown length: one line with an ellipsis, whole in the tooltip and the Edit dialog.
+- The relay hint leaves the PC rows and always stands in the Relay server row, joined with the phone's: "Needed when the other PC or phone is on another network." (changes R31). An endpoint error takes the place of the switch's second line. An error of a setting takes the place of its help line.
+- **PCs and phones asking to connect: one row that is always there**, with a count for each and [Review…], which opens the list in a dialog; "No one is waiting." when empty. No product read has this form (STILL row 11): to be named to the user on the result page.
+- **PCs nearby: a box of fixed height** (two rows) with its own scroll; the empty and the off text stand in it (ChromeOS).
+- "May be stale" stands as a tooltip on the switch card's second line, in that line's place.
+- Left as they are: the first load, entries a person adds or removes, the outcome of an act on the page (STILL rows 18, 25, 27).
+- **Exception: the state line of a block** (A1, STILL rows 6 and 7).
+- `scrollbar-gutter: stable` on the settings panel.
+- The rule goes into `ui-rules.md` for every settings page. The phone's own page has the same parts and is not changed here: a tracking item.
 
 ## Part B — the settings window (T-378)
 
 Applies only to a **settings window**: a pop-out whose only tab holds only the settings slot. Settings docked into another window follow none of this.
 
-1. **Size:** 970 × 750 logical (RES A3) — *the user has the mock, answer open; one constant*. After the person resized it: the size it had last, remembered over close and restart (qBittorrent, RES A2 case 9). Maximized is not remembered as a size.
+1. **Size:** 970 × 750 logical (RES A3), chosen by the user from the mocks; one constant. After the person resized it: the size it had last, remembered over close and restart (qBittorrent, RES A2 case 9). Maximized is not remembered as a size.
 2. **Place:** centred on the window the request came from, 45 % of the free height above it, then moved whole into the work area of the monitor that holds most of that window; larger than the work area = cut to it (RES A4). The bus `settings.open` and a request with no window use main.
    - The asking window's rectangle: visible = read from the window now; maximized or full screen = the work area of the monitor it is on now (the model keeps the bounds from before, which can lie on another monitor); minimized or hidden = its normal bounds in the model; none, or on no monitor = the primary monitor's work area.
 3. **Seam:** `open_settings` takes `from: Option<&WindowLabel>` (the invoke passes the label of the webview that called, never an argument from the page). `WindowHost` gets `place_over(over: Option<&WindowLabel>, normal: Option<WindowBounds>, size) -> Option<WindowPlace>` (the host reads window and work areas outside the layout lock; today's `monitors()` gives whole monitors), default `None` (phone, tests) = today's place; then `open_at`. The arithmetic is a pure function in `state/landing.rs`, physical position and logical size as its head demands, with the monitor's own scale.
@@ -102,26 +119,29 @@ Applies only to a **settings window**: a pop-out whose only tab holds only the s
 
 | Unit | Holds | Files | After |
 |---|---|---|---|
-| 2a | A2, A3 daemon side | `crates/engram-dashboard-daemon/src/link/peer/**`, transport check functions, the protocol's peer state and its bindings with `PROTOCOL_VERSION` and the peer catalog version, the page's reads of `put_off` and their fixtures (the build must stay green), `prompts/engram-help.md`, the reason union in `peerUi.tsx` (ADR-0519: together) | piece 1 |
-| 2b | A1, A3 page side, A4 – A6 | `src/components/ui/`, `src/slots/settings/pcLink/`, `src/i18n/`, `src/components/slot/chat/CopyButton.tsx`, `docs/conventions/ui-rules.md` (new rows beside R37 and R14; R31, R33 pointers), `settings-ui-conventions.md` rule 5 | 2a |
+| 2a | A2, A3 daemon side, T-301 (in `nearby.rs` and the transport's LAN events), the short Windows dialog | `crates/engram-dashboard-daemon/src/link/peer/**`, transport check functions, the protocol's peer state and its bindings with `PROTOCOL_VERSION` and the peer catalog version, the page's reads of `put_off` and their fixtures (the build must stay green), `prompts/engram-help.md`, the reason union in `peerUi.tsx` (ADR-0519: together) | piece 1 |
+| 2b | A1, A3 page side, A4 – A7 | `src/components/ui/`, `src/slots/settings/pcLink/`, `src/i18n/`, `src/components/slot/chat/CopyButton.tsx`, `src/components/agent/AgentList.tsx` (T-383), `src/components/layout/LayoutLeaf.tsx` (T-382), `docs/conventions/ui-rules.md` (new rows beside R37 and R14; the still-page rule; R31, R33 pointers), `settings-ui-conventions.md` rule 5 | 2a |
 | 3 | Part B | `src-tauri/src/`, `src/components/layout/titleRow/` | independent of 2; builds one after the other |
 
 ## Test plan
 
 - 2a: approvals tests (each "not in this run" keeps the question listed, silent, answerable; accept after it works), one test per reason word through the command table.
-- 2b: component tests per `state` word (bar, button, what is off), a refusal `blocked` draws nothing under fields, the switch-off table with phones on and off, a refused server and then the switch off and on, Remove from a grey list, a `blocked` refusal while the page has no block, the question's dialog (pressed at once, put off before, no [Later] then, changed, consumed, failed, state ends), the timer; the shared part's test that a control inside an `off` group takes no press by mouse, key or `__engramCmd`.
+- 2b: component tests per `state` word (line, button, what is off), a refusal `blocked` draws nothing under fields, the switch-off table with phones on and off, a refused server and then the switch off and on, Remove from a grey list, a `blocked` refusal while the page has no block, the question's dialog (pressed at once, put off before, no [Later] then, changed, consumed, failed, state ends), the timer; the shared part's test that a control inside an `off` group takes no press by mouse, key or `__engramCmd`.
 - 3: the pure function over a table (other monitor with another scale, small main, edge, work area smaller than the size, minimized, maximized on another monitor than its normal bounds, none), the remembered size after a cut and after a person's resize, `open_settings` with a fake host (from, reuse, rescue, two calls at once), state file round trip.
-- GUI (qa binding): isolated data folder, link off. New key → no lock (piece 1) · list edited outside by hand → bar → accept · "Not this run" → bar still ends it · switch off · bad server and port · copy · window cases on this PC's monitors. Results page = `test-result.html`.
+- GUI (qa binding): isolated data folder, link off. New key → no lock (piece 1) · list edited outside by hand → line and button → accept · "Not this run" → the button still ends it · switch off · bad server and port · copy · window cases on this PC's monitors. Results page = `test-result.html`.
+- 2b, page height (A7): in a real browser with `capture-harness/`, the panel's `scrollHeight` is the same in every link state and with 0, 1 and 5 asking and nearby PCs, at 970 and 580 px, en and ko. jsdom has no layout.
 - With the link on: home, rows in `docs/unverified-tests.md`.
 
 ## Decisions
 
 | # | Decision | Kind |
 |---|---|---|
-| D1 | Size 970 × 750 | asked, mock shown |
-| D2 | Remember size, not place | recommended to the user, no objection asked for; cheap to change |
-| D3 | Bar once at the top; grey per group with one line | recommended to the user on the mock page, goes ahead without an objection |
-| D4 | The question opens from the bar in a dialog, not as a card in This PC | Claude: the bar has to hold the one way out, and two places would say it twice |
+| D1 | Size 970 × 750 | user 2026-12-30 「970 × 750 가 좋아보이고」 |
+| D2 | Remember size, not place | user 2026-12-30 「ㅇㅇ 다시 가운데로 열고」, the recommended option |
+| D3 | The cause of a block once, in the state line of This PC with its button; while the switch is off grey per group with one line, unless Google's and Microsoft's products agree on another way | user 2026-12-30 「실제 제품대로 해봐. 니말대로 회색 + 묶음마다가 좋다고 생각되면 그것도 나쁘지 않은듯.」 |
+| D4 | The question opens from the state line in a dialog, not as a card in This PC | user 2026-12-30 「저기 들어가는거 맞아?」 |
+| D9 | No bar and no notice in the switch card for a block | user 2026-12-30 「다른곳 안했으면 구지 안해도 될것가틍ㄴ데」 |
+| D10 | Asking PCs and phones: one row that always stands, the list in a dialog | Claude, from the user's still-page rule; no product found with it |
 | D5 | "Not this run" silences but does not hide | Claude: T-380 asks for an [Accept] that is always there |
 | D6 | Known refusals show no English detail | user 2026-12-25 「에러는 그냥 코드로 하는게 좋음」 (T-228) |
 | D8 | An agent request cannot be allowed while the page is blocked | Claude: it would be used up and fail |
@@ -135,4 +155,4 @@ Applies only to a **settings window**: a pop-out whose only tab holds only the s
 
 ## Review record
 
-- PRD+TRD review passed 2026-12-30 · full (Claude + Codex, checker, two re-reviews by the lead reviewer) · PASS · reviewed version 4968c62b9.
+- Re-review needed: draft 4 (the draft before it passed at 4968c62b9).
