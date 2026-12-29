@@ -2,6 +2,7 @@
 // ★Tabs shrink first★ — only the tab bar shrinks (`TabBar` root `flex: 1 1 0px`), the rest is fixed, so when the row narrows the tab bar's measured width shrinks and tabs shrink and hide by the Chrome rules (`tabStrip/layout.ts` · R13).
 // Draggable area = this row itself (the top margin, except above a tab while maximized — `metrics.ts` `TOP_GAP` · the number badge position — the badge takes no presses) · the empty part of the tab strip (`TabBar`) · the empty draggable area (`dragRegion.ts`). Dimming = the text tokens under `data-window-active` (`styles/theme.css`).
 // ★Waiting mode (prewarmed window — ADR-0299) also draws this row, leaving out only the settings button, the number badge and the window buttons (`standby` · `number` = `null`)★ — it is outside the shell window model, so there is no number and window commands cannot find it. Removing the row would remount the tab bar on adoption (the tab bar row node changes — the empty frame clause of `WindowLayout`), and the waiting-time canvas size the shell copies into the model on adoption (`src-tauri/src/pc/spare/mod.rs`) would be off from the screen by the top margin. Loading · boot failure screens also draw this row — with no OS frame it is the only place to move and close the window.
+// ADR-0580: ★in full screen the row is hidden, never unmounted★ — the tab bar in it receives the window facts, without which the page would not hear that full screen ended. Its published height is 0 then. Loading · boot failure draw it there too: it is the only way to close that window.
 // The minimum window size (§7-7) is computed from what this row drew — ★sent only after the window number is received★ (waiting · loading · boot failure do not send). The shell withdraws the open mark set at window open on that window's next report (head of `src-tauri/src/pc/chrome/book.rs`), but for a prewarmed window the report during waiting and the one after adoption are on the same page and cannot be told apart by sequence number — a waiting-time report would withdraw the adoption-time mark first and the adopted window would not be pulled wider. Widening by the width of a screen without a number (no badge) is the same mismatch.
 // ADR-0540: ★this row stays usable under a modal★ — the empty draggable area and the window buttons carry `MODAL_LIVE` (a popout's ✕ does not), so the modal stack leaves them and this row alone; the tab bar, the settings button and the badge go inert, and a press on them reaches this row and moves the window. The row publishes its height, which the modal's overlay starts below. ★A new part of this row is blocked under a modal unless it carries `MODAL_LIVE`★.
 
@@ -50,20 +51,26 @@ export default function TitleRow({ label, number, standby = false, frame = windo
   const buttons = !standby && (facts?.caption.buttons ?? true)
   const leading = facts?.caption.leading_inset ?? 0
   const zoom = facts?.zoom ?? null
+  const hidden = (facts?.fullscreen ?? false) && number !== null
   const coarse = useCoarsePointer()
 
-  // ADR-0540: before paint — a modal's overlay starts below the row.
+  // ADR-0540: in the commit that changes the row's height, before paint — an open modal's overlay moves with the row.
+  const published = hidden ? 0 : TITLE_ROW_H
+  const before = useRef(published)
   useLayoutEffect(() => {
-    document.documentElement.style.setProperty(TITLE_ROW_HEIGHT_VAR, `${TITLE_ROW_H}px`)
+    document.documentElement.style.setProperty(TITLE_ROW_HEIGHT_VAR, `${published}px`)
+    // What floats beside something in the page is placed again on a window resize, and that event can come before the facts that move the page here.
+    if (before.current !== published) window.dispatchEvent(new Event('resize'))
+    before.current = published
     return () => {
       document.documentElement.style.removeProperty(TITLE_ROW_HEIGHT_VAR)
     }
-  }, [])
+  }, [published])
 
-  // ★Layout effect★ — the report must be handed over before the `WindowLayout` first-screen effect (passive) of the same commit, so the first-screen notice waits for it (§7-7). Re-measure when the number · buttons · left margin · main pointer · zoom change and when the badge width changes (digits · font · scale — observed); no number → not sent.
+  // ★Layout effect★ — the report must be handed over before the `WindowLayout` first-screen effect (passive) of the same commit, so the first-screen notice waits for it (§7-7). Re-measure when the number · buttons · left margin · main pointer · zoom change and when the badge width changes (digits · font · scale — observed); no number → not sent, nor while the row is hidden: the badge has no width then, and the shell applies a minimum to a normal window only.
   const markerRef = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => {
-    if (number === null) return
+    if (number === null || hidden) return
     const measure = (): void =>
       reportMinWindowSize(
         minWindowSize({
@@ -81,7 +88,7 @@ export default function TitleRow({ label, number, standby = false, frame = windo
     const ro = new ResizeObserver(measure)
     ro.observe(marker)
     return () => ro.disconnect()
-  }, [number, buttons, leading, coarse, zoom])
+  }, [number, hidden, buttons, leading, coarse, zoom])
 
   return (
     <div
@@ -91,7 +98,7 @@ export default function TitleRow({ label, number, standby = false, frame = windo
       data-window-active={active ? 'true' : 'false'}
       data-maximized={maximized ? 'true' : 'false'}
       style={{
-        display: 'flex',
+        display: hidden ? 'none' : 'flex',
         alignItems: 'flex-end',
         flexShrink: 0,
         height: TITLE_ROW_H,

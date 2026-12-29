@@ -31,9 +31,10 @@ use engram_dashboard_lib::bus::{
     RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs, SettingsOpenArgs, SettingsResetArgs,
     SettingsSchemaArgs, SettingsSetArgs, ShellPorts, SlotCollapseArgs, SlotExpandArgs,
     SlotPopoutArgs, SplitListArgs, SplitSetRatioArgs, TabDetachArgs, TabDockArgs, TabMoveArgs,
-    WindowCloseArgs, WindowGetThemeArgs, WindowGetZoomArgs, WindowHideAllArgs, WindowListArgs,
-    WindowMaximizeArgs, WindowMinimizeArgs, WindowRaiseArgs, WindowSetThemeArgs, WindowSetZoomArgs,
-    WindowShowAllArgs, WindowUnloadAllArgs, WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
+    WindowCloseArgs, WindowEnterFullScreenArgs, WindowExitFullScreenArgs, WindowGetThemeArgs,
+    WindowGetZoomArgs, WindowHideAllArgs, WindowListArgs, WindowMaximizeArgs, WindowMinimizeArgs,
+    WindowRaiseArgs, WindowSetThemeArgs, WindowSetZoomArgs, WindowShowAllArgs, WindowUnloadAllArgs,
+    WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
 };
 use engram_dashboard_lib::daemon_client::inbound::{
     registration_command, BoxedTask, InboundReceiver, InboundSlot, RuntimeSpawner, TaskSpawner,
@@ -983,6 +984,8 @@ fn the_table_holds_exactly_the_declared_commands() {
             "tab.switch",
             "window.close",
             "window.create",
+            "window.enterFullScreen",
+            "window.exitFullScreen",
             "window.getTheme",
             "window.getZoom",
             "window.hideAll",
@@ -1096,8 +1099,12 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 43: `folder_unwritable` in the `restore.status` summary.
     // 44: `slot.expand` · `slot.collapse` · `expanded` in the area row and the `tab.list` row (ADR-0574).
     // 45: `window.getZoom` · `window.setZoom` · `zoom_level` in the `window.list` row (ADR-0578).
-    assert_eq!(CATALOG_VERSION, 45);
-    assert_eq!(COMMAND_SPECS.len(), 57);
+    // 46: `window.enterFullScreen` · `window.exitFullScreen` · `fullscreen` in the `window.list` row (ADR-0580).
+    assert_eq!(CATALOG_VERSION, 46);
+    assert_eq!(COMMAND_SPECS.len(), 59);
+    // ADR-0580
+    assert_eq!(WindowEnterFullScreenArgs::SPEC.since, 46);
+    assert_eq!(WindowExitFullScreenArgs::SPEC.since, 46);
     // ADR-0578
     assert_eq!(WindowGetZoomArgs::SPEC.since, 45);
     assert_eq!(WindowSetZoomArgs::SPEC.since, 45);
@@ -1595,6 +1602,8 @@ async fn window_state_verbs_reach_the_port_with_the_resolved_label() {
         "window.maximize",
         "window.unmaximize",
         "window.raise",
+        "window.enterFullScreen",
+        "window.exitFullScreen",
     ] {
         answers.push(
             call(
@@ -1616,6 +1625,8 @@ async fn window_state_verbs_reach_the_port_with_the_resolved_label() {
             json!({ "deferred": true }),
             json!({ "deferred": true }),
             json!({ "shown_all": true, "focused": true, "pending": true }),
+            json!({}),
+            json!({}),
         ]
     );
     assert_eq!(
@@ -1625,6 +1636,8 @@ async fn window_state_verbs_reach_the_port_with_the_resolved_label() {
             format!("apply:{popout}:Maximize"),
             format!("apply:{popout}:Unmaximize"),
             format!("apply:{popout}:Raise"),
+            format!("apply:{popout}:EnterFullScreen"),
+            format!("apply:{popout}:ExitFullScreen"),
         ]
     );
     let here = std::thread::current().id();
@@ -1855,64 +1868,77 @@ async fn window_close_if_empty_never_conflicts_but_still_refuses_a_number() {
 #[tokio::test]
 async fn window_list_keeps_windows_and_adds_details_in_number_order() {
     let (world, queue, receiver) = queued();
-    let mut created = Vec::new();
-    for _ in 0..2 {
-        created.push(
-            call(
-                &receiver,
-                &queue,
-                &Mailbox::default(),
-                "window.create",
-                json!({}),
-            )
-            .await
-            .outcome
-            .expect("window creation"),
-        );
-    }
-    let second = created[1]["window"].as_str().expect("label").to_string();
-    world.control.states.lock().unwrap().insert(
-        second.clone(),
+    // Over the three windows no two states read alike, so a field that carries another one's value shows.
+    let states = [
         OsWindowState {
             visible: true,
             maximized: true,
+            ..OsWindowState::default()
+        },
+        OsWindowState {
+            visible: true,
+            fullscreen: true,
             focused: true,
             ..OsWindowState::default()
         },
-    );
+        OsWindowState {
+            visible: true,
+            fullscreen: true,
+            minimized: true,
+            ..OsWindowState::default()
+        },
+    ];
+    let mut created = Vec::new();
+    for state in states {
+        let window = call(
+            &receiver,
+            &queue,
+            &Mailbox::default(),
+            "window.create",
+            json!({}),
+        )
+        .await
+        .outcome
+        .expect("window creation");
+        let label = window["window"].as_str().expect("label").to_string();
+        world.control.states.lock().unwrap().insert(label, state);
+        created.push(window);
+    }
 
     world
         .state
         .0
         .lock()
         .unwrap()
-        .set_window_zoom(&second, -2)
+        .set_window_zoom(created[1]["window"].as_str().unwrap(), -2)
         .unwrap();
 
     let listed = call(&receiver, &queue, &world.mail, "window.list", json!({}))
         .await
         .outcome
         .expect("window list");
-    let row = |window: &serde_json::Value, number: u32, main: bool, visible: bool| {
+    let row = |window: &serde_json::Value, number: u32, os: OsWindowState, zoom_level: i8| {
         json!({
             "window_id": window["window_id"],
             "window": window["window"],
             "number": number,
-            "main": main,
-            "visible": visible,
-            "minimized": false,
-            "maximized": visible,
-            "focused": visible,
-            "zoom_level": if visible { -2 } else { 0 },
+            "main": window["window"] == MAIN_WINDOW_LABEL,
+            "visible": os.visible,
+            "minimized": os.minimized,
+            "maximized": os.maximized,
+            "fullscreen": os.fullscreen,
+            "focused": os.focused,
+            "zoom_level": zoom_level,
         })
     };
     let main = json!({ "window_id": "main", "window": MAIN_WINDOW_LABEL });
     assert_eq!(
         listed["details"],
         json!([
-            row(&main, 1, true, false),
-            row(&created[0], 2, false, false),
-            row(&created[1], 3, false, true),
+            row(&main, 1, OsWindowState::default(), 0),
+            row(&created[0], 2, states[0], 0),
+            row(&created[1], 3, states[1], -2),
+            row(&created[2], 4, states[2], 0),
         ])
     );
     let mut windows: Vec<&str> = listed["windows"]
@@ -1925,7 +1951,8 @@ async fn window_list_keeps_windows_and_adds_details_in_number_order() {
     let mut want = vec![
         MAIN_WINDOW_LABEL,
         created[0]["window"].as_str().unwrap(),
-        second.as_str(),
+        created[1]["window"].as_str().unwrap(),
+        created[2]["window"].as_str().unwrap(),
     ];
     want.sort_unstable();
     assert_eq!(windows, want);
@@ -1946,6 +1973,8 @@ fn window_arg_calls(
         ("tab.list", json!({ "window": window })),
         ("window.close", json!({ "window": window })),
         ("window.minimize", json!({ "window": window })),
+        ("window.enterFullScreen", json!({ "window": window })),
+        ("window.exitFullScreen", json!({ "window": window })),
         ("window.maximize", json!({ "window": window })),
         ("window.unmaximize", json!({ "window": window })),
         ("window.raise", json!({ "window": window })),

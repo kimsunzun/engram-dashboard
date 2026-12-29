@@ -85,7 +85,16 @@ pub(super) struct PhoneWindow {
 }
 
 impl WindowControl for PhoneWindow {
-    fn apply(&self, _label: &str, _action: WindowAction) -> Result<Applied, String> {
+    fn apply(&self, _label: &str, action: WindowAction) -> Result<Applied, String> {
+        // ADR-0580
+        if matches!(
+            action,
+            WindowAction::EnterFullScreen
+                | WindowAction::ExitFullScreen
+                | WindowAction::ToggleFullScreen
+        ) {
+            return Err("the window has no full screen on a phone".to_owned());
+        }
         Ok(Applied {
             focused: self.shown.get(),
             ..Applied::default()
@@ -232,6 +241,16 @@ mod tests {
             .apply(MAIN_WINDOW_LABEL, WindowAction::Minimize)
             .expect("accepted");
         window.hide_all(HideOrigin::Command);
+        for action in [
+            WindowAction::EnterFullScreen,
+            WindowAction::ExitFullScreen,
+            WindowAction::ToggleFullScreen,
+        ] {
+            assert_eq!(
+                window.apply(MAIN_WINDOW_LABEL, action),
+                Err("the window has no full screen on a phone".to_owned())
+            );
+        }
         assert_eq!(seen(), (true, true, false));
 
         shown.set(false);

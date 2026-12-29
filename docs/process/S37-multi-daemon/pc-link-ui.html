@@ -1,0 +1,152 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PC 연결 UI 시안</title><style>
+:root{--bg:#121419;--win:#1b1e25;--panel:#20242c;--line:#2f3540;--fg:#dde1e8;--muted:#8a93a3;--accent:#6fa8ff;--ok:#4fbf7f;--warn:#e0b25a;--bad:#e06a6a;--later:#c9a050;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:13px/1.55 "Segoe UI","Malgun Gothic",sans-serif;margin:0;padding:24px max(16px,env(safe-area-inset-left,0px))}
+h1{font-size:16px;margin:0 0 4px}.sub{color:var(--muted);font-size:12px}
+.note{color:var(--muted);font-size:12px;margin:0 0 16px}
+.tag{font-size:10px;color:var(--later);border:1px solid #6a5520;border-radius:3px;padding:0 4px;margin-left:6px;font-weight:normal}
+.btn{display:inline-block;background:#2a2f3a;border:1px solid #3a4150;color:#cdd;padding:2px 9px;border-radius:4px;font-size:12px;margin-left:4px;white-space:nowrap}
+.ok{background:#2d5a3d;border-color:#3d7a52}.no{background:#5a2d2d;border-color:#7a3d3d}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px}.g{background:var(--ok)}.x{background:#666}.a{background:var(--warn)}
+.stage{position:relative;max-width:900px}
+.win{border:1px solid #3a4150;border-radius:8px;background:var(--win);overflow:hidden;box-shadow:0 10px 30px #0006}
+.titlebar{display:flex;align-items:center;padding:7px 12px;background:#171a20;border-bottom:1px solid var(--line);font-size:12px;color:var(--muted)}.titlebar .sp{flex:1}
+.body{display:flex;min-height:640px}
+.nav{width:170px;border-right:1px solid var(--line);padding:10px 0;flex:none}.nav div{padding:7px 16px;color:#99a}.nav .on{background:#2a3247;color:#fff}.nav .dim{color:#555}
+.main{flex:1;min-width:0;padding:6px 20px 20px}
+.sec{padding:14px 0;border-bottom:1px solid var(--line)}.sec:last-child{border-bottom:none}
+.sec h2{font-size:13px;margin:0 0 8px;color:#9fb4e0;display:flex;align-items:center;gap:6px}.sec h2 .sp{flex:1}
+.num{display:inline-flex;width:18px;height:18px;border-radius:50%;background:#2a3247;color:#cfe;font-size:11px;align-items:center;justify-content:center}
+.req{background:#3a3220;border:1px solid #5a4a20;border-radius:6px;padding:8px 10px}.req h2{color:var(--warn)}
+.card{display:flex;align-items:center;gap:6px;margin-top:6px;background:#2a2618;padding:6px 8px;border-radius:4px}.card .t{flex:1;min-width:0}
+.row{display:flex;align-items:center;padding:6px 4px;border-bottom:1px solid #262a33}.row:last-child{border-bottom:none}.row .n{flex:1;min-width:0}
+.m{color:var(--muted);font-size:12px;margin-left:6px}
+.exp{background:#191c22;padding:6px 10px 8px 24px;color:#aab;font-size:12px;border-bottom:1px solid #262a33}
+.id{font-family:Consolas,monospace;background:#111;padding:2px 6px;border-radius:3px}
+.f{display:flex;align-items:center;margin:5px 0;gap:8px}.f label{width:120px;color:#99a;flex:none}.f .in{flex:1;background:#14161b;border:1px solid #333;color:#ccd;padding:3px 8px;border-radius:3px}
+.fold{color:var(--muted)}.later{opacity:.75}
+.dlg{position:static;margin-top:16px;width:380px;max-width:100%;border:1px solid #556;border-radius:8px;background:#232834;padding:12px 14px;box-shadow:0 12px 40px #000a}
+.dlg h3{font-size:13px;margin:0 0 8px}.res{margin-top:8px;padding:6px 8px;border-radius:4px;font-size:12px}
+.r1{background:#1f3a2a;color:#9fe0b8}.r2{background:#3a3220;color:#f0d090}.r3{background:#2a2a2e;color:#c8c8d0;border-left:3px solid var(--bad)}
+.call{position:absolute;font-size:11px;color:var(--accent)}
+.flow{margin-top:22px;max-width:900px;display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.flow div{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px}.flow b{color:#cfe}
+
+section{margin:34px 0 0;max-width:900px}section>h2{font-size:15px;margin:0 0 4px}
+.tabrow{display:flex;align-items:center;gap:4px;background:#171a20;border:1px solid var(--line);border-radius:6px;padding:5px 8px;max-width:900px}
+.tab{padding:3px 12px;border-radius:4px;background:#232833;color:#aab;font-size:12px}.tab.on{background:#2a3247;color:#fff}.tabrow .sp{flex:1}
+.gear{border:1px dashed var(--accent);border-radius:4px;padding:1px 7px;color:var(--accent)}
+table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{color:var(--muted);font-weight:600}
+.tw{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:6px}
+.os{width:420px;max-width:100%;background:#f3f3f3;color:#111;border-radius:6px;border:1px solid #999;font-size:12px}
+.os .ttl{background:#fff;padding:6px 10px;border-bottom:1px solid #ddd;display:flex}.os .ttl span{flex:1}.os .bd{padding:10px 12px}
+.os .bt{display:inline-block;border:1px solid #888;background:#fff;padding:2px 10px;margin-left:4px;border-radius:3px}
+.tree{width:280px;background:var(--panel);border:1px solid var(--line);border-radius:6px}.th{display:flex;align-items:center;padding:6px 10px;border-bottom:1px solid var(--line);font-weight:600}.th .sp{flex:1}
+.grp{padding:4px 10px;color:#9fb4e0;font-size:12px;background:#1a1d24;border-bottom:1px solid #262a33}.ag{padding:3px 10px 3px 24px;border-bottom:1px solid #22262e}
+.dd{width:170px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:12px;line-height:1.9}
+.gone{opacity:.6;text-decoration:line-through}
+.chk{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px}.chk div{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 12px;font-size:12px}
+.hint{color:var(--muted);font-size:12px;margin:-2px 0 8px 128px;max-width:60ch}.help{color:var(--accent);font-size:12px;margin-left:6px;cursor:pointer;white-space:nowrap}
+.danger{margin-top:14px;padding-top:10px;border-top:1px dashed #5a3030}.danger .hint{margin-left:0}
+.soon{white-space:nowrap;font-size:10px;color:var(--muted);border:1px solid var(--line);border-radius:3px;padding:0 5px;margin-left:6px;font-weight:normal}
+.later .btn{opacity:.5}
+.master{display:flex;align-items:center;gap:10px;background:#1f2a22;border:1px solid #2f4a36;border-radius:6px;padding:8px 12px}
+.sw{display:inline-block;width:30px;height:16px;border-radius:9px;background:#3a4150;position:relative;margin-right:8px;vertical-align:middle}.sw::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:#aab}.sw.on{background:#3d7a52}.sw.on::after{left:16px;background:#e8fff0}
+.window{background:#1d2a3a;border:1px solid #2f4a6a;border-radius:6px;padding:6px 10px;margin:4px 0;font-size:12px}
+</style></head><body>
+<section><h2>탭줄</h2><div class="tabrow"><span class="tab on">작업 1</span><span class="tab">작업 2</span><span class="sp"></span><span class="gear">⚙</span></div></section>
+<section><h2>설정 — PC 연결</h2><div class="stage"><div class="win">
+<div class="titlebar">설정<span class="sp"></span>— ☐ ✕</div>
+<div class="body">
+<div class="nav"><div class="on">PC 연결</div><div class="dim">단축키 <span class="soon">준비 중</span></div><div class="dim">우클릭 메뉴 <span class="soon">준비 중</span></div></div>
+<div class="main">
+
+<div class="sec"><div class="master"><span class="sw on"></span><b>다른 PC와 연결</b><span class="m">내 다른 PC와 우편과 에이전트 목록을 주고받습니다</span></div>
+</div>
+
+<div class="sec"><div class="req"><h2>확인이 필요한 요청</h2>
+<div class="card"><span class="t">에이전트 「builder」에서 PC 「회사PC」를 추가하도록 허용하시겠습니까?</span><span class="btn ok">허용</span><span class="btn no">거부</span><span class="btn">거부 및 다시 묻지 않음</span></div>
+<div class="card"><span class="t">「집PC」에서 연결을 요청했습니다. 이 PC를 추가하시겠습니까?<br><span class="id" style="font-size:11px">7c21 d0e4 a9f1 52be 08c3 77d1 4f20 9a6e 1b5c 3e88 0d47 c2f9 6a13 3c08 b8f3</span><br><span class="m">상대 PC 설정의 「현재 PC」 ID와 같은지 확인하세요. 내 PC가 맞는 경우에만 추가하세요.</span></span><span class="btn ok">추가</span><span class="btn">무시</span></div>
+</div></div>
+
+<div class="sec"><h2>현재 PC</h2>
+<div class="f"><label>이름</label><span class="in">desk-home</span><span class="m">다른 PC에 「desk-home」로 표시됩니다</span></div>
+<div class="f"><label>ID</label><span class="id" style="white-space:normal">7c21 d0e4 a9f1 52be 08c3 77d1 4f20 9a6e 1b5c 3e88 0d47 c2f9 6a13 3c08 b8f3</span><span class="btn">복사</span></div>
+</div>
+
+<div class="sec"><h2>다른 PC<span class="sp"></span><span class="btn">새 PC 연결 허용</span><span class="btn">다른 PC 추가</span></h2>
+<div class="window">● 다른 PC의 연결 요청 받는 중 (4:32) <span class="btn">허용 중지</span></div>
+<div class="row"><span class="n"><span class="dot g"></span>회사PC <span class="m">연결됨</span></span><span class="btn">편집</span></div>
+<div class="row"><span class="n"><span class="dot a"></span>거실PC <span class="m">연결 요청됨 · 상대 수락 대기</span></span><span class="btn">편집</span></div>
+<div class="row"><span class="n"><span class="dot x"></span>노트북 <span class="m">연결 끊김 · 최근 연결: 2시간 전</span></span><span class="btn">편집</span></div>
+</div>
+
+<div class="sec"><h2>근처 PC</h2>
+<div class="row"><span class="n">study-pc <span class="m">· …4e0a · 192.168.0.31</span></span><span class="btn ok">추가</span></div>
+
+</div>
+
+<div class="sec"><h2>연결 방법</h2>
+<div class="row"><span class="n"><span class="sw on"></span>같은 네트워크</span></div>
+<div class="hint" style="margin-left:34px">같은 공유기 안의 PC를 찾고, 이 PC 이름을 같은 네트워크에 알립니다. 서버를 거치지 않습니다.</div>
+<div class="row"><span class="n"><span class="sw on"></span>릴레이 서버 <span class="in" style="margin-left:10px;padding:1px 8px">기본 (n0)</span></span></div>
+<div class="hint" style="margin-left:34px">공유기가 있어도 어디서나 ID만으로 연결합니다. 릴레이 운영자는 ID와 IP를 알지만 내용은 못 봅니다. 직접 띄운 서버 주소로 바꿀 수 있습니다.</div>
+<div class="row"><span class="n"><span class="sw"></span>외부 직접 연결 <span class="in" style="margin-left:10px;padding:1px 8px">포트 47120</span></span></div>
+<div class="hint" style="margin-left:34px">서버 없이 IP:포트로 바로 연결합니다. 받는 PC의 공유기에서 이 포트를 열어야 합니다.</div>
+<div class="row"><span class="n"><span class="sw"></span>주소 조회 서버 <span class="in" style="margin-left:10px;padding:1px 8px">기본 (n0)</span></span></div>
+<div class="hint" style="margin-left:34px">켜면 이 PC의 ID와 IP를 조회 서버에 등록합니다. 상대가 다른 릴레이를 쓸 때도 찾을 수 있게 됩니다.</div>
+</div>
+
+<div class="sec later"><h2>앱 연결 <span class="soon">준비 중</span></h2>
+<div class="row"><span class="n">내 데몬에 붙을 수 있는 앱 <span class="m">노트북의 앱 (전체) · 휴대폰 (보기 + 승인)</span></span><span class="btn">+ 앱 연결 코드</span></div>
+<div class="row"><span class="n">이 앱이 붙는 데몬 <span class="m">이 PC 데몬 (기본)</span></span><span class="btn">+ 원격 데몬</span></div>
+</div>
+
+<div class="sec"><div class="danger" style="margin-top:0;padding-top:0;border-top:none"><span class="btn no">새 ID 키 만들기…</span><div class="hint" style="margin:4px 0 0">ID가 바뀌어 모든 PC와 다시 연결해야 합니다.</div></div></div>
+</div>
+</div></div></div>
+</div>
+</div></div></div>
+</div></section>
+<section><h2>다른 PC 추가 창</h2>
+<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start">
+<div><div class="cap">열었을 때</div><div class="dlg" style="margin-top:0;width:330px"><h3>다른 PC 추가</h3>
+<div class="f"><label style="width:50px">ID</label><span class="in">a83f5e…a7e2b</span></div>
+<div class="m" style="margin:-2px 0 6px 58px">상대 PC의 설정 › PC 연결 › 현재 PC에서 ID를 복사해 붙여 넣으세요</div>
+<div class="f"><label style="width:50px">이름</label><span class="in">거실PC</span></div>
+
+
+<div style="text-align:right;margin-top:8px"><span class="btn">닫기</span><span class="btn ok">추가</span></div></div></div>
+<div><div class="cap">연결하는 중</div><div class="dlg" style="margin-top:0;width:330px"><h3>다른 PC 추가</h3>
+<div class="f"><label style="width:50px">ID</label><span class="in" style="opacity:.6">a83f5e…a7e2b</span></div>
+<div class="m" style="margin:-2px 0 6px 58px">상대 PC의 설정 › PC 연결 › 현재 PC에서 ID를 복사해 붙여 넣으세요</div>
+<div class="f"><label style="width:50px">이름</label><span class="in" style="opacity:.6">거실PC</span></div>
+
+<div style="text-align:right;margin-top:8px"><span class="btn">취소</span><span class="btn ok" style="opacity:.75">◐ 연결하는 중…</span></div></div></div>
+<div><div class="cap">응답 없음</div><div class="dlg" style="margin-top:0;width:330px"><h3>다른 PC 추가</h3>
+<div class="f"><label style="width:50px">ID</label><span class="in">a83f5e…a7e2b</span></div>
+<div class="m" style="margin:-2px 0 6px 58px">상대 PC의 설정 › PC 연결 › 현재 PC에서 ID를 복사해 붙여 넣으세요</div>
+<div class="f"><label style="width:50px">이름</label><span class="in">거실PC</span></div>
+
+<div class="res r3" style="margin-top:4px">응답이 없습니다. 상대 PC가 켜져 있는지, ID가 맞는지 확인하세요.</div>
+<div style="text-align:right;margin-top:8px"><span class="btn">닫기</span><span class="btn ok">다시 시도</span></div></div></div>
+<div><div class="cap">편집 ([편집]으로 열기)</div><div class="dlg" style="margin-top:0;width:300px"><h3>「회사PC」 편집</h3>
+<div class="f"><label style="width:50px">ID</label><span class="in" style="color:#889">9d04…c71</span></div>
+<div class="f"><label style="width:50px">이름</label><span class="in">회사PC</span></div>
+<div style="display:flex;margin-top:8px"><span class="btn no" style="margin-left:0">제거</span><span style="flex:1"></span><span class="btn">닫기</span><span class="btn ok">저장</span></div></div></div>
+</div>
+</div></section>
+<section><h2>승인 팝업</h2><div class="os"><div class="ttl"><span>Engram — 승인 필요</span>✕</div><div class="bd">
+<b>에이전트 「builder」에서 PC 「회사PC」를 추가하도록 허용하시겠습니까?</b><br>요청한 에이전트: builder (3fa2…)<br>추가할 PC: 「회사PC」<br>ID: 9d04 e2a1 … b1c7 1<br>승인하면 이 PC가 회사PC와 연결되고, 회사PC의 에이전트가 이 PC의 에이전트에게 우편을 보낼 수 있습니다.
+<div style="text-align:right;margin-top:10px"><span class="bt">허용</span><span class="bt">거부</span><span class="bt">거부 및 다시 묻지 않음</span></div></div></section>
+<section><h2>에이전트 트리</h2><div style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start">
+<div class="tree"><div class="th">에이전트<span class="sp"></span><span class="btn">PC: 전체 ▾</span></div>
+<div class="grp">이 PC</div><div class="ag">● builder <span class="m">작업 중</span></div><div class="ag">○ reviewer <span class="m">대기</span></div>
+<div class="grp">회사PC <span class="m">연결됨</span></div><div class="ag">● ue-build <span class="m">작업 중</span></div><div class="ag">○ docs <span class="m">잠듦</span></div>
+<div class="grp" style="color:#667">노트북 <span class="m">끊김 — 끊기기 전 목록</span></div><div class="ag" style="color:#667">○ test-runner</div></div>
+<div><div class="dd">☑ 이 PC<br>☑ 회사PC<br>☑ 노트북</div></div>
+<div class="tree"><div class="th">에이전트<span class="sp"></span><span class="btn">PC: 회사PC ▾</span></div>
+<div class="grp">회사PC <span class="m">연결됨</span></div><div class="ag">● ue-build <span class="m">작업 중</span></div><div class="ag">○ docs <span class="m">잠듦</span></div></div>
+</div>
+</section>
+</body></html>

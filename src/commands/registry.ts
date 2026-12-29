@@ -150,6 +150,12 @@ export interface Command {
    */
   oncePerPress?: true
   /**
+   * Its key also runs it while a dialog is open, when every other row waits (`handleKeydown`). ★Only for what a person needs to get the window itself
+   * back★: a dialog is answered before anything beneath it changes (ADR-0484).
+   */
+  // ADR-0580
+  underModal?: true
+  /**
    * A key run's failure this command expects (ADR-0237): matched failures keep only the warn line; any other failure of a key run
    * shows the key-run failure band (`dispatch.runFromKey`).
    */

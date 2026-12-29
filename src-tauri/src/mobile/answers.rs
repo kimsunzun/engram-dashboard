@@ -33,6 +33,7 @@ pub(super) const ROLE: WindowRoleReply = WindowRoleReply {
 pub(super) const FRAME: WindowFrame = WindowFrame {
     restored: None,
     maximized: false,
+    fullscreen: false,
     insets: NO_INSETS,
     focused: true,
     caption: CaptionChrome {

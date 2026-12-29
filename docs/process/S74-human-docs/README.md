@@ -5,7 +5,7 @@ People get one folder, `docs/human/` — picture pages in English and Korean tha
 - Canonical ADR: ADR-0545.
 - Research: `docs/research/human-docs-folder-naming-2026-12-24.md` · `docs/research/docs-folder-naming-2026-12-25.md`.
 - Tracking: T-216 (the rest of the doc cleanup).
-- Pages the user steered by: `.claude/explain/2026-12-24-docs-structure.html` (its "how much structure goes where" figure is wrong — pictures are drawn from the code, not from `architecture.md`) · `.claude/explain/2026-12-25-claude-reading-flow.html`.
+- Pages the user steered by: `docs-structure.html` (its "how much structure goes where" figure is wrong — pictures are drawn from the code, not from `architecture.md`) · `claude-reading-flow.html`.
 
 ## Done
 

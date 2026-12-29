@@ -1,7 +1,7 @@
 # S37 TRD — PC-link UI redo, the settings slot and how PCs find each other
 
 - Status: draft 3.5 · 2026-12-07 (the user's decisions after draft 2 folded in: approval route by app presence with an in-app popup, agent card copy, an address-lookup toggle, the audited screen and add / edit dialogs, the redial cap confirmed; every code claim re-read after the master merge `868140c3` · `f220a803`, master `f58937fa`) · before PRD+TRD review · canonical ADRs: ADR-0394 · ADR-0410 · ADR-0392 · ADR-0388 (all amended by this step — ADRs to write, §7), ADR-0060 · ADR-0428 (govern the new slot content kind; no change), ADR-0055 · ADR-0307 (LLM path), ADR-0443 · ADR-0447 (tray-only launch, no-UI refusals), ADR-0446 (failure reporting), ADR-0429 (popups in the top layer), ADR-0372 · ADR-0373 · ADR-0406 (UI text), ADR-0064 · ADR-0065 (co-located registration precedent).
-- PRD: `prd-pc-link-ui.md` (draft 3.5). Parent: `trd.md` (S37). Spec: `.claude/explain/2026-11-27-pc-link-ui.html` (the approved screen).
+- PRD: `prd-pc-link-ui.md` (draft 3.5). Parent: `trd.md` (S37). Spec: `pc-link-ui.html` (the approved screen).
 - Claims marked **(unverified)** were not checked against code or vendor source in this draft; the rest were read in this repo after the merge or in the pinned crates (`iroh` 1.4.1, `iroh-base` / `iroh-relay` / `iroh-dns` 1.5.0, `iroh-mdns-address-lookup` 0.6.1).
 
 ## 1. Scope and PRD relation

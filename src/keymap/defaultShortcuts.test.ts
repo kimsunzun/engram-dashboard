@@ -12,10 +12,10 @@ vi.mock('../api/clientFactory', () => ({
 }))
 
 import '../commands/contributions' // side-effect: every command and default row
-import { handleKeydown } from '../commands/keybindings'
+import { handleKeydown, pauseKeybindings } from '../commands/keybindings'
 import { getCommand, register, type Command, type CommandArgs } from '../commands/registry'
 
-const COMMANDS = ['tab.create', 'tab.close', 'tab.next', 'tab.previous', 'tab.switchByIndex', 'slot.closeOrTab', 'slot.focusNext', 'slot.focusPrevious', 'slot.toggleExpand', 'window.zoomIn', 'window.zoomOut', 'window.zoomReset', 'settings.open']
+const COMMANDS = ['tab.create', 'tab.close', 'tab.next', 'tab.previous', 'tab.switchByIndex', 'slot.closeOrTab', 'slot.focusNext', 'slot.focusPrevious', 'slot.toggleExpand', 'window.zoomIn', 'window.zoomOut', 'window.zoomReset', 'window.toggleFullScreen', 'settings.open']
 const ran = vi.fn<(id: string, args: CommandArgs | undefined) => void>()
 
 beforeAll(() => {
@@ -36,7 +36,8 @@ beforeEach(() => {
       <div class="engram-slot-frame" data-slot-id="s1"><div class="xterm"><textarea id="terminal"></textarea></div></div>
       <div class="engram-slot-frame" data-slot-id="s2"><div data-rich-live="1" data-agent-id="a1"><textarea id="chat"></textarea></div></div>
       <div class="engram-slot-frame" data-slot-id="s3"><div data-reference-graph><div id="graph" tabindex="0"></div></div></div>
-    </div>`
+    </div>
+    <div data-engram-overlay="1"><input id="popup" /></div>`
 })
 afterEach(() => {
   document.body.innerHTML = ''
@@ -48,6 +49,7 @@ const NAMED: Record<string, [key: string, code: string]> = {
   '=': ['=', 'Equal'],
   '-': ['-', 'Minus'],
   f6: ['F6', 'F6'],
+  f11: ['F11', 'F11'],
   enter: ['Enter', 'Enter'],
   tab: ['Tab', 'Tab'],
   'keypad plus': ['+', 'NumpadAdd'],
@@ -91,10 +93,11 @@ const EVERYWHERE: [key: string, command: string, args: CommandArgs][] = [
   ['ctrl+keypad minus', 'window.zoomOut', {}],
   ['ctrl+0', 'window.zoomReset', {}],
   ['ctrl+keypad 0', 'window.zoomReset', {}],
+  ['f11', 'window.toggleFullScreen', {}],
 ]
 
 describe('default shortcuts', () => {
-  it.each(['tabbar', 'chat', 'terminal', 'graph'])('focus in the %s: the keys that switch tabs and slots, the zoom keys and the settings key are the app\'s', on => {
+  it.each(['tabbar', 'chat', 'terminal', 'graph'])('focus in the %s: the keys that switch tabs and slots, the zoom keys, the full screen key and the settings key are the app\'s', on => {
     for (const [key, command, args] of EVERYWHERE) {
       ran.mockClear()
       expect(press(key, on), key).toBe(true)
@@ -130,6 +133,7 @@ describe('default shortcuts', () => {
     ['ctrl+keypad plus', 'terminal', 'window.zoomIn', 1],
     ['ctrl+-', 'chat', 'window.zoomOut', 1],
     ['ctrl+0', 'terminal', 'window.zoomReset', 1],
+    ['f11', 'terminal', 'window.toggleFullScreen', 1],
     ['ctrl+tab', 'terminal', 'tab.next', 3],
     ['ctrl+shift+tab', 'chat', 'tab.previous', 3],
     ['ctrl+2', 'terminal', 'tab.switchByIndex', 3],
@@ -144,6 +148,24 @@ describe('default shortcuts', () => {
   it.each(['ctrl+keypad 0 without NumLock', 'ctrl+shift+-', '=', '-', '0'])('%s is not a zoom key', key => {
     expect(press(key, 'terminal')).toBe(false)
     expect(ran).not.toHaveBeenCalled()
+  })
+
+  // ADR-0580
+  it('F11 also from an open popup', () => {
+    expect(press('f11', 'popup')).toBe(true)
+    expect(ran.mock.calls.map(([id]) => id)).toEqual(['window.toggleFullScreen'])
+  })
+
+  // ADR-0580
+  it('under a dialog F11 is the only key of the app', () => {
+    const release = pauseKeybindings()
+    try {
+      const taken = [...EVERYWHERE.map(([key]) => key), 'ctrl+t', 'ctrl+w'].filter(key => press(key, 'chat'))
+      expect(taken).toEqual(['f11'])
+      expect(ran.mock.calls.map(([id]) => id)).toEqual(['window.toggleFullScreen'])
+    } finally {
+      release()
+    }
   })
 
   // ADR-0574

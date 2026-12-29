@@ -231,6 +231,79 @@ describe('a held key (oncePerPress)', () => {
   })
 })
 
+// ADR-0580
+describe('a command that runs under a dialog (underModal)', () => {
+  const F11: KeyboardEventInit = { key: 'F11', code: 'F11' }
+  const setup = () => {
+    const [allowed, other] = [vi.fn(), vi.fn()]
+    register({ id: 'allowed', title: () => 'allowed', oncePerPress: true, underModal: true, run: allowed })
+    register({ id: 'tab.next', title: () => 'next', run: other })
+    registerDefaultKeybindings([{ key: 'f11', area: 'global', command: 'allowed' }])
+    return { allowed, other }
+  }
+
+  it('runs once per press while paused, its repeats are taken, and no other key gets through', () => {
+    const { allowed, other } = setup()
+    install()
+    pause()
+    expect(fire(document.body, F11).defaultPrevented).toBe(true)
+    expect(fire(document.body, { ...F11, repeat: true }).defaultPrevented).toBe(true)
+    expect(allowed).toHaveBeenCalledTimes(1)
+    expect(fire(document.body).defaultPrevented).toBe(false)
+    expect(other).not.toHaveBeenCalled()
+    fire(document.body, F11)
+    expect(allowed).toHaveBeenCalledTimes(2)
+  })
+
+  it('a composing key, and a key an unbind row takes away, stay with the dialog', () => {
+    const { allowed } = setup()
+    const f = fakeKeybindingsClient()
+    install(f.client)
+    pause()
+    expect(fire(document.body, { ...F11, isComposing: true }).defaultPrevented).toBe(false)
+    f.set({ rev: 1, file: 'ok', bindings: [{ key: 'f11', command: null }] })
+    expect(fire(document.body, F11).defaultPrevented).toBe(false)
+    expect(allowed).not.toHaveBeenCalled()
+  })
+
+  it('the key held when the dialog came up goes to the dialog: its repeats are not taken', () => {
+    const { allowed } = setup()
+    register({ id: 'opens', title: () => 'opens', oncePerPress: true, run: () => void pause() })
+    registerDefaultKeybindings([{ key: 'ctrl+w', area: 'global', command: 'opens' }])
+    install()
+    const W: KeyboardEventInit = { key: 'w', code: 'KeyW', ctrlKey: true }
+    expect(fire(document.body, W).defaultPrevented).toBe(true)
+    expect(fire(document.body, { ...W, repeat: true }).defaultPrevented).toBe(false)
+    // Also where the dialog put the focus: a field of its own.
+    expect(fire(document.body.appendChild(document.createElement('input')), { ...W, repeat: true }).defaultPrevented).toBe(false)
+    expect(allowed).not.toHaveBeenCalled()
+  })
+
+  // ADR-0577 decision 2
+  it.each([
+    ['under the dialog', true],
+    ['before it came up', false],
+  ])('its key pressed %s and held: no repeat runs it or reaches the terminal, with the dialog open or gone', (_when, underDialog) => {
+    const { allowed } = setup()
+    install()
+    const box = document.body.appendChild(document.createElement('div'))
+    box.className = 'xterm'
+    const input = box.appendChild(document.createElement('textarea'))
+    const got: string[] = []
+    input.addEventListener('keydown', e => {
+      if (!handleKeydown(e)) got.push(e.key)
+    })
+    let release = underDialog ? pause() : null
+    fire(document.body, F11)
+    release ??= pause()
+    fire(document.body.appendChild(document.createElement('input')), { ...F11, repeat: true })
+    release()
+    fire(input, { ...F11, repeat: true })
+    expect(allowed).toHaveBeenCalledTimes(1)
+    expect(got).toEqual([])
+  })
+})
+
 // The focus goes on into a terminal or a text field while the key that sent it there is still down.
 describe('a held key whose press was for something else', () => {
   const ENTER: KeyboardEventInit = { key: 'Enter', code: 'Enter' }

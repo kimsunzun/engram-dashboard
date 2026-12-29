@@ -61,6 +61,7 @@ export const ko = {
     raise: '창 앞으로 내기',
     hideAll: '모든 창 숨기기',
     showAll: '모든 창 보이기',
+    toggleFullScreen: '전체 화면 설정/해제',
     zoomIn: '확대',
     zoomOut: '축소',
     zoomReset: '확대/축소 다시 설정',

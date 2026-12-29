@@ -97,6 +97,7 @@ pub fn window_frame(
     let minimized = window.is_minimized().unwrap_or(false);
     let seen = FrameSeen {
         minimized,
+        fullscreen: window.is_fullscreen().unwrap_or(false),
         attrs,
         geom: geom_of(&window),
         focused: crate::pc::windows::window_ctl::is_foreground(&window),
@@ -146,6 +147,7 @@ fn push(window: &Window, minimized: bool, attrs: WindowAttrs, focused: bool) {
     let geom = if minimized { None } else { geom_of(window) };
     let seen = FrameSeen {
         minimized,
+        fullscreen: window.is_fullscreen().unwrap_or(false),
         attrs,
         geom,
         focused,

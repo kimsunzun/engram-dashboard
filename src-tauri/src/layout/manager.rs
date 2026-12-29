@@ -130,7 +130,7 @@ pub struct SlotPx {
     pub content: RectF64,
 }
 
-/// The window's last normal (neither minimized nor maximized) position. `x`·`y` = physical outer position (`outer_position` as is), `w`·`h` = logical inner size (`inner_size` divided by the window's scale); restore places it with the same pair (why the position is not logical: the `state::landing` head; TRD S21-storage §6-3).
+/// The window's last normal (not minimized, maximized or full screen) position. `x`·`y` = physical outer position (`outer_position` as is), `w`·`h` = logical inner size (`inner_size` divided by the window's scale); restore places it with the same pair (why the position is not logical: the `state::landing` head; TRD S21-storage §6-3).
 ///
 /// The four values are always finite and `w` · `h` > 0 — only [`Self::new`] creates it. Non-finite floats go out to JSON as `null`, and a window of size 0 is not visible even when restored.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -165,13 +165,14 @@ impl WindowBounds {
     }
 }
 
-/// One set read with the window getters (`is_minimized` · `is_maximized` · position). ★All read before taking the `ViewManager` lock★ — no OS calls while holding the layout lock (`apply.rs` head).
+/// One set read with the window getters (`is_minimized` · `is_maximized` · `is_fullscreen` · position). ★All read before taking the `ViewManager` lock★ — no OS calls while holding the layout lock (`apply.rs` head).
 ///
 /// `bounds` = the position read then — `None` if it could not be read (getter failure · [`WindowBounds::new`] refusal). (TRD S21-storage §6-3)
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindowPlacement {
     pub minimized: bool,
     pub maximized: bool,
+    pub fullscreen: bool,
     pub bounds: Option<WindowBounds>,
 }
 
@@ -196,17 +197,20 @@ impl WindowAttrs {
     /// Records one set of getters — `true` if changed. `memo` = this window's memory of the immediately previous read ([`PlacementMemo`]).
     ///
     /// - While minimized nothing changes: unminimizing returns to the state before it (including whether maximized), which is what the next restore sets up.
+    /// - In full screen nothing changes either: `bounds` and `maximized` are the memory of the window there was before it, which leaving (`layout::window_ctl`), a restart and a reopening after Close windows give back.
     /// - If maximized, only that marker is set and `bounds` stays at the normal position before maximizing (F8). ★But if the position the immediately previous read recorded as normal equals the position read now, that read is reverted★: when the user maximizes, tao emits `Moved` before the maximize marker is set (tao 0.35 `platform_impl/windows/event_loop.rs`: `Moved` at `WM_WINDOWPOSCHANGED`, then `WM_SIZE` sets the marker), so the maximized rectangle was recorded once as normal. tauri-plugin-window-state does the same via `prev_x` · `prev_y`. ★Do not drop the "same position" condition★: tao's `maximize` sets the marker first so there is no wrongly recorded read, and reverting without the condition would discard the real normal read (e.g. a size the boot restore applied).
     /// - If normal, the marker is lowered and `bounds` is recorded (if `None`, the previous value stays).
+    // ADR-0580
     pub(crate) fn observe(&mut self, seen: WindowPlacement, memo: &mut PlacementMemo) -> bool {
         let before = *self;
         let WindowPlacement {
             minimized,
             maximized,
+            fullscreen,
             bounds,
         } = seen;
         let last = memo.last.take();
-        if !minimized {
+        if !minimized && !fullscreen {
             self.maximized = maximized;
             if maximized {
                 if let (Some((written, prior)), Some(now)) = (last, bounds) {
@@ -3973,6 +3977,7 @@ mod tests {
         WindowPlacement {
             minimized: false,
             maximized: false,
+            fullscreen: false,
             bounds: Some(bounds(x)),
         }
     }
@@ -4105,6 +4110,7 @@ mod tests {
             WindowPlacement {
                 minimized: false,
                 maximized: true,
+                fullscreen: false,
                 bounds: Some(bounds(-8.0)),
             },
         )
@@ -4121,6 +4127,7 @@ mod tests {
             WindowPlacement {
                 minimized: true,
                 maximized: false,
+                fullscreen: false,
                 bounds: Some(bounds(-32000.0)),
             },
         )
@@ -4145,6 +4152,7 @@ mod tests {
             WindowPlacement {
                 minimized: false,
                 maximized: false,
+                fullscreen: false,
                 bounds: None,
             },
         )
@@ -4156,7 +4164,62 @@ mod tests {
         WindowPlacement {
             minimized: false,
             maximized,
+            fullscreen: false,
             bounds: Some(bounds(x)),
+        }
+    }
+
+    // ADR-0580: what is saved, reopened after Close windows and given back on leaving is this entry, so it must not move on the way. Entering from maximized passes the normal size inside the job: no event reads it there.
+    #[test]
+    fn full_screen_leaves_the_window_there_was_before_it_in_the_model() {
+        let seen = |minimized, fullscreen, x| WindowPlacement {
+            minimized,
+            fullscreen,
+            ..reading(false, x)
+        };
+        for label in [MAIN_WINDOW_LABEL, "slot-popup-1"] {
+            for maximized in [false, true] {
+                let mut mgr = ViewManager::new();
+                mgr.create_window("slot-popup-1").unwrap();
+                mgr.observe_window_placement(label, reading(false, 80.0))
+                    .unwrap();
+                if maximized {
+                    mgr.observe_window_placement(label, reading(true, -8.0))
+                        .unwrap();
+                }
+                let before = mgr.window_attrs(label).unwrap();
+                assert_eq!(
+                    (before.bounds, before.maximized),
+                    (Some(bounds(80.0)), maximized)
+                );
+                let rev = mgr.attrs_rev();
+                for (step, now) in [
+                    ("entered", seen(false, true, 0.0)),
+                    ("hidden and shown", seen(false, true, 0.0)),
+                    ("minimized", seen(true, true, -32000.0)),
+                    ("back from minimized", seen(false, true, 0.0)),
+                    ("on another monitor", seen(false, true, 1920.0)),
+                    (
+                        "maximize flag set by the OS",
+                        WindowPlacement {
+                            maximized: true,
+                            ..seen(false, true, 0.0)
+                        },
+                    ),
+                ] {
+                    mgr.observe_window_placement(label, now).unwrap();
+                    assert_eq!(mgr.window_attrs(label).unwrap(), before, "{label} {step}");
+                }
+                assert_eq!(mgr.attrs_rev(), rev, "nothing to save");
+                // Left: the window reads as it did before.
+                let left = if maximized {
+                    reading(true, -8.0)
+                } else {
+                    reading(false, 80.0)
+                };
+                mgr.observe_window_placement(label, left).unwrap();
+                assert_eq!(mgr.window_attrs(label).unwrap(), before, "{label} left");
+            }
         }
     }
 
@@ -6841,6 +6904,7 @@ mod tests {
         let maximized = |bounds| WindowPlacement {
             minimized: false,
             maximized: true,
+            fullscreen: false,
             bounds,
         };
         // Reuse even if the normal position has not been seen yet.
@@ -6890,6 +6954,7 @@ mod tests {
             WindowPlacement {
                 minimized: false,
                 maximized: true,
+                fullscreen: false,
                 bounds: WindowBounds::new(0.0, 0.0, 2560.0, 1400.0),
             },
         )

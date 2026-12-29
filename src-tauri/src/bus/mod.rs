@@ -98,13 +98,14 @@ pub(crate) use window_verbs::show_all_reply;
 // Generation 44: `slot.expand` · `slot.collapse` join; the area row and the `tab.list` row gain `expanded`; the `tab.dock` summary names the
 //   refusal of a tab that one area fills (ADR-0574).
 // Generation 45: `window.getZoom` · `window.setZoom` join; the `window.list` row gains `zoom_level` (ADR-0578).
+// Generation 46: `window.enterFullScreen` · `window.exitFullScreen` join; the `window.list` row gains `fullscreen` (ADR-0580).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 45;
+    catalog_version: 46;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content) · `expanded` = one area fills the tab (slot.expand).
     struct TabRow {
@@ -182,8 +183,8 @@ declare_commands! {
     }
 
     /// One window — window_id = the same window across restarts (the value to pass as the window argument) · window = label (only within that run) · number = the visible
-    /// window number (reused — not accepted as a window argument) · main = whether it is the main window · visible · minimized · maximized = the OS
-    /// state at that moment · focused = whether that window is the OS foreground window. A window whose OS window could not be read has all four false. zoom_level = its zoom (window.getZoom).
+    /// window number (reused — not accepted as a window argument) · main = whether it is the main window · visible · minimized · maximized · fullscreen = the OS
+    /// state at that moment (a window in full screen is not maximized) · focused = whether that window is the OS foreground window. A window whose OS window could not be read has all five false. zoom_level = its zoom (window.getZoom).
     struct WindowRow {
         window_id: String,
         window: String,
@@ -192,6 +193,7 @@ declare_commands! {
         visible: bool,
         minimized: bool,
         maximized: bool,
+        fullscreen: bool,
         focused: bool,
         zoom_level: i32,
     }
@@ -447,7 +449,7 @@ declare_commands! {
         window: String,
     } -> ok WindowMinimizeOk {} errors [CONFLICT];
 
-    /// Maximizes the window (no-op if already maximized). A window that is not visible (hidden · before its first paint) is deferred without touching the screen,
+    /// Maximizes the window (no-op if already maximized; a window in full screen leaves it first). A window that is not visible (hidden · before its first paint) is deferred without touching the screen,
     /// and shows maximized when that window is shown — deferred = true. window is the same as tab.create (window_id or a label within the same run ·
     /// numbers are not accepted).
     #[effect(Write)]
@@ -458,7 +460,7 @@ declare_commands! {
         deferred: bool,
     } errors [CONFLICT];
 
-    /// Restores a maximized window to its original size (no-op if not maximized · also a no-op for a visible minimized window — first window.raise). A window that is not
+    /// Restores a maximized window to its original size (no-op if not maximized · also a no-op for a visible minimized window — first window.raise; a window in full screen leaves it for its original size). A window that is not
     /// visible (hidden · before its first paint) is deferred without touching the screen, and shows at its original size when that window is shown — deferred =
     /// true. window is the same as tab.create (window_id or a label within the same run · numbers are not accepted).
     #[effect(Write)]
@@ -483,6 +485,28 @@ declare_commands! {
         pending: bool,
     } errors [CONFLICT];
 
+    // ADR-0580
+    /// Lets the window cover its whole monitor, the taskbar included, and hides its title row with the tabs (no-op if it does already). It is not
+    /// kept over a restart. Only for the window in front: full screen would bring any other one there, so a window behind another one, minimized,
+    /// hidden or before its first paint is CONFLICT and the message says what to do first. window is the same as tab.create (window_id or a label
+    /// within the same run · numbers are not accepted).
+    #[effect(Write)]
+    #[since(46)]
+    "window.enterFullScreen" => args WindowEnterFullScreenArgs {
+        window: String,
+    } -> ok WindowEnterFullScreenOk {} errors [CONFLICT];
+
+    // ADR-0580
+    /// Ends full screen: the window is maximized again, or has the place and size from before (no-op if it is not in full screen). A minimized or
+    /// hidden window in full screen is CONFLICT — first window.raise or window.showAll; it comes back in full screen. A window that was maximized
+    /// before may come to the front when it leaves. window is the same as tab.create (window_id or a label within the same run · numbers are not
+    /// accepted).
+    #[effect(Write)]
+    #[since(46)]
+    "window.exitFullScreen" => args WindowExitFullScreenArgs {
+        window: String,
+    } -> ok WindowExitFullScreenOk {} errors [CONFLICT];
+
     /// Hides all windows (to the tray — the same as closing main). To bring them back, window.showAll or window.raise.
     #[effect(Write)]
     #[since(20)]
@@ -490,7 +514,7 @@ declare_commands! {
 
     /// Shows all hidden windows — without stealing focus (if another app is in front, it only shows them). Windows before their first paint are skipped (they show
     /// by themselves soon). focused = whether main is then the OS foreground window. ui = shown · building — ui=building → the UI is being built; call again.
-    /// With no UI open, this opens it. Until then window.create and the actions on one window (minimize · maximize · unmaximize · raise) refuse; window.close
+    /// With no UI open, this opens it. Until then window.create and the actions on one window (minimize · maximize · unmaximize · raise · enterFullScreen · exitFullScreen) refuse; window.close
     /// still removes a saved popout from the layout (on main there is nothing to hide), window.hideAll does nothing, and reads such as window.list answer from the layout model.
     /// CONFLICT with args.ui=failed → the UI cannot open in this app session; a person must restart Engram. CONFLICT without args → Engram is quitting.
     /// TIMEOUT → the show did not answer in time and may still run; call again.

@@ -22,6 +22,8 @@ const BANNED = new Set([
   'unminimize',
   // ADR-0578: the zoom is asked for with invoke `zoom_window`.
   'setZoom',
+  // ADR-0580: with invoke `window_control`.
+  'setFullscreen',
 ])
 const RECEIVERS = new Set(['Window', 'WebviewWindow', 'Webview'])
 const TEST_FILE = /\.test\.tsx?$/
@@ -47,6 +49,7 @@ w['maximize']()
 getCurrentWebviewWindow().setFocus()
 getCurrentWebviewWindow().setZoom(1.2)
 getCurrentWebview().setZoom(1.2)
+getCurrentWindow().setFullscreen(true)
 function takesWindow({ destroy }: Window) {
   return destroy
 }
@@ -79,6 +82,7 @@ const PROBE_HITS = [
   'setFocus',
   'setZoom',
   'setZoom',
+  'setFullscreen',
   'destroy',
   'toggleMaximize',
   'minimize',
@@ -215,7 +219,7 @@ describe('AC10 — the web does not call the Tauri window control API', () => {
 // Window control calls from the web (forms the type check cannot see, including invoke `plugin:window|…`) are rejected by the shell without that permission, so we separately measure that no capability gives the web window or webview control permission. `core:window:allow-start-dragging` (title bar drag — U8a) is allowed since it does not change window state.
 const CAPABILITY_DIR = `${ROOT}/src-tauri/capabilities`
 const BANNED_PERMISSIONS = new Set([
-  ...['close', 'destroy', 'minimize', 'maximize', 'unmaximize', 'toggle-maximize', 'show', 'hide', 'set-focus', 'unminimize'].map(
+  ...['close', 'destroy', 'minimize', 'maximize', 'unmaximize', 'toggle-maximize', 'show', 'hide', 'set-focus', 'unminimize', 'set-fullscreen'].map(
     name => `core:window:allow-${name}`,
   ),
   ...['webview-close', 'webview-hide', 'webview-show', 'set-webview-focus', 'set-webview-zoom'].map(name => `core:webview:allow-${name}`),
@@ -269,8 +273,8 @@ function readCapabilities(): CapabilityRead {
 }
 
 describe('AC10 support — no capability gives the web window · webview control permission', () => {
-  it('the self-test of the verdict — forbidden names 15 · wildcard is caught and title row drag · the default bundle pass', () => {
-    expect(BANNED_PERMISSIONS.size).toBe(15)
+  it('the self-test of the verdict — forbidden names 16 · wildcard is caught and title row drag · the default bundle pass', () => {
+    expect(BANNED_PERMISSIONS.size).toBe(16)
     for (const id of [...BANNED_PERMISSIONS, 'core:window:allow-*', 'core:webview:allow-*', 'core:window:*']) {
       expect(isBannedPermission(id), id).toBe(true)
     }

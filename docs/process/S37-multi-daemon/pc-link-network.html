@@ -1,0 +1,167 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>PC 연결 네트워크 구조</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* layout: one reading column; each section = picture first, then the few sentences the picture can't carry */
+:root{--bg:#14171c;--panel:#1c2028;--fg:#dfe3ea;--muted:#8e97a6;--line:#3a4250;--accent:#6fb3ff;--ok:#5cc58a;--warn:#e0b25a;
+--body:"IBM Plex Sans KR","Malgun Gothic",sans-serif;--mono:"IBM Plex Mono",Consolas,monospace;color-scheme:dark}
+@media (prefers-color-scheme: light){:root:not([data-theme="dark"]){--bg:#f6f7f9;--panel:#ffffff;--fg:#1d2330;--muted:#5d6676;--line:#c8ced8;--accent:#1f6fd1;--ok:#1f8a4f;--warn:#a06a00;color-scheme:light}}
+:root[data-theme="light"]{--bg:#f6f7f9;--panel:#ffffff;--fg:#1d2330;--muted:#5d6676;--line:#c8ced8;--accent:#1f6fd1;--ok:#1f8a4f;--warn:#a06a00;color-scheme:light}
+body{background:var(--bg);color:var(--fg);font:15px/1.7 var(--body);margin:0}
+main{max-width:860px;margin:0 auto;padding-block:32px 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:36px}
+h1{font-size:24px;margin:0;text-wrap:balance}h2{font-size:18px;margin:0 0 10px;text-wrap:balance}
+.lead{color:var(--fg);font-size:16px;margin:6px 0 0}.muted{color:var(--muted)}
+p{margin:8px 0;max-width:68ch}ul{margin:6px 0;padding-left:20px}li{margin:3px 0}
+figure{margin:12px 0;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px;overflow-x:auto}
+figcaption{color:var(--muted);font-size:13px;margin-top:8px}
+svg{max-width:100%;height:auto;display:block;color:var(--fg);font-family:var(--body)}
+table{border-collapse:collapse;width:100%;font-size:14px}th,td{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top}th{color:var(--muted);font-weight:600}
+.tw{overflow-x:auto}code{font-family:var(--mono);font-size:13px}
+details{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px}summary{cursor:pointer;font-weight:600}
+.k{color:var(--ok);font-weight:600}.w{color:var(--warn);font-weight:600}
+</style>
+</head><body><main>
+<header><h1>PC 연결 네트워크 구조</h1>
+<p class="lead">두 PC는 <b>주소 찾기 → 연결 → 신뢰 목록 확인</b> 세 단계로 연결됩니다. 앞의 둘은 iroh가 하고, 마지막 「신뢰 목록 확인」은 저희 규칙이며 <b>양쪽이 서로를 추가해야</b> 통과합니다.</p></header>
+
+
+<section id="ways"><h2>0. 연결 방법 정리 — 이것만 보면 됨</h2>
+<p>세 방법 모두 <b>상대 PC의 ID</b>는 필요합니다(누구인지 확인용). 다른 건 <b>상대에게 어떻게 닿느냐</b>입니다. 기본은 셋 다 꺼짐이고, 필요한 것만 켭니다.</p>
+<figure><svg viewBox="0 0 820 470" role="img" aria-label="같은 망 직접, 외부 직접(포트 열림), 릴레이 경유 세 가지 연결 방법">
+<defs><marker id="z" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<text x="20" y="28" font-size="14" font-weight="600" fill="#6fb3ff">A. 같은 망 — 서버 없음</text>
+<rect x="60" y="44" width="300" height="80" rx="8" fill="none" stroke="currentColor" stroke-dasharray="4 4" opacity=".6"/><text x="70" y="60" font-size="11" fill="currentColor" opacity=".7">같은 공유기</text>
+<rect x="80" y="72" width="90" height="36" rx="6" fill="none" stroke="currentColor"/><text x="125" y="95" text-anchor="middle" font-size="12" fill="currentColor">집PC</text>
+<rect x="250" y="72" width="90" height="36" rx="6" fill="none" stroke="currentColor"/><text x="295" y="95" text-anchor="middle" font-size="12" fill="currentColor">노트북</text>
+<line x1="172" y1="90" x2="248" y2="90" stroke="#5cc58a" stroke-width="2" marker-start="url(#z)" marker-end="url(#z)"/>
+<text x="400" y="80" font-size="12" fill="currentColor">같은 망 방송으로 서로 찾음 → 직접 연결</text><text x="400" y="98" font-size="12" fill="currentColor" opacity=".7">밖으로 나가는 것 없음 · 같은 망에 PC 이름이 보임</text>
+
+<text x="20" y="168" font-size="14" font-weight="600" fill="#6fb3ff">B. 외부 직접 — 서버 없음, 받는 쪽 준비 필요</text>
+<rect x="60" y="184" width="130" height="80" rx="8" fill="none" stroke="currentColor" stroke-dasharray="4 4" opacity=".6"/><text x="70" y="200" font-size="11" fill="currentColor" opacity=".7">집 공유기</text>
+<rect x="80" y="212" width="90" height="36" rx="6" fill="none" stroke="currentColor"/><text x="125" y="235" text-anchor="middle" font-size="12" fill="currentColor">집PC</text>
+<rect x="240" y="184" width="150" height="80" rx="8" fill="none" stroke="currentColor" stroke-dasharray="4 4" opacity=".6"/><text x="250" y="200" font-size="11" fill="currentColor" opacity=".7">회사 공유기 (포트 열림)</text>
+<rect x="270" y="212" width="90" height="36" rx="6" fill="none" stroke="currentColor"/><text x="315" y="235" text-anchor="middle" font-size="12" fill="currentColor">회사PC</text>
+<line x1="172" y1="230" x2="268" y2="230" stroke="#5cc58a" stroke-width="2" marker-end="url(#z)"/>
+<text x="420" y="220" font-size="12" fill="currentColor">ID + 회사 공유기의 IP:포트를 직접 입력</text><text x="420" y="238" font-size="12" fill="currentColor" opacity=".7">회사PC 쪽에 포트 포워딩 등 준비가 있어야 함</text><text x="420" y="256" font-size="12" fill="currentColor" opacity=".7">밖으로 나가는 것 없음</text>
+
+<text x="20" y="310" font-size="14" font-weight="600" fill="#6fb3ff">C. 릴레이 경유 — 어디서나, 준비 없음</text>
+<rect x="60" y="326" width="130" height="80" rx="8" fill="none" stroke="currentColor" stroke-dasharray="4 4" opacity=".6"/><text x="70" y="342" font-size="11" fill="currentColor" opacity=".7">집 공유기</text>
+<rect x="80" y="354" width="90" height="36" rx="6" fill="none" stroke="currentColor"/><text x="125" y="377" text-anchor="middle" font-size="12" fill="currentColor">집PC</text>
+<rect x="470" y="326" width="130" height="80" rx="8" fill="none" stroke="currentColor" stroke-dasharray="4 4" opacity=".6"/><text x="480" y="342" font-size="11" fill="currentColor" opacity=".7">회사 공유기</text>
+<rect x="490" y="354" width="90" height="36" rx="6" fill="none" stroke="currentColor"/><text x="535" y="377" text-anchor="middle" font-size="12" fill="currentColor">회사PC</text>
+<rect x="285" y="420" width="100" height="32" rx="6" fill="none" stroke="#e0b25a"/><text x="335" y="441" text-anchor="middle" font-size="12" fill="#e0b25a">릴레이 서버</text>
+<line x1="150" y1="392" x2="290" y2="425" stroke="currentColor" stroke-dasharray="5 4" marker-end="url(#z)"/><line x1="510" y1="392" x2="382" y2="425" stroke="currentColor" stroke-dasharray="5 4" marker-end="url(#z)"/>
+<line x1="172" y1="364" x2="488" y2="364" stroke="#5cc58a" stroke-width="2" marker-start="url(#z)" marker-end="url(#z)"/><text x="330" y="356" text-anchor="middle" font-size="11" fill="#5cc58a">뚫리면 직접 연결로 바뀜</text>
+<text x="620" y="360" font-size="12" fill="currentColor">ID만 입력</text><text x="620" y="378" font-size="12" fill="currentColor" opacity=".7">양쪽이 릴레이에 밖으로 연결해 둠</text><text x="620" y="396" font-size="12" fill="currentColor" opacity=".7">릴레이는 ID·IP를 앎, 내용은 못 봄</text><text x="620" y="414" font-size="12" fill="currentColor" opacity=".7">릴레이 = n0 기본 또는 내 서버</text>
+</svg><figcaption>양쪽 다 공유기 안이고 포트 준비가 없으면 C만 됩니다. 이건 공유기 구조 때문이라 모든 앱이 같습니다.</figcaption></figure>
+<div class="tw"><table>
+<tr><th>방법</th><th>입력</th><th>서버</th><th>밖에 알려지는 것</th></tr>
+<tr><td>A. 같은 망</td><td>목록에서 클릭</td><td>없음</td><td>같은 망 안에 PC 이름·ID</td></tr>
+<tr><td>B. 외부 직접</td><td>ID + IP:포트</td><td>없음</td><td>없음 (대신 받는 쪽 포트를 열어야 함)</td></tr>
+<tr><td>C. 릴레이</td><td>ID</td><td>릴레이 (n0 또는 내 서버)</td><td>릴레이 운영자에게 ID·IP. 공용 조회 서버 등록은 하지 않음 (Reason Network 방식)</td></tr>
+</table></div></section>
+
+<section><h2>1. 세 단계 한눈에</h2>
+<figure>
+<svg viewBox="0 0 820 300" role="img" aria-label="PC A와 PC B가 찾기, 잇기, 신뢰 목록 확인 세 단계를 거쳐 연결된다">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect x="20" y="110" width="140" height="80" rx="8" fill="none" stroke="currentColor"/><text x="90" y="142" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">집PC (A)</text><text x="90" y="164" text-anchor="middle" font-size="12" fill="currentColor" opacity=".7">ID = 공개키</text>
+<rect x="660" y="110" width="140" height="80" rx="8" fill="none" stroke="currentColor"/><text x="730" y="142" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">회사PC (B)</text><text x="730" y="164" text-anchor="middle" font-size="12" fill="currentColor" opacity=".7">ID = 공개키</text>
+<text x="300" y="30" text-anchor="middle" font-size="13" font-weight="600" fill="#6fb3ff">① 주소 찾기 — B의 주소는?</text>
+<rect x="215" y="42" width="170" height="26" rx="5" fill="none" stroke="currentColor" opacity=".6"/><text x="300" y="60" text-anchor="middle" font-size="12" fill="currentColor">같은 망: mDNS 방송</text>
+<rect x="215" y="74" width="170" height="26" rx="5" fill="none" stroke="currentColor" opacity=".6"/><text x="300" y="92" text-anchor="middle" font-size="12" fill="currentColor">주소 조회 서버에 질문</text>
+<rect x="215" y="106" width="170" height="26" rx="5" fill="none" stroke="currentColor" opacity=".6"/><text x="300" y="124" text-anchor="middle" font-size="12" fill="currentColor">직접 입력한 ip:port</text>
+<text x="520" y="30" text-anchor="middle" font-size="13" font-weight="600" fill="#6fb3ff">② 연결 — 암호화된 통로</text>
+<line x1="160" y1="170" x2="660" y2="170" stroke="currentColor" stroke-width="2" marker-end="url(#ar)" marker-start="url(#ar)"/><text x="410" y="162" text-anchor="middle" font-size="12" fill="currentColor">직접 연결 (같은 망 · 구멍 뚫기 성공)</text>
+<line x1="160" y1="182" x2="380" y2="245" stroke="currentColor" stroke-dasharray="5 4"/><line x1="440" y1="245" x2="660" y2="182" stroke="currentColor" stroke-dasharray="5 4"/>
+<rect x="380" y="232" width="60" height="26" rx="5" fill="none" stroke="currentColor"/><text x="410" y="250" text-anchor="middle" font-size="12" fill="currentColor">릴레이</text>
+<text x="410" y="278" text-anchor="middle" font-size="12" fill="currentColor" opacity=".7">직접이 안 되면 릴레이 경유 — 내용은 암호화된 채 지나감</text>
+<text x="730" y="222" text-anchor="middle" font-size="13" font-weight="600" fill="#5cc58a">③ 신뢰 목록 확인</text><text x="730" y="240" text-anchor="middle" font-size="12" fill="currentColor">B의 신뢰 목록에</text><text x="730" y="256" text-anchor="middle" font-size="12" fill="currentColor">A가 있나?</text>
+</svg>
+<figcaption>A가 B에 닿으려면 B의 주소를 찾고(①), 통로를 열고(②), B의 신뢰 목록에 A가 있어야(③) 합니다. 반대 방향도 같습니다.</figcaption></figure>
+<ul>
+<li><b>ID가 곧 공개키</b>라서 ①에서 주소를 몰라도 ID로 찾을 수 있고, ②에서 상대가 그 ID의 진짜 주인인지(비밀키를 가졌는지)를 자동으로 확인합니다.</li>
+<li>②까지는 누구나 시도할 수 있습니다. 그래서 ③이 실제로 막는 단계입니다 — 목록에 없는 PC는 통로가 열려도 바로 끊깁니다.</li>
+</ul></section>
+
+<section><h2>2. 왜 양쪽 다 추가해야 하나 (상호 연결)</h2>
+<figure>
+<svg viewBox="0 0 820 250" role="img" aria-label="A가 B를 추가하면 B 화면에 연결 시도로 뜨고, B가 A를 추가하면 연결된다">
+<defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<text x="150" y="24" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">집PC (A)</text><text x="590" y="24" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">회사PC (B)</text>
+<line x1="150" y1="34" x2="150" y2="240" stroke="currentColor" opacity=".35"/><line x1="590" y1="34" x2="590" y2="240" stroke="currentColor" opacity=".35"/>
+<text x="20" y="64" font-size="12" fill="currentColor">1 · A: B의 ID 추가</text>
+<line x1="150" y1="80" x2="588" y2="80" stroke="currentColor" marker-end="url(#ar2)"/><text x="370" y="74" text-anchor="middle" font-size="12" fill="currentColor">접속 시도</text>
+<text x="605" y="84" font-size="12" fill="#e0b25a">목록에 A 없음 → 거절,</text><text x="605" y="100" font-size="12" fill="#e0b25a">「연결을 시도한 PC」에 기록</text>
+<text x="20" y="128" font-size="12" fill="#e0b25a">A 화면: 「상대가 아직</text><text x="20" y="144" font-size="12" fill="#e0b25a">이 PC를 추가하지 않음」</text>
+<text x="605" y="160" font-size="12" fill="currentColor">2 · B: 그 기록에서 [추가]</text>
+<line x1="152" y1="200" x2="588" y2="200" stroke="#5cc58a" stroke-width="2.5" marker-end="url(#ar2)" marker-start="url(#ar2)"/><text x="370" y="192" text-anchor="middle" font-size="12" fill="#5cc58a">양쪽 목록에 서로 있음 → 연결됨</text>
+<text x="370" y="228" text-anchor="middle" font-size="12" fill="currentColor" opacity=".7">ID를 옮기는 건 1번 한 번뿐 — B는 기록된 ID로 클릭만 합니다</text>
+</svg>
+<figcaption>한쪽만 추가하면 「신뢰 목록 확인」에서 막힙니다. 막힌 쪽 화면에 시도 기록이 남아서, 그쪽은 ID를 입력하지 않고 [추가]만 누르면 됩니다.</figcaption></figure>
+<p><b>왜 한쪽 승인으로 끝내지 않나:</b> 연결된 PC는 상대 PC의 에이전트에게 우편으로 일을 시킬 수 있습니다. 그래서 양쪽 주인이 각자 「이 PC를 믿는다」고 표시해야 열리게 했습니다. Syncthing도 같은 방식(양쪽에서 서로 추가)입니다.</p></section>
+
+<section><h2>3. 같은 망 찾기를 넣으면 바뀌는 것</h2>
+<div class="tw"><table>
+<tr><th></th><th>지금</th><th>같은 망 찾기 추가 후</th></tr>
+<tr><td>1번(A가 B 추가)</td><td>B의 ID를 복사해 옮겨 붙여넣기</td><td>A 칸의 「이 네트워크에서 찾은 PC: 회사PC · …c71 [추가]」 클릭</td></tr>
+<tr><td>2번(B가 A 추가)</td><td>시도 기록에서 [추가]</td><td>그대로</td></tr>
+<tr><td>양쪽 승인</td><td>필요</td><td><span class="k">그대로 필요</span> — 찾기는 ID 옮기는 수고만 없앰</td></tr>
+<tr><td>범위</td><td>어디서나</td><td>같은 공유기·스위치 구간(같은 서브넷)만. 회사가 멀티캐스트를 막으면 안 됨</td></tr>
+</table></div>
+<p><span class="w">주의</span> 같은 망의 다른 Engram 사용자에게도 내 PC 이름이 보입니다. 이름은 사용자가 정한 것을 보내고, 설정의 「같은 네트워크의 PC 찾기」로 끌 수 있습니다. 방송된 이름은 사칭될 수 있어서 ID 뒷자리를 함께 보여 줍니다.</p></section>
+
+<section><h2>4. 연결되면 오가는 것 / 안 오가는 것</h2>
+<ul>
+<li><span class="k">오감</span> 에이전트 우편(<code>builder@회사PC</code> 또는 이름만), 에이전트 목록(이름·상태)</li>
+<li><span class="w">안 오감</span> 다른 PC 에이전트의 대화·터미널 화면, 에이전트 띄우기·직접 입력 — 이건 「앱이 다른 PC 데몬에 붙기」(별도 주제)에서 다룹니다</li>
+<li>주소 조회·릴레이 서버(기본값 n0 공용)가 보는 것은 PC ID와 IP 주소뿐이고 내용은 못 봅니다</li>
+</ul></section>
+
+
+<section><h2>5. 어디에 무엇이 올라가나</h2>
+<div class="tw"><table>
+<tr><th>정보</th><th>같은 망 방송</th><th>공용 주소 조회 서버 (n0)</th><th>누가 볼 수 있나</th></tr>
+<tr><td>PC 이름</td><td>올림 (같은 망 찾기를 켰을 때)</td><td><span class="k">안 올림</span></td><td>같은 공유기 안의 Engram 사용자</td></tr>
+<tr><td>ID + 지금 IP·릴레이 주소</td><td>올림</td><td>올림 (주소 조회를 켰을 때 — 기본값)</td><td><b>내 ID를 아는 사람만</b> 내 지금 IP를 알아냄. 서버의 ID 목록을 훑어볼 방법은 없음</td></tr>
+<tr><td>대화·우편 내용</td><td>—</td><td>—</td><td>아무도 (연결된 두 PC만, 암호화)</td></tr>
+</table></div>
+<p>주소 조회를 끄면 공용 서버에 아무것도 올라가지 않습니다. 대신 멀리 있는 PC는 PC 추가 때 <code>ip:port</code>를 직접 넣어야 합니다.</p></section>
+
+<section><h2>6. 남이 내 ID로 연결 요청을 보내면</h2>
+<figure>
+<svg viewBox="0 0 820 230" role="img" aria-label="남의 PC가 내 ID로 연결을 시도하면 내 화면에 그 PC의 ID가 뜨고 내가 추가하지 않으면 아무 일도 없다">
+<defs><marker id="ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<text x="140" y="24" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">모르는 PC</text><text x="600" y="24" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">내 PC</text>
+<line x1="140" y1="34" x2="140" y2="220" stroke="currentColor" opacity=".35"/><line x1="600" y1="34" x2="600" y2="220" stroke="currentColor" opacity=".35"/>
+<line x1="140" y1="70" x2="596" y2="70" stroke="currentColor" marker-end="url(#ar3)"/><text x="370" y="62" text-anchor="middle" font-size="12" fill="currentColor">내 ID를 알아내 연결 시도</text>
+<text x="612" y="76" font-size="12" fill="#e0b25a">「연결을 시도한 PC: 4b1e…90a」</text><text x="612" y="92" font-size="12" fill="#e0b25a">→ 내가 [추가]를 안 누르면 끝</text>
+<line x1="140" y1="140" x2="596" y2="140" stroke="currentColor" stroke-dasharray="5 4" marker-end="url(#ar3)"/><text x="370" y="132" text-anchor="middle" font-size="12" fill="currentColor">「내가 회사PC다」라고 사칭</text>
+<text x="612" y="146" font-size="12" fill="#5cc58a">불가 — 회사PC의 비밀키가 없어서</text><text x="612" y="162" font-size="12" fill="#5cc58a">연결 단계에서 바로 탈락</text>
+<text x="370" y="205" text-anchor="middle" font-size="12" fill="currentColor" opacity=".75">계속 시도하면 [무시]로 그 ID를 막음</text>
+</svg>
+<figcaption>남은 「내 PC인 척」은 못 하고, 「자기 PC로 요청」만 보낼 수 있습니다. 수락 카드에 상대 ID 전체를 보여 주고 「상대 PC 설정의 ID와 모든 자리가 같은지 확인」을 안내합니다.</figcaption></figure></section>
+
+<section><h2>7. 「PC 연결 켜기」 — 제안 화면</h2>
+<p>PC 연결은 기본으로 꺼져 있고, 켤 때 무엇이 밖으로 나가는지 보여 주고 고르게 합니다. 에이전트가 켜 달라고 하면 같은 내용이 승인 팝업으로 뜹니다.</p>
+<figure><div style="max-width:520px;border:1px solid currentColor;border-radius:8px;padding:14px 16px;opacity:.95">
+<b>PC 연결 켜기</b>
+<p style="margin:6px 0 10px">이 PC를 내 다른 PC와 연결합니다. 켜는 동안 아래 정보가 밖으로 나갑니다.</p>
+<div>☑ <b>같은 네트워크에서 찾기</b><div style="opacity:.75;font-size:13px;margin-left:22px">같은 공유기의 PC에 이 PC 이름(desk-home)을 알립니다.</div></div>
+<div style="margin-top:8px">☑ <b>멀리 있는 PC가 ID로 찾기</b><div style="opacity:.75;font-size:13px;margin-left:22px">공용 서버(n0)에 이 PC의 ID와 지금 IP를 등록합니다. 내 ID를 아는 사람만 찾을 수 있습니다. 끄면 멀리 있는 PC는 주소를 직접 넣어야 합니다.</div></div>
+<div style="margin-top:12px;font-size:13px;opacity:.85"><b>연결 방법</b> ① 이 PC의 ID를 연결할 PC에 알려 주세요. ② 그 PC에서 「+ 다른 PC 추가」로 ID를 넣으면 ③ 이 PC에 「연결을 시도한 PC」가 뜹니다. ID가 맞는지 확인하고 [추가]를 누르세요.</div>
+<div style="text-align:right;margin-top:12px"><span style="border:1px solid currentColor;border-radius:4px;padding:2px 10px">취소</span> <span style="border:1px solid #5cc58a;color:#5cc58a;border-radius:4px;padding:2px 10px">켜기</span></div>
+</div><figcaption>켠 뒤에는 설정의 PC 연결 탭 맨 위에 「PC 연결: 켜짐 [끄기]」가 보이고, 두 체크는 네트워크 설정에서 바꿉니다.</figcaption></figure></section>
+
+<details><summary>용어 찾아보기</summary>
+<div class="tw"><table>
+<tr><th>용어</th><th>뜻</th></tr>
+<tr><td>ID (공개키)</td><td>PC마다 처음 쓸 때 자동 생성되는 긴 문자열. 알려 줘도 되는 값</td></tr>
+<tr><td>비밀키</td><td>ID와 짝인 비밀. 그 PC 안에 Windows 계정으로 잠가 둠(DPAPI)</td></tr>
+<tr><td>mDNS</td><td>같은 망 안에 「나 여기 있어」를 방송하는 방식. 공유기를 못 넘음</td></tr>
+<tr><td>주소 조회 서버</td><td>각 PC가 「내 ID는 지금 이 주소」를 올려 두는 곳. 망이 달라도 ID로 주소를 찾게 해 줌</td></tr>
+<tr><td>구멍 뚫기 (hole punching)</td><td>두 PC가 각자 공유기 뒤에 있어도 직접 통로를 여는 기법. 실패하면 릴레이</td></tr>
+<tr><td>릴레이</td><td>직접 연결이 안 될 때 암호화된 데이터를 대신 전달해 주는 중계 서버</td></tr>
+<tr><td>신뢰 목록</td><td>이 PC가 연결을 허용하는 PC들의 ID 목록. 서명돼 있어 바깥에서 고치면 기능이 꺼짐</td></tr>
+</table></div></details>
+</main></body></html>
