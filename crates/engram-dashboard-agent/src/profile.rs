@@ -9,11 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use engram_dashboard_base::time::now_epoch_ms;
-use engram_dashboard_platform::fs::{path_key, PathKey};
+use engram_dashboard_platform::fs::{path_key, same_path, PathKey};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::failure::AgentFailureKind;
+use crate::launch::BlockReason;
 use crate::profile_edit::{Attachments, PresetPathRename, Rewritten};
 use crate::session_id::SessionId;
 use crate::types::AgentId;
@@ -366,9 +367,10 @@ pub struct AgentProfile {
     ///   (ADR-0171 layer 3) and exempts file-format compatibility. The type has no serde derive, so deleting this skip fails to compile
     ///   (`failure::AgentFailureKind`).
     /// ★Writing points★: `manager::AgentManager::note_activation_result` (success = clear / failure = record) — its comment is the
-    ///   canonical 「why」 — and a preparing launch's failure settlement (`manager/preparing.rs`, ADR-0475). More callers
-    ///   would split the causality (cf. ADR-0127). The refusals that record nothing and leave an older record: `leaves_no_failure`
-    ///   (`manager/activation.rs`).
+    ///   canonical 「why」 —, `note_refused` beside it (refused before a process) and a preparing launch's failure settlement
+    ///   (`manager/preparing.rs`, ADR-0475). More callers would split the causality (cf. ADR-0127). The refusals that record
+    ///   nothing: `leaves_no_failure` (`manager/activation.rs`). A changed working folder ends the record of a refusal that was
+    ///   about the old one ([`ProfileRegistry::try_set_workspace`]).
     /// ★A snapshot cannot revert it★: `upsert_preserving_hierarchy` keeps the live value.
     // ADR-0172
     // ADR-0582
@@ -383,18 +385,22 @@ pub struct AgentProfile {
     #[serde(skip)]
     pub last_failure_reason: Option<String>,
 
-    /// The rows only the launch check finds ([`crate::launch::LaunchBlocked::launch_only`]) that the last launch a person
-    /// asked for from the screen was refused with — the roster summary shows them beside the rows it resolves itself,
-    /// so a refusal of an agent whose block window does not open (only the Default slot on) stays visible at
-    /// its row. Empty = none.
-    /// ★Its own rule, not [`Self::last_failure`]'s★: a screen launch refused by a block writes it; a launch of any
-    ///   caller that starts a process clears it — the checks it holds passed — on the codex ready branches too, where
-    ///   ADR-0202 keeps `last_failure`. A bus or boot launch never writes it (its caller gets the rows in its reply).
-    ///   One writer: `manager::AgentManager::note_refusal`. Memory only, as `last_failure`.
+    /// The rows only the launch check finds ([`crate::launch::LaunchBlocked::launch_only`]) that the last
+    /// launch was refused with — the roster summary shows them beside the rows it resolves itself, so a refusal another agent asked
+    /// for, or of an agent whose block window does not open (only the Default slot on), stays visible at its row.
+    /// Empty = none.
+    /// ★One record with [`Self::last_failure`]★: rows here = `last_failure` was written by the refusal that met them. A refusal
+    ///   writes both in one section, whoever asked for the launch (the screen, the bus, a boot restore), and every other write of
+    ///   `last_failure` drops the rows — the registry's writers hold the rule ([`ProfileRegistry::set_last_failure`] ·
+    ///   [`ProfileRegistry::set_last_refusal`]), not their callers. What disproves the rows ends both
+    ///   ([`ProfileRegistry::end_last_refusal`]): a launch that starts a process, also on a link that reports ready — where ADR-0202
+    ///   keeps every failure without rows —, and a later check that looked at them again.
+    ///   Memory only, as `last_failure`.
     // ADR-0172
     // ADR-0202
+    // ADR-0583
     #[serde(skip)]
-    pub last_refusal: Vec<crate::launch::BlockReason>,
+    pub last_refusal: Vec<BlockReason>,
 
     pub auto_restore: bool,
 
@@ -1135,13 +1141,16 @@ impl ProfileRegistry {
     /// ★Known and accepted residual of `None`★: no axis to compare, so it writes unconditionally, right after the observation (a few
     ///   commands wide). Closing it needs failed spawns to carry a generation
     ///   (a `spawn_agent` error-type change, separate).
-    /// ★Two callers★: `AgentManager::note_activation_result` and a preparing launch's failure settlement (`manager/preparing.rs` —
-    ///   with `reason`, ADR-0475); `pub(crate)` lets **the compiler** keep another write path out of the daemon/shell. The one
-    ///   other write is a kind-scoped clear ([`Self::clear_last_failure_of`]).
+    /// ★Two callers★: `AgentManager::note_activation_result` and a pending launch's open that started without a link
+    ///   (`manager/preparing.rs`); `pub(crate)` lets **the compiler** keep another write path out of the daemon/shell. The other
+    ///   writes: a refusal ([`Self::set_last_refusal`]), a kind-scoped clear ([`Self::clear_last_failure_of`]) and the end of a
+    ///   refusal's record ([`Self::end_last_refusal`] · [`Self::try_set_workspace`]).
+    /// ★Kept refusal rows go with the write★ — they were the reason of the failure this one replaces ([`AgentProfile::last_refusal`]).
     /// ★No disk write — does not take `mutate` (as `epoch_for_spawn`)★: the field is `#[serde(skip)]`, so saving changes no byte.
     /// `reason` = the record's text ([`AgentProfile::last_failure_reason`]) — written with `kind`, so clearing the kind clears it.
     // ADR-0172
     // ADR-0475
+    // ADR-0583
     pub(crate) fn set_last_failure(
         &self,
         id: AgentId,
@@ -1149,12 +1158,45 @@ impl ProfileRegistry {
         kind: Option<AgentFailureKind>,
         reason: Option<String>,
     ) -> bool {
+        self.write_failure(id, incarnation, kind, reason, Vec::new())
+    }
+
+    /// Records a launch refused with `rows` — the launch-only rows of its block, empty for a refusal of another kind — and the
+    ///   failure they are the reason of, in one section; the contract is [`Self::set_last_failure`]'s. Callers:
+    ///   `AgentManager::note_refused` and a preparing launch's failure settlement (`manager/preparing.rs`).
+    // ADR-0172
+    // ADR-0583
+    pub(crate) fn set_last_refusal(
+        &self,
+        id: AgentId,
+        incarnation: Option<u32>,
+        kind: AgentFailureKind,
+        reason: Option<String>,
+        rows: Vec<BlockReason>,
+    ) -> bool {
+        self.write_failure(id, incarnation, Some(kind), reason, rows)
+    }
+
+    /// The one body of [`Self::set_last_failure`] and [`Self::set_last_refusal`]: the kind, its reason and its rows change together.
+    fn write_failure(
+        &self,
+        id: AgentId,
+        incarnation: Option<u32>,
+        kind: Option<AgentFailureKind>,
+        reason: Option<String>,
+        rows: Vec<BlockReason>,
+    ) -> bool {
         let mut guard = self.lock();
         match guard.map.get_mut(&id) {
             Some(p) if incarnation.is_some_and(|e| e != p.epoch) => false,
-            Some(p) if p.last_failure != kind || p.last_failure_reason != reason => {
+            Some(p)
+                if p.last_failure != kind
+                    || p.last_failure_reason != reason
+                    || p.last_refusal != rows =>
+            {
                 p.last_failure = kind;
                 p.last_failure_reason = reason;
+                p.last_refusal = rows;
                 true
             }
             _ => false,
@@ -1176,28 +1218,25 @@ impl ProfileRegistry {
             Some(p) if p.epoch == incarnation && p.last_failure == Some(kind) => {
                 p.last_failure = None;
                 p.last_failure_reason = None;
+                p.last_refusal.clear();
                 true
             }
             _ => false,
         }
     }
 
-    /// Records/clears [`AgentProfile::last_refusal`] — the same contract as [`Self::set_last_failure`]: `true` if the
-    /// value changed; `incarnation` `Some(epoch)` writes only while it is the profile's current epoch, `None` (a
-    /// refusal before any incarnation) writes at once. No disk write (the field is `#[serde(skip)]`). ★One caller★:
-    /// `AgentManager::note_refusal`.
-    // ADR-0172
-    pub(crate) fn set_last_refusal(
-        &self,
-        id: AgentId,
-        incarnation: Option<u32>,
-        rows: Vec<crate::launch::BlockReason>,
-    ) -> bool {
+    /// Ends the record of a refusal that no longer holds: its rows and the failure they were the reason of. A last failure with no
+    ///   rows stays — this says nothing about it. `incarnation` = the one that started a process, written only while it is the
+    ///   profile's current one; `None` = a check before a process. `true` = a record ended. No disk write.
+    // ADR-0202
+    // ADR-0582
+    // ADR-0583
+    pub(crate) fn end_last_refusal(&self, id: AgentId, incarnation: Option<u32>) -> bool {
         let mut guard = self.lock();
         match guard.map.get_mut(&id) {
             Some(p) if incarnation.is_some_and(|e| e != p.epoch) => false,
-            Some(p) if p.last_refusal != rows => {
-                p.last_refusal = rows;
+            Some(p) if !p.last_refusal.is_empty() => {
+                drop_refusal_rows(p, |_| true);
                 true
             }
             _ => false,
@@ -1652,10 +1691,14 @@ impl ProfileRegistry {
     /// conversed) or a request that changes nothing saves nothing of its own (only a pending dirty change rides — that
     /// save's failure is not this request's), so a store error never replaces the refusal; a store error of the write
     /// itself is `Err` with nothing changed.
+    /// Another folder (platform `same_path`) ends what a refused launch said about the old one: the working-folder rows go, and
+    /// with the last row the failure they were the reason of. Any such row, whatever its path — the harness's rule names the
+    /// canonical folder, not the one stored here.
     /// ★The conversed check is made here too, not only by the caller★ — the first-submission latch and
     ///   `observe_session_id` write the session id without the agent's reservation, so a check before this lock can be stale.
     // ADR-0321
     // ADR-0386
+    // ADR-0583
     pub(crate) fn try_set_workspace(
         &self,
         id: AgentId,
@@ -1675,6 +1718,9 @@ impl ProfileRegistry {
             let named = p.name_override().is_some();
             if p.cwd == cwd && named {
                 return false;
+            }
+            if !same_path(&p.cwd, cwd) {
+                drop_refusal_rows(p, BlockReason::is_about_the_working_folder);
             }
             p.cwd = cwd.to_path_buf();
             if !named {
@@ -1707,6 +1753,18 @@ impl ProfileRegistry {
             true
         })?;
         Ok(inserted)
+    }
+}
+
+/// Drops the kept refusal rows `ended` holds for; when that leaves none, the failure they were the reason of goes with them
+///   ([`AgentProfile::last_refusal`]). No such row = nothing changes.
+// ADR-0583
+fn drop_refusal_rows(p: &mut AgentProfile, ended: impl Fn(&BlockReason) -> bool) {
+    let before = p.last_refusal.len();
+    p.last_refusal.retain(|row| !ended(row));
+    if p.last_refusal.len() < before && p.last_refusal.is_empty() {
+        p.last_failure = None;
+        p.last_failure_reason = None;
     }
 }
 
@@ -3993,41 +4051,112 @@ mod tests {
         );
     }
 
-    /// TRD 11a (7): the refusal has its own writer, apart from the last failure — written at once with no incarnation,
-    /// cleared only by the current incarnation (a stale epoch writes nothing), and neither touches `last_failure`.
+    fn launch_only_row(item: &str) -> BlockReason {
+        BlockReason::Broken {
+            item: item.into(),
+            via: Vec::new(),
+            reason: crate::launch::Reason {
+                code: "a-code".into(),
+                args: serde_json::json!({}),
+                line: None,
+            },
+        }
+    }
+
+    /// The kept refusal rows and the last failure are one record: a refusal writes both, and every other write of the failure — a
+    /// later one, even of the same kind, a clear, a clear of one kind — drops the rows. A stale incarnation writes neither.
     // ADR-0172
+    // ADR-0583
     #[test]
-    fn the_last_refusal_is_written_apart_from_the_last_failure_and_epoch_guarded() {
-        use crate::launch::{BlockReason, Reason};
+    fn the_refusal_rows_and_the_last_failure_are_one_epoch_guarded_record() {
         let reg = ProfileRegistry::new(Arc::new(MemStore::default()));
         let p = sample();
         let (id, epoch) = (p.id, p.epoch);
         reg.upsert(p);
-        let row = BlockReason::Broken {
-            item: "working-folder:/w".into(),
-            via: Vec::new(),
-            reason: Reason {
-                code: "codex-working-folder-unsafe".into(),
-                args: serde_json::json!({ "cwd": "/w" }),
-                line: None,
-            },
+        let row = launch_only_row("command-line:codex");
+        let refuse = || {
+            assert!(reg.set_last_refusal(
+                id,
+                None,
+                AgentFailureKind::Other,
+                None,
+                vec![row.clone()]
+            ));
+            let p = reg.get(id).unwrap();
+            assert_eq!(p.last_refusal, [row.clone()]);
+            assert_eq!(p.last_failure, Some(AgentFailureKind::Other));
         };
-        assert!(reg.set_last_failure(id, None, Some(AgentFailureKind::Other), None));
+        let rows_and_failure = || {
+            let p = reg.get(id).unwrap();
+            (p.last_refusal.len(), p.last_failure)
+        };
 
-        assert!(reg.set_last_refusal(id, None, vec![row.clone()]));
-        assert_eq!(reg.get(id).unwrap().last_refusal, [row.clone()]);
-        assert!(
-            !reg.set_last_refusal(id, Some(epoch + 1), Vec::new()),
+        refuse();
+        assert!(!reg.set_last_failure(id, Some(epoch + 1), None, None));
+        assert!(!reg.set_last_refusal(
+            id,
+            Some(epoch + 1),
+            AgentFailureKind::SpawnFailed,
+            None,
+            Vec::new()
+        ));
+        assert!(!reg.end_last_refusal(id, Some(epoch + 1)));
+        assert_eq!(
+            rows_and_failure(),
+            (1, Some(AgentFailureKind::Other)),
             "another incarnation's outcome writes nothing"
         );
-        assert_eq!(reg.get(id).unwrap().last_refusal, [row]);
-        assert!(reg.set_last_refusal(id, Some(epoch), Vec::new()));
-        assert!(reg.get(id).unwrap().last_refusal.is_empty());
-        assert_eq!(
-            reg.get(id).unwrap().last_failure,
-            Some(AgentFailureKind::Other),
-            "the last failure is not touched"
-        );
+
+        for later in [AgentFailureKind::Other, AgentFailureKind::SpawnFailed] {
+            assert!(
+                reg.set_last_failure(id, None, Some(later), None),
+                "{later:?}"
+            );
+            assert_eq!(rows_and_failure(), (0, Some(later)));
+            assert!(reg.set_last_failure(id, None, None, None));
+            refuse();
+        }
+        assert!(reg.set_last_failure(id, Some(epoch), None, None));
+        assert_eq!(rows_and_failure(), (0, None));
+
+        refuse();
+        assert!(reg.clear_last_failure_of(id, epoch, AgentFailureKind::Other));
+        assert_eq!(rows_and_failure(), (0, None));
+    }
+
+    /// A refusal that no longer holds — an incarnation started, or a later check did not find its rows — ends with its failure and the
+    /// reason; a failure that kept no rows is not touched by that.
+    // ADR-0202
+    // ADR-0582
+    // ADR-0583
+    #[test]
+    fn an_ended_refusal_takes_its_failure_along_and_leaves_one_without_rows() {
+        let reg = ProfileRegistry::new(Arc::new(MemStore::default()));
+        let p = sample();
+        let (id, epoch) = (p.id, p.epoch);
+        reg.upsert(p);
+        let rows = || vec![launch_only_row("command-line:codex")];
+
+        for incarnation in [None, Some(epoch)] {
+            reg.set_last_failure(id, None, Some(AgentFailureKind::Other), None);
+            assert!(!reg.end_last_refusal(id, incarnation), "{incarnation:?}");
+            assert_eq!(
+                reg.get(id).unwrap().last_failure,
+                Some(AgentFailureKind::Other),
+                "no rows were kept, so nothing is known to have ended: {incarnation:?}"
+            );
+
+            let reason = Some("why".to_owned());
+            reg.set_last_refusal(id, None, AgentFailureKind::RuntimeFailed, reason, rows());
+            assert!(reg.end_last_refusal(id, incarnation), "{incarnation:?}");
+            let p = reg.get(id).unwrap();
+            assert!(p.last_refusal.is_empty(), "{incarnation:?}");
+            assert_eq!(
+                (p.last_failure, p.last_failure_reason),
+                (None, None),
+                "{incarnation:?}"
+            );
+        }
     }
 
     /// ADR-0490: a conditional insert sees the setting as the registry holds it in the same lock — a path rewrite (or a

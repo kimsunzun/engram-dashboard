@@ -17,7 +17,6 @@ fn enter_pending_as(
         profile,
         mode,
         entry,
-        LaunchOrigin::Screen,
         crate::runtime::snapshot::RuntimeKey::new("test-plugin", "test-adapter").unwrap(),
         &launch_budget(),
     )

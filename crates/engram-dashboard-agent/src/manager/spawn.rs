@@ -16,9 +16,7 @@ use super::session_handle::{
     continues_conversation, first_turn_sink_recording_hash, fresh_spawn_release_session_id,
     resume_handle_for, session_id_sink, session_id_to_hand_over,
 };
-use super::{
-    launch_budget, prelaunch, preparing, AgentManager, LaunchOrigin, DEFAULT_COLS, DEFAULT_ROWS,
-};
+use super::{launch_budget, prelaunch, preparing, AgentManager, DEFAULT_COLS, DEFAULT_ROWS};
 use crate::backend::{self, AgentHarness, CallCtx, TransportShape};
 use crate::launch::{LaunchKitGuard, LaunchLease};
 use crate::output_core::{DoorSignal, OutputCore, QueuedWiring, TurnWiring};
@@ -358,7 +356,7 @@ impl AgentManager {
         mode: SpawnMode,
     ) -> Result<SpawnOutcome, PtyError> {
         let harness = self.resolve_harness(profile, &launch_budget())?;
-        self.spawn_agent_watching_link(&harness, profile, mode, Entry::AdHoc, LaunchOrigin::Other)
+        self.spawn_agent_watching_link(&harness, profile, mode, Entry::AdHoc)
             .map(|(o, _, _)| o)
     }
 
@@ -386,7 +384,6 @@ impl AgentManager {
         profile: &AgentProfile,
         mode: SpawnMode,
         entry: Entry,
-        origin: LaunchOrigin,
     ) -> Result<(SpawnOutcome, Option<LinkWatch>, Option<LaunchNotices>), PtyError> {
         // ADR-0441: `harness` is the one the activation entry resolved — every harness call of this launch goes to it, within
         //   that activation's launch budget.
@@ -453,8 +450,7 @@ impl AgentManager {
             match self.acp_preflight(harness, profile)? {
                 AcpGate::Ready(adapter) => adapter,
                 AcpGate::Prepare(key) => {
-                    let row =
-                        self.enter_pending(harness, profile, mode, entry, origin, key, &call)?;
+                    let row = self.enter_pending(harness, profile, mode, entry, key, &call)?;
                     // The entry stands with no reservation — its open takes one again.
                     drop(reservation);
                     return Ok((SpawnOutcome::Preparing(row), None, None));

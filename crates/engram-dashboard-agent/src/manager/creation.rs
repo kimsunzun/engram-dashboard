@@ -4,7 +4,7 @@
 use engram_dashboard_base::sync;
 
 use super::spawn::{profile_vanished_mid_spawn, Entry};
-use super::{launch_budget, Activated, AgentManager, LaunchOrigin, NoticeDelivery, RosterEntry};
+use super::{launch_budget, Activated, AgentManager, NoticeDelivery, RosterEntry};
 use crate::backend::CallCtx;
 use crate::launch::LaunchScope;
 use crate::profile::{AgentProfile, NewAgentPreset, SpawnMode};
@@ -218,7 +218,6 @@ impl AgentManager {
         &self,
         profile: &AgentProfile,
         delivery: NoticeDelivery,
-        origin: LaunchOrigin,
         still: &dyn Fn(&NewAgentPreset) -> bool,
     ) -> Result<Activated, NotStarted> {
         // Without this, `ensure_registered` would see the id, skip the add, and the call would silently become a wake
@@ -236,7 +235,6 @@ impl AgentManager {
             profile,
             SpawnMode::Fresh,
             delivery,
-            origin,
             Entry::Create(still),
             &launch_budget(),
         )

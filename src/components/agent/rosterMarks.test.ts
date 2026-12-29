@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { RosterSummaryRow } from '../../../crates/engram-dashboard-agent/bindings/RosterSummaryRow'
 import { t } from '../../i18n'
-import { blockReasonText, launchNoticeText } from '../../lib/launchText'
+import { blockReasonText, blockReasonTooltip, launchNoticeText } from '../../lib/launchText'
 import { failureLine } from './failureKinds'
 import { rowMark } from './rosterMarks'
 
@@ -30,7 +30,7 @@ function summary(over: Partial<RosterSummaryRow>): RosterSummaryRow {
 describe('rowMark (main default Q7)', () => {
   it('summary blocked → ⛔ with the reasons and the last refusal as the hover lines (block reasons)', () => {
     const mark = rowMark(summary({ severity: 'blocked', reasons: [reason], last_refusal: [refusal] }), 'Reserved', null)
-    expect(mark).toEqual({ kind: 'blocked', lines: [blockReasonText(reason), blockReasonText(refusal)], blockReasons: true })
+    expect(mark).toEqual({ kind: 'blocked', lines: [blockReasonTooltip(reason), blockReasonTooltip(refusal)], blockReasons: true })
   })
 
   it('the ADR-0173 rule alone → ⛔ with the last-failure line', () => {
@@ -44,7 +44,7 @@ describe('rowMark (main default Q7)', () => {
   it('both fire → one ⛔ whose hover is the summary reasons, not the last-failure line', () => {
     expect(rowMark(summary({ severity: 'blocked', reasons: [reason] }), 'Reserved', 'SpawnFailed')).toEqual({
       kind: 'blocked',
-      lines: [blockReasonText(reason)],
+      lines: [blockReasonTooltip(reason)],
       blockReasons: true,
     })
   })
@@ -69,7 +69,7 @@ describe('rowMark (main default Q7)', () => {
   it('running wins (ADR-0173): a running row keeps its symbol — the mark gives only the hover lines', () => {
     expect(rowMark(summary({ severity: 'blocked', reasons: [reason] }), 'Running', null)).toEqual({
       kind: null,
-      lines: [blockReasonText(reason)],
+      lines: [blockReasonTooltip(reason)],
       blockReasons: true,
     })
     expect(rowMark(summary({ severity: 'warning', omissions: [omission] }), 'Exiting', null)?.kind).toBeNull()

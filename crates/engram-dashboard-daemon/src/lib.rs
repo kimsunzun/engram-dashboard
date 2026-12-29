@@ -2452,15 +2452,15 @@ mod tests {
     /// ★The production manager launches through the very library service the wiring keeps★ (the Noop kits, or a
     /// second service, would pass every other non-ignored test): a claude terminal agent (chat would first need the ACP
     /// adapter runtime, which this wiring does not prefetch) with a library preset whose mount is
-    /// not registered (a corrupt `library.json` leaves the mounts unknown) is not refused by the library — the preset
-    /// is skipped (ADR-0387 · ADR-0400 decision 19) and the launch gets as far as the spawn, which fails on the working
-    /// folder; once the kept service registers the mounts `team` and then `library` (`addMount`), a preset in
+    /// not registered (a corrupt `library.json` leaves the mounts unknown) is not refused for it — the preset
+    /// is skipped (ADR-0387 · ADR-0400 decision 19) and the one row is the library's for the missing working folder
+    /// (ADR-0583); once the kept service registers the mounts `team` and then `library` (`addMount`), a preset in
     /// `library` nesting a broken preset in `team` is refused with the library's row for that file — the
     /// manager resolves across the two mounts of the kept service. A cwd that does not exist — no process is spawned.
     #[test]
     fn the_production_manager_launches_through_the_kept_library_service() {
         use engram_dashboard_agent::launch::BlockReason;
-        use engram_dashboard_agent::manager::{LaunchOrigin, NoticeDelivery};
+        use engram_dashboard_agent::manager::NoticeDelivery;
         use engram_dashboard_agent::profile::{
             AgentLaunch, AgentOutputFormat, AgentProfile, AttachedPreset,
         };
@@ -2496,13 +2496,8 @@ mod tests {
 
         let without_mounts = wiring
             .manager
-            .create_and_activate(
-                &profile(),
-                NoticeDelivery::Withheld,
-                LaunchOrigin::Other,
-                &|_| true,
-            )
-            .expect_err("the spawn fails on the working folder");
+            .create_and_activate(&profile(), NoticeDelivery::Withheld, &|_| true)
+            .expect_err("the launch is refused for the working folder");
         let added = wiring.library.as_ref().map(|l| {
             l.add_mount("team", &team_root, false)
                 .and_then(|_| l.add_mount("library", &library_root, false))
@@ -2510,25 +2505,21 @@ mod tests {
         });
         let refused = wiring
             .manager
-            .create_and_activate(
-                &profile(),
-                NoticeDelivery::Withheld,
-                LaunchOrigin::Other,
-                &|_| true,
-            )
+            .create_and_activate(&profile(), NoticeDelivery::Withheld, &|_| true)
             .expect_err("the launch is refused");
         let listed = wiring.manager.list_agents().len();
         wiring.manager.shutdown_all();
         let _ = std::fs::remove_dir_all(&temp);
         let _ = std::fs::remove_dir_all(&team_root);
 
-        // The spawn is the first step that needs the working folder (Windows answers `ERROR_DIRECTORY`, os error 267).
         assert!(
             matches!(
-                without_mounts.error,
-                engram_dashboard_agent::types::PtyError::SpawnFailed(_)
+                &without_mounts.error,
+                engram_dashboard_agent::types::PtyError::LaunchBlocked(blocked)
+                    if matches!(blocked.reasons.as_slice(), [BlockReason::Broken { reason, .. }]
+                        if reason.code == engram_dashboard_agent::launch::WORKING_FOLDER_NOT_FOUND)
             ),
-            "a preset in no known mount does not block (its items are skipped); the spawn fails on the missing working folder: {:?}",
+            "a preset in no known mount does not block (its items are skipped); only the missing working folder does: {:?}",
             without_mounts.error
         );
         assert_eq!(listed, 0, "no process was spawned");

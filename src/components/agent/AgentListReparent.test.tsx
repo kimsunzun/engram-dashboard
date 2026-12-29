@@ -164,7 +164,10 @@ describe('drag reparent wiring (onMove → reparentProfile, ADR-0072 §5)', () =
     await act(async () => {
       captured.onMove!(moveArgs('B', 'A'))
     })
-    expect(document.querySelector('[data-agent-row="B"] [data-agent-row-error]')?.textContent).toBe(t('agent.reparentMayFinish'))
+    const row = document.querySelector('[data-agent-row="B"]')
+    expect(row?.querySelector('[data-agent-row-error]')?.getAttribute('aria-label')).toBe(t('agent.reparentMayFinish'))
+    expect(row?.querySelector('[data-agent-row-error]')?.textContent).toBe('')
+    expect(row?.getAttribute('title')).toBe(t('agent.reparentMayFinish'))
     expect(refreshProfilesMock).toHaveBeenCalledTimes(1)
     error.mockRestore()
   })

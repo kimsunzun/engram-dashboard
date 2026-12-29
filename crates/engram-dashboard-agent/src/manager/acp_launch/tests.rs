@@ -24,10 +24,9 @@ use crate::launch::{
     BlockReason, LaunchArtifacts, LaunchBlocked, LaunchKit, LaunchKitSource, LaunchPlan,
     LaunchPorts, NoopLaunchKits, Notice, PrepareError, Reason,
 };
+use crate::log_capture::capture;
 use crate::manager::preparing::{PendingPoint, PREPARING_INPUT_REFUSAL, STORE_STOPPED};
-use crate::manager::{
-    AgentManager, LaunchOrigin, NoticeDelivery, SpawnOutcome, StopCondition, StopOutcome,
-};
+use crate::manager::{AgentManager, NoticeDelivery, SpawnOutcome, StopCondition, StopOutcome};
 use crate::pending_launch::Phase;
 use crate::persistence::FileProfileStore;
 use crate::profile::{
@@ -1015,10 +1014,12 @@ fn preparing_manager_on(
 }
 
 /// Launch materials of the notice and block tests: the no-material plan carrying one notice, or — once `block` is set — a
-///   block whose launch-only row is the working folder's.
+///   block of the working folder's row, which is launch-only, and a mount's.
 #[derive(Default)]
 struct NoticeKits {
     block: AtomicBool,
+    /// Every folder stat answers that it did not answer in time.
+    stat_times_out: AtomicBool,
 }
 
 /// The block [`NoticeKits`] answers once armed.
@@ -1032,8 +1033,15 @@ fn kits_block() -> LaunchBlocked {
             line: None,
         },
     };
+    let mount = BlockReason::LibraryUnavailable {
+        reason: Reason {
+            code: "library-unavailable".into(),
+            args: json!({ "mount": "team", "message": "timeout" }),
+            line: None,
+        },
+    };
     LaunchBlocked {
-        reasons: vec![row.clone()],
+        reasons: vec![row.clone(), mount],
         launch_only: vec![row],
     }
 }
@@ -1063,6 +1071,13 @@ impl LaunchKitSource for NoticeKits {
 
     fn release(&self, id: AgentId, epoch: u32) {
         NoopLaunchKits.release(id, epoch)
+    }
+
+    fn stat_folder(&self, folder: &std::path::Path) -> Result<(), String> {
+        if self.stat_times_out.load(Ordering::SeqCst) {
+            return Err(crate::launch::STAT_TIMED_OUT.to_owned());
+        }
+        NoopLaunchKits.stat_folder(folder)
     }
 }
 
@@ -1106,7 +1121,6 @@ fn a_launch_that_opens_after_preparing_withholds_its_notices_and_drops_an_older_
             &profile,
             SpawnMode::Fresh,
             NoticeDelivery::OnAcknowledgement,
-            LaunchOrigin::Screen,
         )
     };
 
@@ -1156,64 +1170,207 @@ fn a_launch_that_opens_after_preparing_withholds_its_notices_and_drops_an_older_
     stop(&manager, id);
 }
 
-/// ADR-0172 · ADR-0497: a launch that opens after `Preparing` and meets a launch block fails with the block's reason; a screen
-///   launch keeps the block's launch-only rows for the block window and the tree, as the direct path keeps them, and a launch
-///   another caller asked for keeps none.
+/// ADR-0172 · ADR-0497 · ADR-0583: a launch that opens after `Preparing` and meets a launch block fails with the block's reason and
+///   keeps the block's launch-only rows for the block window and the tree, as the direct path keeps them.
 #[test]
-fn a_block_after_preparing_keeps_a_screen_launchs_rows_and_fails_the_launch() {
-    for (origin, kept) in [(LaunchOrigin::Screen, true), (LaunchOrigin::Other, false)] {
-        let dir = Scratch::new();
-        fresh_script(&dir, None).write_to(&dir.path("script.json"));
-        let k = key("test-adapter");
-        let harness = AcpHarness::new(&dir, Some(k.clone()));
-        let runtime = Arc::new(ScriptedRuntime::default());
-        let kits = Arc::new(NoticeKits::default());
-        let status = Arc::new(Recorded::default());
-        let manager = notice_manager(&dir, &harness, &runtime, status.clone(), &kits);
-        let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
-        let id = profile.id;
-        let waiting = manager
-            .activate_profile_reporting(
-                &profile,
-                SpawnMode::Fresh,
-                NoticeDelivery::OnAcknowledgement,
-                origin,
-            )
-            .expect("the launch enters its preparing phase");
-        assert!(preparing_of(&waiting.info).is_some());
+fn a_block_after_preparing_keeps_its_rows_and_fails_the_launch() {
+    let dir = Scratch::new();
+    fresh_script(&dir, None).write_to(&dir.path("script.json"));
+    let k = key("test-adapter");
+    let harness = AcpHarness::new(&dir, Some(k.clone()));
+    let runtime = Arc::new(ScriptedRuntime::default());
+    let kits = Arc::new(NoticeKits::default());
+    let status = Arc::new(Recorded::default());
+    let manager = notice_manager(&dir, &harness, &runtime, status.clone(), &kits);
+    let profile = registered(&manager, profile(&dir, AgentOutputFormat::StreamJson));
+    let id = profile.id;
+    let waiting = manager
+        .activate_profile_reporting(
+            &profile,
+            SpawnMode::Fresh,
+            NoticeDelivery::OnAcknowledgement,
+        )
+        .expect("the launch enters its preparing phase");
+    assert!(preparing_of(&waiting.info).is_some());
 
-        kits.block.store(true, Ordering::SeqCst);
-        runtime.set(&k, Ok(adapter(&dir)));
-        runtime.push();
-        assert!(
-            wait_until(GUARD, || status.failed(id)),
-            "the blocked open never failed the launch ({origin:?})"
-        );
-        let stored = manager.profiles.get(id).unwrap();
-        assert_eq!(stored.last_failure, Some(AgentFailureKind::RuntimeFailed));
-        assert!(
-            stored
-                .last_failure_reason
-                .as_deref()
-                .is_some_and(|reason| reason.contains("launch blocked")),
-            "{:?}",
-            stored.last_failure_reason
-        );
-        let expected = if kept {
-            kits_block().launch_only
-        } else {
-            Vec::new()
-        };
-        assert_eq!(stored.last_refusal, expected, "{origin:?}");
-        assert!(
-            harness.given().is_empty(),
-            "a blocked launch built its chat launch"
-        );
+    kits.block.store(true, Ordering::SeqCst);
+    runtime.set(&k, Ok(adapter(&dir)));
+    runtime.push();
+    assert!(
+        wait_until(GUARD, || status.failed(id)),
+        "the blocked open never failed the launch"
+    );
+    let stored = manager.profiles.get(id).unwrap();
+    assert_eq!(stored.last_failure, Some(AgentFailureKind::RuntimeFailed));
+    assert!(
+        stored
+            .last_failure_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("launch blocked")),
+        "{:?}",
+        stored.last_failure_reason
+    );
+    assert_eq!(stored.last_refusal, kits_block().launch_only);
+    assert!(
+        harness.given().is_empty(),
+        "a blocked launch built its chat launch"
+    );
+}
+
+/// ADR-0583: a launch that would wait for its adapter is refused at once when its working folder is not there — with the row,
+///   beside the other rows its check finds, no pending row, and nothing registered by a create. The folder is the roster's, not
+///   the caller's copy's, and a folder that does not answer in time is not missing.
+#[test]
+fn a_launch_about_to_prepare_is_refused_when_its_working_folder_is_not_there() {
+    let dir = Scratch::new();
+    let harness = AcpHarness::new(&dir, Some(key("test-adapter")));
+    let runtime = Arc::new(ScriptedRuntime::default());
+    let kits = Arc::new(NoticeKits::default());
+    let manager = notice_manager(&dir, &harness, &runtime, Arc::new(NoopStatus), &kits);
+    let in_folder = |cwd: PathBuf| AgentProfile {
+        cwd,
+        ..profile(&dir, AgentOutputFormat::StreamJson)
+    };
+    let start = |profile: &AgentProfile, mode| {
+        manager.activate_profile_reporting(profile, mode, NoticeDelivery::Withheld)
+    };
+    let blocked = |error: PtyError| match error {
+        PtyError::LaunchBlocked(blocked) => blocked,
+        other => panic!("a launch block expected: {other:?}"),
+    };
+    let gone = dir.path("gone");
+    let row = crate::launch::working_folder_row(&gone, "missing").unwrap();
+
+    let sleeping = registered(&manager, in_folder(gone.clone()));
+    for mode in [SpawnMode::Fresh, SpawnMode::Resume] {
+        let refused = blocked(start(&sleeping, mode).expect_err("refused"));
+        assert_eq!(refused.reasons, [row.clone()], "{mode:?}");
+        assert_eq!(refused.launch_only, [row.clone()], "{mode:?}");
+        assert!(phase_of(&manager, sleeping.id).is_none(), "{mode:?}");
+        let kept = manager.profiles.get(sleeping.id).unwrap().last_refusal;
+        assert_eq!(kept, [row.clone()], "{mode:?}");
+    }
+
+    let new = in_folder(gone.clone());
+    let refused = manager
+        .create_and_activate(&new, NoticeDelivery::Withheld, &|_| true)
+        .expect_err("refused");
+    assert!(!refused.created);
+    assert_eq!(blocked(refused.error).reasons, [row.clone()]);
+    assert!(manager.profiles.get(new.id).is_none());
+
+    kits.block.store(true, Ordering::SeqCst);
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let refused = capture(lines.clone(), || start(&sleeping, SpawnMode::Fresh));
+    let refused = blocked(refused.expect_err("refused"));
+    let logged = lines
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, fields)| fields.contains_key("blocked"))
+        .count();
+    assert_eq!(logged, 1, "one refusal, one line");
+    let [other, mount] = kits_block().reasons.try_into().expect("two rows");
+    assert_eq!(
+        refused.reasons,
+        [other.clone(), row.clone(), mount],
+        "the folder's row beside the check's, last of its kind"
+    );
+    assert_eq!(refused.launch_only, [other, row]);
+    kits.block.store(false, Ordering::SeqCst);
+
+    let moved = registered(&manager, in_folder(dir.0.clone()));
+    let stale_copy = AgentProfile {
+        cwd: gone.clone(),
+        ..moved.clone()
+    };
+    let waiting = start(&stale_copy, SpawnMode::Fresh).expect("the roster's folder is there");
+    assert!(preparing_of(&waiting.info).is_some());
+
+    kits.stat_times_out.store(true, Ordering::SeqCst);
+    let slow = registered(&manager, in_folder(gone));
+    let waiting = start(&slow, SpawnMode::Fresh).expect("no answer in time is not missing");
+    assert!(preparing_of(&waiting.info).is_some());
+}
+
+/// ADR-0583: a start that ends at its runtime adapter drops the rows of the refusal before it — a waiting launch whose adapter
+///   fails, a waiting launch whose store dies, and one refused before it waits.
+#[test]
+fn a_start_that_ends_at_its_adapter_drops_the_rows_of_an_earlier_refusal() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Ends {
+        AdapterFails,
+        StoreDies,
+        Unavailable,
+    }
+    for ends in [Ends::AdapterFails, Ends::StoreDies, Ends::Unavailable] {
+        for mode in [SpawnMode::Fresh, SpawnMode::Resume] {
+            let dir = Scratch::new();
+            let k = key("test-adapter");
+            let harness = AcpHarness::new(&dir, Some(k.clone()));
+            let runtime = Arc::new(ScriptedRuntime::default());
+            let manager =
+                preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
+            let profile = registered(
+                &manager,
+                AgentProfile {
+                    cwd: dir.path("gone"),
+                    ..profile(&dir, AgentOutputFormat::StreamJson)
+                },
+            );
+            let id = profile.id;
+            manager
+                .activate_profile(&profile, mode)
+                .expect_err("the folder is not there");
+            let kept = manager.agent_snapshot(id).unwrap();
+            assert_eq!(kept.last_refusal.len(), 1, "premise: {ends:?} {mode:?}");
+            std::fs::create_dir(&profile.cwd).unwrap();
+
+            let failed = match ends {
+                Ends::Unavailable => {
+                    runtime.set(
+                        &k,
+                        Err(EntryState::Unavailable {
+                            reason: "no build for this PC".into(),
+                        }),
+                    );
+                    manager
+                        .activate_profile(&profile, mode)
+                        .expect_err("refused before it waits");
+                    AgentFailureKind::SpawnFailed
+                }
+                Ends::AdapterFails | Ends::StoreDies => {
+                    manager.activate_profile(&profile, mode).expect("preparing");
+                    if ends == Ends::StoreDies {
+                        *runtime.dead.lock().unwrap() = Some("a store thread ended".into());
+                    } else {
+                        runtime.set(
+                            &k,
+                            Err(EntryState::Failed {
+                                reason: "download failed".into(),
+                                url: None,
+                            }),
+                        );
+                    }
+                    runtime.push();
+                    AgentFailureKind::RuntimeFailed
+                }
+            };
+
+            assert!(
+                wait_until(GUARD, || manager
+                    .agent_snapshot(id)
+                    .is_some_and(|p| p.last_failure == Some(failed))),
+                "{ends:?} {mode:?}: the failure was not recorded"
+            );
+            let after = manager.agent_snapshot(id).unwrap();
+            assert!(after.last_refusal.is_empty(), "{ends:?} {mode:?}");
+        }
     }
 }
 
-/// ADR-0172: a refusal kept at a preparing launch's open leaves once a later preparing launch of the agent starts a process — as
-///   the direct path's start clears it.
+/// ADR-0583: a refusal kept at a preparing launch's open — a `RuntimeFailed` record with its reason and rows — ends once a later
+///   preparing launch of the agent starts a process, as the direct path's start ends it, and a profile list without it goes out.
 #[test]
 fn a_refusal_kept_at_an_open_leaves_once_a_later_preparing_launch_starts() {
     let dir = Scratch::new();
@@ -1231,7 +1388,6 @@ fn a_refusal_kept_at_an_open_leaves_once_a_later_preparing_launch_starts() {
             &profile,
             SpawnMode::Fresh,
             NoticeDelivery::OnAcknowledgement,
-            LaunchOrigin::Screen,
         )
     };
     let (reached, go) = hold_at(&manager, &[PendingPoint::OpenEnded]);
@@ -1250,16 +1406,16 @@ fn a_refusal_kept_at_an_open_leaves_once_a_later_preparing_launch_starts() {
         status.failed(id),
         "the blocked open did not fail the launch"
     );
-    assert_eq!(
-        manager.profiles.get(id).unwrap().last_refusal,
-        kits_block().launch_only
-    );
+    let refused = manager.profiles.get(id).unwrap();
+    assert_eq!(refused.last_refusal, kits_block().launch_only);
+    assert_eq!(refused.last_failure, Some(AgentFailureKind::RuntimeFailed));
     go.send(()).unwrap();
 
     kits.block.store(false, Ordering::SeqCst);
     runtime.set(&k, Err(EntryState::Queued));
     let waiting = screen().expect("the next launch enters its preparing phase");
     assert!(preparing_of(&waiting.info).is_some());
+    let before_open = status.heard().len();
     runtime.set(&k, Ok(adapter(&dir)));
     runtime.push();
     assert_eq!(
@@ -1268,9 +1424,20 @@ fn a_refusal_kept_at_an_open_leaves_once_a_later_preparing_launch_starts() {
         "the next open never ended"
     );
     assert_eq!(manager.agent_epoch(id), Some(waiting.info.epoch));
+    let started = manager.profiles.get(id).unwrap();
     assert!(
-        manager.profiles.get(id).unwrap().last_refusal.is_empty(),
+        started.last_refusal.is_empty(),
         "the refusal stayed after a launch that started"
+    );
+    assert_eq!(
+        (started.last_failure, started.last_failure_reason),
+        (None, None)
+    );
+    assert!(
+        status.heard()[before_open..]
+            .iter()
+            .any(|h| matches!(h, Heard::Profiles(failures) if failures.contains(&(id, None)))),
+        "the ended record was never announced"
     );
     drop(go);
     stop(&manager, id);
@@ -1296,7 +1463,6 @@ fn a_deferred_open_completing_late_leaves_a_newer_launchs_notice_token() {
             profile,
             SpawnMode::Fresh,
             NoticeDelivery::OnAcknowledgement,
-            LaunchOrigin::Screen,
         )
     };
 
@@ -1345,8 +1511,11 @@ fn a_deferred_open_completing_late_leaves_a_newer_launchs_notice_token() {
 }
 
 /// A pending launch of `mode` over a kept refusal — `link` = it opens in chat mode, else its profile switched to terminal mode
-///   while it waited: the open publishes under the entry's epoch — the kept rows as the open's end leaves them.
-fn open_over_a_kept_refusal(mode: SpawnMode, link: bool) -> Vec<BlockReason> {
+///   while it waited: the open publishes under the entry's epoch — the kept rows and their failure as the open's end leaves them.
+fn open_over_a_kept_refusal(
+    mode: SpawnMode,
+    link: bool,
+) -> (Vec<BlockReason>, Option<AgentFailureKind>) {
     let dir = Scratch::new();
     open_script(&dir).write_to(&dir.path("script.json"));
     let k = key("test-adapter");
@@ -1363,9 +1532,13 @@ fn open_over_a_kept_refusal(mode: SpawnMode, link: bool) -> Vec<BlockReason> {
         .profiles
         .upsert_preserving_hierarchy(profile.clone());
     let row = manager.activate_profile(&profile, mode).expect("preparing");
-    manager
-        .profiles
-        .set_last_refusal(id, None, kits_block().launch_only);
+    manager.profiles.set_last_refusal(
+        id,
+        None,
+        AgentFailureKind::Other,
+        None,
+        kits_block().launch_only,
+    );
     if !link {
         manager
             .profiles
@@ -1388,24 +1561,115 @@ fn open_over_a_kept_refusal(mode: SpawnMode, link: bool) -> Vec<BlockReason> {
         Some(row.epoch),
         "{mode:?} link {link}"
     );
-    let left = manager.profiles.get(id).unwrap().last_refusal;
+    let left = manager.profiles.get(id).unwrap();
     drop(go);
     stop(&manager, id);
-    left
+    (left.last_refusal, left.last_failure)
 }
 
-/// ADR-0172: a pending launch that starts a process clears the kept refusal in either mode, with a link or without one.
+/// ADR-0583: a pending launch that starts a process ends the record of the kept refusal in either mode, with a link or without one.
 #[test]
-fn a_pending_launch_that_starts_clears_the_kept_refusal_in_every_mode() {
+fn a_pending_launch_that_starts_ends_the_kept_refusal_in_every_mode() {
     for mode in [SpawnMode::Fresh, SpawnMode::Resume] {
         for link in [true, false] {
             assert_eq!(
                 open_over_a_kept_refusal(mode, link),
-                Vec::new(),
+                (Vec::new(), None),
                 "{mode:?} link {link}: the refusal stayed"
             );
         }
     }
+}
+
+/// Asserts the record a start leaves on a link that answered ready — Fresh and Resume, with the adapter there and after a wait for it;
+///   every case runs, so a failure names them all. `refused` = the record before it is a refusal for the working folder, else a
+///   `SpawnFailed` without rows.
+fn assert_record_after_a_ready_start(refused: bool, expected: Option<AgentFailureKind>) {
+    let mut wrong = Vec::new();
+    for mode in [SpawnMode::Fresh, SpawnMode::Resume] {
+        for waits in [false, true] {
+            let case = format!("{mode:?}, waits {waits}");
+            let dir = Scratch::new();
+            open_script(&dir).write_to(&dir.path("script.json"));
+            let k = key("test-adapter");
+            let harness = AcpHarness::new(&dir, Some(k.clone()));
+            let runtime = Arc::new(ScriptedRuntime::default());
+            let manager =
+                preparing_manager(profiles_in(&dir), &harness, &runtime, Arc::new(NoopStatus));
+            let mut profile = AgentProfile {
+                cwd: dir.path("gone"),
+                ..profile(&dir, AgentOutputFormat::StreamJson)
+            };
+            if mode == SpawnMode::Resume {
+                profile.backend_session_id = Some(SessionId::parse(SID).unwrap());
+            }
+            let profile = registered(&manager, profile);
+            let id = profile.id;
+            if refused {
+                manager
+                    .activate_profile(&profile, mode)
+                    .expect_err("the folder is not there");
+                let kept = manager.agent_snapshot(id).unwrap();
+                assert_eq!(kept.last_refusal.len(), 1, "premise: {case}");
+                assert_eq!(kept.last_failure, Some(AgentFailureKind::Other), "{case}");
+            } else {
+                manager.profiles.set_last_failure(
+                    id,
+                    None,
+                    Some(AgentFailureKind::SpawnFailed),
+                    None,
+                );
+            }
+            std::fs::create_dir(&profile.cwd).unwrap();
+
+            let (reached, go) = hold_at(&manager, &[PendingPoint::OpenEnded]);
+            if !waits {
+                runtime.set(&k, Ok(adapter(&dir)));
+            }
+            let started = manager
+                .activate_profile(&profile, mode)
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(preparing_of(&started).is_some(), waits, "{case}");
+            if waits {
+                runtime.set(&k, Ok(adapter(&dir)));
+                runtime.push();
+                assert_eq!(
+                    reached.recv_timeout(GUARD),
+                    Ok(PendingPoint::OpenEnded),
+                    "{case}: the open never ended"
+                );
+            }
+            assert_eq!(manager.agent_epoch(id), Some(started.epoch), "{case}");
+            let method = match mode {
+                SpawnMode::Fresh => "session/new",
+                SpawnMode::Resume => "session/load",
+            };
+            assert_eq!(sent(&dir, method).len(), 1, "{case}: opened another way");
+            let left = manager.agent_snapshot(id).unwrap();
+            if !left.last_refusal.is_empty() || left.last_failure != expected {
+                wrong.push((case, left.last_refusal, left.last_failure));
+            }
+            drop(go);
+            stop(&manager, id);
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "no rows and {expected:?} expected: {wrong:?}"
+    );
+}
+
+/// ADR-0583: a start on a link that reports ready disproves the refusal before it — neither its rows nor its failure is left, so no
+///   mark comes back when the agent ends.
+#[test]
+fn a_ready_start_leaves_nothing_of_the_refusal_before_it() {
+    assert_record_after_a_ready_start(true, None);
+}
+
+/// ADR-0202: a ready link says nothing about a failure that kept no rows — it stays.
+#[test]
+fn a_ready_start_keeps_a_failure_that_was_no_refusal() {
+    assert_record_after_a_ready_start(false, Some(AgentFailureKind::SpawnFailed));
 }
 
 /// ★A launch whose adapter is still being installed waits as a preparing row and opens with that row's epoch once the adapter is
@@ -1968,7 +2232,7 @@ fn a_delete_while_an_ordinary_launch_is_built_withholds_it() {
             m.activate_profile(p, SpawnMode::Resume).map(|_| ())
         }),
         ("create", false, |m, p| {
-            m.create_and_activate(p, NoticeDelivery::Withheld, LaunchOrigin::Other, &|_| true)
+            m.create_and_activate(p, NoticeDelivery::Withheld, &|_| true)
                 .map(|_| ())
                 .map_err(|refused| refused.error)
         }),

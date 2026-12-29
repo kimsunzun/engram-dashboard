@@ -2,6 +2,7 @@
 //!   tauri imports, zero unsafe.
 
 use std::io::{self, Read, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -16,6 +17,7 @@ use engram_dashboard_platform::pty::{
 };
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 
+use crate::launch::escape_controls;
 use crate::mechanisms::working_report::{WorkingRule, WorkingWatch};
 use crate::output_core::OutputCore;
 use crate::output_pause::PauseGate;
@@ -127,6 +129,8 @@ impl PtyTransport {
 /// Opens the pseudo-terminal and starts `spec` in it — an argv spec through portable-pty, a console line
 ///   ([`CommandSpec::console_line`]) through the platform's console: portable-pty quotes every argument itself and has no way
 ///   to pass a line as is.
+/// A working folder that is not there is refused here, before either branch: portable-pty would start in the home folder
+///   instead. ★A second way to open a terminal needs the same refusal★.
 /// ★Nothing that can fail runs after a start in either branch★ — `open` arms the spawn guard on the returned child at once
 ///   (measured in the source: `transport/spawn.rs` `the_guard_is_armed_and_the_child_adopted_first_after_spawn`).
 fn spawn_into_pty(
@@ -134,11 +138,28 @@ fn spawn_into_pty(
     cols: u16,
     rows: u16,
 ) -> Result<(Master, PtyChild), PtyError> {
+    require_working_folder(&spec.cwd)?;
     let cmd = build_pty_command(spec);
     match &spec.console_line {
         None => spawn_argv(cmd, cols, rows),
         Some(line) => spawn_line(spec, line, &cmd, cols, rows),
     }
+}
+
+/// Refuses a working folder that is not a folder now, whatever the reason — an unreachable share or a refused access too:
+///   portable-pty takes the same answer as "use the home folder". A folder that goes between this look and the start
+///   can still reach that.
+// ADR-0583
+fn require_working_folder(cwd: &Path) -> Result<(), PtyError> {
+    let why = match std::fs::metadata(cwd) {
+        Ok(found) if found.is_dir() => return Ok(()),
+        Ok(_) => "not a folder".to_owned(),
+        Err(e) => e.to_string(),
+    };
+    Err(PtyError::SpawnFailed(format!(
+        "the working folder {} cannot be used: {why}",
+        escape_controls(&cwd.to_string_lossy())
+    )))
 }
 
 fn spawn_argv(cmd: CommandBuilder, cols: u16, rows: u16) -> Result<(Master, PtyChild), PtyError> {
@@ -911,6 +932,42 @@ mod tests {
             console_line: None,
             env_remove: Vec::new(),
         }
+    }
+
+    /// Both forms refuse by themselves, naming the folder, before a terminal is opened — portable-pty would start the argv form
+    ///   in the home folder. The program does not exist, so nothing starts where the refusal is missing either.
+    // ADR-0583
+    #[test]
+    fn a_folder_that_is_not_there_is_refused_by_the_link_itself() {
+        let folder = std::env::temp_dir().join(format!("engram-pty-cwd-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).expect("the sample folder");
+        let taken = folder.join("taken");
+        std::fs::write(&taken, "a file").expect("the sample file");
+        for cwd in [folder.join("gone"), taken] {
+            for console_line in [None, Some("/d /c exit".to_string())] {
+                let spec = CommandSpec {
+                    program: "engram-no-such-program.exe".to_string(),
+                    cwd: cwd.clone(),
+                    console_line,
+                    ..spec_with_env(Vec::new())
+                };
+                let refused = PtyTransport::open(&spec, 80, 24)
+                    .err()
+                    .expect("nothing may start");
+                let PtyError::SpawnFailed(text) = &refused else {
+                    panic!("{refused:?}");
+                };
+                assert!(
+                    text.starts_with(&format!(
+                        "the working folder {} cannot be used: ",
+                        cwd.display()
+                    )),
+                    "{:?}: {text}",
+                    spec.console_line
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// ★Do not assert with `get_env`★ — it also queries the base env (`std::env::vars_os()` + Windows registry hives), so a dev shell with
