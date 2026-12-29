@@ -5,7 +5,7 @@
 
 use engram_dashboard_command::CommandError;
 
-use super::answers::{agent_refs, named_move};
+use super::answers::{agent_refs, named_move, named_unfixed};
 use super::port::{DeletePortAnswer, LibraryCommandHost};
 use super::refusals::refusal_error;
 use crate::commands::{
@@ -102,6 +102,7 @@ pub(super) fn verb_delete(
         skipped,
         agents,
         stopped,
+        unfixed,
         new_agent_preset,
     } = library
         .delete(
@@ -112,14 +113,16 @@ pub(super) fn verb_delete(
             args.root_generation,
         )
         .map_err(|refusal| refusal_error("library.delete", refusal))?;
+    let roster = host.roster();
     Ok(LibraryDeleteOk {
         items,
         detached,
         detached_exact,
         written,
         skipped,
-        agents: agent_refs(&host.roster(), agents),
+        agents: agent_refs(&roster, agents),
         stopped,
+        unfixed: unfixed.map(|left| named_unfixed(&roster, left)),
         new_agent_preset,
     })
 }

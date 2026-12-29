@@ -151,6 +151,16 @@ pub struct NewAgentPresets {
     pub change: Option<u64>,
 }
 
+/// What a stopped reference fix left, as the port answers it — [`UnfixedRow`](crate::commands::UnfixedRow) with the agents
+/// by id.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+pub struct UnfixedPort {
+    pub presets: Vec<String>,
+    pub agents: Vec<AgentId>,
+    pub new_agent_preset: bool,
+}
+
 /// A move's or rename's answer as the port answers it — [`LibraryMoveOk`](crate::commands::LibraryMoveOk) with the
 /// agents by id.
 // ADR-0419
@@ -167,6 +177,7 @@ pub struct MovePortAnswer {
     /// The agents re-pointed, in id order.
     pub agents: Vec<AgentId>,
     pub stopped: Option<RelinkStopRow>,
+    pub unfixed: Option<UnfixedPort>,
     pub new_agent_preset: Option<NewAgentPresetRow>,
 }
 
@@ -184,6 +195,7 @@ pub struct DeletePortAnswer {
     /// The agents whose attachments lost a deleted preset, in id order.
     pub agents: Vec<AgentId>,
     pub stopped: Option<RelinkStopRow>,
+    pub unfixed: Option<UnfixedPort>,
     pub new_agent_preset: Option<NewAgentPresetRow>,
 }
 

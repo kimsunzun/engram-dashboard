@@ -55,8 +55,8 @@ use engram_dashboard_agent::library_commands::{
     problem_row, relink_stop_row, AgentAttachPortAnswer, AgentPresetsPortView, DeletePortAnswer,
     GraphFocus, LibraryCommandHost, LibraryReadView, MovePortAnswer, NewAgentPresets, PortClass,
     PortRefusal, PresetCandidates, PresetDraftInput, PresetEntries, ReferenceGraphPortView,
-    RosterSummaryPortRow, REMOVE_OUTCOME_REMOVED, REMOVE_OUTCOME_SAVED_ONLY, SEVERITY_BLOCKED,
-    SEVERITY_NONE, SEVERITY_WARNING,
+    RosterSummaryPortRow, UnfixedPort, REMOVE_OUTCOME_REMOVED, REMOVE_OUTCOME_SAVED_ONLY,
+    SEVERITY_BLOCKED, SEVERITY_NONE, SEVERITY_WARNING,
 };
 use engram_dashboard_agent::profile::{
     AgentOutputFormat as CoreOutputFormat, AgentProfile, DEFAULT_PRESET_PATH,
@@ -82,7 +82,7 @@ use crate::mounts::{admits_inside, virtual_path};
 use crate::ops::{
     reason, Copied, CopyAnswer, CopyItem, DeleteAnswer, DeleteItem, DeletePlan, DeletePreview,
     MoveAnswer, MoveItem, Moved, OnConflict, Outcome, PlannedDelete, RestoreAnswer, RestoreItem,
-    Skip, TrashAddress,
+    Skip, TrashAddress, Unfixed,
 };
 use crate::relink::RelinkAnswer;
 use crate::rename::{GitTree, RenameAnswer};
@@ -1111,7 +1111,22 @@ fn move_answer(command: &str, answer: MoveAnswer) -> MovePortAnswer {
         stopped: answer
             .stopped
             .map(|stop| relink_stop_row(command, stop.path, port(stop.refusal))),
+        unfixed: answer.unfixed.map(unfixed_port),
         new_agent_preset: answer.new_agent_preset.as_ref().map(new_agent_preset_row),
+    }
+}
+
+fn unfixed_port(
+    Unfixed {
+        presets,
+        agents,
+        new_agent_preset,
+    }: Unfixed,
+) -> UnfixedPort {
+    UnfixedPort {
+        presets,
+        agents,
+        new_agent_preset,
     }
 }
 
@@ -1178,6 +1193,7 @@ fn delete_answer(answer: DeleteAnswer) -> DeletePortAnswer {
         stopped: answer
             .stopped
             .map(|stop| relink_stop_row("library.delete", stop.path, port(stop.refusal))),
+        unfixed: answer.unfixed.map(unfixed_port),
         new_agent_preset: answer.new_agent_preset.as_ref().map(new_agent_preset_row),
     }
 }
@@ -4284,6 +4300,7 @@ mod tests {
                     ),
                 },
             }),
+            unfixed: None,
             new_agent_preset: Some(NewAgentPreset::Path("team/P.yaml".into())),
         };
         let out = move_answer("library.move", answer);
@@ -4506,6 +4523,11 @@ mod tests {
                 path: None,
                 refusal: LibraryRefusal::Store(StoreError::Refused(Refusal::Unreadable)),
             }),
+            unfixed: Some(Unfixed {
+                presets: vec!["library/z.yaml".to_owned()],
+                agents: vec![agent_id],
+                new_agent_preset: true,
+            }),
             new_agent_preset: Some(NewAgentPreset::Unset),
         });
         // ADR-0490: a detach's reset answers the default.
@@ -4548,6 +4570,14 @@ mod tests {
                 ["library/p.yaml".to_owned()].as_slice(),
                 [agent_id].as_slice()
             )
+        );
+        assert_eq!(
+            deleted.unfixed,
+            Some(UnfixedPort {
+                presets: vec!["library/z.yaml".to_owned()],
+                agents: vec![agent_id],
+                new_agent_preset: true,
+            })
         );
         let stop = deleted.stopped.expect("stopped");
         assert_eq!(

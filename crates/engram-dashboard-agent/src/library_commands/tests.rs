@@ -2255,6 +2255,7 @@ fn move_answer(agents: Vec<AgentId>) -> Value {
         "trees": [{ "mount": "library", "git": true, "top": "C:/lib" }],
         "agents": agents,
         "stopped": null,
+        "unfixed": null,
         "new_agent_preset": { "preset": "library/rules/a.md", "set": true },
     })
 }
@@ -2274,6 +2275,7 @@ fn delete_answer(agents: Vec<AgentId>) -> Value {
         "stopped": {
             "path": null, "code": "profile-store-refused", "args": { "why": "w" }, "message": "m",
         },
+        "unfixed": { "presets": ["library/z.yaml"], "agents": agents, "new_agent_preset": true },
         "new_agent_preset": { "preset": "built-in/presets/default.yaml", "set": false },
     })
 }
@@ -2527,6 +2529,7 @@ fn file_answers_are_carried_with_the_agents_named_from_the_roster() {
     )
     .expect("delete");
     let mut expected = delete_answer(Vec::new());
+    expected["unfixed"]["agents"] = named.clone();
     expected["agents"] = named;
     assert_eq!(out, expected);
 

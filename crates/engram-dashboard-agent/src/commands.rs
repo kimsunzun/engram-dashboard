@@ -64,7 +64,8 @@ pub use usage_limits::{usage_vendor_of, UsageCommandHost};
 //   daemon then bounces that client's whole registration (`refuse_names_i_answer`), leaving it 0 commands on every reconnect (ADR-0270).
 declare_commands! {
     // v12: `library.deletePlan` added (ADR-0581). The same unreleased generation: the answers of `library.move` · `rename` ·
-    //   `delete` gain `detached_exact`, and `detached` of a move or rename names the marker files, no longer their folders.
+    //   `delete` gain `detached_exact` and `unfixed`, and `detached` of a move or rename names the marker files, no longer
+    //   their folders.
     // v11: the mode arguments of `agent.new` · `agent.spawn` · `preset.previewFolder` also take `Chat`, `harness.list`'s word for
     //   `StreamJson` (T-290).
     // v10: harness ids (ADR-0441) — the `backend` of `agent.new` and `usage.*` became a harness id string (any case, trimmed;
@@ -608,6 +609,17 @@ declare_commands! {
         args: Json,
         /// The refusal as one readable line.
         message: String,
+    }
+
+    /// What a reference fix that stopped part-way left as it was, besides the preset file its `stopped` names: all of it
+    /// still names the old or deleted path.
+    struct UnfixedRow {
+        /// The preset files it did not get to.
+        presets: Vec<String>,
+        /// The agents it did not change.
+        agents: Vec<AgentRefRow>,
+        /// "Preset attached to new agents" is among them.
+        new_agent_preset: bool,
     }
 
     // ── Files and trash (`library.move` … `library.restore` — ADR-0419) ──────────────────────────────────────
@@ -1974,7 +1986,8 @@ declare_commands! {
     /// the order given (`items`), the old → new `mapping` the references followed (apply in order), the preset files
     /// `written` and `skipped` with why, the git working `trees` they lie in, the `agents` re-pointed, with `detach_refs`
     /// what the removed references named — `detached` (the marker files, by the path they had) and `detached_exact` (the
-    /// folders they left: references to such a folder itself, not to what it still holds) —, and `stopped` when the reference fix stopped part-way (the items stay moved;
+    /// folders they left: references to such a folder itself, not to what it still holds) —, and `stopped` when the reference fix stopped at a file it could not read or write, or
+    /// at the agents: the items stay moved, and besides that file everything `unfixed` names still has the old path (
     /// `library.relink` the old path once it is cleared). INVALID_ARGUMENT `item-path-invalid` (`to_folder` is no
     /// library path or holds a dot or temp name) · `detach-refs-invalid` (`detach_refs` with no such marker or merge);
     /// CONFLICT `library-unavailable` · `skill-unconfirmed` · `hook-unconfirmed` · `well-known-unconfirmed` ·
@@ -2010,6 +2023,7 @@ declare_commands! {
         trees: Vec<GitTreeRow>,
         agents: Vec<AgentRefRow>,
         stopped: Option<RelinkStopRow>,
+        unfixed: Option<UnfixedRow>,
         /// "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed with the
         /// preset, or reset to the default by a detach); `null` = unchanged.
         new_agent_preset: Option<NewAgentPresetRow>,
@@ -2049,6 +2063,7 @@ declare_commands! {
         trees: Vec<GitTreeRow>,
         agents: Vec<AgentRefRow>,
         stopped: Option<RelinkStopRow>,
+        unfixed: Option<UnfixedRow>,
         new_agent_preset: Option<NewAgentPresetRow>,
     } errors [CONFLICT];
 
@@ -2089,7 +2104,9 @@ declare_commands! {
     /// path in the order given (`items`), and with `detach_refs` what the removed references named — `detached` (such a path
     /// and all under it) and `detached_exact` (the folder of a `SKILL.md` or `hooks.json` deleted alone: references to that
     /// folder itself, not to what it still holds) —, the preset files `written` and
-    /// `skipped` with why, the `agents` changed and `stopped` when that fix stopped part-way (the items stay deleted).
+    /// `skipped` with why, the `agents` changed and `stopped` when that fix stopped at a file it could not read or write,
+    /// or at the agents: the items stay deleted, and besides that file everything `unfixed` names still refers to them —
+    /// take those lines out with `preset.remove` and `agent.detachPreset`.
     /// CONFLICT `library-unavailable` · `delete-unconfirmed` · `root-generation-stale`, or the agent store's refusal
     /// when it is read-only and agents would change. Emptying the trash is not a command of this list.
     #[effect(Write)]
@@ -2114,6 +2131,7 @@ declare_commands! {
         skipped: Vec<PathReasonRow>,
         agents: Vec<AgentRefRow>,
         stopped: Option<RelinkStopRow>,
+        unfixed: Option<UnfixedRow>,
         /// "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed with the
         /// preset, or reset to the default by a detach); `null` = unchanged.
         new_agent_preset: Option<NewAgentPresetRow>,

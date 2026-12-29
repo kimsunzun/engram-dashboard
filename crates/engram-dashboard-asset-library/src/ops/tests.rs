@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use engram_dashboard_agent::profile::{
     AgentLaunch, AgentProfile, AttachedPreset, NewAgentPreset, ProfileRegistry, ProfileStore,
-    StoredProfiles,
+    StoreError, StoredProfiles,
 };
 use engram_dashboard_agent::profile_edit::{
     Attachments, PresetPathRename, ProfileEditError, ProfileEditPort, Rewritten, WorkspaceLock,
@@ -378,10 +378,23 @@ struct Port {
     renamed: Mutex<Vec<Vec<PresetPathRename>>>,
     entered: Mutex<Option<Sender<()>>>,
     release: Mutex<Option<Receiver<()>>>,
+    /// The writes of these agents fail, as a store that cannot save; the nil id = every path rewrite and the reset of
+    /// the setting.
+    fail: Mutex<Vec<AgentId>>,
+}
+
+impl Port {
+    fn save(&self, id: AgentId) -> Result<(), ProfileEditError> {
+        match lock(&self.fail).contains(&id) {
+            true => Err(StoreError::Io(io::Error::other("disk full")).into()),
+            false => Ok(()),
+        }
+    }
 }
 
 impl ProfileEditPort for Port {
     fn set_attachments(&self, id: AgentId, next: Attachments) -> Result<(), ProfileEditError> {
+        self.save(id)?;
         if let Some(entered) = lock(&self.entered).take() {
             entered.send(()).unwrap();
         }
@@ -412,6 +425,7 @@ impl ProfileEditPort for Port {
         &self,
         renames: &[PresetPathRename],
     ) -> Result<Rewritten, ProfileEditError> {
+        self.save(AgentId::nil())?;
         if let Some(entered) = lock(&self.entered).take() {
             entered.send(()).unwrap();
         }
@@ -470,6 +484,7 @@ impl ProfileEditPort for Port {
 
     /// As the manager does: reset only while the setting still names `observed`.
     fn reset_new_agent_preset(&self, observed: &str) -> Result<bool, ProfileEditError> {
+        self.save(AgentId::nil())?;
         let still = matches!(
             self.registry.new_agent_preset(),
             NewAgentPreset::Path(path) if same_path(Path::new(&path), Path::new(observed))
@@ -688,6 +703,7 @@ impl World {
             renamed: Mutex::new(Vec::new()),
             entered: Mutex::new(None),
             release: Mutex::new(None),
+            fail: Mutex::new(Vec::new()),
         });
         let weak: Weak<Port> = Arc::downgrade(&port);
         svc.plug_profile_edit(weak);
@@ -1141,6 +1157,7 @@ fn a_delete_with_detach_refs_drops_every_deleted_path_and_hands_only_preset_path
     assert_eq!(answer.written, ["library/P.yaml"]);
     assert_eq!(answer.agents, [id]);
     assert!(answer.stopped.is_none() && answer.skipped.is_empty());
+    assert_eq!(answer.unfixed, None);
     let p = world.text("lib/P.yaml");
     assert!(!p.contains("library/d/"), "{p}");
     assert!(p.contains("library/keep.md"), "{p}");
@@ -4012,6 +4029,104 @@ fn an_agent_new_judged_before_a_move_is_re_pointed_or_judges_again() {
     assert_eq!(again.skipped[0].reason.code, NOT_FOUND);
 }
 
+// ADR-0384 decision 8 (the stop) · ADR-0339 M104: a preset file that cannot be written stops the fix, and the answer names
+//   everything the stop left — the later files, the agents, the setting —, so nobody takes the one file for all of it.
+#[test]
+fn a_stop_at_a_preset_file_names_every_reference_it_left() {
+    for verb in ["delete", "rename", "move"] {
+        let attached = agent(&["library/n.yaml"]);
+        let id = attached.id;
+        let world = World::with(vec![attached, agent(&["library/zz.yaml"])]);
+        world.put("lib/n.yaml", &preset(""));
+        world.put("lib/to/x.md", "x");
+        for p in ["aa", "ro", "xx", "zz"] {
+            world.put(
+                &format!("lib/{p}.yaml"),
+                &preset("presets:\n- library/n.yaml\n"),
+            );
+        }
+        world.scan();
+        world
+            .port
+            .registry
+            .try_set_new_agent_preset(NewAgentPreset::Path("library/n.yaml".into()))
+            .unwrap();
+        lock(&world.disk.fail_write).push(world.at("lib/ro.yaml"));
+
+        let (written, stopped, unfixed) = match verb {
+            "delete" => {
+                let paths = ["library/n.yaml"];
+                let (_, args) = refused(world.svc.delete(&paths, true, true, None, None));
+                let answer = world
+                    .svc
+                    .delete(&paths, true, true, Some(&digest_of(&args)), None)
+                    .unwrap();
+                done(&answer.items[0].outcome);
+                assert!(answer.agents.is_empty());
+                (answer.written, answer.stopped, answer.unfixed)
+            }
+            verb => {
+                let answer = match verb {
+                    "rename" => world.rename("library/n.yaml", "m.yaml"),
+                    _ => world.mv(&["library/n.yaml"], "library/to", None),
+                };
+                done(&answer.items[0].outcome);
+                assert!(answer.agents.is_empty());
+                (answer.written, answer.stopped, answer.unfixed)
+            }
+        };
+
+        assert_eq!(written, ["library/aa.yaml"], "{verb}");
+        assert_eq!(stopped.unwrap().path.as_deref(), Some("library/ro.yaml"));
+        assert_eq!(
+            unfixed,
+            Some(Unfixed {
+                presets: vec!["library/xx.yaml".into(), "library/zz.yaml".into()],
+                agents: vec![id],
+                new_agent_preset: true,
+            }),
+            "{verb}"
+        );
+        assert_eq!(world.presets_of(id), ["library/n.yaml"], "{verb}");
+    }
+}
+
+// As above for a stop at the agents: the one whose write failed and the ones after it, or, of a move, which rewrites
+//   them in one save, all of them.
+#[test]
+fn a_stop_at_the_agents_names_the_ones_it_left() {
+    let mut attached: Vec<AgentProfile> = (0..3).map(|_| agent(&["library/n.yaml"])).collect();
+    attached.sort_by_key(|profile| profile.id);
+    let ids: Vec<AgentId> = attached.iter().map(|profile| profile.id).collect();
+    let world = World::with(attached.clone());
+    world.put("lib/n.yaml", &preset(""));
+    world.scan();
+    lock(&world.port.fail).push(ids[1]);
+    let paths = ["library/n.yaml"];
+    let (_, args) = refused(world.svc.delete(&paths, true, true, None, None));
+
+    let answer = world
+        .svc
+        .delete(&paths, true, true, Some(&digest_of(&args)), None)
+        .unwrap();
+
+    assert_eq!(answer.agents, ids[..1]);
+    assert_eq!(answer.stopped.unwrap().path, None);
+    let left = answer.unfixed.unwrap();
+    assert_eq!(left.agents, ids[1..]);
+    assert!(left.presets.is_empty() && !left.new_agent_preset);
+
+    let world = World::with(attached);
+    world.put("lib/n.yaml", &preset(""));
+    world.scan();
+    lock(&world.port.fail).push(AgentId::nil());
+
+    let answer = world.rename("library/n.yaml", "m.yaml");
+
+    assert!(answer.agents.is_empty() && answer.stopped.is_some());
+    assert_eq!(answer.unfixed.unwrap().agents, ids);
+}
+
 // ADR-0335 decision 2: a move interrupted after its disk step (at the first preset file) or after k of N files
 //   journals nothing — the files not fixed still name the old path, which reads as not found, and one relink of it
 //   fixes them.
@@ -4055,6 +4170,8 @@ fn an_interrupted_move_leaves_unfixed_lines_not_found_and_one_relink_fixes_them(
             .map(|p| format!("library/{p}.yaml"))
             .collect();
         assert_eq!(world.listing("library/r/a.md"), unfixed);
+        let untried = &unfixed[unfixed.iter().position(|p| p.contains(fails)).unwrap() + 1..];
+        assert_eq!(answer.unfixed.as_ref().unwrap().presets, untried);
         let mut names: Vec<String> = fs::read_dir(world.at("lib"))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())

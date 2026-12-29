@@ -9,16 +9,11 @@ import { lastPart, pathKey, samePath } from '../../../lib/libraryPath'
 import { BUILT_IN_DEFAULT } from '../../../components/preset/agentTarget'
 import type { DeleteAsk } from './deleteItems'
 import { nameOnDisk, parentFolder, type ListItem } from './listRows'
+import { NAMES_SHOWN, namesInLine } from './namesInLine'
 import { ReferrerList, referrerCount, ReferrerRows, roleLine } from './ReferrerList'
 
-/** How many names it lists before it counts the rest. */
-const NAMES_SHOWN = 10
-
-/** `names` in one line, the first ones and how many more. */
-function inOneLine(names: readonly string[]): string {
-  const more = names.length - NAMES_SHOWN
-  return [...names.slice(0, NAMES_SHOWN), ...(more > 0 ? [t('pcLink.andMore', { count: String(more) })] : [])].join(', ')
-}
+/** The folder whose list the person sees beside the names; `undefined` = another folder or tab is shown, so a name alone says nothing. */
+export type ListedFolder = string | null | undefined
 
 /** How many of `names` are the same as a given one, compared as `samePath` does. */
 function countNames(names: readonly string[]): (name: string) => number {
@@ -43,7 +38,7 @@ interface RowName {
  * Each of `items` by the name its row shows and the one it has on disk, once where they are the same. The path stands for the name on disk where
  * another one shares either name, or it lies in another folder than `folder`.
  */
-function rowNames(items: readonly ListItem[], folder: string | null): RowName[] {
+function rowNames(items: readonly ListItem[], folder: ListedFolder): RowName[] {
   const shown = countNames(items.map(item => item.name))
   const disk = countNames(items.map(nameOnDisk))
   return items.map(item => {
@@ -54,9 +49,9 @@ function rowNames(items: readonly ListItem[], folder: string | null): RowName[] 
 }
 
 /** `items` in one line, named as the question about all of `asked` names them. */
-export function namesLine(items: readonly ListItem[], folder: string | null, asked: readonly ListItem[] = items): string {
+export function namesLine(items: readonly ListItem[], folder: ListedFolder, asked: readonly ListItem[] = items): string {
   const names = rowNames(asked, folder)
-  return inOneLine(items.map(item => names[asked.indexOf(item)]).map(({ name, onDisk }) => (onDisk === null ? name : `${name} (${onDisk})`)))
+  return namesInLine(items.map(item => names[asked.indexOf(item)]).map(({ name, onDisk }) => (onDisk === null ? name : `${name} (${onDisk})`)))
 }
 
 /** The line of one item: `name`, the dimmer one after it, and for a folder that all in it goes too. */
@@ -72,8 +67,7 @@ function NameLine({ name: { name, onDisk }, folderish }: { name: RowName; folder
   )
 }
 
-/** `folder` = the one the list showed at the press. */
-export function deleteQuestion({ goes, plan, referenced, detachable, unsaved, changed }: DeleteAsk, folder: string | null): ConfirmOptions {
+export function deleteQuestion({ goes, plan, referenced, detachable, unsaved, changed }: DeleteAsk, folder: ListedFolder): ConfirmOptions {
   const several = goes.length > 1
   const names = rowNames(goes.map(({ item }) => item), folder)
   // Whoever has a referrer is listed, however many there are.
@@ -144,7 +138,7 @@ export function deleteQuestion({ goes, plan, referenced, detachable, unsaved, ch
         ))}
         {(unsaved === null || unsaved.length > 0) && (
           <p className="m-0" style={{ color: 'var(--cue-warning)' }}>
-            {unsaved === null ? t('libraryList.unsavedUnknown') : t('libraryList.unsavedLost', { names: inOneLine(shortNames(unsaved)) })}
+            {unsaved === null ? t('libraryList.unsavedUnknown') : t('libraryList.unsavedLost', { names: namesInLine(folder === undefined ? unsaved.map(escapeControls) : shortNames(unsaved)) })}
           </p>
         )}
         <p className="m-0">{t(several ? 'libraryList.movedToTrashMany' : 'libraryList.movedToTrash')}</p>

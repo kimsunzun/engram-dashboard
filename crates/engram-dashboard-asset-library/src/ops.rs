@@ -176,6 +176,25 @@ pub struct TrashAddress {
     pub path: String,
 }
 
+/// What a reference fix that stopped part-way left as it was, besides the file its stop names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unfixed {
+    /// The preset files it did not get to, in walk (path) order.
+    pub presets: Vec<String>,
+    /// The agents whose attachments still name an old or deleted path, in id order — the one whose write the stop is
+    /// included.
+    pub agents: Vec<AgentId>,
+    /// "Preset attached to new agents" still names one.
+    pub new_agent_preset: bool,
+}
+
+impl Unfixed {
+    /// `None` when nothing is left.
+    fn any(self) -> Option<Self> {
+        (self != Self::default()).then_some(self)
+    }
+}
+
 /// One given path of a delete and what came of it — done: where it went.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeleteItem {
@@ -202,6 +221,7 @@ pub struct DeleteAnswer {
     pub agents: Vec<AgentId>,
     /// Why the reference fix stopped part-way (the items stay deleted); `None` = it ran to the end or did not run.
     pub stopped: Option<RelinkStop>,
+    pub unfixed: Option<Unfixed>,
     /// "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed, or reset by a
     /// detach); `None` = unchanged.
     // ADR-0490 decision 6
@@ -305,6 +325,7 @@ pub struct MoveAnswer {
     pub agents: Vec<AgentId>,
     /// Why the reference fix stopped part-way (the items stay moved); `None` = it ran to the end or did not run.
     pub stopped: Option<RelinkStop>,
+    pub unfixed: Option<Unfixed>,
     /// "Preset attached to new agents" as this call left it, when the same save changed it (re-pointed, or reset by a
     /// detach); `None` = unchanged.
     // ADR-0490 decision 6

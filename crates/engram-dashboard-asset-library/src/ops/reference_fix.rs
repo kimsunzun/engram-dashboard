@@ -2,7 +2,8 @@
 //!
 //! - **Stop rules** (ADR-0335, relink's): a per-file refusal skips the file; a read or write failure stops before the
 //!   agents (the answer carries it); a file in a mount that cannot be read is skipped `library-unavailable`, a mount
-//!   never walked this run is one skipped row at its top. Nothing is journaled: an interrupted detach leaves kept
+//!   never walked this run is one skipped row at its top. The answer names what a stop left ([`Unfixed`]): unlike a relink,
+//!   the same call cannot be run again, its item is gone. Nothing is journaled: an interrupted detach leaves kept
 //!   references, an interrupted move lines that read as not found until one relink of the old path fixes them (for a
 //!   merge's exact folder pair a relink re-points by prefix, so entries left under the old folder follow too — rare).
 //! - **Delete**: With `detach_refs`, kept to the confirmed plan (the hold's
@@ -42,7 +43,7 @@ use engram_dashboard_platform::fs::{same_path, PathKey};
 use super::delete::Deleted;
 use super::moves::Relocated;
 use super::referrers::{detached_paths, Referrers, Target};
-use super::{reason_of, Request, Side};
+use super::{reason_of, Request, Side, Unfixed};
 use crate::agent_edit::port_refused;
 use crate::catalog::{key, preset_refs, within, Catalog, ItemContent};
 use crate::edit::{as_read, list_mut, ITEM_LISTS};
@@ -206,6 +207,24 @@ fn agent_moves(attachments: &[(AgentId, Attachments)], pairs: &[Pair]) -> Vec<Pr
     renames
 }
 
+/// The agents, and whether the setting for new agents, that [`agent_moves`] re-points a path of.
+fn moved_agents(attachments: &[(AgentId, Attachments)], pairs: &[Pair]) -> Unfixed {
+    let mut agents: Vec<AgentId> = attachments
+        .iter()
+        .filter(|one| !agent_moves(std::slice::from_ref(*one), pairs).is_empty())
+        .map(|(id, _)| *id)
+        .collect();
+    agents.sort_unstable();
+    // The setting is the list under the nil id (`rewrite_sources`).
+    let named = agents.len();
+    agents.retain(|id| !id.is_nil());
+    Unfixed {
+        presets: Vec::new(),
+        new_agent_preset: agents.len() != named,
+        agents,
+    }
+}
+
 /// The references [`Target::takes`] matches, as an answer names them: the paths that count with all under them, and the
 /// ones that count alone — a lone marker's folder, whose other files stay and keep their references.
 fn removed_references(targets: &[Target]) -> (Vec<String>, Vec<String>) {
@@ -231,6 +250,18 @@ fn dropped(doc: &crate::format::PresetDoc, targets: &[Target]) -> crate::format:
         });
     }
     lists
+}
+
+/// "Preset attached to new agents" as the confirmed plan saw it, when the preset it names went.
+// ADR-0490 decision 6: a target of the plan whose delete failed keeps it.
+fn detaching_setting<'a>(gone: &[Target], judged: &'a Referrers) -> Option<&'a str> {
+    judged
+        .new_agent_preset
+        .as_deref()
+        .filter(|observed| match AssetRef::parse(observed) {
+            Ok(AssetRef::Library(at)) => gone.iter().any(|target| target.detaches_agent(&at)),
+            _ => false,
+        })
 }
 
 impl LibraryService {
@@ -270,16 +301,96 @@ impl LibraryService {
             &mut deleted.written,
             &mut deleted.skipped,
         );
-        if let Err(stop) = walked {
+        if let Err((stop, presets)) = walked {
             deleted.stopped = Some(stop);
+            deleted.unfixed = Unfixed {
+                presets,
+                agents: self
+                    .detaching_agents(gone, judged)
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect(),
+                new_agent_preset: detaching_setting(gone, judged).is_some(),
+            }
+            .any();
             return;
         }
         // ADR-0400 decision 18: raised before the agents pass, so an `agent.new` judged before it and inserted after it
         //   judges again. It cannot move earlier: a late merge takes a moved number for "the disk change is done".
         hold.raise();
-        // ADR-0409 decision 2: only the agents the confirmed plan named — one inserted since the judgement (an
-        //   `agent.new` before the raise) keeps its attachment, which reads as not found. Each is written whole: every
-        //   writer of an existing agent's attachments queues under this write lock.
+        let next = self.detaching_agents(gone, judged);
+        let resets = detaching_setting(gone, judged);
+        if next.is_empty() && resets.is_none() {
+            return;
+        }
+        let ids: Vec<AgentId> = next.iter().map(|(id, _)| *id).collect();
+        // The agents from the `at`th on, and the setting: agents come first.
+        let left_from = |at: usize| {
+            Unfixed {
+                presets: Vec::new(),
+                agents: ids[at..].to_vec(),
+                new_agent_preset: resets.is_some(),
+            }
+            .any()
+        };
+        // Taken before the hold whenever the call's plan named agents or the setting (the confirmed plan names the same).
+        let port = match port.map_or_else(|| self.profile_edit(), Ok) {
+            Ok(port) => port,
+            Err(refusal) => {
+                deleted.stopped = Some(RelinkStop {
+                    path: None,
+                    refusal,
+                });
+                deleted.unfixed = left_from(0);
+                return;
+            }
+        };
+        for (at, (id, attachments)) in next.into_iter().enumerate() {
+            match port.set_attachments(id, attachments) {
+                Ok(()) => deleted.agents.push(id),
+                // Removed since the registry read: nothing is left to detach.
+                Err(ProfileEditError::NotFound(_)) => {
+                    tracing::debug!(agent = %id, "library delete: agent gone before its presets were removed");
+                }
+                Err(e) => {
+                    deleted.stopped = Some(RelinkStop {
+                        path: None,
+                        refusal: port_refused(e),
+                    });
+                    deleted.unfixed = left_from(at);
+                    break;
+                }
+            }
+        }
+        tracing::info!(
+            agents = deleted.agents.len(),
+            "agent presets removed by a delete"
+        );
+        // ADR-0490 decision 6: reset only while it still names the deleted preset — the port compares.
+        if let (Some(observed), None) = (resets, &deleted.stopped) {
+            match port.reset_new_agent_preset(observed) {
+                Ok(reset) => {
+                    tracing::info!(reset, "new-agent preset detached by a delete");
+                    if reset {
+                        deleted.new_agent_preset = Some(NewAgentPreset::Unset);
+                    }
+                }
+                Err(e) => {
+                    deleted.stopped = Some(RelinkStop {
+                        path: None,
+                        refusal: port_refused(e),
+                    });
+                    deleted.unfixed = left_from(ids.len());
+                }
+            }
+        }
+    }
+
+    /// The agents a delete takes attachments from, in id order, each with what it keeps.
+    // ADR-0409 decision 2: only the agents the confirmed plan named — one inserted since the judgement (an `agent.new`
+    //   before the raise) keeps its attachment, which reads as not found. Each is written whole: every writer of an
+    //   existing agent's attachments queues under this write lock.
+    fn detaching_agents(&self, gone: &[Target], judged: &Referrers) -> Vec<(AgentId, Attachments)> {
         let mut next: Vec<(AgentId, Attachments)> = Vec::new();
         for (id, attached) in self.values.registry.attachments() {
             if !judged.agents.contains(&id) {
@@ -306,75 +417,14 @@ impl LibraryService {
                 },
             ));
         }
-        // ADR-0490 decision 6: only a setting whose preset went — a target of the plan whose delete failed keeps it.
-        let resets =
-            judged
-                .new_agent_preset
-                .as_deref()
-                .filter(|observed| match AssetRef::parse(observed) {
-                    Ok(AssetRef::Library(at)) => {
-                        gone.iter().any(|target| target.detaches_agent(&at))
-                    }
-                    _ => false,
-                });
-        if next.is_empty() && resets.is_none() {
-            return;
-        }
         next.sort_by_key(|(id, _)| *id);
-        // Taken before the hold whenever the call's plan named agents or the setting (the confirmed plan names the same).
-        let port = match port.map_or_else(|| self.profile_edit(), Ok) {
-            Ok(port) => port,
-            Err(refusal) => {
-                deleted.stopped = Some(RelinkStop {
-                    path: None,
-                    refusal,
-                });
-                return;
-            }
-        };
-        for (id, attachments) in next {
-            match port.set_attachments(id, attachments) {
-                Ok(()) => deleted.agents.push(id),
-                // Removed since the registry read: nothing is left to detach.
-                Err(ProfileEditError::NotFound(_)) => {
-                    tracing::debug!(agent = %id, "library delete: agent gone before its presets were removed");
-                }
-                Err(e) => {
-                    deleted.stopped = Some(RelinkStop {
-                        path: None,
-                        refusal: port_refused(e),
-                    });
-                    break;
-                }
-            }
-        }
-        tracing::info!(
-            agents = deleted.agents.len(),
-            "agent presets removed by a delete"
-        );
-        // ADR-0490 decision 6: reset only while it still names the deleted preset — the port compares.
-        if let (Some(observed), None) = (resets, &deleted.stopped) {
-            match port.reset_new_agent_preset(observed) {
-                Ok(reset) => {
-                    tracing::info!(reset, "new-agent preset detached by a delete");
-                    if reset {
-                        deleted.new_agent_preset = Some(NewAgentPreset::Unset);
-                    }
-                }
-                Err(e) => {
-                    deleted.stopped = Some(RelinkStop {
-                        path: None,
-                        refusal: port_refused(e),
-                    })
-                }
-            }
-        }
+        next
     }
 
     /// The reference walk over `files` (module header «Stop rules» — ADR-0335): first one skipped row per mount never
     /// walked this run that cannot be read, then each file rewritten whole with what `lists` makes of its document —
     /// one in a mount that cannot be read (the recorded state — ADR-0400 decision 6) or one refused is skipped, its disk
-    /// untouched; a read or write failure stops the walk (`Err`; the files after it are not touched).
+    /// untouched; a read or write failure stops the walk (`Err`, with the files after it, which are not touched).
     #[allow(clippy::too_many_arguments)]
     fn walk_refs(
         &self,
@@ -386,7 +436,7 @@ impl LibraryService {
         touched: &mut Vec<PathKey>,
         written: &mut Vec<String>,
         skipped: &mut Vec<RelinkSkip>,
-    ) -> Result<(), RelinkStop> {
+    ) -> Result<(), (RelinkStop, Vec<String>)> {
         let mut unknown: Vec<RelinkSkip> = mounts
             .iter()
             .filter_map(|mount| {
@@ -400,7 +450,7 @@ impl LibraryService {
         unknown.sort_by(|a, b| a.path.cmp(&b.path));
         skipped.extend(unknown);
         let seq = || hold.seq();
-        for file in files {
+        for (at, file) in files.iter().enumerate() {
             if let Err(refusal) = refuse_unusable_now(mounts, file) {
                 skipped.push(RelinkSkip {
                     path: file.as_str().to_owned(),
@@ -433,10 +483,12 @@ impl LibraryService {
                 }
                 Err(refusal) => {
                     tracing::warn!(path = file.as_str(), refusal = ?refusal, "library reference fix stopped");
-                    return Err(RelinkStop {
+                    let stop = RelinkStop {
                         path: Some(file.as_str().to_owned()),
                         refusal,
-                    });
+                    };
+                    let left = &files[at + 1..];
+                    return Err((stop, left.iter().map(|f| f.as_str().to_owned()).collect()));
                 }
             }
         }
@@ -510,18 +562,26 @@ impl LibraryService {
             &mut out.written,
             &mut out.skipped,
         );
-        if let Err(stop) = walked {
+        if let Err((stop, presets)) = walked {
             out.stopped = Some(stop);
+            out.unfixed = Unfixed {
+                presets,
+                ..moved_agents(&rewrite_sources(&self.values.registry), pairs)
+            }
+            .any();
             return;
         }
         // ADR-0400 decision 18 · ADR-0414 decision 2: raised after the disk step and the preset files, before the
         //   agents pass — an `agent.new` judged before it and inserted after it judges again; one inserted before it
         //   is in the roster the port rewrites.
         hold.raise();
-        let renames = agent_moves(&rewrite_sources(&self.values.registry), pairs);
+        let sources = rewrite_sources(&self.values.registry);
+        let renames = agent_moves(&sources, pairs);
         if renames.is_empty() {
             return;
         }
+        // The port rewrites all of them or none.
+        let left = || moved_agents(&sources, pairs).any();
         let port = match port.map_or_else(|| self.profile_edit(), Ok) {
             Ok(port) => port,
             Err(refusal) => {
@@ -529,6 +589,7 @@ impl LibraryService {
                     path: None,
                     refusal,
                 });
+                out.unfixed = left();
                 return;
             }
         };
@@ -545,7 +606,8 @@ impl LibraryService {
                 out.stopped = Some(RelinkStop {
                     path: None,
                     refusal: port_refused(e),
-                })
+                });
+                out.unfixed = left();
             }
         }
     }

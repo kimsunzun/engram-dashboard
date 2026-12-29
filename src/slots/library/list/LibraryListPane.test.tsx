@@ -4111,6 +4111,26 @@ describe('LibraryListPane — delete (S90, ADR-0581)', () => {
     })
   })
 
+  it('a reference fix that stopped at one file: everything it left is named, ten of a kind and the number of the rest', async () => {
+    plans = { 'm/a.yaml': { presets: ['m/ro.yaml', 'm/zz.yaml'], agents: [{ id: '1', name: 'hanna' }] } }
+    const presets = Array.from({ length: 12 }, (_, i) => `m/z${String(i + 10)}.yaml`)
+    onDelete = async args => ({
+      ...remove(args),
+      stopped: { path: 'm/ro.yaml', code: 'library-write-failed', args: { why: 'Access is denied.' }, message: '' },
+      unfixed: { presets, agents: [{ id: '1', name: 'hanna' }], new_agent_preset: true },
+    })
+    await shown()
+    await delOn('m/a.yaml')
+    await press('alternative')
+    expect(notice()!.split('\n')).toEqual([
+      'Some references could not be removed:',
+      'm/ro.yaml: Access is denied.',
+      `Presets not changed: ${presets.slice(0, 10).join(', ')}, and 2 more`,
+      'Agents not changed: hanna',
+      'Setting not changed: Preset attached to new agents',
+    ])
+  })
+
   describe('unsaved edits', () => {
     const list = instructionList
     /** An unsaved draft of the preset at `path` that holds `items`. */
@@ -4144,6 +4164,45 @@ describe('LibraryListPane — delete (S90, ADR-0581)', () => {
       await delOn('m/a.yaml')
       expect(drafts.callsOf('draft_list').length).toBeGreaterThan(reads)
       expect(box()!.textContent).toContain('Unsaved changes to a.yaml will be lost.')
+    })
+
+    it('made while the plan is read are named', async () => {
+      await shown()
+      const release = holdPlan()
+      await delOn('m/a.yaml')
+      draft('m/a.yaml', 'm/x.md')
+      await release()
+      expect(box()!.textContent).toContain('Unsaved changes to a.yaml will be lost.')
+    })
+
+    it.each([
+      ['Delete', {}, 'confirm'],
+      ['Delete anyway', { roles: [{ role: 'priming', path: 'm/a.yaml' }] }, 'confirm'],
+      ['Move and remove references too', { presets: ['m/p.yaml'] }, 'alternative'],
+    ] as [string, Partial<Plan>, string][])('made while the question is open: %s deletes nothing yet, and the question comes again with them', async (_what, plan, button) => {
+      plans = { 'm/a.yaml': plan }
+      await shown()
+      await delOn('m/a.yaml')
+      expect(box()!.textContent).not.toContain('Unsaved')
+      draft('m/a.yaml', 'm/x.md')
+      await press(button)
+      expect(sent()).toEqual([])
+      expect(drafts.entry('d', 'm/a.yaml')).toBeDefined()
+      expect(box()!.textContent).toContain('Unsaved changes to a.yaml will be lost.')
+      // Named now, they are asked about no third time.
+      await pressOnceHeld(button, () => expect(sent()).toHaveLength(1))
+      expect(rows.map(r => r.path)).not.toContain('m/a.yaml')
+    })
+
+    it('that cannot be read any more at the answer: the question comes again and says so', async () => {
+      await shown()
+      await delOn('m/a.yaml')
+      drafts.refuseNext('draft_list', 'ipc', 'no answer', 2)
+      await press('confirm')
+      expect(sent()).toEqual([])
+      expect(box()!.textContent).toContain('Unsaved changes could not be checked.')
+      drafts.refuseNext('draft_list', 'ipc', 'no answer', 1)
+      await pressOnceHeld('confirm', () => expect(sent()).toHaveLength(1))
     })
 
     it('that cannot be read are said to be unknown', async () => {
@@ -4315,6 +4374,21 @@ describe('LibraryListPane — delete (S90, ADR-0581)', () => {
       expect(box()).not.toBeNull()
     })
 
+    it('an Enter ahead of the question opens nothing; after it Enter opens again', async () => {
+      await shown()
+      const release = holdPlan()
+      await delOn('m/b.md')
+      shell.invoke.mockClear()
+      fireEvent.keyDown(body(), { key: 'Enter' })
+      expect(shell.invoke).not.toHaveBeenCalled()
+      await release()
+      expect(box()!.querySelector('h2')!.textContent).toBe('Delete “b.md”?')
+      expect(sent()).toEqual([])
+      await press('cancel')
+      fireEvent.keyDown(body(), { key: 'Enter' })
+      expect(shell.invoke).toHaveBeenCalledWith('os_open_path', { file: { path: 'm/b.md', skill_folder: null } })
+    })
+
     it('one that comes more than a second after the press holds its buttons and has the focus on none', async () => {
       await shown()
       const now = vi.spyOn(performance, 'now')
@@ -4391,6 +4465,42 @@ describe('LibraryListPane — delete (S90, ADR-0581)', () => {
       document.querySelector('[data-other]')?.remove()
     })
 
+    it('to another slot, in the same moment as the plan comes', async () => {
+      const other = document.body.appendChild(document.createElement('button'))
+      let comes = () => {}
+      onPlan = args => new Promise(resolve => (comes = () => resolve(foreseen(args.paths))))
+      await shown()
+      await delOn('m/b.md')
+      await act(async () => {
+        fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' })
+        other.focus()
+        comes()
+      })
+      await settled()
+      await settled()
+      expect(box()).toBeNull()
+      expect(sent()).toEqual([])
+      other.remove()
+    })
+
+    it.each([
+      ['a press outside the list, then the folder', () => pressOn(document.body), (pane: Awaited<ReturnType<typeof shown>>) => pane.show({ folder: 'm/sub' })],
+      ['a double click on a folder, then that folder', () => void fireEvent.doubleClick(rowOf('m/sub')), (pane: Awaited<ReturnType<typeof shown>>) => pane.show({ folder: 'm/sub' })],
+      ['a key of the keymap, then the tab', () => void fireEvent.keyDown(body(), { key: 'ArrowLeft', altKey: true }), (pane: Awaited<ReturnType<typeof shown>>) => pane.showTab(false)],
+    ])('by an act the shell answers only later: %s', async (_what, does, comes) => {
+      folders = [{ path: 'm/sub', name: 'sub' }]
+      const pane = await shown()
+      const release = holdPlan()
+      await delOn('m/b.md')
+      await act(async () => does())
+      await settled()
+      await act(async () => comes(pane))
+      await release()
+      expect(box()).toBeNull()
+      expect(sent()).toEqual([])
+      expect(keyFailures()).toEqual([])
+    })
+
     it('and names an item, although that name is answered before the plan', async () => {
       await shown()
       const release = holdPlan()
@@ -4422,11 +4532,17 @@ describe('LibraryListPane — delete (S90, ADR-0581)', () => {
           other.focus()
         },
       ],
-    ])('%s', async (_what, go) => {
+    ].flatMap(([what, go]) => [
+      [what, go, false],
+      [`${what as string}, after a click of the person on a row and before one in the list`, go, true],
+    ] as [string, (pane: Awaited<ReturnType<typeof shown>>) => void, boolean][]))('%s', async (_what, go, clicks) => {
       const pane = await shown()
       const release = holdPlan()
       await delOn('m/b.md')
+      if (clicks) pressOn(rowOf('m/c.md'))
+      await settled()
       await act(async () => void go(pane))
+      if (clicks && !document.querySelector('[data-other]')) pressOn(body())
       await release()
       await waitFor(() => expect(box()).not.toBeNull())
       await press('confirm')
@@ -4438,17 +4554,50 @@ describe('LibraryListPane — delete (S90, ADR-0581)', () => {
       const { unmount } = await shown()
       const release = holdPlan()
       await delOn('m/b.md')
+      pressOn(rowOf('m/c.md'))
+      await settled()
       unmount()
       await release()
       expect(sent()).toEqual([])
       expect(keyFailures().map(({ commandId, message }) => [commandId, message])).toEqual([
-        [LIBRARY_COMMANDS.delete, 'b.md: the library was closed before it could be confirmed'],
+        [LIBRARY_COMMANDS.delete, 'm/b.md: the library was closed before it could be confirmed'],
       ])
     })
   })
 
-  describe('what is open while the plan is read comes first', () => {
+  describe('over a list that shows another folder, or over another tab, each item is named by its path', () => {
+    const elsewhere: [string, (pane: Awaited<ReturnType<typeof shown>>) => void][] = [
+      ['another folder', pane => pane.show({ folder: 'm/sub' })],
+      ['another tab', pane => pane.showTab(false)],
+    ]
+    it.each(elsewhere)('%s: the question, the one that comes again, and what stayed', async (_what, go) => {
+      const pane = await shown()
+      const release = holdPlan()
+      await delOn('m/b.md', 'm/c.md')
+      await act(async () => go(pane))
+      await release()
+      await waitFor(() => expect(box()).not.toBeNull())
+      expect([...names().children].map(el => el.textContent)).toEqual(['m/b.md', 'm/c.md'])
+      plans = { 'm/c.md': { presets: ['m/p.yaml'] } }
+      await press('confirm')
+      expect([...names().children].map(el => el.firstChild!.textContent)).toEqual(['m/b.md', 'm/c.md'])
+      fails = { 'm/c.md': { code: 'not-found', args: {} } }
+      await pressOnceHeld('confirm', () => expect(sent()).toHaveLength(2))
+      expect(notice() ?? keyFailures().map(f => f.message).join()).toMatch(/m\/c\.md: it is no longer there$/)
+    })
 
+    it('a list that went elsewhere while the first question was open: the second one', async () => {
+      const { show } = await shown()
+      await delOn('m/b.md')
+      expect(screen.queryByTestId('library-delete-names')).toBeNull()
+      plans = { 'm/b.md': { presets: ['m/p.yaml'] } }
+      act(() => show({ folder: 'm/sub' }))
+      await press('confirm')
+      expect(names().textContent).toBe('m/b.md')
+    })
+  })
+
+  describe('what is open while the plan is read comes first', () => {
     it('a menu opened meanwhile is not closed by it: the question waits until it is gone', async () => {
       await shown()
       const release = holdPlan()
@@ -4737,7 +4886,7 @@ describe('LibraryListPane — delete (S90, ADR-0581)', () => {
       fails = { 'm/b.md': { code: 'not-found', args: {} } }
       await act(async () => settle(() => undefined))
       await settled()
-      expect(told()).toEqual([[LIBRARY_COMMANDS.delete, 'b.md: it is no longer there', undefined]])
+      expect(told()).toEqual([[LIBRARY_COMMANDS.delete, 'm/b.md: it is no longer there', undefined]])
     })
 
     it.each(off)('%s: a refusal, no answer, and what did not follow', async (_what, go) => {
@@ -4749,7 +4898,7 @@ describe('LibraryListPane — delete (S90, ADR-0581)', () => {
       )
       await settled()
       expect(told()).toEqual([
-        [LIBRARY_COMMANDS.delete, 'b.md: the library folders changed since they were read — they are read again, try again', undefined],
+        [LIBRARY_COMMANDS.delete, 'm/b.md: the library folders changed since they were read — they are read again, try again', undefined],
       ])
     })
 
@@ -4769,7 +4918,7 @@ describe('LibraryListPane — delete (S90, ADR-0581)', () => {
       drafts.refuseNext('draft_apply_map', 'invalid-argument', 'map refused')
       await act(async () => settle(() => undefined))
       await settled()
-      expect(told()).toEqual([[LIBRARY_COMMANDS.delete, 'Unsaved drafts may still name the deleted items: map refused', 'b.md']])
+      expect(told()).toEqual([[LIBRARY_COMMANDS.delete, 'Unsaved drafts may still name the deleted items: map refused', 'm/b.md']])
     })
 
     it('a referrer that came meanwhile: asked over the shown tab; with the slot closed nothing is deleted and that is told', async () => {
@@ -4779,7 +4928,7 @@ describe('LibraryListPane — delete (S90, ADR-0581)', () => {
       await settled()
       expect(box()).toBeNull()
       expect(rows).toHaveLength(4)
-      expect(told()).toEqual([[LIBRARY_COMMANDS.delete, 'b.md: the library was closed before it could be confirmed', undefined]])
+      expect(told()).toEqual([[LIBRARY_COMMANDS.delete, 'm/b.md: the library was closed before it could be confirmed', undefined]])
     })
 
     it('the slot closed while the question is open: nothing is deleted', async () => {

@@ -38,7 +38,7 @@ use super::referrers::{classify, DeletePlan, Referrers, Target};
 use super::trashing::Trashing;
 use super::{
     before_hold, catalog_spelling, deletable, nested, not_found_reason, reason, reason_of,
-    DeleteAnswer, DeleteItem, DeletePreview, Outcome, PlannedDelete, Skip, TrashAddress,
+    DeleteAnswer, DeleteItem, DeletePreview, Outcome, PlannedDelete, Skip, TrashAddress, Unfixed,
     DELETE_UNCONFIRMED,
 };
 use crate::catalog::Catalog;
@@ -80,6 +80,7 @@ pub(super) struct Deleted {
     pub(super) skipped: Vec<RelinkSkip>,
     pub(super) agents: Vec<AgentId>,
     pub(super) stopped: Option<RelinkStop>,
+    pub(super) unfixed: Option<Unfixed>,
     pub(super) new_agent_preset: Option<NewAgentPreset>,
     /// The mount folders whose trash a step made or put a bundle in — their exclude line is checked after the hold.
     bundled: Vec<PathBuf>,
@@ -183,6 +184,7 @@ impl LibraryService {
             skipped: Vec::new(),
             agents: Vec::new(),
             stopped: None,
+            unfixed: None,
             new_agent_preset: None,
         };
         if let Some(deleted) = deleted {
@@ -198,6 +200,7 @@ impl LibraryService {
             answer.skipped = deleted.skipped;
             answer.agents = deleted.agents;
             answer.stopped = deleted.stopped;
+            answer.unfixed = deleted.unfixed;
             answer.new_agent_preset = deleted.new_agent_preset;
         }
         answer.items = paths
@@ -416,6 +419,7 @@ impl LibraryService {
             skipped: Vec::new(),
             agents: Vec::new(),
             stopped: None,
+            unfixed: None,
             new_agent_preset: None,
             bundled: Vec::new(),
         };

@@ -122,6 +122,19 @@ describe('renameItem — what did not follow', () => {
   })
 })
 
+describe('renameItem — a reference fix that stopped part-way', () => {
+  it('names the presets, the agents and the setting it left as they were', async () => {
+    daemon.busCommand.mockResolvedValue({
+      items: [], mapping: [], detached: [], detached_exact: [], written: ['m/aa.yaml'], skipped: [], trees: [], agents: [], new_agent_preset: null,
+      stopped: { path: 'm/ro.yaml', code: 'library-write-failed', args: { why: 'Access is denied.' }, message: '' },
+      unfixed: { presets: ['m/zz.yaml'], agents: [{ id: '1', name: 'hanna' }], new_agent_preset: true },
+    })
+    expect((await rename())?.left).toBe(
+      'Some references still name the old path:\nm/ro.yaml: Access is denied.\nPresets not changed: m/zz.yaml\nAgents not changed: hanna\nSetting not changed: Preset attached to new agents',
+    )
+  })
+})
+
 describe('renameItem — skipped rows that are no reference left behind', () => {
   const skipping = (...skipped: { path: string; code: string }[]) =>
     daemon.busCommand.mockResolvedValue({

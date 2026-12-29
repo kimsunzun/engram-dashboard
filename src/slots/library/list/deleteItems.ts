@@ -11,7 +11,7 @@ import { agentClient } from '../../../api/clientFactory'
 import { deleteReplyMap, followReply } from '../../../components/preset/draftReplies'
 import { readDraftList, unsavedPaths } from '../../../components/preset/draftSummary'
 import { t } from '../../../i18n'
-import { atOrUnder } from '../../../lib/libraryPath'
+import { atOrUnder, samePath } from '../../../lib/libraryPath'
 import { isNoAnswer } from '../../../lib/refusalCode'
 import { reasonCode } from '../detail/detailWords'
 import type { ListItem } from './listRows'
@@ -30,7 +30,7 @@ export interface DeleteAsk {
   detachable: boolean
   /** The presets whose unsaved edits go with it; `null` = that could not be read. */
   unsaved: string[] | null
-  /** It replaces a question answered a moment ago: what refers to the items changed in between. */
+  /** It replaces a question answered a moment ago: what refers to the items, or their unsaved edits, changed in between. */
   changed: boolean
 }
 
@@ -107,10 +107,16 @@ async function unsavedAt(daemonId: string | null, paths: readonly string[]): Pro
   return unsavedPaths(daemonId).filter(draft => paths.some(path => atOrUnder(draft, path)))
 }
 
+/** Whether `now` holds unsaved edits that a question which named `told` did not tell of (`null` = not known). */
+function losesMore(told: readonly string[] | null, now: readonly string[] | null): boolean {
+  if (now === null) return told !== null
+  return now.some(draft => told?.some(at => samePath(at, draft)) !== true)
+}
+
 /**
  * Deletes `items` once `confirm` said yes to what goes; `null` = it said no. `generation` = the mounts' `root_generation` at the press; `reading`
  * is told while the plan is read. Asks again, over the same items and generation, when the daemon refuses because something refers to them that the
- * question did not name. With nothing that could go it resolves without asking. The drafts of daemon `daemonId` (`null` = not known) follow the
+ * question did not name, and when a preset that goes got unsaved edits while the question was open. With nothing that could go it resolves without asking. The drafts of daemon `daemonId` (`null` = not known) follow the
  * reply before it resolves (ADR-0525 decision 3).
  */
 export async function deleteItems(
@@ -147,6 +153,8 @@ export async function deleteItems(
       changed,
     })
     if (said === null) return null
+    // The edits are in no file: the daemon knows none of them, and the drafts go with the reply.
+    if (losesMore(unsaved, await unsavedAt(daemonId, paths))) continue
     const detach = said === 'detach' && detachable
     // ADR-0581 decision 4: without a referrer in the question there is no `yes`, so one that came meanwhile is refused and asked about.
     const consent: Pick<LibraryDeleteArgs, 'yes' | 'detach_refs' | 'plan_digest'> = detach ? { yes: true, detach_refs: true, plan_digest } : referenced ? { yes: true } : {}

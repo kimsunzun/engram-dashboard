@@ -52,8 +52,8 @@ use super::staging::{kept, Staged};
 use super::trashing::Trashing;
 use super::{
     before_hold, deletable, nested, reason, reason_of, reserved, MoveAnswer, MoveItem, Moved,
-    OnConflict, Outcome, Request, Skip, DETACH_REFS_INVALID, HOOK_UNCONFIRMED, INTO_ITSELF,
-    SKILL_UNCONFIRMED, SOURCE_CHANGED, WELL_KNOWN_UNCONFIRMED,
+    OnConflict, Outcome, Request, Skip, Unfixed, DETACH_REFS_INVALID, HOOK_UNCONFIRMED,
+    INTO_ITSELF, SKILL_UNCONFIRMED, SOURCE_CHANGED, WELL_KNOWN_UNCONFIRMED,
 };
 use crate::catalog::{key, within, Catalog, ItemKind};
 use crate::edit::lib_path;
@@ -87,6 +87,7 @@ pub(super) struct Relocated {
     pub(super) skipped: Vec<RelinkSkip>,
     pub(super) agents: Vec<AgentId>,
     pub(super) stopped: Option<RelinkStop>,
+    pub(super) unfixed: Option<Unfixed>,
     pub(super) new_agent_preset: Option<NewAgentPreset>,
     bundled: Vec<PathBuf>,
     walks: Vec<LibPath>,
@@ -436,6 +437,7 @@ impl LibraryService {
             trees: Vec::new(),
             agents: Vec::new(),
             stopped: None,
+            unfixed: None,
             new_agent_preset: None,
         };
         if let Some(done) = relocated {
@@ -453,6 +455,7 @@ impl LibraryService {
             answer.skipped = done.skipped;
             answer.agents = done.agents;
             answer.stopped = done.stopped;
+            answer.unfixed = done.unfixed;
             answer.new_agent_preset = done.new_agent_preset;
             let files: Vec<&str> = answer
                 .written
@@ -850,6 +853,7 @@ impl LibraryService {
             skipped: Vec::new(),
             agents: Vec::new(),
             stopped: None,
+            unfixed: None,
             new_agent_preset: None,
             bundled,
             walks,

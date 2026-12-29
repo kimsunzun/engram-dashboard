@@ -43,7 +43,7 @@ import { invalidateLibrary, readErrorText, useLibraryFolders, useLibraryList } f
 import { mountStateCue } from '../mountState'
 import type { LibraryPaneProps } from '../paneProps'
 import { deleteFailureWhy, deleteItems, type DeleteAsk, type DeleteAnswer, type Stayed } from './deleteItems'
-import { deleteQuestion, namesLine } from './deleteQuestion'
+import { deleteQuestion, namesLine, type ListedFolder } from './deleteQuestion'
 import { attachListKeys, LIBRARY_COMMANDS, registerListCommands, type ListKeyHandlers } from './listCommands'
 import {
   BUILTIN_MOUNT,
@@ -461,6 +461,12 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   const viewWrite = (what: string, done: Promise<unknown>) => {
     done.catch(fail(what, err => t('libraryList.viewFailed', { err })))
   }
+  /** How many times the person had the list go to another folder; it is there once the shell has answered. */
+  const goings = useRef(0)
+  const goTo = (target: string | null) => {
+    goings.current += 1
+    viewWrite('libraryView.navigate', actions.navigate(target))
+  }
 
   /** Every kind present in `paths`; a path never drawn here brings the kinds the shell holds for the selection. */
   const kindsOf = (paths: readonly string[]): string[] => {
@@ -520,14 +526,14 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
 
   const open = (item: ListItem) => {
     const action = doubleClickAction(item)
-    if (action === 'enter') viewWrite('libraryView.navigate', actions.navigate(item.path))
+    if (action === 'enter') goTo(item.path)
     else if (action === 'open') {
       openPath({ path: item.path, skill_folder: null }).catch(fail('os_open_path', err => t('libraryList.openFailed', { name: item.name, err })))
     }
   }
 
   const goUp = () => {
-    if (folder !== null) viewWrite('libraryView.navigate', actions.navigate(parentFolder(folder)))
+    if (folder !== null) goTo(parentFolder(folder))
   }
 
   const refresh = () => {
@@ -627,12 +633,12 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   /** Nothing comes up and no row moves under a press (`nameFlow`), also one that began while an answer was on its way. */
   const unpressed = () => presses.current?.idle()
 
-  /** Asks over whatever this window shows now, once no press is under way; `null` = the pane is gone, so nobody can be asked. */
-  const question = async (options: ConfirmOptions): Promise<ConfirmAnswer | null> => {
+  /** Asks over whatever this window shows once no press is under way, with `options` as of then; `null` = the pane is gone, so nobody can be asked. */
+  const question = async (options: () => ConfirmOptions): Promise<ConfirmAnswer | null> => {
     await unpressed()
     if (!mounted.current) return null
     const had = document.activeElement
-    const answer = await ask(options)
+    const answer = await ask(options())
     // Its own return gives no focus while this tab is hidden (`useDialogReturn.ts`): the tab shown over it had it (ui-rules R45).
     if (!tabShown.current && !rootRef.current?.contains(had)) {
       setTimeout(() => {
@@ -773,7 +779,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       if (flow !== null && nameFlow.current === flow) nameFlow.current = null
     }
     const asked = async (options: ConfirmOptions): Promise<ConfirmAnswer> => {
-      const answer = await question(options)
+      const answer = await question(() => options)
       if (answer === null) tell(from, t('libraryList.notAsked'), new Error(`no answer to its question: ${path}`))
       return answer ?? 'cancel'
     }
@@ -850,6 +856,8 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
 
   /** One delete at a time: from its press until all of it is told. */
   const deleting = useRef(false)
+  /** Its question is still to come: what the person presses for it before it shows is not meant for the list. */
+  const questionToCome = useRef(false)
 
   /**
    * Starts the delete of the rows at `paths`, absent = the selected ones, for the person who pressed; `false` = none of them is shown and can be
@@ -883,41 +891,70 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     }
     listBody()?.focus()
     deleting.current = true
+    questionToCome.current = true
     void remove({ items: chosenItems, rows: shown.map(item => item.path), selection: selected, focused: focusedNow.current, folder, generation, daemonId }).finally(() => {
       deleting.current = false
+      questionToCome.current = false
     })
     return true
   }
 
   /** `asked` = all the question was about, which decides how each is named (`namesLine`). */
-  const deleteFailedText = (items: readonly ListItem[], from: string | null, err: string, asked = items) =>
+  const deleteFailedText = (items: readonly ListItem[], from: ListedFolder, err: string, asked = items) =>
     items.length === 1
       ? t('libraryList.deleteFailed', { name: namesLine(items, from, asked), err })
       : t('libraryList.deleteFailedMany', { n: String(items.length), err })
 
   /** Asks about the delete `act`, does it and tells what came of it; never rejects. */
   const remove = async (act: DeleteAct): Promise<void> => {
+    /** For `namesLine`: the folder of the press while the list shows it. */
+    const listedFolder = (): ListedFolder => (mounted.current && tabShown.current && folderNow.current === act.folder ? act.folder : undefined)
     // The person's last act for it: the press, then each answer.
     let actedAt = performance.now()
     let answered = false
     const named = namings.current
-    /** They pressed a mouse button, a finger or a key since that press. */
-    let acted = false
+    /** The list as it was at the press is on the screen, and the focus in its slot or nowhere. */
+    const isHere = () => {
+      if (listedFolder() === undefined) return false
+      return focusOnBody() || rootRef.current?.closest(`[${LIBRARY_SLOT_ATTR}]`)?.contains(document.activeElement) === true
+    }
+    /** The person's own acts since that press — each press of a mouse button, a finger or a key — took them away. */
+    let gone = false
+    /**
+     * Their last act can still do so: a tab, a folder or a slot changes only once the shell has answered. It was a press outside this list or a key
+     * that ran a command; one that has the list go elsewhere raises `goings`.
+     */
+    let leaves = false
+    let from = goings.current
+    /** Where their last act left them is known. */
+    let noted: Promise<void> | null = null
+    const tookAway = () => !isHere() && (gone || leaves || goings.current !== from)
     const onAct = (e: Event) => {
-      if (!(e instanceof KeyboardEvent && (e.repeat || NON_ACTION_KEYS.has(e.key)))) acted = true
+      const key = e instanceof KeyboardEvent
+      if (key && (e.repeat || NON_ACTION_KEYS.has(e.key))) return
+      const target = e.target as Element
+      const inside = rootRef.current?.contains(target) === true || target.closest?.('[data-library-list-menu-item]') != null
+      const was = isHere()
+      gone = tookAway()
+      leaves = !inside || (key && e.defaultPrevented && !ownKey.current)
+      from = goings.current
+      // After the event: it moves the focus, and a tab can go with it. Away already before it, an agent had moved them.
+      noted = new Promise(resolve => {
+        setTimeout(() => {
+          if (isHere()) gone = false
+          else if (was) gone = true
+          resolve()
+        }, 0)
+      })
     }
     const acts = ['pointerdown', 'keydown'] as const
     for (const type of acts) window.addEventListener(type, onAct, true)
     /**
      * The person has gone on to something else by an act of their own: another folder, tab or slot, or naming an item, also one they are done
-     * with. ★What an agent or the program moved does not count★: they asked for this delete and wait for its question, which then comes over
-     * whatever is shown.
+     * with. ★What an agent or the program moved does not count★, whatever else the person did here before it: they asked for this delete and wait
+     * for its question, which then comes over whatever is shown.
      */
-    const wentOn = () => {
-      if (!acted) return false
-      if (!mounted.current || !tabShown.current || folderNow.current !== act.folder || namings.current !== named) return true
-      return !focusOnBody() && rootRef.current?.closest(`[${LIBRARY_SLOT_ATTR}]`)?.contains(document.activeElement) !== true
-    }
+    const wentOn = () => namings.current !== named || tookAway()
     /** One dialog at a time (settings-ui rule 11), and none over a menu or popup, which it would close: it waits until none is open. */
     const alone = async () => {
       for (await unpressed(); modalOpen() || topmostOpenPopup()?.element.isConnected === true; await unpressed()) {
@@ -932,16 +969,22 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     }
     const confirm = async (about: DeleteAsk): Promise<DeleteAnswer> => {
       await alone()
+      await noted
       // Later on the person has said yes once and waits for what comes of it, wherever they are.
       if (!answered && wentOn()) return null
       const late = performance.now() - actedAt > LATE_ANSWER_MS
-      const answer = await question({ ...deleteQuestion(about, act.folder), appearedByItself: late })
+      const answer = await question(() => ({ ...deleteQuestion(about, listedFolder()), appearedByItself: late }))
+      questionToCome.current = false
       if (answer === null) throw new Error(t('libraryList.notAsked'))
       actedAt = performance.now()
       answered = true
       return answer === 'cancel' ? null : answer === 'alternative' ? 'detach' : 'delete'
     }
     const onScreen = () => mounted.current && tabShown.current
+    const reading = (on: boolean) => {
+      setPlanning(on)
+      if (on) questionToCome.current = true
+    }
     try {
       // A name sent before this comes first. What it moved is not at the path that was chosen any more, and another item can be there by now.
       const moved = new Set<string>()
@@ -950,18 +993,18 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       }
       const items = act.items.filter(item => !moved.has(item.path))
       const away: Stayed[] = act.items.filter(item => moved.has(item.path)).map(item => ({ item, why: t('libraryDetail.whyNotFound') }))
-      const done = items.length === 0 ? { gone: [], stayed: [], left: null } : await deleteItems(items, act.generation, act.daemonId, setPlanning, confirm)
+      const done = items.length === 0 ? { gone: [], stayed: [], left: null } : await deleteItems(items, act.generation, act.daemonId, reading, confirm)
       await unpressed()
       if (done === null) return
       const stayed = [...away, ...done.stayed]
       for (const { item, why } of stayed) console.error(`[LibraryListPane] library.delete: ${JSON.stringify(item.path)} stayed: ${why}`)
       if (onScreen()) {
-        const lines = [...stayed.map(({ item, why }) => deleteFailedText([item], act.folder, why, act.items)), ...(done.left === null ? [] : [done.left])]
+        const lines = [...stayed.map(({ item, why }) => deleteFailedText([item], listedFolder(), why, act.items)), ...(done.left === null ? [] : [done.left])]
         if (lines.length > 0) setNotice(lines.join('\n'))
       } else if (stayed.length > 0) {
-        const lines = [...stayed.map(({ item, why }) => `${namesLine([item], act.folder, act.items)}: ${why}`), ...(done.left === null ? [] : [done.left])]
+        const lines = [...stayed.map(({ item, why }) => `${namesLine([item], undefined, act.items)}: ${why}`), ...(done.left === null ? [] : [done.left])]
         reportClickFailure(LIBRARY_COMMANDS.delete, new Error(`${stayed.length} stayed`), '', lines.join('\n'))
-      } else if (done.left !== null) reportClickLeft(LIBRARY_COMMANDS.delete, namesLine(items, act.folder, act.items), done.left)
+      } else if (done.left !== null) reportClickLeft(LIBRARY_COMMANDS.delete, namesLine(items, undefined), done.left)
       if (mounted.current && done.gone.length > 0) leaveDeleted(act, done.gone, stayed.map(({ item }) => item.path))
       void invalidateLibrary()
     } catch (e) {
@@ -970,8 +1013,8 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       if (isNoAnswer(e)) {
         if (onScreen()) setNotice(t('libraryList.deleteMayFinish'))
         else reportClickFailure(LIBRARY_COMMANDS.delete, e)
-      } else if (onScreen()) setNotice(deleteFailedText(act.items, act.folder, deleteFailureWhy(e)))
-      else reportClickFailure(LIBRARY_COMMANDS.delete, e, '', `${namesLine(act.items, act.folder)}: ${deleteFailureWhy(e)}`)
+      } else if (onScreen()) setNotice(deleteFailedText(act.items, listedFolder(), deleteFailureWhy(e)))
+      else reportClickFailure(LIBRARY_COMMANDS.delete, e, '', `${namesLine(act.items, undefined)}: ${deleteFailureWhy(e)}`)
       // The mounts and the list are read anew, for the person's next try.
       void invalidateLibrary()
     } finally {
@@ -1223,8 +1266,9 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     else if (e.key === 'End') moveTo(items.length - 1)
     // A held Enter auto-repeats: only a fresh press opens — the Enter that ends a name field hands the focus here, and its repeat
     //   would open the item under its old name while the rename is answered. Same rule as the skill Files list.
+    // While a delete's question is to come, Enter is pressed for that.
     else if (e.key === 'Enter' && at >= 0) {
-      if (!e.repeat) open(items[at])
+      if (!e.repeat && !questionToCome.current) open(items[at])
     }
     else if (e.key === 'Backspace') goUp()
     else if (ctrl && e.key.toLowerCase() === 'a') select(items.map(i => i.path))
@@ -1328,7 +1372,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
         }}
         onBackgroundContextMenu={e => openBackgroundMenu({ x: e.clientX, y: e.clientY })}
         onKeyDown={onListKey}
-        onLocation={target => viewWrite('libraryView.navigate', actions.navigate(target))}
+        onLocation={goTo}
         emptyLine={emptyLine}
         unsaved={path => unsavedKeys.has(pathKey(path))}
       />

@@ -9,6 +9,7 @@ import { followReply, moveReplyMap } from '../../../components/preset/draftRepli
 import { t } from '../../../i18n'
 import { escapeControls } from '../../../lib/launchText'
 import { failureWhy, reasonCode } from '../detail/detailWords'
+import { namesInLine } from './namesInLine'
 import { readReferrerPlan, type ReferrerPlan } from './ReferrerList'
 import { firstFreeNumber, numberedName, parentFolder, type ListItem, type NewItemKind } from './listRows'
 
@@ -141,7 +142,7 @@ const REFERS_TO_NOTHING: ReadonlySet<string> = new Set(['not-found', 'wrong-kind
  * ★A skipped row whose path is a mount's top is none of them★: every such answer has one for each mount that was never read, whether or
  * not anything there refers to the item (`walk_refs`, asset-library crate). A known referrer in such a mount has a row of its own.
  */
-function referencesLeft(answer: Pick<LibraryRenameOk, 'skipped' | 'stopped'>, title: string): string | null {
+function referencesLeft(answer: Pick<LibraryRenameOk, 'skipped' | 'stopped' | 'unfixed'>, title: string): string | null {
   const line = (path: string | null | undefined, code: string, args: unknown) => {
     const why = reasonWhy(code, args)
     // A stop without a path is the agents' own file: its reason names it.
@@ -150,11 +151,16 @@ function referencesLeft(answer: Pick<LibraryRenameOk, 'skipped' | 'stopped'>, ti
   const files = answer.skipped.filter(row => parentFolder(row.path) !== null && !REFERS_TO_NOTHING.has(row.code))
   const lines = files.map(row => line(row.path, row.code, row.args))
   if (answer.stopped) lines.push(line(answer.stopped.path, answer.stopped.code, answer.stopped.args))
+  // ADR-0384 decision 8: the daemon goes no further than that file.
+  const { presets = [], agents = [], new_agent_preset = false } = answer.unfixed ?? {}
+  if (presets.length > 0) lines.push(t('libraryList.presetsNotChanged', { names: namesInLine(presets.map(escapeControls)) }))
+  if (agents.length > 0) lines.push(t('libraryList.agentsNotChanged', { names: namesInLine(agents.map(agent => escapeControls(agent.name))) }))
+  if (new_agent_preset) lines.push(t('libraryList.settingNotChanged', { setting: t('settings.newAgentPreset') }))
   return lines.length === 0 ? null : [title, ...lines].join('\n')
 }
 
 /** What did not follow the done `act`, for the person who did it; `drafts` = why the unsaved drafts did not (`followReply`). */
-export function leftBehind(act: 'rename' | 'delete', answer: Pick<LibraryRenameOk, 'skipped' | 'stopped'>, drafts: string | null): string | null {
+export function leftBehind(act: 'rename' | 'delete', answer: Pick<LibraryRenameOk, 'skipped' | 'stopped' | 'unfixed'>, drafts: string | null): string | null {
   const references = referencesLeft(answer, t(act === 'rename' ? 'libraryList.referencesLeft' : 'libraryList.referencesNotRemoved'))
   const unsaved = drafts === null ? null : t(act === 'rename' ? 'presetDrafts.notFollowed' : 'presetDrafts.notFollowedDelete', { why: drafts })
   const left = [references, unsaved].filter(line => line !== null)

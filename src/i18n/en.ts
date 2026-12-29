@@ -950,6 +950,10 @@ export const en = {
     // A rename that went through, as `presetDrafts.notFollowed` says it of the drafts; a line per file with why goes under it.
     referencesLeft: 'Some references still name the old path:',
     referencesNotRemoved: 'Some references could not be removed:', // The same after `deleteDetach`, in the words of `whyAgentsNotChanged`.
+    // Under either, when the daemon stopped at one file: all it left as it was. The words are the app's own.
+    presetsNotChanged: 'Presets not changed: {names}',
+    agentsNotChanged: 'Agents not changed: {names}',
+    settingNotChanged: 'Setting not changed: {setting}',
     renameFailed: 'Could not rename {name}: {err}',
     nameInvalid: 'the name {name} is not valid as a file or folder name', // VS Code (`fileActions.ts`, from knowledge).
     nameTaken: 'the name {name} is already used',

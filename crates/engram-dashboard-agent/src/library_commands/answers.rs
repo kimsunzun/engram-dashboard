@@ -9,14 +9,14 @@
 // ADR-0384
 // ADR-0386
 
-use super::port::{AgentPresetsPortView, MovePortAnswer};
+use super::port::{AgentPresetsPortView, MovePortAnswer, UnfixedPort};
 use crate::commands::{
     AgentCommandHost, AgentDetachPresetOk, AgentPresetsOk, AgentPresetsView, AgentRefRow,
     AgentReorderPresetsOk, AgentRosterRow, LibraryAddMountOk, LibraryMoveOk,
     LibraryRelocateMountOk, LibraryRemoveMountOk, LibraryRenameMountOk, LibraryRenameOk,
     LibraryStatusOk, NewAgentPresetRow, PathReasonRow, PointingRow, PresetGetOk, PresetRemoveOk,
     PresetReorderOk, PresetSaveOk, PresetView, ProblemItemRow, ProblemRow, RelinkPairRow,
-    RelinkStopRow,
+    RelinkStopRow, UnfixedRow,
 };
 use crate::launch::BlockReason;
 use crate::types::AgentId;
@@ -233,6 +233,7 @@ impl From<LibraryMoveOk> for LibraryRenameOk {
             trees,
             agents,
             stopped,
+            unfixed,
             new_agent_preset,
         } = moved;
         Self {
@@ -245,6 +246,7 @@ impl From<LibraryMoveOk> for LibraryRenameOk {
             trees,
             agents,
             stopped,
+            unfixed,
             new_agent_preset,
         }
     }
@@ -324,6 +326,7 @@ pub fn problem_row(reason: BlockReason) -> ProblemRow {
 /// compilation here.
 // ADR-0419
 pub(super) fn named_move(host: &dyn AgentCommandHost, answer: MovePortAnswer) -> LibraryMoveOk {
+    let roster = host.roster();
     let MovePortAnswer {
         items,
         mapping,
@@ -334,6 +337,7 @@ pub(super) fn named_move(host: &dyn AgentCommandHost, answer: MovePortAnswer) ->
         trees,
         agents,
         stopped,
+        unfixed,
         new_agent_preset,
     } = answer;
     LibraryMoveOk {
@@ -344,8 +348,22 @@ pub(super) fn named_move(host: &dyn AgentCommandHost, answer: MovePortAnswer) ->
         written,
         skipped,
         trees,
-        agents: agent_refs(&host.roster(), agents),
+        agents: agent_refs(&roster, agents),
         stopped,
+        unfixed: unfixed.map(|left| named_unfixed(&roster, left)),
+        new_agent_preset,
+    }
+}
+
+pub(super) fn named_unfixed(roster: &[AgentRosterRow], left: UnfixedPort) -> UnfixedRow {
+    let UnfixedPort {
+        presets,
+        agents,
+        new_agent_preset,
+    } = left;
+    UnfixedRow {
+        presets,
+        agents: agent_refs(roster, agents),
         new_agent_preset,
     }
 }
