@@ -56,7 +56,7 @@ use super::interfaces::{cached_interface_ips, my_addresses};
 use super::runtime::{
     EndpointError, EndpointView, LinkSettings, PeerRow, PeerSnapshot, PhoneRow, Redialed,
 };
-use super::store::{NotRunning, PeerEdit, PeerError, PeerStatus};
+use super::store::{ListUnderNewKey, NotRunning, PeerEdit, PeerError, PeerStatus};
 use super::trusted::{check_name, Helper, Permission, TrustedPeer};
 use super::wire::{AgentState, DuplicateKind};
 use crate::peer_state::Reader;
@@ -1178,8 +1178,20 @@ fn applied_message(applied: &Applied) -> String {
                 .old
                 .map(|old| format!(" (the old ID was {})", old.grouped()))
                 .unwrap_or_default();
+            let list = match &regenerated.list {
+                ListUnderNewKey::InUse => {
+                    "The trusted list and the network settings stay as they were.".to_string()
+                }
+                ListUnderNewKey::Waits => {
+                    "Peer links stay off until a human accepts the trusted list (peer.list says how)."
+                        .to_string()
+                }
+                ListUnderNewKey::NotWritten(why) => format!(
+                    "But the trusted list could not be signed with the new key ({why}), so peer links stay off until a human settles that (peer.list says how)."
+                ),
+            };
             format!(
-                "this PC's ID is now {}{old}. Every other PC must remove this PC's old ID and pair with the new one, and every phone must be given the new ID. Peer links stay off until a human accepts the trusted list again (peer.list shows the request).",
+                "this PC's ID is now {}{old}. Every other PC must remove this PC's old ID and pair with the new one, and every phone must be given the new ID. {list}",
                 regenerated.id.grouped()
             )
         }

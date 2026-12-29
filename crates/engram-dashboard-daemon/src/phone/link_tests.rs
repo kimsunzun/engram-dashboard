@@ -1017,13 +1017,15 @@ async fn an_endpoint_on_its_way_out_lets_nobody_in() {
     pc.stop().await;
 }
 
-/// A new key ends the endpoint as a new port does: the connected phone is cut and nobody gets in before the old key is replaced.
+/// A new key ends the endpoint as a new port does: the connected phone is cut and nobody gets in before the old key is replaced. The phone is
+///   still on the list then, and gets in once it knows the new ID.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_new_key_cuts_the_phones_before_it_is_written() {
     let phone = Phone::new(65).await;
-    let pc = Pc::letting_in(&phone).await;
+    let mut pc = Pc::letting_in(&phone).await;
     let mut line = phone.connect(&pc).await.expect("let in");
     let key = std::fs::read(pc._dir.key_file()).unwrap();
+    let before = bring_ups(&pc.link);
     let mut held = hold_write(&pc.link);
     let regenerating = {
         let link = pc.link.clone();
@@ -1035,8 +1037,12 @@ async fn a_new_key_cuts_the_phones_before_it_is_written() {
     assert_eq!(phone.refused(&pc).await, LinkRefusal::GoingAway);
     assert_eq!(std::fs::read(pc._dir.key_file()).unwrap(), key);
     held.release();
-    regenerating.await.unwrap().unwrap();
-    assert_ne!(pc.link.snapshot().id, Some(pc.id));
+    let made = regenerating.await.unwrap().unwrap();
+    assert_ne!(made.id, pc.id);
+    wait_restarted(&pc.link, before).await;
+    pc.up().await;
+    pc.id = made.id;
+    phone.connect(&pc).await.expect("let in under the new ID");
     pc.stop().await;
 }
 

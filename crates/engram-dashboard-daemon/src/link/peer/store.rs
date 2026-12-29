@@ -10,7 +10,8 @@
 //!   trusted list names PCs without a key, never while the list file cannot be read or was written by a newer Engram (that refusal wins
 //!   over the adopt-or-fresh question).
 //! - The list's MAC is checked whenever the key changes (load, create, regenerate, adopt); a mismatch keeps the feature off until
-//!   [`PeerStore::accept_list`] re-signs the list as it is. Regenerate does not re-sign it. With no readable key the list is not checked.
+//!   [`PeerStore::accept_list`] re-signs the list as it is. [`PeerStore::regenerate`] signs the list in memory with
+//!   the new key, ★only when it had passed its check under the key it replaces★. With no readable key the list is not checked.
 //!   A list file that is corrupt as a whole keeps the feature off the same way once a key is loaded ([`PeerStatus::ListCorrupt`]):
 //!   accepting starts an empty list with default settings, signed, and the corrupt file is set aside by that write. A missing file is
 //!   simply an empty list.
@@ -23,10 +24,12 @@
 //!   detection still applies).
 //! - Nothing here logs: the secret and the MAC key never leave as text.
 
-// ADR-0389, ADR-0291, ADR-0552
+// ADR-0389, ADR-0291, ADR-0552, ADR-0585
 
 use std::any::Any;
 use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::VecDeque;
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;
@@ -69,7 +72,8 @@ pub(crate) enum PeerStatus {
     IdentityInUse,
     /// The list file must not be written over (newer version, failed read); writes answer `CONFLICT`.
     ListRefused(ListRefusal),
-    /// The list's MAC does not match — it was changed outside Engram; a human accepts it as it is (re-sign).
+    /// The list's MAC does not match — it was changed outside Engram, or a new key was written and the list could not be signed with it; a
+    ///   human accepts it as it is (re-sign).
     ListChangedOutside,
     /// The list file is corrupt as a whole (the reason); a human accepts starting over with an empty list and default settings.
     ListCorrupt(String),
@@ -249,6 +253,19 @@ pub(crate) struct Regenerated {
     pub(crate) id: PeerId,
     /// The previous key file, kept; `None` when there was none.
     pub(crate) backup: Option<PathBuf>,
+    pub(crate) list: ListUnderNewKey,
+}
+
+/// What became of the trusted list when a new key was made. The key stands in every case.
+// ADR-0585
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ListUnderNewKey {
+    /// In use as before: signed with the new key, or there was no list file to sign.
+    InUse,
+    /// Not signed: it had not passed its check under the old key, so it waits for a person.
+    Waits,
+    /// It could not be written (or its file must not be written over), for this reason — not in use until a person settles it.
+    NotWritten(PeerError),
 }
 
 enum KeyState {
@@ -313,9 +330,9 @@ pub(crate) struct PeerStore {
     lock: LockState,
     /// While the adopt-or-fresh question is open: per machine id, the phones adopting would let in — what the question shows.
     saved_phones: BTreeMap<String, SavedPhones>,
-    /// Tests: the next write of the key or the list tells the first and waits for the second right before the file is touched.
+    /// Tests: each coming write of the key or the list takes one, tells the first and waits for the second right before the file is touched.
     #[cfg(test)]
-    pub(crate) write_hold: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+    pub(crate) write_holds: VecDeque<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 }
 
 impl PeerStore {
@@ -349,7 +366,7 @@ impl PeerStore {
             lock: LockState::NotTaken,
             saved_phones: BTreeMap::new(),
             #[cfg(test)]
-            write_hold: None,
+            write_holds: VecDeque::new(),
         };
         match files {
             Ok(files) => {
@@ -516,7 +533,7 @@ impl PeerStore {
             return Ok(secret.id());
         }
         match self.status() {
-            PeerStatus::NoIdentityYet => self.install_new_key(false).map(|done| done.id),
+            PeerStatus::NoIdentityYet => self.install_new_key(false).map(|(id, _)| id),
             other => Err(PeerError::Blocked(other.to_string())),
         }
     }
@@ -703,9 +720,12 @@ impl PeerStore {
         Ok(before)
     }
 
-    /// Makes a new key on a human's OK: the current key file is kept as a timestamped backup, the ID changes, and the trusted list is
-    ///   ★not★ re-signed — it fails its check under the new key until [`PeerStore::accept_list`]. Not offered while the key is only
-    ///   transiently unreadable, while the adopt-or-fresh question is open, or where no key can exist.
+    /// Makes a new key on a human's OK: the current key file is kept as a timestamped backup, the ID changes, and a list that passed its check
+    ///   under the key it replaces is signed again — ★the one in memory, never the file read again★. Any other list is left as it is and
+    ///   waits for [`PeerStore::accept_list`]. ★The key is written first★: a failure or a crash before the list is written leaves a list
+    ///   that fails its check, never one accepted without a check. Not offered while the key is only transiently unreadable, while the
+    ///   adopt-or-fresh question is open, or where no key can exist.
+    // ADR-0585
     pub(crate) fn regenerate(&mut self) -> Result<Regenerated, PeerError> {
         match &self.key {
             KeyState::Loaded(_) | KeyState::Unreadable(_) => {}
@@ -727,8 +747,39 @@ impl PeerStore {
             KeyState::Unavailable(why) => return Err(PeerError::Blocked(why.clone())),
         }
         let old = self.id();
-        let done = self.install_new_key(true)?;
-        Ok(Regenerated { old, ..done })
+        // Read before the key changes, which makes the check anew. A signed file is verified only by a key that was loaded.
+        let verified = match &self.list {
+            ListState::Usable {
+                list,
+                disk: Disk::Signed { .. },
+                check: Check::Verified,
+                ..
+            } => Some(list.clone()),
+            _ => None,
+        };
+        let (id, backup) = self.install_new_key(true)?;
+        let list = match verified {
+            Some(verified) => match self.save(verified) {
+                Ok(()) => ListUnderNewKey::InUse,
+                Err(e) => ListUnderNewKey::NotWritten(e),
+            },
+            None => match &self.list {
+                ListState::Usable {
+                    check: Check::Verified,
+                    ..
+                } => ListUnderNewKey::InUse,
+                ListState::Refused(why) => {
+                    ListUnderNewKey::NotWritten(PeerError::Conflict(why.to_string()))
+                }
+                _ => ListUnderNewKey::Waits,
+            },
+        };
+        Ok(Regenerated {
+            old,
+            id,
+            backup,
+            list,
+        })
     }
 
     /// Re-signs the list as it is now — only while it waits for that ([`PeerStatus::ListChangedOutside`], or [`PeerStatus::ListCorrupt`]
@@ -841,7 +892,7 @@ impl PeerStore {
                 "there is no adopt-or-fresh question open".to_string(),
             ));
         }
-        self.install_new_key(false).map(|done| done.id)
+        self.install_new_key(false).map(|(id, _)| id)
     }
 
     // ── internals ──
@@ -944,8 +995,9 @@ impl PeerStore {
         }
     }
 
-    /// A new random key sealed and written — created (`replace = false`, never over a file) or swapped in behind a backup.
-    fn install_new_key(&mut self, replace: bool) -> Result<Regenerated, PeerError> {
+    /// A new random key sealed and written — created (`replace = false`, never over a file) or swapped in behind a backup, whose path comes
+    ///   with the new ID.
+    fn install_new_key(&mut self, replace: bool) -> Result<(PeerId, Option<PathBuf>), PeerError> {
         let path = self.files()?.key_path();
         let secret = Secret::generate()
             .map_err(|e| PeerError::Io(format!("no random key could be drawn: {e}")))?;
@@ -974,11 +1026,7 @@ impl PeerStore {
         self.key = KeyState::Loaded(secret);
         self.saved_phones.clear();
         self.after_key_change();
-        Ok(Regenerated {
-            old: None,
-            id,
-            backup,
-        })
+        Ok((id, backup))
     }
 
     /// Applies `edit` to a copy of the list, checks the entry rules (and changed network settings against the link adapter), saves, and
@@ -1014,7 +1062,7 @@ impl PeerStore {
 
     #[cfg(test)]
     fn hold_write(&mut self) {
-        if let Some((reached, release)) = self.write_hold.take() {
+        if let Some((reached, release)) = self.write_holds.pop_front() {
             let _ = reached.send(());
             let _ = release.recv();
         }

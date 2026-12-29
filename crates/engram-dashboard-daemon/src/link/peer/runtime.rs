@@ -107,8 +107,8 @@ use super::mail::{
 };
 use super::nearby::{Nearby, NearbyPc};
 use super::store::{
-    NotRunning, PeerEdit, PeerError, PeerStatus, PeerStore, PhoneRemoval, Regenerated, Removal,
-    SavedPhones, ShownList,
+    ListUnderNewKey, NotRunning, PeerEdit, PeerError, PeerStatus, PeerStore, PhoneRemoval,
+    Regenerated, Removal, SavedPhones, ShownList,
 };
 use super::trusted::{
     check_helpers, lan_name, Helper, NetworkPatch, NetworkSettings, Permission, TrustedPeer,
@@ -1900,12 +1900,18 @@ impl PeerLink {
         })
     }
 
-    /// Makes a new key — every phone is cut first: it knows this PC by the ID that goes.
+    /// Makes a new key — every phone is cut first: it knows this PC by the ID that goes. ★Published once, with the list signed or not★: the
+    ///   state in between would raise the accept question. The rows stay the ones the entry tokens name, so those stay too.
+    // ADR-0585
     pub(crate) fn regenerate(&self) -> Result<Regenerated, PeerError> {
-        self.change("make a new key", None, |store| {
+        let made = self.change("make a new key", None, |store| {
             self.core.leave();
             store.regenerate()
-        })
+        })?;
+        if let ListUnderNewKey::NotWritten(e) = &made.list {
+            log_unsaved("sign the list with the new key", None, e);
+        }
+        Ok(made)
     }
 
     /// `shown` = what the answered question showed; another list is refused ([`PeerStore::accept_list`]).

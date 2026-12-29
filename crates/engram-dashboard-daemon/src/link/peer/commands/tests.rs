@@ -564,6 +564,50 @@ fn regenerate_answers_the_new_id_and_says_every_pc_must_pair_again() {
         message.contains("Every other PC must remove this PC's old ID"),
         "{message}"
     );
+    assert!(
+        message.contains("The trusted list and the network settings stay as they were"),
+        "{message}"
+    );
+    assert!(!message.contains("accept"), "{message}");
+}
+
+/// ADR-0585 decision 3: a new key whose list is not in use says so, with the reason when it could not be written — the person's own call and an
+///   approved agent request alike. The new ID is answered all the same.
+#[test]
+fn a_new_key_answer_says_when_the_trusted_list_is_not_in_use() {
+    for (unverified, says) in [
+        (
+            false,
+            "could not be signed with the new key (the disk is full)",
+        ),
+        (true, "until a human accepts the trusted list"),
+    ] {
+        for asked in [false, true] {
+            let rig = rig();
+            rig.ops.with(|state| {
+                state.save_fails = true;
+                if unverified {
+                    state.status = PeerStatus::ListChangedOutside;
+                }
+            });
+            let answer = if asked {
+                let request = run(&rig, REGENERATE_KEY, json!({}), &agent()).unwrap();
+                let request = request["request"].clone();
+                run(&rig, APPROVE, json!({ "request": request }), &human()).unwrap()
+            } else {
+                run(&rig, REGENERATE_KEY, json!({}), &human()).unwrap()
+            };
+            assert_eq!(answer["outcome"], "applied");
+            assert_eq!(answer["id"], id_text(0xBB));
+            let message = answer["message"].as_str().unwrap();
+            assert!(message.contains(says), "{message}");
+            assert!(
+                message.contains("peer links stay off") || message.contains("Peer links stay off"),
+                "{message}"
+            );
+            assert!(!message.contains("stay as they were"), "{message}");
+        }
+    }
 }
 
 /// T-221: every answer that carries a new ID names how it was made — `new_key` or `fresh` — whatever was pressed: the direct

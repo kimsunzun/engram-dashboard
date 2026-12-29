@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::*;
+use crate::ask_user::fakes::{FakeDialogs, FakeLanguage};
+use crate::ask_user::NoAppRoute;
+use crate::link::peer::approvals::{follow, Approvals, Decision, Kind};
 use crate::link::peer::mac;
 use crate::link::peer::testing::{
     entry, free_port, quiet, start_test_link, test_pc, Locks, TempDir, ACCOUNT, MACHINE,
@@ -113,6 +116,40 @@ fn accept_as_shown(link: &PeerLink) -> Result<(), PeerError> {
     link.accept_list(&shown)
 }
 
+/// Makes a new key while the list file refuses the write, so the list waits for a person; the file is as before afterwards.
+fn regenerate_unsigned(link: &PeerLink, dir: &TempDir) -> Regenerated {
+    let file = dir.list_file();
+    let list = std::fs::read(&file).unwrap();
+    std::fs::write(&file, r#"{"version":9}"#).unwrap();
+    let made = link.regenerate().unwrap();
+    std::fs::write(&file, list).unwrap();
+    assert!(
+        matches!(
+            made.list,
+            ListUnderNewKey::NotWritten(PeerError::Conflict(_))
+        ),
+        "{:?}",
+        made.list
+    );
+    made
+}
+
+/// The approvals over a running link, asking in fake dialogs.
+fn approvals_over(link: &PeerLink) -> (Arc<Approvals>, Arc<FakeDialogs>) {
+    let slot = Arc::new(std::sync::OnceLock::new());
+    let _ = slot.set(link.clone());
+    let (dialogs, _) = FakeDialogs::new();
+    let approvals = Approvals::start(
+        slot,
+        dialogs.clone(),
+        Arc::new(NoAppRoute),
+        Arc::new(FakeLanguage::default()),
+        Arc::new(SystemClock),
+        &tokio::runtime::Handle::current(),
+    );
+    (approvals, dialogs)
+}
+
 /// A link of the phone `id` came up and ended.
 fn phone_linked(link: &PeerLink, id: PeerId) {
     let admission = link.core.phones.admissions.admit(id);
@@ -165,10 +202,10 @@ impl Held {
     }
 }
 
-/// The next write of the key or the list waits right before it touches the file.
+/// A coming write of the key or the list, the first none of the earlier holds took, waits right before it touches the file.
 pub(crate) fn hold_write(link: &PeerLink) -> Held {
     let (held, hold) = Held::new();
-    lock(&link.core.store).write_hold = Some(hold);
+    lock(&link.core.store).write_holds.push_back(hold);
     held
 }
 
@@ -2831,7 +2868,7 @@ mod knock_rows {
         assert!(
             matches!(a.ignore(Visitor::Pc, &raced), Err(PeerError::Conflict(why)) if why.contains("is on the trusted list"))
         );
-        a.regenerate().unwrap();
+        regenerate_unsigned(&a, &dir);
         assert!(
             !a.core.gate(&stranger(0x61), ALPN).is_ok(),
             "refused while the list is not accepted"
@@ -3005,7 +3042,7 @@ async fn an_entry_names_nothing_once_the_list_is_accepted_as_a_whole() {
     let (a, _, _) = pc(&dir).await;
     let id = PeerId::from_bytes([0x72; 32]);
     let token = a.add(entry(id, "office", None)).unwrap();
-    a.regenerate().unwrap();
+    regenerate_unsigned(&a, &dir);
     accept_as_shown(&a).unwrap();
     assert!(
         a.snapshot().peers.iter().any(|p| p.peer.id == id),
@@ -3019,5 +3056,121 @@ async fn an_entry_names_nothing_once_the_list_is_accepted_as_a_whole() {
         a.snapshot().peers.iter().any(|p| p.peer.id == id),
         "nothing removed"
     );
+    a.stop().await;
+}
+
+// ── a new key ──
+
+/// ★One step for everyone who looks★: at each point a state could be read, the list is in use and nothing is asked. Then the old links
+///   are gone and the endpoint is up again with the new ID, letting in the PC still on the list.
+// ADR-0585
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_key_brings_the_endpoint_back_with_the_new_id_and_asks_nothing() {
+    let (da, db) = (TempDir::new(), TempDir::new());
+    let (a, a_id, a_addr, b, b_id) = linked_pair(&da, &db).await;
+    let (approvals, dialogs) = approvals_over(&a);
+    let following = tokio::spawn(follow(a.clone(), approvals.clone()));
+    let before = a.snapshot();
+    let ups = bring_ups(&a);
+    let old_key = std::fs::read(da.key_file()).unwrap();
+    let old_list = std::fs::read(da.list_file()).unwrap();
+    let asks_nothing = |when: &str| {
+        let now = a.snapshot();
+        assert_eq!(now.status, PeerStatus::Ready, "{when}");
+        assert_eq!(now.list_to_accept, None, "{when}");
+        approvals.sync_state(&now);
+        assert!(approvals.pending().is_empty(), "{when}");
+    };
+
+    let mut key_write = hold_write(&a);
+    let mut list_write = hold_write(&a);
+    let regenerating = {
+        let a = a.clone();
+        tokio::task::spawn_blocking(move || a.regenerate())
+    };
+    key_write.reached().await;
+    asks_nothing("before the key is written");
+    key_write.release();
+    list_write.reached().await;
+    assert_ne!(std::fs::read(da.key_file()).unwrap(), old_key);
+    assert_eq!(std::fs::read(da.list_file()).unwrap(), old_list);
+    asks_nothing("between the key and the list");
+    list_write.release();
+    let made = regenerating.await.unwrap().unwrap();
+    assert_eq!(made.list, ListUnderNewKey::InUse);
+    asks_nothing("once it is done");
+
+    wait_restarted(&a, ups).await;
+    let up = wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    assert_eq!(up.id, Some(made.id));
+    assert_ne!(made.id, a_id);
+    assert_eq!(up.network, before.network);
+    let listed = |s: &PeerSnapshot| s.peers.iter().map(|p| p.peer.clone()).collect::<Vec<_>>();
+    assert_eq!(listed(&up), listed(&before));
+    wait_until(&b, "B's link to the old ID is gone", PATIENCE, |s| {
+        online_of(s, &a_id) != Some(Online::Online)
+    })
+    .await;
+
+    b.add(entry(made.id, "ay-again", Some(a_addr))).unwrap();
+    wait_online(&b, &made.id).await;
+    wait_online(&a, &b_id).await;
+    asks_nothing("once linked again");
+    assert_eq!(dialogs.asked(), 0);
+    following.abort();
+    a.stop().await;
+    b.stop().await;
+}
+
+/// A new key whose list could not be written: the endpoint stays down and the question is asked; its accept brings the endpoint up.
+// ADR-0585 decision 3
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_key_without_its_list_keeps_the_endpoint_down_until_the_list_is_accepted() {
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    a.add(bystander(7)).unwrap();
+    wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    let (approvals, _dialogs) = approvals_over(&a);
+    let made = regenerate_unsigned(&a, &dir);
+    let down = wait_until(&a, "endpoint down", PATIENCE, |s| {
+        s.endpoint == EndpointView::Off
+    })
+    .await;
+    assert_eq!(down.id, Some(made.id));
+    assert_eq!(down.status, PeerStatus::ListChangedOutside);
+    approvals.sync_state(&down);
+    let asked = approvals.pending();
+    assert_eq!(
+        asked.iter().map(|row| row.kind).collect::<Vec<_>>(),
+        [Kind::AcceptList]
+    );
+    approvals
+        .answer(&asked[0].id, Decision::Approve, None)
+        .unwrap();
+    let up = wait_until(&a, "endpoint up", PATIENCE, is_up).await;
+    assert_eq!((up.id, up.peers.len()), (Some(made.id), 1));
+    a.stop().await;
+}
+
+/// The list is the same one after a new key, so what was said about its rows and about strangers stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_key_keeps_the_entry_tokens_and_the_ignores() {
+    let dir = TempDir::new();
+    let (a, _, _) = pc(&dir).await;
+    let listed = PeerId::from_bytes([0x73; 32]);
+    let stranger = PeerId::from_bytes([0x74; 32]);
+    let token = a.add(entry(listed, "office", None)).unwrap();
+    lock(&a.core.knocks).knock(
+        Visitor::Pc,
+        stranger,
+        std::time::Instant::now(),
+        SystemTime::now(),
+        false,
+    );
+    a.ignore(Visitor::Pc, &stranger).unwrap();
+    a.regenerate().unwrap();
+    assert_eq!(lock(&a.core.knocks).ignored(), [(Visitor::Pc, stranger)]);
+    a.remove_entry(&listed, &token).unwrap();
+    assert!(a.snapshot().peers.is_empty());
     a.stop().await;
 }

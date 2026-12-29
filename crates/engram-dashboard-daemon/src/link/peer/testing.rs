@@ -23,8 +23,8 @@ use super::runtime::{
     PhoneRow, Redialed, IGNORED_FULL,
 };
 use super::store::{
-    PeerEdit, PeerError, PeerStatus, PeerStore, PhoneRemoval, Regenerated, Removal, SavedPhones,
-    ShownList,
+    ListUnderNewKey, PeerEdit, PeerError, PeerStatus, PeerStore, PhoneRemoval, Regenerated,
+    Removal, SavedPhones, ShownList,
 };
 use super::trusted::{
     check_as_asked, NameBasis, NetworkPatch, NetworkSettings, Permission, TrustedList, TrustedPeer,
@@ -421,11 +421,23 @@ impl TrustOps for Arc<FakeOps> {
         }
         let old = state.id;
         state.id = Some(pc(0xBB));
-        state.status = PeerStatus::ListChangedOutside;
+        let list = match (state.status.clone(), state.save()) {
+            (PeerStatus::Ready, Ok(())) => ListUnderNewKey::InUse,
+            (PeerStatus::Ready, Err(e)) => {
+                state.status = PeerStatus::ListChangedOutside;
+                ListUnderNewKey::NotWritten(e)
+            }
+            (PeerStatus::ListCorrupt(_), _) => ListUnderNewKey::Waits,
+            _ => {
+                state.status = PeerStatus::ListChangedOutside;
+                ListUnderNewKey::Waits
+            }
+        };
         Ok(Regenerated {
             old,
             id: pc(0xBB),
             backup: None,
+            list,
         })
     }
 
