@@ -12,7 +12,7 @@
 //   taking the focus as soon as it is shown; unverified in WebView2 (QA, live).
 // ADR-0493
 
-import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, ReactNode, RefObject } from 'react'
 
 import { useBackLayer } from '../../device/backLayers'
@@ -21,6 +21,7 @@ import { useLanguage } from '../../i18n/react'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import FloatingLayer from './FloatingLayer'
 import { FLOATING_MARGIN, placeFloating, viewportRect, type FloatingAnchor, type Rect } from './floatingPlacement'
+import { GroupOffContext } from './groupOff'
 import { escIsOwn, usePopup, type Popup } from './usePopup'
 import './uiParts.css'
 
@@ -213,16 +214,22 @@ export default function ContextMenu(props: ContextMenuProps) {
   )
 }
 
+/** Whether a row can be run or opened: its own `disabled`, and the settings group its menu was opened from, which can turn off under an open menu. */
+function useRowEnabled(item: ContextMenuItem): boolean {
+  const groupOff = useContext(GroupOffContext)
+  return !item.disabled && !groupOff
+}
+
 /** One action row — top level and submenu children draw the same thing. */
 function LeafRow({ item, prefix, act }: { item: ContextMenuItem; prefix: string; act: Popup['act'] }) {
-  const enabled = !item.disabled
+  const enabled = useRowEnabled(item)
   return (
     <div
       {...{ [`data-${prefix}-item`]: item.id }}
       {...(item.checked === undefined ? { role: 'menuitem' } : { role: 'menuitemcheckbox', 'aria-checked': item.checked })}
       {...(enabled ? {} : { 'aria-disabled': true, [`data-${prefix}-disabled`]: '' })}
       tabIndex={-1}
-      title={enabled ? undefined : item.disabledReason}
+      title={item.disabled ? item.disabledReason : undefined}
       data-danger={item.danger ? '' : undefined}
       className="ui-menu-row"
       style={ROW_STYLE}
@@ -274,7 +281,7 @@ function MenuRow({
   const [focusChild, setFocusChild] = useState(false)
   // ADR-0373: the flyout's size follows its labels' language — measure again on a switch.
   useLanguage()
-  const enabled = !item.disabled
+  const enabled = useRowEnabled(item)
   const closeTimer = useRef<number | null>(null)
   const cancelClose = () => {
     if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)

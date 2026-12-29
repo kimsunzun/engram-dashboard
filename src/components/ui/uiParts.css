@@ -580,6 +580,10 @@
   .ui-settings-extra {
     margin-top: 7px;
   }
+  /* A group that is off: its words have the colour of its controls. Not its title, its note, which can say why, or an error. */
+  .ui-settings-group[data-off] :is(.ui-settings-name, .ui-settings-description, .ui-settings-field-label, .ui-field-label, .ui-field-help) {
+    color: color-mix(in srgb, var(--text) 43%, transparent);
+  }
   .ui-settings-control {
     display: flex;
     flex-wrap: wrap;
@@ -708,6 +712,12 @@
     border-color: currentColor;
   }
   :root[data-theme='e-ink'] .ui-settings-tab:disabled {
+    font-style: italic;
+  }
+  :root[data-theme='e-ink']
+    .ui-settings-group[data-off]
+    :is(.ui-settings-name, .ui-settings-description, .ui-settings-field-label, .ui-field-label, .ui-field-help) {
+    color: var(--text);
     font-style: italic;
   }
   /* The white line around what is black on a black row. */

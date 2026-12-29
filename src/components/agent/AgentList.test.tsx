@@ -3154,6 +3154,16 @@ describe('a created agent whose start is not answered yet', () => {
     act(() => void vi.advanceTimersByTime(1))
     expect(glyphOf('made').dataset.agentGlyphShape).toBe('starting')
     expect(rowOf('made').querySelector('[data-agent-cue]')?.textContent).toBe('Starting…')
+    // T-383: symbol, name, word. jsdom lays nothing out, so what decides the cut is held as declared: the name as wide as it is, the word only what is left.
+    const [name, word] = ['[data-agent-name]', '[data-agent-cue]'].map(part => rowOf('made').querySelector<HTMLElement>(part)!)
+    expect(glyphOf('made').compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    expect(name.nextElementSibling).toBe(word)
+    const flex = ({ style }: HTMLElement) => [style.flexGrow, style.flexShrink, style.flexBasis]
+    expect(flex(name)).toEqual(['0', '1', 'auto'])
+    expect(flex(word).slice(0, 2)).toEqual(['1', '1'])
+    expect(parseInt(flex(word)[2], 10)).toBe(0)
+    expect([word.style.minWidth, word.style.overflow, word.style.textOverflow, word.style.whiteSpace]).toEqual([expect.stringMatching(/^0/), 'hidden', 'ellipsis', 'nowrap'])
+    expect(word.style.color).toBe('var(--text-muted)')
     // The start is in flight, as after a double click: a second one is not sent.
     act(() => useAgentStore.setState({ agents: [], profiles: [profile('made', 'C:/w/new')] }))
     fireEvent.doubleClick(rowOf('made'))

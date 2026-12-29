@@ -1046,11 +1046,13 @@ describe('F6 and Shift+F6', () => {
   const list = (...ids: string[]) => act(() => useAgentStore.setState({ agents: ids.map(info), agentsLoaded: true }))
   /** The slot that has the focus. */
   const focusedIn = () => document.activeElement!.closest('[data-slot-id]')?.getAttribute('data-slot-id') ?? null
-  /** The slot the ring is on, in the shell's record and on the screen. */
+  /** The focused slot in the shell's record; the screen has the ring on it if it is a content slot and two or more of them show (ADR-0588). */
   const ring = () => {
-    const shown = [...document.querySelectorAll('[data-slot-focus-ring]')].map(el => el.closest('[data-slot-id]')!.getAttribute('data-slot-id'))
-    expect(shown).toEqual([tabs()[0].focused])
-    return shown[0]
+    const { focused } = tabs()[0]
+    const ringed = [...document.querySelectorAll('[data-slot-focus-ring]')].map(el => el.closest('[data-slot-id]')!.getAttribute('data-slot-id'))
+    const contentSlots = [...document.querySelectorAll<HTMLElement>('[data-content-slot]')].filter(el => el.style.display !== 'none').map(el => el.dataset.slotId)
+    expect(ringed).toEqual(contentSlots.length >= 2 && contentSlots.includes(focused) ? [focused] : [])
+    return focused
   }
 
   // jsdom has neither; the agent tree, the library and the graph watch their size or whether they are shown.
@@ -1493,7 +1495,7 @@ describe('one slot over the whole tab', () => {
     expect(await inMenuOf('t3')).toEqual(['Expand slotCtrl+Shift+Enter', 'true'])
   })
 
-  it('F6 to a control slot shows all slots and takes the focus there; the ring stays', async () => {
+  it('F6 to a control slot shows all slots and takes the focus there; the focused slot stays', async () => {
     await open([tab('v1', beside(agent('t1'), tree('tree')))], 'term-t1')
     await press('ctrl+shift+enter')
     await press('f6')

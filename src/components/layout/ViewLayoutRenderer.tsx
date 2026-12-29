@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef } from 'react'
 
 import type { LayoutNode, SlotRect, SplitRect } from '../../api/layoutTypes'
 import { useCurrentViewId } from '../../store/viewStore'
+import { isContentSlot } from '../agent/selectOpenTarget'
 import LayoutLeaf from './LayoutLeaf'
 import Splitter from './Splitter'
 import { useSplitDrag } from './useSplitDrag'
@@ -129,6 +130,10 @@ export default function ViewLayoutRenderer({
   // Leaves in slot id order, dividers in split id order (TRD §2e · D6) — following tree order would move DOM nodes on every rebuild
   //   (losing focus · scroll, losing the pointer capture of a divider being dragged). Surviving leaves keep their parent · key · relative order.
   const filledId = expanded ? focusedSlotId : null
+  // ADR-0588: with one content slot on the screen there is nothing to tell apart. A slot that fills the tab is the only one.
+  //   The shell's focused slot can be a control slot (the slot beside it closed, its content was changed): that one has no ring.
+  const contentIds = useMemo(() => [...slotNodes.values()].filter(slot => isContentSlot(slot.content)).map(slot => slot.id), [slotNodes])
+  const ringedId = filledId === null && contentIds.length >= 2 ? (contentIds.find(id => id === focusedSlotId) ?? null) : null
   const leafRects = useMemo(
     () =>
       drag.slotRects
@@ -155,7 +160,7 @@ export default function ViewLayoutRenderer({
             node={leaf}
             rect={r}
             hidden={filledId !== null && r.slot_id !== filledId}
-            focusedSlotId={focusedSlotId}
+            ringed={r.slot_id === ringedId}
             isForeign={foreign.has(r.slot_id)}
             viewIdOverride={viewIdOverride}
           />

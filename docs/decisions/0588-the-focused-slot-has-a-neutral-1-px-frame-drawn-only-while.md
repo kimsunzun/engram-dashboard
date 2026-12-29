@@ -8,7 +8,7 @@ The focused slot had a 1 px frame in the accent colour at 40 %. The user dislike
 
 ## Decision
 1. **The frame is 1 px `--grey-field-line` at full strength** (dark `#737373`, 3.48:1 on `#1f1f1f`). e-ink keeps its black line.
-2. **It is drawn only while two or more content slots are visible in the tab.** A tree beside one agent counts as one.
+2. **It is drawn only while two or more content slots are visible in the tab.** A tree beside one agent counts as one. Only a content slot gets it: a focused control slot (tree, settings, usage) has none.
 
 ## Rejected alternatives
 - **Dim the other slots** (Ghostty, WezTerm, VS Code's setting) — agents that are only watched get harder to read. Grounds: measured (muted text 4.59:1).

@@ -342,6 +342,29 @@ describe('index.css', () => {
   })
 })
 
+// ADR-0588
+describe('the ring of the focused slot', () => {
+  it.each(THEMES)('%s: one of its lines is seen (3:1) on the page, on a terminal and on the codex panel, and its outer one is the field line', theme => {
+    const root = rootOf(theme)
+    const lines = root
+      .get('--slot-focus-ring')!
+      .split(/, (?=inset)/)
+      .map(line => /^inset 0 0 0 (\d)px (.+)$/.exec(line)!)
+      .map(([, width, line]) => ({ width, colour: parseColor(line) }))
+    expect(lines.map(line => line.width)).toEqual(theme === 'e-ink' ? ['1', '2'] : ['1'])
+    expect(lines[0].colour).toEqual(colour(root, '--grey-field-line'))
+    const tint = theme === 'e-ink' ? ":root[data-theme='e-ink'] .rich-tint-codex" : '.rich-tint-codex'
+    const surfaces = {
+      page: colour(root, '--bg'),
+      terminal: parseColor(/TERMINAL_BACKGROUND = '(#[0-9a-f]{6})'/.exec(rules('src/components/slot/TerminalSlot.tsx'))![1]),
+      codex: colour(computed(declared(tintCss, tint), computed(declared(tintCss, ':root'), root)), '--bg'),
+    }
+    for (const [where, surface] of Object.entries(surfaces)) {
+      expect(Math.max(...lines.map(line => contrast(line.colour, surface))), where).toBeGreaterThanOrEqual(3)
+    }
+  })
+})
+
 describe('surfaces', () => {
   // ADR-0546: --bg-secondary is the page's own colour, so a raised surface painted with it has no edge.
   it('only the agent tree paints --bg-secondary', () => {

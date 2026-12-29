@@ -5,6 +5,7 @@
 import { useId, type HTMLAttributes, type ReactNode } from 'react'
 
 import { cn } from '../../lib/utils'
+import { GroupOffContext } from './groupOff'
 import { hasContent } from './hasContent'
 import './uiParts.css'
 
@@ -23,11 +24,16 @@ export interface SettingsGroupProps extends Omit<HTMLAttributes<HTMLElement>, 't
   action?: ReactNode
   /** A line under the card about the whole group. */
   note?: ReactNode
+  /**
+   * What it sets does not apply now: every shared control in it, `action` included, is unavailable, but for what stands in [`StaysOn`] and a
+   * `DisclosureButton`, which only opens a detail; and its rows' words are dimmed. Title, note and errors are not, so the note can say why.
+   */
+  off?: boolean
   /** The rows; each child is parted from the one above it by a line. */
   children: ReactNode
 }
 
-export function SettingsGroup({ title, action, note, children, testId, className, ...rest }: SettingsGroupProps) {
+export function SettingsGroup({ title, action, note, off = false, children, testId, className, ...rest }: SettingsGroupProps) {
   const titleId = useId()
   const titled = hasContent(title)
   return (
@@ -35,18 +41,26 @@ export function SettingsGroup({ title, action, note, children, testId, className
       {...rest}
       aria-labelledby={titled ? titleId : rest['aria-labelledby']}
       data-testid={testId}
+      data-off={off ? '' : undefined}
       className={cn('ui-settings-group', className)}
     >
-      {(titled || hasContent(action)) && (
-        <div className="ui-settings-head">
-          {titled ? <h3 id={titleId}>{title}</h3> : <span />}
-          {action}
-        </div>
-      )}
-      {hasContent(children) && <div className="ui-settings-card">{children}</div>}
-      {hasContent(note) && <div className="ui-settings-note">{note}</div>}
+      <GroupOffContext value={off}>
+        {(titled || hasContent(action)) && (
+          <div className="ui-settings-head">
+            {titled ? <h3 id={titleId}>{title}</h3> : <span />}
+            {action}
+          </div>
+        )}
+        {hasContent(children) && <div className="ui-settings-card">{children}</div>}
+        {hasContent(note) && <div className="ui-settings-note">{note}</div>}
+      </GroupOffContext>
     </section>
   )
+}
+
+/** Controls that stay usable in a group that is `off` (a row's ⋮ menu). The words around them are dimmed all the same. */
+export function StaysOn({ children }: { children: ReactNode }) {
+  return <GroupOffContext value={false}>{children}</GroupOffContext>
 }
 
 /** What a row's control is tied to: `aria-labelledby={nameId}`, `aria-describedby={descriptionId}` (absent when the row has no description). */
@@ -121,7 +135,9 @@ export function SettingsField({
     <>
       {/* On the baseline: a problem under the field makes it taller. */}
       <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-        <label htmlFor={id}>{label}</label>
+        <label htmlFor={id} className="ui-settings-field-label">
+          {label}
+        </label>
         {children({ id, helpId })}
       </div>
       <div id={helpId} className="ui-field-help" data-testid={testId && `${testId}-help`}>

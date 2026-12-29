@@ -1,6 +1,6 @@
 // `slot.focusNext` and `slot.focusPrevious` — F6 and Shift+F6: the keyboard focus goes to the next or previous slot of the shown tab.
 // ★They move the DOM focus, and the shell's focused slot only for a content slot★, as a click does: while the keys are in a control slot (the
-//   agent tree, settings, usage, a library) the ring stays on the last content slot — it says which slot "Open" and the slot commands act on.
+//   agent tree, settings, usage, a library) the focused slot stays the last content slot — the one "Open" and the slot commands act on, which the ring marks (ADR-0588).
 // ADR-0571
 
 import { arriveAt, slotOnItsWay } from '../components/layout/ShownTabFocus'

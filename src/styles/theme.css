@@ -14,7 +14,7 @@
 
    The greys: -selection = a selected row while its list has no focus · -bar = tab bar and title row · -bar-text = text there that is not the active tab's, in
    dark also the muted text of a selected row · -quiet = the bar's text while the window is not in front, in e-ink also -bar-text and the plain edge of the graph · -fill and -fill-raised = an ordinary button on the page and on a raised surface, each with its -line · -raised-line = the edge of a raised
-   surface · -field-line = the edge of a field · -bar-line = the line between two tabs · -node and -node-line = a node of the reference graph and its edge.
+   surface · -field-line = the edge of a field and the focused slot's ring · -bar-line = the line between two tabs · -node and -node-line = a node of the reference graph and its edge.
    e-ink is ink, paper and two greys: nearly everything points at --text or --bg. */
 :root[data-theme='dark'] { --bg: #1f1f1f; --surface-elevated: #2a2a2a; --text: #ececec; --text-muted: #a9a9a9; --border: #3a3a3a;
   --grey-selection: #2c2d2e; --grey-bar: #333333; --grey-bar-text: #c7c7c7; /* 7.47:1 on the bar */ --grey-quiet: #9a9a9a; /* 4.49:1 on the bar */ --grey-fill: #343434; --grey-fill-line: #3c3c3c; --grey-fill-raised: #3a3a3a; --grey-fill-raised-line: #444444; --grey-raised-line: #434343; --grey-field-line: #737373; --grey-bar-line: #4e4e4e; --grey-node: #303030; --grey-node-line: #525252;
@@ -102,6 +102,10 @@
 :root[data-theme='dark']  { --dialog-border-width: 1px; --dialog-shadow: 0 12px 40px #000a; --menu-shadow: 0 8px 24px #0008; --card-shadow: none; }
 :root[data-theme='light'] { --dialog-border-width: 1px; --dialog-shadow: 0 1px 2px rgb(60 64 67 / 0.3), 0 2px 6px 2px rgb(60 64 67 / 0.15); --menu-shadow: 0 1px 2px rgb(60 64 67 / 0.3), 0 2px 6px 2px rgb(60 64 67 / 0.15); --card-shadow: 0 1px 2px rgb(60 64 67 / 0.3), 0 2px 6px 2px rgb(60 64 67 / 0.15); }
 :root[data-theme='e-ink']  { --dialog-border-width: 2px; --dialog-shadow: none; --menu-shadow: none; --card-shadow: none; }
+/* ADR-0588: the ring of the focused slot, over whatever the slot shows. A terminal is dark in every theme, where e-ink's black line is lost: there a white line
+   stands inside it, unseen on the page. */
+:root { --slot-focus-ring: inset 0 0 0 1px var(--grey-field-line); }
+:root[data-theme='e-ink']  { --slot-focus-ring: inset 0 0 0 1px var(--grey-field-line), inset 0 0 0 2px var(--bg); }
 /* Corner radii (ADR-0546) — control = button, field, row; card = card, menu, popup. */
 :root { --radius-control: 6px; --radius-card: 8px; --radius-dialog: 10px; }
 

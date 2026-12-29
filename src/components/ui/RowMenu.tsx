@@ -3,13 +3,14 @@
 //   opens a folder, a letter moves the focus, the Menu key opens a second menu and a focus counts as the list's own. `ContextMenu` keeps its
 //   presses, the wrapper here its keys and focus changes.
 
-import { useRef, useState, type SyntheticEvent } from 'react'
+import { useContext, useRef, useState, type SyntheticEvent } from 'react'
 import { EllipsisVertical } from 'lucide-react'
 
 import { t } from '../../i18n'
 import { IconButton } from './Button'
 import ContextMenu, { type ContextMenuItem } from './ContextMenu'
 import type { Rect } from './floatingPlacement'
+import { GroupOffContext } from './groupOff'
 import { useOpenerPress } from './openerPress'
 
 export interface RowMenuProps {
@@ -32,7 +33,8 @@ export interface RowMenuProps {
   onOpen?: () => void
 }
 
-export function RowMenu({ items, label, small, disabled, testId, markerPrefix, tabIndex, returnFocusTo, onOpen }: RowMenuProps) {
+export function RowMenu({ items, label, small, disabled: ownDisabled, testId, markerPrefix, tabIndex, returnFocusTo, onOpen }: RowMenuProps) {
+  const disabled = useContext(GroupOffContext) || ownDisabled
   const button = useRef<HTMLButtonElement>(null)
   const [rect, setRect] = useState<Rect | null>(null)
   const opener = useOpenerPress(rect !== null)
