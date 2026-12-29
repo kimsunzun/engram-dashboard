@@ -27,7 +27,12 @@ describe.each([
     rerender(<Field label="ID" help="64 digits." error="Not a valid ID." testId="id" />)
     expect(field.getAttribute('aria-invalid')).toBe('true')
     expect(describedBy(field)).toEqual(['Not a valid ID.', '64 digits.'])
-    expect(screen.getByRole('alert')).toBe(screen.getByTestId('id-error'))
+    const error = screen.getByRole('alert')
+    expect(error).toBe(screen.getByTestId('id-error'))
+    // The mark that tells an error without colour (e-ink); it is not part of what is read.
+    const icon = error.firstElementChild
+    expect(icon?.matches('svg.lucide-octagon-alert[aria-hidden="true"]')).toBe(true)
+    expect(icon?.nextSibling?.textContent).toBe('Not a valid ID.')
     expect(screen.getByTestId('id')).toBe(field)
   })
 

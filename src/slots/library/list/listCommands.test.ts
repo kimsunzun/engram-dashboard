@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const shell = vi.hoisted(() => ({ invoke: vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => ({ moved: true })) }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (cmd: string, args?: unknown) => shell.invoke(cmd, args) }))
 
+// The real client looks for the shell at import and warns on the real clock while it retries: a line too many in the counted ones below.
+vi.mock('../../../api/clientFactory', () => ({ agentClient: {} }))
+
 import { LIBRARY_SLOT_ATTR } from '../../../commands/focusScope'
 import { fakeKeybindingsClient } from '../../../api/testing/fakeKeybindingsClient'
 import { installKeybindings } from '../../../commands/keybindings'

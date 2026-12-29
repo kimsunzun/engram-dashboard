@@ -14,7 +14,18 @@
 //! ★Other PCs' agents (ADR-0550)★: while another PC is listed the tree groups by PC (`pcTree.ts`), one level above the agents — every
 //!   level this file reads is counted from the agents' own (`agentLevel`). Their rows are view only: no drag, rename, start, stop or open.
 
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from 'react'
 import { TriangleAlert } from 'lucide-react'
 import { Tree, type NodeApi, type NodeRendererProps, type RowRendererProps, type TreeApi } from 'react-arborist'
 
@@ -30,7 +41,7 @@ import { useCoarsePointer, useRowHeight } from '../../device/pointer'
 import { tapOpens } from '../../device/tapOpen'
 import { isMenuKey } from '../../lib/contextMenuKey'
 import { copyText } from '../../lib/copyText'
-import { handOverLaunch, loggable, onRefusedCreate } from '../../lib/launchFeedback'
+import { handOverLaunch, loggable, onRefusedCreate, startingCreates, subscribeStartingCreates } from '../../lib/launchFeedback'
 import { blockReasonParts, blockReasonText } from '../../lib/launchText'
 import { displayOsPath } from '../../lib/osPath'
 import { onlineText } from '../../lib/peerWords'
@@ -64,7 +75,7 @@ import { rowMark } from './rosterMarks'
 import { selectOpenTarget } from './selectOpenTarget'
 import { showAgentHere } from './showAgentHere'
 import { BEFORE_LAUNCH_STATUS, glyphSpins, rowGlyphColor, rowGlyphIcon, rowPhase, statusGlyphColor, statusGlyphIcon } from './statusGlyph'
-import { useRosterSummary } from './useRosterSummary'
+import { useRosterSummary, type RosterSummary } from './useRosterSummary'
 import { useBlurOnDragRegionPress } from '../layout/titleRow/dragRegion'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../ui/ContextMenu'
@@ -125,6 +136,9 @@ type RowError =
   | { key: 'agent.activateFailed'; reasons: ProblemRow[] }
   // CP3's wording (`graphFailureText`) — made from the error where shown, with the row's name.
   | { key: 'graphLinks.graphFailed'; error: unknown }
+
+/** A refused start that came with block reasons: the text it wrote at its row, and how many summary reads had begun then. */
+type LaunchBlock = { error: RowError; readsBegun: number }
 
 /** The full line; `reasonJoin` = between block reasons — one per line in a hover, a visible separator on one line. */
 function rowErrorText(error: RowError, node: AgentTreeNode, reasonJoin: string): string {
@@ -189,9 +203,9 @@ type AgentRowContextValue = {
   agentLevel: number
   busyIds: Set<string>
   errorById: Record<string, RowError>
-  activationRejectedIds: Set<string>
+  activationRejected: ReadonlyMap<string, LaunchBlock | null>
   launchCueById: Record<string, 'quiet' | 'shown'>
-  rosterSummary: ReturnType<typeof useRosterSummary>
+  rosterSummary: RosterSummary['rows']
   idPrefix: string
   editingId: string | null
   draft: string
@@ -378,7 +392,7 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
     agentLevel,
     busyIds,
     errorById,
-    activationRejectedIds,
+    activationRejected,
     launchCueById,
     rosterSummary,
     idPrefix,
@@ -404,7 +418,7 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
   // ★One verdict (phase) drives glyph, color and hover together★ (ADR-0173's property in the presentation layer): while waiting for an answer (`pending`) no status glyph is drawn; after activation is refused (`rejected`) it goes to the forbidden marker
   //   without waiting for the record or the observed process death. ★Keep a single in-flight channel★: `isBusy` is the existing marker for every request on this row (activate, kill, open, rename, move) — a second ledger could diverge from opacity/cursor.
   //   A launch also rides `isBusy`; its cue (`launchCueById`) only decides what the row shows meanwhile.
-  const phase = rowPhase(isBusy, activationRejectedIds.has(data.id), launchCueById[data.id] ?? null)
+  const phase = rowPhase(isBusy, activationRejected.has(data.id), launchCueById[data.id] ?? null)
   // Inside the cue delay the row keeps its look from before the launch (PRD OD8 — an answer sooner shows no cue): a reserved row's,
   //   though the roster may already list the agent with an optimistic `Running`.
   const launching = phase === 'launching'
@@ -456,7 +470,7 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
         cursor: showsWait ? 'wait' : 'pointer',
         color: shownReserved ? 'var(--text-muted)' : 'var(--text)',
         fontStyle: shownReserved ? 'italic' : 'normal',
-        opacity: showsWait ? 0.6 : 1,
+        opacity: showsWait ? 'var(--row-waiting-opacity)' : 1,
         // The rename field shows the focus itself.
         ...(editing ? { outline: 'none' } : {}),
       }}
@@ -617,9 +631,10 @@ export default function AgentList() {
   // Action failure message — there is no toast/StatusBar, so it shows inline next to the row.
   const [errorById, setErrorById] = useState<Record<string, RowError>>({})
   // ★Rows whose activation was refused★ — the answer this screen received directly, not a stand-in for the "last failure" record: the backend optimistically raises status to Running once a session exists and leaves it until the process death is observed,
-  //   so green stayed for seconds after the refusal was in hand; this set raises the forbidden marker immediately.
+  //   so green stayed for seconds after the refusal was in hand; this map raises the forbidden marker immediately.
   //   ★Not merged with errorById★: that one holds any action's failure (kill/open/rename), so merging would make a row whose rename failed an "unopenable" item. Only the activation path writes here.
-  const [activationRejectedIds, setActivationRejectedIds] = useState<Set<string>>(new Set())
+  //   A mark lasts until the next start; one with block reasons (`LaunchBlock`, else `null`) also goes once the block is gone (the effect below).
+  const [activationRejected, setActivationRejected] = useState<ReadonlyMap<string, LaunchBlock | null>>(new Map())
   // T-110 · PRD OD8: a launch's cue per row — `quiet` until `LAUNCH_CUE_DELAY_MS` passes, then `shown` (⟳ "Starting…") until the reply.
   //   No cancel; the launch action stays disabled through `busyIds` from the press on.
   const [launchCueById, setLaunchCueById] = useState<Record<string, 'quiet' | 'shown'>>({})
@@ -632,7 +647,7 @@ export default function AgentList() {
     }
   }, [])
   // The marks' source (`rosterMarks.ts`) and the `takes_presets` of the "Presets…" item (PRD OD9).
-  const rosterSummary = useRosterSummary()
+  const { rows: rosterSummary, read: summaryRead, readsBegun } = useRosterSummary()
   // CP5 `agentTree.select`: the tree's API (scroll) and the element that takes the keyboard focus.
   const treeRef = useRef<TreeApi<TreeRow> | undefined>(undefined)
   const treeHostRef = useRef<HTMLDivElement>(null)
@@ -829,12 +844,11 @@ export default function AgentList() {
       return next
     })
   }
-  const markActivationRejected = (id: string) =>
-    setActivationRejectedIds(prev => (prev.has(id) ? prev : new Set(prev).add(id)))
+  const markActivationRejected = (id: string, block: LaunchBlock | null) => setActivationRejected(prev => new Map(prev).set(id, block))
   const clearActivationRejected = (id: string) =>
-    setActivationRejectedIds(prev => {
+    setActivationRejected(prev => {
       if (!prev.has(id)) return prev // keep the reference = no needless re-render.
-      const next = new Set(prev)
+      const next = new Map(prev)
       next.delete(id)
       return next
     })
@@ -857,6 +871,27 @@ export default function AgentList() {
       return next
     })
   }, [errorById, agents, profiles, listLoaded])
+  // A launch block says "this preset cannot be used now", so it ends when the daemon no longer finds it: by a summary asked for after the
+  //   refusal — an older one can still be from before the block. An agent the summary does not list keeps its mark.
+  useLayoutEffect(() => {
+    const ended: Array<[string, LaunchBlock]> = []
+    for (const [id, block] of activationRejected) {
+      const row = rosterSummary.get(id)
+      if (block !== null && summaryRead > block.readsBegun && row !== undefined && row.severity !== 'blocked') ended.push([id, block])
+    }
+    if (ended.length === 0) return
+    setActivationRejected(prev => {
+      const next = new Map(prev)
+      for (const [id, block] of ended) if (next.get(id) === block) next.delete(id)
+      return next
+    })
+    setErrorById(prev => {
+      const next = { ...prev }
+      // Not the text another action has put there since.
+      for (const [id, block] of ended) if (next[id] === block.error) delete next[id]
+      return next
+    })
+  }, [activationRejected, rosterSummary, summaryRead])
   /** The lists an action starts from (`mayFinish.ts`). */
   const listsNow = (): AgentLists => useAgentStore.getState()
 
@@ -907,14 +942,13 @@ export default function AgentList() {
   const launchRefused = (agentId: string, e: unknown, askWindow: boolean) => {
     // A launch block is written from its reasons, in the block window's words; any other refusal keeps its own text.
     const reasons = e instanceof LaunchRefusedError ? (e.blocked?.reasons ?? []) : []
-    setError(
-      agentId,
+    const error: RowError =
       reasons.length > 0
         ? { key: 'agent.activateFailed', reasons }
-        : { key: 'agent.activateFailed', err: e instanceof LaunchRefusedError ? e.message : String(e), cause: causeOf(e) },
-    )
+        : { key: 'agent.activateFailed', err: e instanceof LaunchRefusedError ? e.message : String(e), cause: causeOf(e) }
+    setError(agentId, error)
     // The very spot that writes the failure at the row — the glyph switches at the same moment (the two disagreeing was the defect).
-    markActivationRejected(agentId)
+    markActivationRejected(agentId, reasons.length > 0 ? { error, readsBegun: readsBegun() } : null)
     if (askWindow && reasons.length > 0) requestBlockWindow(agentId)
   }
 
@@ -954,6 +988,25 @@ export default function AgentList() {
       return next
     })
   }
+
+  // ADR-0550 decision 1: the row of an agent "Create agent" is starting waits as a double-clicked one does, until the create is answered.
+  const starting = useSyncExternalStore(subscribeStartingCreates, startingCreates)
+  /** The rows this tree waits on for a create — not those a double click here holds. */
+  const createdWaits = useRef<Set<string>>(new Set())
+  useLayoutEffect(() => {
+    const waits = createdWaits.current
+    for (const id of [...waits]) {
+      if (starting.has(id)) continue
+      waits.delete(id)
+      endLaunchCue(id)
+      endInFlight(id)
+    }
+    for (const id of starting) {
+      if (waits.has(id) || !beginInFlight(id)) continue
+      waits.add(id)
+      beginLaunchCue(id)
+    }
+  }, [starting]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // 12a hand-over (ADR-0497): a person's launch refused with block reasons asks the shell for that agent's block window beside the
   //   row. The row keeps its refusal display whatever the shell answers — `NotBlocked` and `NoWindow` (only `built-in/presets/default.yaml`
@@ -1294,7 +1347,7 @@ export default function AgentList() {
     agentLevel,
     busyIds,
     errorById,
-    activationRejectedIds,
+    activationRejected,
     launchCueById,
     rosterSummary,
     idPrefix,

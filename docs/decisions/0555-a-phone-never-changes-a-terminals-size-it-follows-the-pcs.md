@@ -1,7 +1,7 @@
 # ADR-0555: A phone never changes a terminal's size, it follows the PC's and scrolls sideways
 
-- Status: Proposed (2026-12-27, basis: main session's default, the user decides in the report; the user said on 2026-12-24 that the terminal only has to work)
-- Related: ADR-0552 · ADR-0046 (full replay) · ADR-0056 (hidden slots) · ADR-0179 · `docs/process/S75-mobile-client/trd-phone-link.md` D9
+- Status: Proposed (2026-12-27, basis: main session's default, the user decides in the report; the user said on 2026-12-24 that the terminal only has to work) · partly replaced by ADR-0567 (decision 2, the phone draws a replay at the listed size only)
+- Related: ADR-0552 · ADR-0046 (full replay) · ADR-0056 (hidden slots) · ADR-0179 · `docs/process/S75-mobile-client/trd-phone-link.md` D9 · Amended by ADR-0567 (decision 2, the phone draws a replay at the listed size only)
 
 ## Context
 

@@ -35,7 +35,7 @@ use serde_json::Value;
 use super::link::{
     terminal_teardown, Inner, Lane, Phase, Route, State, Waiting, RESTART_CONFIRM_WAIT,
 };
-use super::map::{bounded_id, Mapper, MAX_PROMPT_CALLS};
+use super::map::{bounded_id, Mapper, UsageCost, MAX_PROMPT_CALLS};
 use super::rpc::{self, Id, RpcError};
 use super::schema::{
     method, CancelNotification, PromptRequest, PromptResponse, ReportedUsage, SessionUpdate,
@@ -754,7 +754,9 @@ pub(super) fn prompt_response(
 ///   [`finish_write`]). After the write returned, the update belongs to that prompt — observed, and a turn-bound one may be
 ///   `"update"` evidence; every other update — during the handshake, a cancel hold, before the write or after a failed one,
 ///   or with no prompt to belong to — is emitted without turn observation, so a line no turn owns never leaves the agent busy
-///   for mail.
+///   for mail. With no prompt in flight and no cancel hold, a cost that ends work ([`UsageCost::EndsWork`]) ends what the agent did on its
+///   own for the UI, without turn observation as well: it is no turn.
+// ADR-0565
 pub(super) fn on_update(
     inner: &Inner,
     st: &mut State,
@@ -831,7 +833,15 @@ pub(super) fn on_update(
     } else {
         Route::Unobserved
     };
-    let events = map_updates(&mut st.turn, lane, vec![update], &mut afters);
+    // ADR-0575
+    let ends_own_work = inner.usage_cost == UsageCost::EndsWork
+        && matches!(&update, SessionUpdate::UsageUpdate(usage) if usage.cost.is_some())
+        && st.turn.in_flight.is_none()
+        && st.turn.hold.is_none();
+    let mut events = map_updates(&mut st.turn, lane, vec![update], &mut afters);
+    if ends_own_work {
+        events.extend(lane.mapper.own_work_end());
+    }
     Step {
         handover: Vec::new(),
         events,

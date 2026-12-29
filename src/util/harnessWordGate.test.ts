@@ -606,7 +606,8 @@ describe('harness-word gate — the command line', () => {
     expect(run(['--bogus'], root)).toBe(2)
     list('src/a.ts · convenience · permanent')
     expect(run([], root)).toBe(2)
-  })
+    // A hang guard: nothing here measures time, and the git processes it starts can alone pass the default 5 s on a slow machine (T-308).
+  }, 60_000)
 })
 
 describe('harness-word gate — review round 3: unsure counts', () => {

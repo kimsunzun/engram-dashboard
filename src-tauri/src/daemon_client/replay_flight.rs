@@ -34,8 +34,12 @@ type AgentId = Uuid;
 /// Wire tag of the replay boundary marker — a src-tauri↔webview Channel-internal contract value absent from the daemon codec (tag0/tag1). The frontend decodeOutputFrame skips it as an unknown tag (forward compatible, M0); M2 consumes it formally.
 pub const MARKER_TAG: u8 = 255;
 
-/// Total marker frame length = tag(1) + agentId(16) + epoch(4) + gen(8) + flags(1) + replay_from(8) + cols(2) + rows(2) = 42 bytes, for a success and a failure marker alike. Shell and webview ship in one build, so the webview rejects a shorter marker (ADR-0231).
-pub const MARKER_FRAME_LEN: usize = 1 + 16 + 4 + 8 + 1 + 8 + 2 + 2;
+/// Length of a marker frame up to its list of sizes = tag(1) + agentId(16) + epoch(4) + gen(8) + flags(1) + replay_from(8) + cols(2) + rows(2) = 42 bytes, for a success and a failure marker alike. Shell and webview ship in one build, so the webview rejects a shorter marker (ADR-0231).
+pub const MARKER_HEAD_LEN: usize = 1 + 16 + 4 + 8 + 1 + 8 + 2 + 2;
+
+/// Length of one entry of the marker's list of sizes = from_seq(8) + cols(2) + rows(2).
+// ADR-0567
+pub const MARKER_SIZE_LEN: usize = 8 + 2 + 2;
 
 /// The daemon's `PtyFacts` in this file's own type (「Purity ②」).
 // ADR-0564
@@ -46,7 +50,16 @@ pub struct PtyFacts {
     pub conpty: bool,
 }
 
+/// The daemon's `PtySizeFrom` in this file's own type (「Purity ②」).
+// ADR-0567
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PtySizeFrom {
+    pub from_seq: u64,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Marker {
     pub generation: u64,
     pub truncated: bool,
@@ -56,9 +69,12 @@ pub struct Marker {
     pub continues_conversation: bool,
     /// The head of this replay — that generation's `SubscribeAck.replay_from` (the seq the daemon actually sent first; for an empty ring the next seq to issue). The view starts the success flush at `max(last+1, replay_from)` (ADR-0231). Received rather than derived from the buffer's minimum seq, which is wrong for an empty replay. 0 before the Ack; meaningless on a failure marker (no flush).
     pub replay_from: u64,
-    /// The terminal this replay was drawn on — that generation's `SubscribeAck.pty`. `None` for a chat agent, for an old daemon and on every failure marker.
+    /// The terminal of this replay — that generation's `SubscribeAck.pty`. `None` for a chat agent, for an old daemon and on every failure marker.
     // ADR-0564
     pub pty: Option<PtyFacts>,
+    /// The sizes this replay was written at — that generation's `SubscribeAck.pty_sizes`. Empty for a chat agent, for an old daemon and on every failure marker.
+    // ADR-0567
+    pub pty_sizes: Vec<PtySizeFrom>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +84,7 @@ pub struct RequestOutcome {
     pub send_now: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefusalOutcome {
     Ignore,
     Released {
@@ -78,7 +94,7 @@ pub enum RefusalOutcome {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolution {
     /// A Complete that arrived before Ack (orphan of the previous generation) or a stray with no in_flight.
     Ignore,
@@ -103,6 +119,7 @@ struct InFlight {
     continues_conversation: bool,
     replay_from: u64,
     pty: Option<PtyFacts>,
+    pty_sizes: Vec<PtySizeFrom>,
     /// Zombie flag (FIX-1): the failure marker was already emitted once (blocks re-emission); rationale in [`ReplayFlightSet::check_deadlines`].
     failed: bool,
     deadline: Instant,
@@ -117,6 +134,7 @@ impl InFlight {
             continues_conversation: false,
             replay_from: 0,
             pty: None,
+            pty_sizes: Vec::new(),
             failed: false,
             deadline: now + deadline,
         }
@@ -169,7 +187,8 @@ impl ReplayFlightSet {
     // There is deliberately no send-failure rollback entry point (do not revive it): the old `abort_in_flight` emptied the slot when the `send_now` Subscribe's wire send failed and kept polling the connection. That puts the single-outstanding premise (module header) on an assumption about the caller — safe only if "send failure = the peer did not receive it", which is tungstenite/TCP error semantics, not something we enforce. Instead the caller drops the connection on the spot (the `connection.rs` Subscribe(replay) send-failure branch) and [`Self::on_disconnect`] cleans everything — broader than a rollback, but the premise becomes code.
     // One sanctioned exception (the driver's `write_follow_up`): a merged request promoted by `on_complete` / `on_refused` whose agent no window shows any more is released with `on_refused` before its Subscribe is attempted — it never reached the wire, so the premise holds.
 
-    /// Being single-flight, an arriving Ack is always the one outstanding in-flight's (a zombie's late Ack too), so it stamps onto the current slot with no gen comparison. `replay_from` (that Ack's replay head) and `pty` go into this generation's success marker ([`Marker`]).
+    /// Being single-flight, an arriving Ack is always the one outstanding in-flight's (a zombie's late Ack too), so it stamps onto the current slot with no gen comparison. `replay_from` (that Ack's replay head), `pty` and `pty_sizes` go into this generation's success marker ([`Marker`]).
+    #[allow(clippy::too_many_arguments)]
     pub fn on_ack(
         &mut self,
         agent: AgentId,
@@ -177,6 +196,7 @@ impl ReplayFlightSet {
         continues_conversation: bool,
         replay_from: u64,
         pty: Option<PtyFacts>,
+        pty_sizes: Vec<PtySizeFrom>,
         now: Instant,
     ) {
         let deadline = self.deadline;
@@ -187,6 +207,7 @@ impl ReplayFlightSet {
                 inf.continues_conversation = continues_conversation;
                 inf.replay_from = replay_from;
                 inf.pty = pty;
+                inf.pty_sizes = pty_sizes;
                 inf.deadline = now + deadline;
             }
         }
@@ -220,6 +241,7 @@ impl ReplayFlightSet {
             continues_conversation: inf.continues_conversation,
             replay_from: inf.replay_from,
             pty: inf.pty,
+            pty_sizes: inf.pty_sizes,
         };
         let send_next = advance_next(f, now, deadline);
         Resolution::Emit { marker, send_next }
@@ -243,6 +265,7 @@ impl ReplayFlightSet {
                             continues_conversation: false,
                             replay_from: inf.replay_from,
                             pty: None,
+                            pty_sizes: Vec::new(),
                         },
                     ));
                 }
@@ -284,6 +307,7 @@ impl ReplayFlightSet {
                 continues_conversation: false,
                 replay_from: inf.replay_from,
                 pty: None,
+                pty_sizes: Vec::new(),
             })
         };
         let send_next = advance_next(f, now, deadline);
@@ -309,10 +333,21 @@ fn advance_next(f: &mut AgentFlight, now: Instant, deadline: Duration) -> bool {
     }
 }
 
-/// Encode a replay boundary marker into wire frame bytes (Channel-internal contract, ADR-0046; M2 parser contract, paired with the webview `decodeReplayMarker`): `[tag=255:1][agentId:16][epoch:4 BE][gen:8 BE][flags:1][replay_from:8 BE][cols:2 BE][rows:2 BE]` — fixed 42 bytes.
-/// Endianness (FIX-4 — whole marker frame BE): agentId is RFC4122 network order (same as the frame header); every number is big-endian (the binary frame header is uniformly BE, so the M2 parser reads with one convention). flags bit0=truncated, bit1=failed, bit2=continues_conversation, bit3=the terminal is a Windows console. cols and rows are both 0 when nothing is known of the terminal. On a failure marker (bit1) bit2, bit3, cols and rows are always 0 — cleared here whatever the input `Marker` carries (ADR-0226 · ADR-0564).
+/// Encode a replay boundary marker into wire frame bytes (Channel-internal contract, ADR-0046; M2 parser contract, paired with the webview `decodeReplayMarker`): `[tag=255:1][agentId:16][epoch:4 BE][gen:8 BE][flags:1][replay_from:8 BE][cols:2 BE][rows:2 BE][count:2 BE]` and then `count` times `[from_seq:8 BE][cols:2 BE][rows:2 BE]` — the length follows the number of sizes (ADR-0567).
+/// Endianness (FIX-4 — whole marker frame BE): agentId is RFC4122 network order (same as the frame header); every number is big-endian (the binary frame header is uniformly BE, so the M2 parser reads with one convention). flags bit0=truncated, bit1=failed, bit2=continues_conversation, bit3=the terminal is a Windows console. cols and rows are both 0 when nothing is known of the terminal. On a failure marker (bit1) bit2, bit3, cols, rows and count are always 0 — cleared here whatever the input `Marker` carries (ADR-0226 · ADR-0564).
+/// More sizes than `count` can say go out as none, so the view draws at the one size of cols and rows; the daemon's list cannot get that long (its ring holds 4,096 items).
 pub fn encode_marker_frame(agent_id: AgentId, epoch: u32, marker: Marker) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(MARKER_FRAME_LEN);
+    let sizes: &[PtySizeFrom] = if marker.failed {
+        &[]
+    } else {
+        &marker.pty_sizes
+    };
+    let (count, sizes) = match u16::try_from(sizes.len()) {
+        Ok(count) => (count, sizes),
+        Err(_) => (0, &[][..]),
+    };
+    let mut buf =
+        Vec::with_capacity(MARKER_HEAD_LEN + size_of::<u16>() + sizes.len() * MARKER_SIZE_LEN);
     buf.push(MARKER_TAG);
     buf.extend_from_slice(agent_id.as_bytes());
     buf.extend_from_slice(&epoch.to_be_bytes());
@@ -338,6 +373,13 @@ pub fn encode_marker_frame(agent_id: AgentId, epoch: u32, marker: Marker) -> Vec
     let (cols, rows) = pty.map_or((0, 0), |pty| (pty.cols, pty.rows));
     buf.extend_from_slice(&cols.to_be_bytes());
     buf.extend_from_slice(&rows.to_be_bytes());
+    // ADR-0567
+    buf.extend_from_slice(&count.to_be_bytes());
+    for size in sizes {
+        buf.extend_from_slice(&size.from_seq.to_be_bytes());
+        buf.extend_from_slice(&size.cols.to_be_bytes());
+        buf.extend_from_slice(&size.rows.to_be_bytes());
+    }
     buf
 }
 
@@ -357,6 +399,9 @@ mod tests {
         Duration::from_secs(10)
     }
 
+    /// A marker with a list of no sizes: the head and the count.
+    const WITHOUT_SIZES: usize = MARKER_HEAD_LEN + 2;
+
     // ── gen monotonic + idle request = Subscribe once ───────────────────────────────────────────
     #[test]
     fn idle_request_allocates_gen_and_sends_subscribe() {
@@ -374,7 +419,7 @@ mod tests {
         let a = aid(1);
         let now = t0();
         assert_eq!(fs.request_replay(a, now).generation, 1);
-        fs.on_ack(a, false, false, 0, None, now);
+        fs.on_ack(a, false, false, 0, None, vec![], now);
         match fs.on_complete(a, now) {
             Resolution::Emit { marker, send_next } => {
                 assert_eq!(marker.generation, 1);
@@ -387,7 +432,7 @@ mod tests {
             2,
             "gen is monotonic (no reset to 0)"
         );
-        fs.on_ack(a, false, false, 0, None, now);
+        fs.on_ack(a, false, false, 0, None, vec![], now);
         assert!(matches!(
             fs.on_complete(a, now),
             Resolution::Emit {
@@ -413,7 +458,7 @@ mod tests {
             !w1.send_now && !w2.send_now,
             "in flight, so not fired immediately"
         );
-        fs.on_ack(a, false, false, 0, None, now);
+        fs.on_ack(a, false, false, 0, None, vec![], now);
         match fs.on_complete(a, now) {
             Resolution::Emit { marker, send_next } => {
                 assert_eq!(
@@ -424,7 +469,7 @@ mod tests {
             }
             other => panic!("should be a success marker: {other:?}"),
         }
-        fs.on_ack(a, false, false, 0, None, now);
+        fs.on_ack(a, false, false, 0, None, vec![], now);
         match fs.on_complete(a, now) {
             Resolution::Emit { marker, send_next } => {
                 assert_eq!(marker.generation, 2);
@@ -446,7 +491,7 @@ mod tests {
             Resolution::Ignore,
             "Complete before Ack is ignored"
         );
-        fs.on_ack(a, false, false, 0, None, now);
+        fs.on_ack(a, false, false, 0, None, vec![], now);
         assert!(matches!(
             fs.on_complete(a, now),
             Resolution::Emit {
@@ -490,7 +535,15 @@ mod tests {
                 .is_empty(),
             "a zombie does not reissue a failure marker"
         );
-        fs.on_ack(a, false, false, 0, None, start + Duration::from_millis(400));
+        fs.on_ack(
+            a,
+            false,
+            false,
+            0,
+            None,
+            vec![],
+            start + Duration::from_millis(400),
+        );
         match fs.on_complete(a, start + Duration::from_millis(500)) {
             Resolution::Emit { marker, send_next } => {
                 assert_eq!(
@@ -505,7 +558,15 @@ mod tests {
             }
             other => panic!("a late Complete is a success marker: {other:?}"),
         }
-        fs.on_ack(a, false, false, 0, None, start + Duration::from_millis(600));
+        fs.on_ack(
+            a,
+            false,
+            false,
+            0,
+            None,
+            vec![],
+            start + Duration::from_millis(600),
+        );
         match fs.on_complete(a, start + Duration::from_millis(700)) {
             Resolution::Emit { marker, send_next } => {
                 assert_eq!(marker.generation, 2);
@@ -554,7 +615,7 @@ mod tests {
         fs.request_replay(a, start); // gen1 in-flight
         let expired = fs.check_deadlines(start + Duration::from_millis(200));
         assert_eq!(expired.len(), 1);
-        let (agent, marker) = expired[0];
+        let (agent, marker) = expired[0].clone();
         assert_eq!(agent, a);
         assert_eq!(marker.generation, 1);
         assert!(marker.failed, "no-progress timeout = failure marker");
@@ -563,7 +624,15 @@ mod tests {
                 .send_now,
             "a zombie holds the slot, so the new request is merged"
         );
-        fs.on_ack(a, false, false, 0, None, start + Duration::from_millis(300));
+        fs.on_ack(
+            a,
+            false,
+            false,
+            0,
+            None,
+            vec![],
+            start + Duration::from_millis(300),
+        );
         assert!(matches!(
             fs.on_complete(a, start + Duration::from_millis(300)),
             Resolution::Emit {
@@ -583,7 +652,7 @@ mod tests {
         let a = aid(1);
         let start = t0();
         fs.request_replay(a, start);
-        fs.on_ack(a, false, false, 0, None, start);
+        fs.on_ack(a, false, false, 0, None, vec![], start);
         let mut now = start;
         for _ in 0..5 {
             now += Duration::from_millis(80); // progress before the deadline (100ms).
@@ -654,7 +723,7 @@ mod tests {
             other => panic!("should be a release: {other:?}"),
         }
         // gen2 has risen to in-flight — it goes through the normal Ack/Complete up to the success marker.
-        fs.on_ack(a, false, false, 0, None, now);
+        fs.on_ack(a, false, false, 0, None, vec![], now);
         assert!(matches!(
             fs.on_complete(a, now),
             Resolution::Emit {
@@ -741,7 +810,7 @@ mod tests {
         let a = aid(1);
         let now = t0();
         fs.request_replay(a, now);
-        fs.on_ack(a, false, false, 0, None, now);
+        fs.on_ack(a, false, false, 0, None, vec![], now);
 
         assert_eq!(
             fs.on_refused(a, now),
@@ -797,7 +866,7 @@ mod tests {
             next.send_now,
             "disconnect cleanup emptied the slot; fired again immediately"
         );
-        fs.on_ack(a, false, false, 0, None, now);
+        fs.on_ack(a, false, false, 0, None, vec![], now);
         assert!(matches!(
             fs.on_complete(a, now),
             Resolution::Emit {
@@ -834,7 +903,7 @@ mod tests {
         let a = aid(1);
         let now = t0();
         fs.request_replay(a, now);
-        fs.on_ack(a, true, false, 0, None, now); // The daemon cut the past beyond the lower bound.
+        fs.on_ack(a, true, false, 0, None, vec![], now); // The daemon cut the past beyond the lower bound.
         match fs.on_complete(a, now) {
             Resolution::Emit { marker, .. } => {
                 assert!(
@@ -862,13 +931,24 @@ mod tests {
                 rows: 0x0304,
                 conpty: true,
             }),
+            pty_sizes: vec![
+                PtySizeFrom {
+                    from_seq: 0x1213_1415_1617_1819,
+                    cols: 0x2122,
+                    rows: 0x3132,
+                },
+                PtySizeFrom {
+                    from_seq: 0x4142_4344_4546_4748,
+                    cols: 0x5152,
+                    rows: 0x6162,
+                },
+            ],
         };
         let buf = encode_marker_frame(a, 7, marker);
         assert_eq!(
-            MARKER_FRAME_LEN, 42,
+            MARKER_HEAD_LEN, 42,
             "pairs with the length in the webview's decodeReplayMarker"
         );
-        assert_eq!(buf.len(), MARKER_FRAME_LEN, "42 bytes");
         assert_eq!(buf[0], MARKER_TAG, "tag=255");
         assert_eq!(&buf[1..17], a.as_bytes(), "agentId 16 bytes");
         assert_eq!(&buf[17..21], &7u32.to_be_bytes(), "epoch BE");
@@ -885,6 +965,80 @@ mod tests {
         );
         assert_eq!(&buf[38..40], &0x0102u16.to_be_bytes(), "cols BE");
         assert_eq!(&buf[40..42], &0x0304u16.to_be_bytes(), "rows BE");
+        assert_eq!(&buf[42..44], &2u16.to_be_bytes(), "count BE (ADR-0567)");
+        assert_eq!(
+            buf[44..],
+            [
+                0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x21, 0x22, 0x31, 0x32, //
+                0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x51, 0x52, 0x61, 0x62,
+            ],
+            "each size: from_seq, cols, rows BE"
+        );
+    }
+
+    // ── sizes (ADR-0567) ──────────────────────────────────────────────────────────────────
+    fn sizes(count: u16) -> Vec<PtySizeFrom> {
+        (0..count)
+            .map(|n| PtySizeFrom {
+                from_seq: u64::from(n) * 10,
+                cols: 80 + n % 2,
+                rows: 24,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_marker_is_as_long_as_its_list_of_sizes() {
+        let marker = |pty_sizes| Marker {
+            generation: 1,
+            truncated: false,
+            failed: false,
+            continues_conversation: false,
+            replay_from: 0,
+            pty: None,
+            pty_sizes,
+        };
+        for count in [0, 1, 3] {
+            let buf = encode_marker_frame(aid(1), 0, marker(sizes(count)));
+            assert_eq!(buf[42..44], count.to_be_bytes());
+            assert_eq!(
+                buf.len(),
+                WITHOUT_SIZES + usize::from(count) * MARKER_SIZE_LEN
+            );
+        }
+        let mut too_many = sizes(u16::MAX);
+        too_many.push(too_many[0]);
+        let buf = encode_marker_frame(aid(1), 0, marker(too_many));
+        assert_eq!(buf[42..], [0, 0], "more than the count can say");
+    }
+
+    #[test]
+    fn the_sizes_reach_the_success_marker_and_never_a_failure_marker() {
+        let mut fs = ReplayFlightSet::new(Duration::from_millis(100));
+        let a = aid(1);
+        let start = t0();
+        fs.request_replay(a, start); // gen1
+        fs.request_replay(a, start); // gen2 merged
+        fs.on_ack(a, false, false, 0, None, sizes(2), start);
+        let expired = fs.check_deadlines(start + Duration::from_millis(200));
+        assert_eq!(expired[0].1.pty_sizes, [], "a failure marker knows none");
+        let Resolution::Emit { marker, .. } = fs.on_complete(a, start + Duration::from_millis(300))
+        else {
+            panic!("a late Complete is a success marker");
+        };
+        assert_eq!(marker.pty_sizes, sizes(2));
+        let failed = Marker {
+            failed: true,
+            ..marker
+        };
+        let buf = encode_marker_frame(a, 3, failed);
+        assert_eq!(buf[42..], [0, 0], "count 0 and nothing behind it");
+
+        fs.on_ack(a, false, false, 0, None, vec![], start);
+        let Resolution::Emit { marker, .. } = fs.on_complete(a, start) else {
+            panic!("gen2 should be a success marker");
+        };
+        assert_eq!(marker.pty_sizes, [], "gen2 carries those of its own Ack");
     }
 
     #[test]
@@ -900,6 +1054,7 @@ mod tests {
                 continues_conversation: false,
                 replay_from: 0,
                 pty: None,
+                pty_sizes: vec![],
             },
         );
         assert_eq!(buf[29], 0b0000_0010, "flags: failed=bit1");
@@ -919,13 +1074,10 @@ mod tests {
                 continues_conversation: true,
                 replay_from: 0,
                 pty: None,
+                pty_sizes: vec![],
             },
         );
-        assert_eq!(
-            success.len(),
-            MARKER_FRAME_LEN,
-            "one length for every marker"
-        );
+        assert_eq!(success.len(), WITHOUT_SIZES);
         assert_eq!(
             success[29], 0b0000_0100,
             "flags: continues_conversation=bit2"
@@ -940,13 +1092,10 @@ mod tests {
                 continues_conversation: true,
                 replay_from: 0,
                 pty: None,
+                pty_sizes: vec![],
             },
         );
-        assert_eq!(
-            failure.len(),
-            MARKER_FRAME_LEN,
-            "one length for every marker"
-        );
+        assert_eq!(failure.len(), WITHOUT_SIZES);
         assert_eq!(
             failure[29], 0b0000_0011,
             "a failure marker has bit2 = 0 even when the input is true — bit0 and bit1 stay as they are"
@@ -959,7 +1108,7 @@ mod tests {
         let a = aid(1);
         let now = t0();
         fs.request_replay(a, now);
-        fs.on_ack(a, false, true, 0, None, now);
+        fs.on_ack(a, false, true, 0, None, vec![], now);
         match fs.on_complete(a, now) {
             Resolution::Emit { marker, .. } => {
                 assert!(
@@ -983,7 +1132,7 @@ mod tests {
         let a = aid(1);
         let start = t0();
         fs.request_replay(a, start);
-        fs.on_ack(a, false, true, 0, None, start);
+        fs.on_ack(a, false, true, 0, None, vec![], start);
         let expired = fs.check_deadlines(start + Duration::from_millis(200));
         assert_eq!(expired.len(), 1);
         assert!(expired[0].1.failed);
@@ -1015,7 +1164,15 @@ mod tests {
             !expired[0].1.continues_conversation,
             "expiry before Ack = flag 0"
         );
-        fs.on_ack(a, false, true, 0, None, start + Duration::from_millis(300));
+        fs.on_ack(
+            a,
+            false,
+            true,
+            0,
+            None,
+            vec![],
+            start + Duration::from_millis(300),
+        );
         assert!(matches!(
             fs.on_complete(a, start + Duration::from_millis(400)),
             Resolution::Emit {
@@ -1053,7 +1210,7 @@ mod tests {
         let now = t0();
         fs.request_replay(a, now); // gen1
         fs.request_replay(a, now); // gen2 merged
-        fs.on_ack(a, false, true, 0, None, now);
+        fs.on_ack(a, false, true, 0, None, vec![], now);
         match fs.on_complete(a, now) {
             Resolution::Emit { marker, send_next } => {
                 assert_eq!(marker.generation, 1);
@@ -1062,7 +1219,7 @@ mod tests {
             }
             other => panic!("should be a success marker: {other:?}"),
         }
-        fs.on_ack(a, false, false, 0, None, now);
+        fs.on_ack(a, false, false, 0, None, vec![], now);
         match fs.on_complete(a, now) {
             Resolution::Emit { marker, .. } => {
                 assert_eq!(marker.generation, 2);
@@ -1082,7 +1239,7 @@ mod tests {
         let a = aid(1);
         let now = t0();
         fs.request_replay(a, now);
-        fs.on_ack(a, true, false, 40, None, now);
+        fs.on_ack(a, true, false, 40, None, vec![], now);
         match fs.on_complete(a, now) {
             Resolution::Emit { marker, .. } => {
                 assert_eq!(
@@ -1102,7 +1259,7 @@ mod tests {
         let a = aid(1);
         let now = t0();
         fs.request_replay(a, now);
-        fs.on_ack(a, false, false, 0, None, now);
+        fs.on_ack(a, false, false, 0, None, vec![], now);
         let Resolution::Emit { marker, .. } = fs.on_complete(a, now) else {
             panic!("should be a success marker");
         };
@@ -1122,7 +1279,7 @@ mod tests {
         let a = aid(1);
         let start = t0();
         fs.request_replay(a, start);
-        fs.on_ack(a, false, false, 0, facts, start);
+        fs.on_ack(a, false, false, 0, facts, vec![], start);
         let expired = fs.check_deadlines(start + Duration::from_millis(200));
         assert_eq!(expired[0].1.pty, None, "a failure marker knows no terminal");
         let Resolution::Emit { marker, .. } = fs.on_complete(a, start + Duration::from_millis(300))
@@ -1137,7 +1294,7 @@ mod tests {
         let buf = encode_marker_frame(a, 3, failed);
         assert_eq!(buf[29], 0b0000_0010, "failed alone");
         assert_eq!(buf[38..42], [0; 4]);
-        assert_eq!(buf.len(), MARKER_FRAME_LEN);
+        assert_eq!(buf.len(), WITHOUT_SIZES);
     }
 
     #[test]
@@ -1146,7 +1303,7 @@ mod tests {
         let a = aid(1);
         let now = t0();
         fs.request_replay(a, now);
-        fs.on_ack(a, false, false, 0, None, now);
+        fs.on_ack(a, false, false, 0, None, vec![], now);
         let Resolution::Emit { marker, .. } = fs.on_complete(a, now) else {
             panic!("should be a success marker");
         };
@@ -1163,13 +1320,13 @@ mod tests {
         let now = t0();
         fs.request_replay(a, now); // gen1
         fs.request_replay(a, now); // gen2 merged
-        fs.on_ack(a, false, false, 40, None, now);
+        fs.on_ack(a, false, false, 40, None, vec![], now);
         let Resolution::Emit { marker, send_next } = fs.on_complete(a, now) else {
             panic!("gen1 should be a success marker");
         };
         assert_eq!((marker.generation, marker.replay_from), (1, 40));
         assert!(send_next);
-        fs.on_ack(a, false, false, 55, None, now);
+        fs.on_ack(a, false, false, 55, None, vec![], now);
         let Resolution::Emit { marker, .. } = fs.on_complete(a, now) else {
             panic!("gen2 should be a success marker");
         };

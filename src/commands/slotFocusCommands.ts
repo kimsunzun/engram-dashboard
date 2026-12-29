@@ -19,7 +19,7 @@ async function focusSlotAlong(step: 1 | -1): Promise<boolean> {
   const view = selectView(useViewStore.getState(), viewId)
   if (viewId === null || view === null || view.screenOrder.length < 2 || modalOpen()) return false
   const order = view.screenOrder
-  // The press before this one may not have arrived yet. With the focus in no slot of this tab, the shell's focused slot is where a slot key acts (ADR-0505 decision 1).
+  // The press before this one, or a choice in the monitoring picker, may not have arrived yet. With the focus in no slot of this tab, the shell's focused slot is where a slot key acts (ADR-0505 decision 1).
   const from = [slotOnItsWay(), ownerSlotOf(document.activeElement), view.focusedSlotId].find(id => id !== null && order.includes(id))
   const at = order.findIndex(id => id === from)
   // No slot to start from: the first one, or the last one backwards.

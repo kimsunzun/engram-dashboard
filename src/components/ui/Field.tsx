@@ -6,7 +6,7 @@
 // With a `testId`, the help and error lines carry it with `-help` / `-error` added.
 
 import { useContext, useId, useRef, type ComponentPropsWithoutRef, type ReactNode, type Ref, type SyntheticEvent } from 'react'
-import { ChevronDown, Search, X } from 'lucide-react'
+import { ChevronDown, OctagonAlert, Search, X } from 'lucide-react'
 
 import { t } from '../../i18n'
 import { cn } from '../../lib/utils'
@@ -32,6 +32,19 @@ interface FieldText {
   testId?: string
 }
 
+/**
+ * The line that says what is wrong, under a field or beside what was refused. The danger icon of the notice bands (ui-rules R14) tells it
+ * without colour, which e-ink does not have.
+ */
+export function FieldError({ className, children, ...rest }: ComponentPropsWithoutRef<'div'>) {
+  return (
+    <div {...rest} className={cn('ui-field-error', className)}>
+      <OctagonAlert aria-hidden />
+      {children}
+    </div>
+  )
+}
+
 /** The label, help and error around a field, tied to it by id. */
 function useFieldFrame({ label, help, error, width, testId }: FieldText, own: { id?: string; describedBy?: string }) {
   const base = useId()
@@ -48,9 +61,9 @@ function useFieldFrame({ label, help, error, width, testId }: FieldText, own: { 
       )}
       {field}
       {hasContent(error) && (
-        <div role="alert" id={errorId} className="ui-field-error" data-testid={testId && `${testId}-error`}>
+        <FieldError role="alert" id={errorId} data-testid={testId && `${testId}-error`}>
           {error}
-        </div>
+        </FieldError>
       )}
       {hasContent(help) && (
         <div id={helpId} className="ui-field-help" data-testid={testId && `${testId}-help`}>

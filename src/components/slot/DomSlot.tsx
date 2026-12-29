@@ -1,22 +1,27 @@
 //! DomSlot — plain-text DOM render slot for debugging/observation (§5 LLM-first control).
 //!
-//! ★Role★: draws the same output stream as TerminalSlot as a plain `<pre>` instead of xterm — WebglAddon rasterizes terminal output to canvas, so `document.body.innerText`/CDP eval cannot read it. DomSlot strips ANSI from the same bytes so eval can.
-//! ★The subscription discipline mirrors TerminalSlot as is★ (per-line comments give the reasons).
-//! ★Scope★: read-only observer, no input handling (input goes via TerminalSlot/agentClient.writeStdin). Not a terminal emulator — `terminalPlainText.ts` makes the text; what it does not show right is in its header.
+//! ★Role★: draws the same output stream as TerminalSlot as a plain `<pre>` instead of a canvas — WebglAddon rasterizes terminal output, so `document.body.innerText`/CDP eval cannot read it.
+//! ★The text is that of a real xterm, which is never opened★: it parses the bytes as TerminalSlot's does (`terminalOutput.ts`), and its buffer is read (`terminalBufferText.ts`). So this is what
+//!   a terminal of the console's size shows: a full-screen program's current screen only, and as much history as the scrollback holds.
+//! ★Known limit on a PC★: when another slot resizes the console while this view is open, the view is not told. Until its next replay it reads bytes of the new size at the old one, so lines can
+//!   break or overwrite each other in the wrong place (`terminalOutput.ts` `listIsCurrent`).
+//! ★Scope★: read-only observer. No input goes out (input goes via TerminalSlot/agentClient.writeStdin): nobody listens to this xterm's `onData`, so a program that asks its terminal something is
+//!   answered by TerminalSlot alone. No size goes out either (ADR-0555 · ADR-0564).
 //! ★backfill (ADR-0046)★: every mount/swap/remount gets the daemon ring in full via requestReplay through the per-view (slot) buffering→marker flush path.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Terminal } from '@xterm/xterm'
 
-import { agentClient } from '../../api/clientFactory'
-import { FRAME_TAG_TERMINAL_BYTES } from '../../api/wsFrame'
-import type { OutputSubscription, ViewPhase } from '../../api/agentClient'
+import type { ViewPhase } from '../../api/agentClient'
+import { isPhone } from '../../device/phone'
 import { TOUCH_SELECTS } from '../../device/presses'
 import { ScrollArea } from '../ui/scroll-area'
 import { SlotAbsenceCover } from './RuntimePanels'
+import { terminalBufferText } from './terminalBufferText'
+import { useTerminalOutput } from './terminalOutput'
 import { useAgentAbsence } from './useAgentAbsence'
 import { useScrollFollow } from './scrollFollow/useScrollFollow'
 import { JumpToBottom } from './scrollFollow/JumpToBottom'
-import { PLAIN_TEXT_START, takePlainText } from './terminalPlainText'
 
 interface DomSlotProps {
   /** Subscription key (ADR-0046) = slot id. Two slots with the same agentId also get independent subscriptions and independent progress (bug B resolved). */
@@ -24,76 +29,51 @@ interface DomSlotProps {
   agentId: string
 }
 
-// Cap on accumulated text (~200KB): observation needs only recent output, so on overflow the front is cut.
-const MAX_TEXT_LEN = 200_000
+/** The text is drawn at most once in this time. A timer, not `requestAnimationFrame`: that stands still in a minimized window, whose text automation still reads. */
+const FRAME_MS = 16
 
 export default function DomSlot({ viewId, agentId }: DomSlotProps) {
   const [text, setText] = useState('')
   const follow = useScrollFollow(viewId)
   const [phase, setPhase] = useState<ViewPhase | null>(null)
 
-  const { connected, unavailable: agentUnavailable } = useAgentAbsence(agentId, phase)
+  const { agent, connected, unavailable: agentUnavailable } = useAgentAbsence(agentId, phase)
+  const listedCols = agent?.cols ?? 0
+  const listedRows = agent?.rows ?? 0
 
+  const terminalRef = useRef<Terminal | null>(null)
   useEffect(() => {
-    setText('') // C2: StrictMode duplicate prevention
-    setPhase(null)
+    // Without facts of the console (an older daemon) nothing else sizes it.
+    const terminal = new Terminal(listedCols > 0 && listedRows > 0 ? { cols: listedCols, rows: listedRows } : {})
+    terminalRef.current = terminal
+    setText('')
     follow.pin() // ADR-0242: the history that arrives after clearing lands at the bottom.
-    // stream=true keeps multibyte UTF-8 straddling chunk boundaries; swapped on another incarnation (onReset) so the previous incarnation's incomplete bytes do not stick a broken char onto the new replay.
-    let decoder = new TextDecoder()
-    const lastSeq = { current: -1 } // T-2/G-2: seq dedup (component defense — the client also dedups internally)
-    // FIX-3: what the last chunk leaves for the next (same lifecycle as the text accumulator, reset on every resubscribe).
-    let plainText = PLAIN_TEXT_START
-
-    let sub: OutputSubscription | null = null
-    let cancelled = false
-
-    agentClient
-      .subscribeOutput(
-        viewId,
-        agentId,
-        chunk => {
-          if (cancelled) return
-          if (chunk.seq <= lastSeq.current) return
-          lastSeq.current = chunk.seq
-          // ★tag gate (S15/ADR-0045)★: DOM mode draws raw terminal bytes (tag0) only; tag1 (StructuredEvent JSON) is ignored like TerminalSlot — otherwise its JSON would go through ANSI strip and pollute the <pre>. seq is already advanced above, so dedup stays consistent.
-          if (chunk.tag !== FRAME_TAG_TERMINAL_BYTES) return
-          const { text: piece, state } = takePlainText(plainText, decoder.decode(chunk.bytes, { stream: true }))
-          plainText = state
-          setText(prev => {
-            const next = prev + piece
-            return next.length > MAX_TEXT_LEN ? next.slice(next.length - MAX_TEXT_LEN) : next
-          })
-        },
-        state => {
-          if (cancelled) return
-          setPhase(state)
-        },
-        // Clearing duty and mandatory onReset pass-through as in TerminalSlot (an empty <pre> reads as "nothing happened"). Own addition: chunk-boundary state belongs to the previous incarnation too — a held incomplete multibyte puts a replacement char before the new replay, an incomplete ESC tail would swallow its first bytes, and the old cursor row would add blank lines.
-        () => {
-          if (cancelled) return
-          setText('')
-          follow.pin() // ADR-0242: the new incarnation's history lands at the bottom.
-          lastSeq.current = -1
-          plainText = PLAIN_TEXT_START
-          decoder = new TextDecoder()
-        },
-      )
-      .then(handle => {
-        if (cancelled) {
-          handle.unsubscribe()
-          return
-        }
-        sub = handle
-      })
-      .catch((e: unknown) => console.error('[DomSlot] subscribe failed:', e)) // as TerminalSlot
-
+    let drawing: ReturnType<typeof setTimeout> | null = null
+    const parsed = terminal.onWriteParsed(() => {
+      drawing ??= setTimeout(() => {
+        drawing = null
+        setText(terminalBufferText(terminal))
+      }, FRAME_MS)
+    })
     return () => {
-      cancelled = true
-      sub?.unsubscribe()
+      if (drawing !== null) clearTimeout(drawing)
+      parsed.dispose()
+      terminal.dispose()
+      terminalRef.current = null
     }
-    // ★The incarnation (epoch) is not in this trigger — clearing is onReset alone (as TerminalSlot).★
-    // ★Renderer swap/remount is covered by resubscribe with a full requestReplay backfill (ADR-0046)★. viewId is the subscription key (two slots with the same agentId are independent). ★Do not put `follow` in★: its `pin` is stable for the whole mount (ADR-0242 · `useScrollFollow`).
+    // As the subscription (`useTerminalOutput`). ★Do not put `follow` in★: its `pin` is stable for the whole mount (ADR-0242 · `useScrollFollow`).
   }, [viewId, agentId])
+
+  useTerminalOutput({
+    terminalRef,
+    viewId,
+    agentId,
+    listedCols,
+    listedRows,
+    listIsCurrent: isPhone(),
+    onPhase: setPhase,
+    onReset: follow.pin, // ADR-0242: the new incarnation's history lands at the bottom.
+  })
 
   return (
     <div style={{ width: '100%', height: '100%', position: 'relative', boxSizing: 'border-box' }}>
