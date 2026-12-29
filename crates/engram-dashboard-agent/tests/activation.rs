@@ -2197,53 +2197,61 @@ impl LaunchKitSource for BlocksAfterTheAdd {
     fn release(&self, _id: AgentId, _epoch: u32) {}
 }
 
-/// A block found after the add leaves the agent registered and asleep, marked `Other` (ADR-0172).
+/// A block found after the add leaves the agent registered and asleep, marked `Other` when it has a row only the launch
+/// check finds; without one it stays unmarked — the roster summary finds the rows itself.
+// ADR-0172
+// ADR-0582
 #[test]
-fn a_create_blocked_after_the_add_leaves_an_asleep_row_marked_other() {
-    let (manager, _sink, profiles) = make_manager("create-blocked-late");
-    let kits = Arc::new(BlocksAfterTheAdd {
-        checks: AtomicUsize::new(0),
-        block: LaunchBlocked {
-            reasons: vec![BlockReason::Broken {
-                item: "rules/a.md".into(),
-                via: vec!["team.yaml".into()],
-                reason: notice("yaml-syntax", json!({ "path": "rules/a.md" }), Some(7)),
-            }],
-            launch_only: Vec::new(),
-        },
-    });
-    let manager = manager.with_launch_ports(LaunchPorts {
-        kits: kits.clone(),
-        ..LaunchPorts::noop()
-    });
-    let (profile, batch, count) = long_lived_profile("create-blocked-late");
-    let id = profile.id;
+fn a_create_blocked_after_the_add_leaves_an_asleep_row_marked_only_for_a_launch_only_block() {
+    let row = |item: &str, code: &str| BlockReason::Broken {
+        item: item.into(),
+        via: Vec::new(),
+        reason: notice(code, json!({}), None),
+    };
+    let library = row("rules/a.md", "yaml-syntax");
+    let folder = row("working-folder:/w", "codex-working-folder-unsafe");
+    for (launch_only, recorded) in [
+        (vec![folder], Some(AgentFailureKind::Other)),
+        (Vec::new(), None),
+    ] {
+        let (manager, _sink, profiles) = make_manager("create-blocked-late");
+        let kits = Arc::new(BlocksAfterTheAdd {
+            checks: AtomicUsize::new(0),
+            block: LaunchBlocked {
+                reasons: [vec![library.clone()], launch_only.clone()].concat(),
+                launch_only,
+            },
+        });
+        let manager = manager.with_launch_ports(LaunchPorts {
+            kits: kits.clone(),
+            ..LaunchPorts::noop()
+        });
+        let (profile, batch, count) = long_lived_profile("create-blocked-late");
+        let id = profile.id;
 
-    let refused = manager
-        .create_and_activate(
-            &profile,
-            NoticeDelivery::Delivered,
-            LaunchOrigin::Other,
-            &|_| true,
-        )
-        .expect_err("the prelaunch is blocked");
-    assert!(refused.created, "the add happened");
-    assert!(
-        matches!(refused.error, PtyError::LaunchBlocked(_)),
-        "{:?}",
-        refused.error
-    );
-    assert!(
-        kits.checks.load(Ordering::SeqCst) >= 2,
-        "premise: checked before and after the add"
-    );
-    assert_eq!(
-        profiles.get(id).and_then(|p| p.last_failure),
-        Some(AgentFailureKind::Other)
-    );
-    assert!(manager.list_agents().is_empty(), "asleep — no process");
-    assert_eq!(run_count(&count), 0, "the batch never ran");
-    let _ = std::fs::remove_file(&batch);
+        let refused = manager
+            .create_and_activate(
+                &profile,
+                NoticeDelivery::Delivered,
+                LaunchOrigin::Other,
+                &|_| true,
+            )
+            .expect_err("the prelaunch is blocked");
+        assert!(refused.created, "the add happened");
+        assert!(
+            matches!(refused.error, PtyError::LaunchBlocked(_)),
+            "{:?}",
+            refused.error
+        );
+        assert!(
+            kits.checks.load(Ordering::SeqCst) >= 2,
+            "premise: checked before and after the add"
+        );
+        assert_eq!(profiles.get(id).expect("registered").last_failure, recorded);
+        assert!(manager.list_agents().is_empty(), "asleep — no process");
+        assert_eq!(run_count(&count), 0, "the batch never ran");
+        let _ = std::fs::remove_file(&batch);
+    }
 }
 
 /// A folder that does not exist is a failure after the add: the row stays asleep, marked `SpawnFailed`. The agent is a chat

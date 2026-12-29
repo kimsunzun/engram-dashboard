@@ -269,9 +269,16 @@ pub const FOLDER_ITEM_PREFIX: &str = "folder:";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchBlocked {
     pub reasons: Vec<BlockReason>,
-    /// The rows of `reasons` only the launch check finds — the working folder and the command-line fit, which a
-    /// resolution of the agent's presets (`agent.rosterSummary`) does not check; what
-    /// [`crate::profile::AgentProfile::last_refusal`] keeps.
+    /// The rows of `reasons` only the launch check finds; a resolution of the agent's presets
+    /// (`agent.rosterSummary`) does not: the working folder, the command-line fit, and what the launch's own reading
+    /// meets — a folder entry whose listing or read fails, a library file that cannot be read at that moment, a harness
+    /// that does not answer. What [`crate::profile::AgentProfile::last_refusal`] keeps.
+    ///
+    /// ★A new check that only the launch runs must put its rows here★: a block without any is not recorded as a last
+    /// failure, so its refusal leaves no mark once the page has read the summary. A broken file the launch finds stays
+    /// out — the launch hands it to the catalog, where the summary finds it. That hand-over is best effort: a library change
+    /// after the launch's read drops it, and the file then shows after the next start or library refresh.
+    // ADR-0582
     pub launch_only: Vec<BlockReason>,
 }
 

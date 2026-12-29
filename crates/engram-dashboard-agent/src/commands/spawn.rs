@@ -114,6 +114,7 @@ pub(super) fn verb_spawn(
 }
 
 /// ★Waking also emits a roster notification — even with entry count, names and hierarchy unchanged★: the activation outcome changes that entry's 「last failure」 (success = clear / failure = record, ADR-0172), an axis that flows **only through the profile list**.
+/// It is also what makes every page read `agent.rosterSummary` again, the one source of the mark of a block that is not recorded (ADR-0582).
 /// The manager's liveness transitions (`agent_list_updated`) are the live session list and do not carry it — unannounced, an LLM wake-up result would never appear on screen (the human click path does; CLAUDE.md 「LLM-first control」).
 // ADR-0172
 fn wake_existing(
@@ -139,7 +140,9 @@ fn wake_existing(
         .activation_mode(&profile, &call)
         .and_then(|mode| host.activate_profile(&profile, mode, &call));
     // ★It announces on failure too — even on a save refusal★: an activation failure writes that entry's 「last failure」 (ADR-0172 ·
-    //   ADR-0291 E2 — this notification was excluded from 「side effects after a change only on `Ok`」).
+    //   ADR-0291 E2 — this notification was excluded from 「side effects after a change only on `Ok`」). After a block that writes
+    //   none, the pages read the roster summary again on it.
+    // ADR-0582
     notify.roster_changed();
     let started = started.map_err(|e| match e {
         PtyError::Store(error) => store_refusal("start", &error, |reason| {
@@ -370,8 +373,8 @@ pub fn create_and_start(
                 error,
                 created: false,
             }) => return Err(CreateRefused::NotCreated(error)),
-        // Announced even though it failed: the asleep row and its last failure reach the screen only through the
-        //   roster frames (ADR-0172).
+        // Announced even though it failed: the asleep row, and its last failure when it has one, reach the screen only through
+        //   the roster frames (ADR-0172); a block may have none, and its mark is read again on them (ADR-0582).
             Err(NotStarted {
                 error,
                 created: true,

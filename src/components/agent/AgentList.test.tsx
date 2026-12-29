@@ -2227,6 +2227,30 @@ describe('roster marks (agent.rosterSummary — main default Q7)', () => {
     expect(glyphOf('p1').dataset.agentGlyphShape).toBe('blocked')
   })
 
+  // ADR-0582: the daemon records no last failure for a block the summary finds, so the summary alone draws the mark.
+  it('where nobody pressed start, the mark of a blocked start goes with the first summary after the repair; a recorded last failure would keep it', async () => {
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/a')] })
+    render(<AgentList />)
+    await flush()
+    const reread = async (listeners: Array<() => void>, over: Record<string, unknown>) => {
+      clientMock.busCommand.mockImplementation(async () => ({ agents: [row('p1', over)] }))
+      act(() => {
+        for (const fire of listeners) fire()
+      })
+      await flush()
+    }
+    // The profile list the daemon sends after the refused start.
+    await reread(clientMock.listeners.profiles, { severity: 'blocked', reasons: [reason] })
+    expect(glyphOf('p1').dataset.agentGlyphShape).toBe('blocked')
+    // The repair.
+    await reread(clientMock.listeners.library, {})
+    expect(glyphOf('p1').dataset.agentGlyphShape).toBe('circle')
+    expect(rowOf('p1').getAttribute('title')).toBe(t('agent.doubleClickToActivate'))
+
+    act(() => useAgentStore.setState({ profiles: [profile('p1', 'C:/a', 0, null, null, 'Other')] }))
+    expect(glyphOf('p1').dataset.agentGlyphShape).toBe('blocked')
+  })
+
   it('an answer without an agents list is a failed read (logged), not a crash', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     clientMock.busCommand.mockImplementation(async () => undefined)

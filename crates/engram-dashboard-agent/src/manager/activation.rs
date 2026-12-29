@@ -72,8 +72,8 @@ impl Activated {
 /// launch-material block · a preparation race are 「other」, not `SpawnFailed`★ — none of them tried to open a process, and `SpawnFailed`
 /// (missing executable · permissions etc.) would make the screen and the LLM suspect the execution environment.
 /// ★Every variant is named — no default arm★: a new refusal before the process must be classified here, not fall into `SpawnFailed`.
-/// [`PtyError::WorkingFolderChanging`] and [`PtyError::ShuttingDown`] are never recorded (both record sites skip them — ADR-0172 ·
-///   ADR-0475); they are named so a record site that misses one still does not write `SpawnFailed`.
+/// What [`leaves_no_failure`] holds for is never recorded; it is named here so a record site that misses the rule still does not
+///   write `SpawnFailed`.
 // ADR-0291 R17
 // ADR-0319
 // ADR-0386
@@ -91,6 +91,24 @@ fn spawn_error_kind(e: &PtyError) -> AgentFailureKind {
         | PtyError::Io(_)
         | PtyError::Unsupported(_)
         | PtyError::RosterFull { .. } => AgentFailureKind::SpawnFailed,
+    }
+}
+
+/// Whether an activation refused with `e` writes no 「last failure」 and leaves an older one as it is — the one rule of both record
+/// sites (Fresh `note_spawn_result` · Resume `resume_no_fallback`):
+/// - it lost to a working-folder change, or a shutdown cut it off;
+/// - a launch block whose rows `agent.rosterSummary` finds by itself: the tree's mark then follows the summary and goes with the
+///   repair, while a record would stay until the next successful start. A block with a [`crate::launch::LaunchBlocked::launch_only`]
+///   row is recorded — the summary does not see that row, and a bus launch keeps no `last_refusal`.
+// ADR-0172
+// ADR-0386
+// ADR-0475
+// ADR-0582
+fn leaves_no_failure(e: &PtyError) -> bool {
+    match e {
+        PtyError::WorkingFolderChanging | PtyError::ShuttingDown(_) => true,
+        PtyError::LaunchBlocked(blocked) => blocked.launch_only.is_empty(),
+        _ => false,
     }
 }
 
@@ -473,20 +491,17 @@ impl AgentManager {
     /// ★Only for [`AgentManager::spawn_fresh_settled`]'s **links without a connection axis**★: on a connection-declaring link `Started` returns before the
     /// outcome exists, and clearing then is the evidence destruction ADR-0202 prevents (that branch writes after seeing the decision).
     /// ★moot writing nothing is the definition★ (nothing done → no failure, no ground to clear; same as `activate_profile`'s "already running" branch).
-    /// A launch that lost the reservation to a working-folder change writes nothing either — it tried nothing. Nor does one a
-    /// shutdown refused or withheld (ADR-0475 decision 26).
+    /// Nor does a refusal [`leaves_no_failure`] holds for.
     /// Resume does not use this — success holds only after the early-exit window, known to `resume_no_fallback`.
     // ADR-0172
-    // ADR-0386
     fn note_spawn_result(&self, id: AgentId, result: &Result<SpawnOutcome, PtyError>) {
         match result {
             Ok(SpawnOutcome::Started(info)) => {
                 self.note_activation_result(id, Some(info.epoch), None)
             }
             // ADR-0475: a preparing launch has not started — its open records its own outcome.
-            Ok(SpawnOutcome::Moot(_))
-            | Ok(SpawnOutcome::Preparing(_))
-            | Err(PtyError::WorkingFolderChanging | PtyError::ShuttingDown(_)) => {}
+            Ok(SpawnOutcome::Moot(_)) | Ok(SpawnOutcome::Preparing(_)) => {}
+            Err(e) if leaves_no_failure(e) => {}
             // There is no incarnation, so there is no generation to compare (the `None` branch of the `set_last_failure` contract).
             Err(e) => self.note_activation_result(id, None, Some(spawn_error_kind(e))),
         }
@@ -723,7 +738,7 @@ impl AgentManager {
     /// ★`Err` = refused before launch, not launched — a save `Err` (only the caller entry) · a launch block · a preparation race · a
     ///   working-folder change holding the reservation · a shutdown that began first (= [`refused_before_spawn`])★ — do not fold into a `RestoreOutcome::Failed`
     ///   text: `activate_profile` could then not return that variant and the bus could not tell a save refusal · block from other failures.
-    ///   Record and log stay as when folded; the working-folder change and the shutdown record nothing (ADR-0172 · ADR-0386 · ADR-0475).
+    ///   Record and log stay as when folded; what [`leaves_no_failure`] holds for records nothing.
     // ADR-0082
     // ADR-0172
     // ADR-0291 R17
@@ -778,11 +793,8 @@ impl AgentManager {
         let attempt =
             self.spawn_agent_watching_link(harness, profile, SpawnMode::Resume, entry, origin);
         let (outcome, watch, launched) = match attempt {
-            // ADR-0172 · ADR-0386: lost to a working-folder change — nothing was tried, so nothing is recorded.
-            // ADR-0475 decision 26: a shutdown records no failure.
-            Err(e @ (PtyError::WorkingFolderChanging | PtyError::ShuttingDown(_))) => {
-                return Err(e);
-            }
+            // Everything the rule holds for is `refused_before_spawn`, so the caller gets it as `Err`, as below.
+            Err(e) if leaves_no_failure(&e) => return Err(e),
             Err(e) => {
                 // ADR-0172: failure is recorded where attempted — the screen/API-side real thing of ADR-0082's "leave the cause for the control LLM to read" (logs are read only by people).
                 self.note_activation_result(profile.id, None, Some(spawn_error_kind(&e)));

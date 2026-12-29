@@ -759,6 +759,32 @@ mod tests {
         }
     }
 
+    /// A block with a row only the launch check finds.
+    fn launch_only_blocked() -> LaunchBlocked {
+        let row = BlockReason::Broken {
+            item: "working-folder:/w".to_string(),
+            via: Vec::new(),
+            reason: Reason {
+                code: "working-folder-unsafe".to_string(),
+                args: json!({}),
+                line: None,
+            },
+        };
+        let mut block = blocked();
+        block.reasons.push(row.clone());
+        block.launch_only.push(row);
+        block
+    }
+
+    /// Each kind of block with the 「last failure」 it leaves: none when the roster summary finds all its rows.
+    // ADR-0582
+    fn blocks() -> [(LaunchBlocked, Option<AgentFailureKind>); 2] {
+        [
+            (blocked(), None),
+            (launch_only_blocked(), Some(AgentFailureKind::Other)),
+        ]
+    }
+
     /// The three activation arms — resume resumes only with a stored handle, otherwise it falls back to a new conversation (`resume_no_fallback` head).
     #[derive(Debug, Clone, Copy)]
     enum Way {
@@ -1109,11 +1135,16 @@ mod tests {
     // ── blocks · races ──
 
     /// ★Blocked = not launched★ — returns the structured refusal as is without touching the control channel · incarnation marker · session
-    /// id, and the 「last failure」 is 「other」 (the resume path · a handle-less resume falling back to a new conversation give the same answer).
+    /// id. A block with a launch-only row is recorded as 「other」, one without leaves no 「last failure」 (the resume path · a handle-less
+    /// resume falling back to a new conversation give the same answer).
+    // ADR-0582
     #[test]
-    fn a_blocked_activation_starts_nothing_and_records_other() {
-        for way in Way::ALL {
-            let kits = ScriptedKits::new(vec![Turn::Block(blocked())]);
+    fn a_blocked_activation_starts_nothing_and_records_only_a_launch_only_block() {
+        for (way, (block, recorded)) in Way::ALL
+            .into_iter()
+            .flat_map(|way| blocks().map(|block| (way, block)))
+        {
+            let kits = ScriptedKits::new(vec![Turn::Block(block.clone())]);
             let rig = kits.rig();
             let p = way.profile();
             rig.manager.profiles.upsert(p.clone());
@@ -1125,7 +1156,7 @@ mod tests {
                 .expect_err("a block is an error");
 
             assert!(
-                matches!(&err, PtyError::LaunchBlocked(b) if *b == blocked()),
+                matches!(&err, PtyError::LaunchBlocked(b) if *b == block),
                 "{way:?}: {err}"
             );
             assert!(rig.assembled_nothing(), "{way:?}: assembled a command");
@@ -1137,18 +1168,50 @@ mod tests {
                 "{way:?}: drew the incarnation marker"
             );
             assert_eq!(after.backend_session_id, p.backend_session_id, "{way:?}");
-            assert_eq!(after.last_failure, Some(AgentFailureKind::Other), "{way:?}");
+            assert_eq!(after.last_failure, recorded, "{way:?}: {block:?}");
             // TRD 11a (7): only a launch a person asked for from the screen keeps its refusal.
             assert!(after.last_refusal.is_empty(), "{way:?}");
         }
     }
 
-    /// ★A blocked boot restore is not launched and is reported as 「failed」★ — both arms, resume · new conversation (`restore_one`).
+    /// ★A block whose rows the roster summary finds by itself writes nothing and clears nothing★ — an older 「last failure」 stays, on Fresh
+    /// and Resume, asked for from the screen and from the bus.
+    // ADR-0582
+    #[test]
+    fn a_block_the_summary_finds_leaves_an_older_failure_as_it_is() {
+        for way in Way::ALL {
+            for origin in [LaunchOrigin::Screen, LaunchOrigin::Other] {
+                let kits = ScriptedKits::new(vec![Turn::Block(blocked())]);
+                let rig = kits.rig();
+                let p = way.profile();
+                rig.manager.profiles.upsert(p.clone());
+                let older = Some(AgentFailureKind::NoConversationToResume);
+                assert!(rig
+                    .manager
+                    .profiles
+                    .set_last_failure(p.id, None, older, None));
+
+                rig.manager
+                    .activate_profile_reporting(&p, way.mode(), NoticeDelivery::Withheld, origin)
+                    .expect_err("a block is an error");
+
+                let after = rig.manager.profiles.get(p.id).unwrap();
+                assert_eq!(after.last_failure, older, "{way:?} {origin:?}");
+            }
+        }
+    }
+
+    /// ★A blocked boot restore is not launched and is reported as 「failed」★ — both arms, resume · new conversation (`restore_one`) — and
+    /// records as a caller's start does.
     // ADR-0334
+    // ADR-0582
     #[test]
     fn a_blocked_boot_restore_reports_failed_and_starts_nothing() {
-        for way in [Way::Resume, Way::Fresh] {
-            let kits = ScriptedKits::new(vec![Turn::Block(blocked())]);
+        for (way, (block, recorded)) in [Way::Resume, Way::Fresh]
+            .into_iter()
+            .flat_map(|way| blocks().map(|block| (way, block)))
+        {
+            let kits = ScriptedKits::new(vec![Turn::Block(block.clone())]);
             let rig = kits.rig();
             let p = way.profile();
             rig.manager.profiles.upsert(p.clone());
@@ -1158,7 +1221,7 @@ mod tests {
 
             assert!(
                 matches!(&outcome, RestoreOutcome::Failed { reason }
-                    if reason.contains(&blocked().to_string())),
+                    if reason.contains(&block.to_string())),
                 "{way:?}: {outcome:?}"
             );
             assert!(rig.assembled_nothing(), "{way:?}: assembled a command");
@@ -1169,7 +1232,7 @@ mod tests {
                 "{way:?}: drew the incarnation marker"
             );
             assert_eq!(after.backend_session_id, p.backend_session_id, "{way:?}");
-            assert_eq!(after.last_failure, Some(AgentFailureKind::Other), "{way:?}");
+            assert_eq!(after.last_failure, recorded, "{way:?}: {block:?}");
         }
     }
 

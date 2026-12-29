@@ -112,7 +112,8 @@ impl ConnectionCore {
                         "activation task failed: {e}"
                     )))
                 });
-                // ★Push regardless of the outcome, even a store refusal★: an activation failure records that entry's "last failure" (ADR-0172 · ADR-0291 E2).
+                // ★Push regardless of the outcome, even a store refusal★: an activation failure records that entry's "last failure" (ADR-0172 · ADR-0291 E2),
+                //   and after a launch block that records none the pages read the roster summary again on this list (ADR-0582).
                 broadcast_profile_list(self.fanout.as_ref(), &self.manager);
                 match started {
                     Ok(activated) => {
@@ -312,7 +313,8 @@ impl ConnectionCore {
                     ))
                 });
                 // ★Push the profile list whichever way the outcome goes★ (ADR-0172/0162): activation clears the entry's "last failure" on success and
-                //   records it on failure (a store refusal too — ADR-0291 E2), and that axis flows only through the profile list. The bus `agent.spawn`
+                //   records it on failure (a store refusal too — ADR-0291 E2), and that axis flows only through the profile list. After a launch
+                //   block that records none the pages read the roster summary again on it (ADR-0582). The bus `agent.spawn`
                 //   must do the same (CLAUDE.md 「LLM-우선 제어」). // hangul-ok
                 //   Its pair is `core::agent::commands::{wake_existing, create_and_start}`.
                 match started {

@@ -132,8 +132,7 @@ pub struct RosterSummary {
     /// codex terminal agent's instructions and skills, hooks a mode does not load); other notices (`builtin-unavailable`)
     /// are no omission.
     pub omissions: Vec<Notice>,
-    /// The working-folder and command-line rows the agent's last screen launch was refused with
-    /// (`AgentProfile::last_refusal`) — checks the resolution does not run.
+    /// The launch-only rows the agent's last screen launch was refused with (`AgentProfile::last_refusal`).
     // ADR-0172
     pub last_refusal: Vec<BlockReason>,
 }
