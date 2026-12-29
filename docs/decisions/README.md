@@ -619,3 +619,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0574](0574-one-slot-can-fill-its-tab-as-a-flag-of-the-tab-in-the-shell.md) | One slot can fill its tab, as a flag of the tab in the shell; showing anything else in the tab ends it | Accepted |
 | [0578](0578-zoom-scales-one-windows-whole-page-the-page-converts-to.md) | Zoom scales one window's whole page; the page converts to window pixels where it sends them, and the level is saved per window | Accepted |
 | [0580](0580-f11-covers-the-screen-and-hides-the-tab-bar-the-shell.md) | F11 covers the screen and hides the tab bar; the shell remembers the window before it, and F11 also works under a dialog | Accepted |
+| [0581](0581-a-delete-in-the-library-always-asks-with-its-consequences.md) | A delete in the library always asks with its consequences, over paths fixed at the press; library.deletePlan answers them without deleting | Accepted |
