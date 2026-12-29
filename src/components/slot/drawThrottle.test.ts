@@ -103,6 +103,21 @@ describe('DrawThrottle', () => {
     expect(publish).toHaveBeenCalledTimes(2)
   })
 
+  it('defer waits for the end of a quiet time — it opens one, and leaves an open one as it is', () => {
+    throttle.defer()
+    expect(publish).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(QUIET_MS - 1)
+    throttle.defer()
+    expect(publish).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(publish).toHaveBeenCalledTimes(1)
+
+    vi.advanceTimersByTime(QUIET_MS)
+    throttle.defer()
+    throttle.flush()
+    expect(publish).toHaveBeenCalledTimes(2)
+  })
+
   it('drop forgets what waits, leaves no timer, and the next change is published at once', () => {
     throttle.changed()
     throttle.drawn()

@@ -2059,7 +2059,6 @@ describe('RichSlot(live) — 「interrupting…」 after Esc · Esc ignored unti
       captured.onChunk!(turnEnd(1))
       captured.onChunk!(delta(2, 'queued message reply'))
     })
-    drawnAll()
     expect(indicator()).toBeNull()
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
     fireEvent.keyDown(input(), { key: 'Escape' })
@@ -2102,7 +2101,6 @@ describe('RichSlot(live) — 「interrupting…」 after Esc · Esc ignored unti
       captured.onChunk!(turnEnd(2))
       captured.onChunk!(delta(3, 'next turn'))
     })
-    drawnAll()
     expect(interrupting()).toBe(false)
     expect(indicator()).toBeNull()
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
@@ -2956,6 +2954,89 @@ describe('RichSlot(live) — what comes in the quiet time after a drawing', () =
     lateToolEnd(4)
     drawnAll()
     expect(waiting()).toBe(false)
+  })
+
+  /** The hand-over of a queued input as the daemon sends it: the echo, then the two list events. */
+  const handOver = (seq: number, id: string, body: string): void => {
+    step(tag1(seq, JSON.stringify({ type: 'Structured', kind: 'user', json: JSON.stringify({ type: 'text', text: body, uuid: id }) })))
+    step(queuedFrame(seq + 1, { kind: 'HandedOver', id, sent: true }))
+    step(queuedFrame(seq + 2, { kind: 'Delivered', id }))
+  }
+
+  /** What went off, or stood in the queued list, in any step since `start` — also what a later step brought back. */
+  function watchTurn(): { start: () => void; wentOff: () => string[] } {
+    const root = document.querySelector('[data-rich-live="1"]')!
+    const steps = new MutationObserver(() => {})
+    return {
+      start: () => steps.observe(root, { subtree: true, childList: true, attributeFilter: ['data-rich-interruptible'], attributeOldValue: true }),
+      wentOff: () =>
+        steps.takeRecords().flatMap((r) => [
+          ...(r.type === 'attributes' && r.oldValue === '1' ? ['interruptible'] : []),
+          ...[...r.removedNodes].filter((n) => n.textContent?.includes(t('chat.wait'))).map(() => 'wait row'),
+          ...[...r.addedNodes].filter((n) => n instanceof Element && n.matches('[data-queued-inputs]')).map(() => 'queued list'),
+        ]),
+    }
+  }
+
+  // The indicators hang on the capability to interrupt, as in the app.
+  async function mountInterruptible(continuesConversation = false): Promise<void> {
+    agentStoreState.agents = [
+      { id: AGENT, cwd: 'C:/x', status: { type: 'Running' }, capabilities: { control: { interrupt: true } } },
+    ]
+    agentStoreState.agentsLoaded = true
+    await mount()
+    act(() => captured.onState!('live', { continuesConversation }))
+  }
+
+  describe.each([0, 10])('a send to an idle agent, handed over %s ms after it was queued', (gap) => {
+    it.each<[string, boolean, () => void, number]>([
+      ['a conversation', false, feedCompletedTurn, 2],
+      ['a fresh chat', false, () => {}, 0],
+      ['a resumed one with no row yet', true, () => usage(0), 1],
+    ])('%s — the wait row and the interrupt never go off, and the text never stands in the queued list', async (_name, continues, before, seq) => {
+      await mountInterruptible(continues)
+      before()
+      drawnAll()
+      await send()
+      expect(waiting()).toBe(true)
+
+      const turn = watchTurn()
+      turn.start()
+      step(queuedFrame(seq, { kind: 'Queued', id: 'Q', text: 'hello' }))
+      act(() => void vi.advanceTimersByTime(gap))
+      handOver(seq + 1, 'Q', 'hello')
+      expect(screen.getAllByText('hello')).toHaveLength(1)
+      drawnAll()
+      expect(turn.wentOff()).toEqual([])
+      expect(waiting()).toBe(true)
+      expect(document.querySelector('[data-rich-interruptible="1"]')).not.toBeNull()
+    })
+  })
+
+  it('an input that stays queued on an idle agent is drawn after the quiet time, and ends the wait of its send', async () => {
+    await mountInterruptible()
+    feedCompletedTurn()
+    await send()
+    step(queuedFrame(2, { kind: 'Queued', id: 'Q', text: 'hello' }))
+    expect(queuedList()).toBeNull()
+    drawnAll()
+    expect(listedIds()).toEqual(['Q'])
+    expect(waiting()).toBe(false)
+  })
+
+  it('a turn ends while an input is queued — the start of the next turn is drawn at once: the row for the list entry, and the wait row', async () => {
+    await mountInterruptible()
+    deliver(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'working' })))
+    deliver(queuedFrame(1, { kind: 'Queued', id: 'Q', text: 'hello' }))
+    step(turnEnd(2))
+    expect(waiting()).toBe(false)
+    expect(listedIds()).toEqual(['Q'])
+
+    handOver(3, 'Q', 'hello')
+    expect(queuedList()).toBeNull()
+    expect(screen.getAllByText('hello')).toHaveLength(1)
+    expect(waiting()).toBe(true)
+    expect(document.querySelector('[data-rich-interruptible="1"]')).not.toBeNull()
   })
 
   it('a message from before a send does not end the wait of that send', async () => {

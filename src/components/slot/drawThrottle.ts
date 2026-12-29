@@ -1,7 +1,7 @@
 // Paces the drawings of a view whose drawing is expensive: after each one it stays quiet for `QUIET_MS`, then draws all that came meanwhile in one step (pure TS, React-independent).
 //
-// The caller's side: `changed()` for every change, `flush()` before anything that must not be drawn apart from what waits, `drawn()` from the commit of a publish, `drop()` when what
-//   waits is no longer wanted and on teardown (it also clears the timer).
+// The caller's side: `changed()` for every change, `defer()` for one that the next is about to overtake, `flush()` before anything that must not be drawn apart from what waits,
+//   `drawn()` from the commit of a publish, `drop()` when what waits is no longer wanted and on teardown (it also clears the timer).
 
 /** The documented example value of the throttle in the AI SDK's `useChat` (https://ai-sdk.dev/docs/ai-sdk-ui/chatbot): up to 20 drawings a second still read as streaming. */
 export const QUIET_MS = 50
@@ -22,6 +22,12 @@ export class DrawThrottle {
     this.waiting = true
     // The clock is asked too: browsers slow the timers of a hidden page down (Chromium: once a second).
     if (this.timer === null || performance.now() >= this.quietUntil) this.flush()
+  }
+
+  /** The change waits for the end of a quiet time, and opens one when none is open. */
+  defer(): void {
+    this.waiting = true
+    if (this.timer === null) this.openWait()
   }
 
   /** Publishes what waits now; does nothing when nothing waits. */

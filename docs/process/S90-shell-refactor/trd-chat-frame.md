@@ -10,9 +10,11 @@
 1. **After a drawing the chat stays quiet for 50 ms, then draws all that came meanwhile in one step**: rows, queued list, turn done, unended history, the release of `awaiting`. In between only the accumulator is fed. The 50 ms count from React's commit of the last publish, not from the publish, so the page has them free however long a drawing takes: about 44 % busy at 100 turns and 61 % at 300 by M's medians, instead of 100 %.
    50 ms: the documented example of the throttle in the AI SDK's `useChat` (https://ai-sdk.dev/docs/ai-sdk-ui/chatbot); up to 20 drawings a second still read as streaming. To be confirmed by measuring 0 (today), 50 and 100 ms; if 100 is clearly better for a key at 300 turns and not visibly jerkier, main decides.
 2. **The first change after a quiet time is published at once**, in the callback as today. Every publish opens the wait; quiet = a wait that ended with nothing waiting.
+   One exception (found in the code review): an input queued while no turn runs waits for the quiet time first. On an ordinary send `Queued` and `Delivered` come a few ms apart, and `Queued` drawn alone turned the wait row off and put the text into the queued list for a moment.
 3. **What is measured on the message stays on the message**: the seq filter, the tag gate, `acc.feed`, the turn boundary that lifts "interrupting" (ADR-0244), and whether a message may release `awaiting` (ADR-0241), kept as "one of the messages since the last publish may".
 4. **What must not be drawn apart is published at once, in the same step** (it flushes what waits):
    - a turn boundary after the first `'live'`, with the lift of "interrupting": else the wait row and `data-rich-interruptible` come back for a moment;
+   - the message that starts a turn: else the wait row goes off until the end of the quiet time;
    - every phase, before it is set, so "restore complete" is never drawn with rows missing (ADR-0145, 0226);
    - the two other writes of the queued list (the answer of `listQueuedInputs`, the tag0 branch): else a delivered text is for a moment neither in the list nor in the conversation, and an empty chat shows its first screen. Every write of the queued list goes through the one publish;
    - a send that sets `awaiting`, before it does: a release from before the send must not end the new wait.
