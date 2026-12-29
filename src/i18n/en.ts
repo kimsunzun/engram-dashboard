@@ -466,11 +466,13 @@ export const en = {
     contentPrivate: 'Content hidden',
     noPath: '(no path)', // Name of a path-derived label when the path is blank (`basename` in `src/util/basename.ts`).
   },
-  // ADR-0584: copy and paste in a terminal. The question and its buttons are VS Code's words (`terminalClipboard.ts`).
+  // ADR-0584: copy and paste in a terminal. The question, its buttons and the two entries of the slot menu are VS Code's words (`terminalClipboard.ts`, `terminalMenus.ts`).
   terminal: {
     copy: 'Copy',
-    copyRefused: 'the clipboard did not take the text', // Reason clause of `keybindings.keyRunFailed`.
-    paste: 'Paste', // The command and the question's main button.
+    copyRefused: 'the clipboard did not take the text', // Reason clause of `keybindings.keyRunFailed` and `commandFailure.failed`.
+    paste: 'Paste', // The command, the menu's entry and the question's main button.
+    pasteUnreadable: 'the clipboard could not be read', // As `copyRefused`.
+    pasteTooLarge: 'the text is over the limit of {limit} MB', // As `copyRefused`.
     pasteByShell: 'Paste (by PowerShell)',
     pasteTitle: 'Are you sure you want to paste {count} lines of text into the terminal?',
     pasteAsOneLine: 'Paste as one line',

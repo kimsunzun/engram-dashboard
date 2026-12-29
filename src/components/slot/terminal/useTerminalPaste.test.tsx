@@ -6,7 +6,7 @@ import type { Terminal as XTerm } from '@xterm/xterm'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { OutputChunk, ViewPhase } from '../../../api/agentClient'
+import type { OutputChunk, ReplayLiveInfo, ViewPhase } from '../../../api/agentClient'
 import { FRAME_TAG_TERMINAL_BYTES } from '../../../api/wsFrame'
 
 class Observer {
@@ -24,7 +24,7 @@ const state = vi.hoisted(() => ({
   terminal: null as unknown,
   seq: 0,
   onChunk: null as ((c: OutputChunk) => void) | null,
-  onState: null as ((s: ViewPhase) => void) | null,
+  onState: null as ((s: ViewPhase, info?: ReplayLiveInfo) => void) | null,
   onReset: null as (() => void) | null,
   sent: [] as [agent: string, text: string][],
   refusal: null as Error | null,
@@ -32,7 +32,7 @@ const state = vi.hoisted(() => ({
 vi.mock('../../../api/clientFactory', () => ({
   agentClient: {
     subscribeOutput: vi.fn(
-      async (_viewId: string, _agentId: string, onChunk: (c: OutputChunk) => void, onState: (s: ViewPhase) => void, onReset: () => void) => {
+      async (_viewId: string, _agentId: string, onChunk: (c: OutputChunk) => void, onState: (s: ViewPhase, info?: ReplayLiveInfo) => void, onReset: () => void) => {
         Object.assign(state, { onChunk, onState, onReset })
         return { unsubscribe: vi.fn() }
       },
@@ -98,6 +98,7 @@ const A = 'agent-a'
 const B = 'agent-b'
 const ON = '\x1b[?2004h'
 const OFF = '\x1b[?2004l'
+const SYLLABLE = '한' // hangul-ok
 const inBracket = (text: string) => `\x1b[200~${text}\x1b[201~`
 
 const row = (id: string, type = 'Running') => ({ id, cwd: 'C:/x', status: { type }, cols: 80, rows: 24, epoch: 1 }) as unknown as AgentInfo
@@ -110,8 +111,8 @@ async function print(text: string): Promise<void> {
   state.onChunk!({ seq: state.seq++, tag: FRAME_TAG_TERMINAL_BYTES, bytes: new TextEncoder().encode(text) })
   await parsed()
 }
-async function phase(now: ViewPhase): Promise<void> {
-  act(() => state.onState!(now))
+async function phase(now: ViewPhase, epoch = 1): Promise<void> {
+  act(() => state.onState!(now, now === 'live' ? { continuesConversation: false, epoch } : undefined))
   await parsed()
 }
 /** A slot of agent A whose replay (`output`) is drawn. */
@@ -322,7 +323,7 @@ describe('the question about several lines', () => {
       async () => {
         act(() => state.onState!('buffering'))
         act(() => state.onReset!())
-        await phase('live')
+        await phase('live', 2)
       },
     ],
     [
@@ -343,11 +344,108 @@ describe('the question about several lines', () => {
     expect(question()).toBeNull()
   })
 
+  it('a clearing of the screen for another size of the same agent does not take the answer away', async () => {
+    await mount()
+    paste('a\nb')
+    await phase('buffering')
+    act(() => state.onReset!())
+    await phase('live')
+    await answer('confirm')
+    expect(state.sent).toEqual([[A, 'a\rb']])
+  })
+
   it('a reconnect of the same agent meanwhile does not take the answer away', async () => {
     await mount()
     paste('a\nb')
     await phase('buffering')
     await phase('live')
+    await answer('confirm')
+    expect(state.sent).toEqual([[A, 'a\rb']])
+  })
+})
+
+describe('a text too long for the daemon', () => {
+  const MB = 1024 * 1024
+
+  it.each([
+    ['one line', 'x'.repeat(2 * MB), ''],
+    ['several lines, which are not asked about', 'x\n'.repeat(MB), ''],
+    ['what is longer as it is sent: an ESC becomes three bytes in the bracket', '\x1b'.repeat(MB), ON],
+    ['a character of three bytes', SYLLABLE.repeat(MB), ''],
+  ])('%s: refused with the limit, and nothing is sent', async (_name, text, output) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await mount(output)
+    paste(text)
+    expect(question()).toBeNull()
+    expect(state.sent).toEqual([])
+    expect(keyFailures()).toMatchObject([{ key: null, commandId: 'terminal.paste', message: 'the text is over the limit of 2 MB' }])
+    warn.mockRestore()
+  })
+
+  it('just under the limit it goes', async () => {
+    await mount()
+    paste('x'.repeat(2 * MB - 12))
+    expect(state.sent.map(([, text]) => text.length)).toEqual([2 * MB - 12])
+    expect(keyFailures()).toEqual([])
+  })
+})
+
+describe('text a keyboard inserts by itself', () => {
+  function insert(inputType: string, data: string | null): boolean {
+    const e = new InputEvent('beforeinput', { inputType, data, bubbles: true, cancelable: true })
+    act(() => void textarea().dispatchEvent(e))
+    return !e.defaultPrevented
+  }
+  function compose(text: string): void {
+    const field = textarea()
+    act(() => {
+      field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+      field.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertCompositionText', data: text, bubbles: true, cancelable: false }))
+      field.value += text
+      field.dispatchEvent(new CompositionEvent('compositionend', { data: text, bubbles: true }))
+    })
+  }
+
+  it.each([
+    ['insertFromPaste', 'ls', 'ls'],
+    ['insertText', 'rm x\n', 'rm x'],
+    ['insertText', 'a\x03b', 'ab'],
+    ['insertReplacementText', 'a\x1b[201~', 'a[201~'],
+  ])('%s of %j goes by the rule', async (type, data, sent) => {
+    await mount()
+    expect(insert(type, data)).toBe(false)
+    expect(state.sent).toEqual([[A, sent]])
+  })
+
+  it('several lines are asked about', async () => {
+    await mount()
+    expect(insert('insertText', 'a\nb')).toBe(false)
+    expect(state.sent).toEqual([])
+    await answer('confirm')
+    expect(state.sent).toEqual([[A, 'a\rb']])
+  })
+
+  it.each([
+    ['insertText', 'a'],
+    ['insertText', `${SYLLABLE}${SYLLABLE} 🙂`],
+    ['insertText', '\n'],
+    ['insertLineBreak', null],
+    ['deleteContentBackward', null],
+  ])('typing is left alone: %s %j', async (type, data) => {
+    await mount()
+    expect(insert(type, data)).toBe(true)
+    expect(state.sent).toEqual([])
+  })
+
+  it('a composition: a syllable stays xterm\'s; one that ends with several lines is taken out of its field and asked about', async () => {
+    await mount()
+    compose(SYLLABLE)
+    // Until xterm would have sent it.
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+    expect(textarea().value).toBe(SYLLABLE)
+    expect(question()).toBeNull()
+    compose('a\nb')
+    expect(textarea().value).toBe(SYLLABLE)
     await answer('confirm')
     expect(state.sent).toEqual([[A, 'a\rb']])
   })

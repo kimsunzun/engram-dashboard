@@ -2,7 +2,8 @@
 
 import { describe, expect, it } from 'vitest'
 
-import { asOneLine, pasteData, pasteRule, type PastePlace } from './pasteRule'
+import inputQueue from '../../../../crates/engram-dashboard-agent/src/transport/input_queue.rs?raw'
+import { asOneLine, PASTE_MAX_BYTES, pasteData, pasteRule, type PastePlace } from './pasteRule'
 
 const PLACES: { bracketed: boolean; powerShell: boolean; phone: boolean }[] = [true, false].flatMap(bracketed =>
   [true, false].flatMap(powerShell => [true, false].map(phone => ({ bracketed, powerShell, phone }))),
@@ -81,6 +82,11 @@ describe('the preview of the question', () => {
   it('shows the control characters the clipboard holds', () => {
     expect(preview('a\x1b[201~\tb\x9b\nc')).toEqual(['a\\x1b[201~\\tb\\x9b', 'c'])
   })
+})
+
+it("the limit is the daemon's", () => {
+  const factors = /INPUT_QUEUE_MAX_BYTES: usize = ([\d *]+);/.exec(inputQueue)![1].split('*').map(Number)
+  expect(PASTE_MAX_BYTES).toBe(factors.reduce((a, b) => a * b))
 })
 
 describe('what the answer sends', () => {

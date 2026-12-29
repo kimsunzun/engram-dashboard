@@ -7,6 +7,7 @@ import { agentClient } from '../../api/clientFactory'
 import { handleKeydown } from '../../commands/keybindings'
 import type { ViewPhase } from '../../api/agentClient'
 import { isPhone } from '../../device/phone'
+import { keepLongPress } from '../../device/terminalLongPress'
 import { panTerminal } from '../../device/terminalPan'
 import { SlotAbsenceCover } from './RuntimePanels'
 import { useTerminalPaste } from './terminal/useTerminalPaste'
@@ -140,6 +141,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
     const fitAddon = phone ? null : new FitAddon()
     if (fitAddon) term.loadAddon(fitAddon)
     term.open(containerRef.current)
+    const endLongPress = keepLongPress(containerRef.current)
     // ADR-0505: the terminal's keymap entry (the window listener skips `.xterm` targets). Only a keydown is resolved, so keyup and
     //   keypress go to xterm as they are. A composing keydown goes to xterm too: xterm runs its IME check only after this hook, so
     //   the hook keeps its own guard although `classifyKeydown` also passes such a key. A consumed key returns false, which stops
@@ -185,6 +187,7 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
     const endPan = scroller ? panTerminal(scroller, term, rowHeight) : null
 
     return () => {
+      endLongPress()
       endPan?.()
       ro.disconnect()
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current)
@@ -292,16 +295,15 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
     listedRows,
     listIsCurrent: phone,
     // The phase is used only for the absent curtain, the size step and a paste.
-    onPhase: state => {
+    onPhase: (state, epoch) => {
       phaseRef.current = state
       setPhase(state)
-      paste.notePhase(state)
+      paste.notePhase(state, epoch)
       // On 'live' the replay is written: the step runs once it is parsed. No other step comes after an attach (ADR-0036 · ADR-0035: the daemon does not know the slot, so the slot tells its size), a reattach (the PTY of a restored agent starts at the daemon's 80×24) and a reconnect — but a slot not seen yet takes its size at the end of `attachWebgl`.
       if (state === 'live' || state === 'error') changeSize()
       // Only once the replay is parsed the cursor is where the program left it.
       if (phone && state === 'live' && terminalRef.current) whenParsed(terminalRef.current, showCursor)
     },
-    onReset: paste.noteReset,
   })
 
   // A gone agent gets no replay, so nothing else fits its terminal: on mount, on a swap, when it ends, and after a reconnect (ADR-0564). Its phase is a trigger too: before the first one the step does nothing.

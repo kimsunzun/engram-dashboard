@@ -26,6 +26,13 @@ export type PasteAction =
 /** Command id of a paste (`commands/terminalCommands.ts`): a refused one is told under its name. */
 export const PASTE_COMMAND = 'terminal.paste'
 
+/**
+ * The longest text that is pasted, in bytes as they are sent. ★It is the daemon's own limit for what waits to be written to a program★
+ * (`INPUT_QUEUE_MAX_BYTES` in `crates/engram-dashboard-agent/src/transport/input_queue.rs`), which refuses more. Asked here first: input goes to the daemon
+ * as a JSON list of numbers, up to four characters a byte, and a message over the link's 16 MiB ends the link, for every agent.
+ */
+export const PASTE_MAX_BYTES = 2 * 1024 * 1024
+
 /** Ctrl+V as a terminal sends it. */
 export const CTRL_V = '\x16'
 
@@ -46,6 +53,19 @@ export function pasteData(text: string, bracketed: boolean): string {
   const lines = text.replace(LINE_BREAK, '\r')
   if (!bracketed) return lines.replace(CONTROLS, '')
   return `\x1b[200~${lines.replace(/\x1b/g, ESC_SIGN).replace(CONTROLS, '')}\x1b[201~`
+}
+
+/** More than `PASTE_MAX_BYTES`, however it is sent: in the bracket it is longest. */
+export function tooLargeToPaste(text: string): boolean {
+  return new TextEncoder().encode(pasteData(text, true)).length > PASTE_MAX_BYTES
+}
+
+/**
+ * `text`, inserted as typing is, holds what no typing inserts at once: a line break among other text, or a control character. A line break alone is a
+ * keyboard's Enter.
+ */
+export function isNoTyping(text: string): boolean {
+  return text.search(/[\x00-\x1f\x7f-\x9f]/) !== -1 && text.replace(LINE_BREAK, '\r') !== '\r'
 }
 
 /** [Paste as one line]: the line breaks go and nothing takes their place (VS Code). */

@@ -151,8 +151,6 @@ const FIXTURE_FAILURES: Record<string, RegExp> = {
   'referenceGraph.activateNode': /runs only from a key/,
   'referenceGraph.focusNode': /runs only from a key/,
   // Likewise the terminal a key was pressed in.
-  'terminal.copy': /runs only from a key/,
-  'terminal.paste': /runs only from a key/,
   'terminal.pasteByShell': /runs only from a key/,
 }
 
