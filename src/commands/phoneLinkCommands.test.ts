@@ -58,11 +58,20 @@ it('setPc keeps what is left out for the same PC, however its ID is written, and
 it('null = left out', async () => {
   const { run, store } = await load('phone')
   store.setState({ link: phoneState({ version: 1, pc: thePc({ address: '10.0.2.2:47199' }), methods: { lan: true, relay_on: true, relay: 'default' } }) })
-  await run('phoneLink.setPc', { id: null, name: 'home', address: null })
+  await run('phoneLink.setPc', { id: null, name: 'home' })
   expect(shell.invoke).toHaveBeenLastCalledWith('phone_link_set_pc', { id: PC_ID, name: 'home', address: '10.0.2.2:47199' })
   store.setState({ link: phoneState({ version: 10, methods: { lan: true, relay_on: true, relay: 'default' } }) })
   await run('phoneLink.setMethods', { lan: false, relay_on: null, relay: null })
   expect(shell.invoke).toHaveBeenLastCalledWith('phone_link_set_methods', { methods: { lan: false, relay_on: true, relay: 'default' } })
+})
+
+it("setPc: address null, as the state says there is none, is refused; '' clears it", async () => {
+  const { run, store } = await load('phone')
+  store.setState({ link: phoneState({ version: 1, pc: thePc({ address: '10.0.2.2:47199' }) }) })
+  await expect(run('phoneLink.setPc', { address: null })).rejects.toThrow(/address cannot be null.*give '' to clear it/)
+  expect(shell.invoke).not.toHaveBeenCalled()
+  await run('phoneLink.setPc', { address: '' })
+  expect(shell.invoke).toHaveBeenLastCalledWith('phone_link_set_pc', { id: PC_ID, name: 'desk', address: null })
 })
 
 it("a refusal reaches the caller with the shell's text", async () => {

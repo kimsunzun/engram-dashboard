@@ -7,7 +7,7 @@ import { phoneLink } from '../api/phoneLink'
 import { isPhone } from '../device/phone'
 import { t } from '../i18n'
 import { changePhoneLink, changePhoneMethods, usePhoneLinkStore } from '../store/phoneLinkStore'
-import { optionalFlag, optionalText } from './args'
+import { optionalFlag, optionalText, refuseNull } from './args'
 import { register } from './registry'
 
 export function registerPhoneLinkCommands(): void {
@@ -27,6 +27,7 @@ export function registerPhoneLinkCommands(): void {
     category,
     run: async args => {
       const cmd = 'phoneLink.setPc'
+      refuseNull(args, 'address', cmd, "in the state it says there is no address — give '' to clear it, or leave it out to keep it")
       const now = usePhoneLinkStore.getState().link?.pc ?? null
       const id = optionalText(args, 'id', cmd) ?? now?.id
       if (id === undefined) throw new Error(`[${cmd}] id required: no PC is added`)

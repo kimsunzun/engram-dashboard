@@ -1,6 +1,9 @@
 // Checks the page commands share on their argument bag. `cmd` = the command id every message starts with.
 // ★`null` for an optional argument = not given★, in every command, also where the check is the command's own: an LLM writes `null` for what it leaves
-//   out. The one exception is `peers.remove`'s `entry` (`peerCommands.ts`).
+//   out. ★Except where `null` already says something else★: a caller copies it from an answer, and "not given" would then do another thing without a word.
+//   There it is refused, with what to give instead — `command` of `keybindings.list` and `keybindings.reset` (unbound), `address` of `phoneLink.setPc`
+//   (none), `port` and `lan_name` of `peers.setNetwork` (the default) — or taken as what it says (`name` of `agent.rename`, `address` of
+//   `peers.setAddress`). `entry` of `peers.remove` is refused too: without it the call removes more.
 
 import type { CommandArgs } from './registry'
 
@@ -29,6 +32,11 @@ export function optionalFlag(args: CommandArgs | undefined, key: string, cmd: st
   const v = args?.[key] ?? undefined
   if (v !== undefined && typeof v !== 'boolean') throw new Error(`[${cmd}] ${key} must be a boolean`)
   return v
+}
+
+/** For an argument whose `null` says something in an answer (file head); `instead` = what it says there and what to give. */
+export function refuseNull(args: CommandArgs | undefined, key: string, cmd: string, instead: string): void {
+  if (args?.[key] === null) throw new Error(`[${cmd}] ${key} cannot be null: ${instead}`)
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

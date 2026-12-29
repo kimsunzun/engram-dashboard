@@ -60,6 +60,7 @@ export function clearKeyFailures(): void {
   set([])
 }
 
+/** Test only. */
 export function keyFailures(): readonly KeyFailure[] {
   return failures
 }

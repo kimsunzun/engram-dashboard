@@ -73,6 +73,7 @@ export function clearCreateFailures(): void {
   if (failures.length > 0) set([])
 }
 
+/** Test only. */
 export function createFailures(): readonly CreateFailure[] {
   return failures
 }

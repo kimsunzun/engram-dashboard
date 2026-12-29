@@ -127,6 +127,12 @@ function parseCommandId(id: string, raw: unknown, example: string): string | und
   return raw
 }
 
+/** `command` as a filter: `null` is how a row says unbound, so it is neither "not given" nor a filter (`args.ts`). */
+function parseCommandFilter(id: string, raw: unknown, example: string, instead: string): string | undefined {
+  if (raw === null) throw invalid(id, `command null marks an unbound key in a row, it is no filter — ${instead}`)
+  return parseCommandId(id, raw, example)
+}
+
 function editDistance(a: string, b: string): number {
   let prev = Array.from({ length: b.length + 1 }, (_, j) => j)
   for (let i = 1; i <= a.length; i++) {
@@ -386,7 +392,12 @@ function namesCommand(filter: string, id: string | null | undefined): boolean {
 async function listKeybindings(store: KeybindingsStore, args: CommandArgs | undefined): Promise<ListAnswer> {
   const area = parseArea(LIST, args?.area)
   const key = parseKey(LIST, args?.key)
-  const command = parseCommandId(LIST, args?.command, 'or a prefix ending with a dot, e.g. "tab.next" or "tab."')
+  const command = parseCommandFilter(
+    LIST,
+    args?.command,
+    'or a prefix ending with a dot, e.g. "tab.next" or "tab."',
+    'leave command out and read the rows whose command is null',
+  )
   const changedOnly = parseFlag(LIST, 'changed', args?.changed)
 
   // Only `reset` accepts an id that is not registered (to remove rows naming it); a list filter names a registered command.
@@ -577,7 +588,12 @@ export interface ResetAnswer {
 function parseResetFilters(args: CommandArgs | undefined): ResetFilters {
   const key = parseKey(RESET, args?.key)
   const area = parseArea(RESET, args?.area)
-  const command = parseCommandId(RESET, args?.command, 'e.g. --command tab.next')
+  const command = parseCommandFilter(
+    RESET,
+    args?.command,
+    'e.g. --command tab.next',
+    'to remove unbind rows, name each by its key and area; leave command out for every row the other filters match',
+  )
   const all = parseFlag(RESET, 'all', args?.all)
   const filtered = key !== undefined || area !== undefined || command !== undefined
   if (!filtered && !all) {

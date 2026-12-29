@@ -2,7 +2,12 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { BOOT_REPULL_INTERVAL_MS, createRestoreClient, EVT_RESTORE_CHANGED } from './restoreClient'
+const tauriListen = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => () => {}))
+vi.mock('@tauri-apps/api/event', () => ({ listen: tauriListen }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => undefined) }))
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'main' }) }))
+
+import { BOOT_REPULL_INTERVAL_MS, createRestoreClient, EVT_RESTORE_CHANGED, restoreClient } from './restoreClient'
 import { fakeRestoreIpc, flush, view } from './testing/fakeRestoreIpc'
 
 afterEach(() => {
@@ -394,5 +399,14 @@ describe('restoreClient — the boot pull does not let go until it receives', ()
 
     await vi.advanceTimersByTimeAsync(BOOT_REPULL_INTERVAL_MS * 5)
     expect(f.statusCalls()).toBe(5)
+  })
+})
+
+describe('restoreClient — Tauri adapter', () => {
+  it('restore:changed is listened to with its own window label as the target', async () => {
+    const off = restoreClient.install()
+    await flush()
+    expect(tauriListen).toHaveBeenCalledWith(EVT_RESTORE_CHANGED, expect.any(Function), { target: 'main' })
+    off()
   })
 })

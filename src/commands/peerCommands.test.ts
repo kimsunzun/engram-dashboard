@@ -115,6 +115,11 @@ describe('the daemon command each runs', () => {
     expect(client.peerCommand).not.toHaveBeenCalled()
   })
 
+  it.each(['port', 'lan_name'])('setNetwork: %s null, as the state says the default is used, is refused before anything is sent', async key => {
+    await expect(runAsHuman('peers.setNetwork', { lan: true, [key]: null }) as Promise<unknown>).rejects.toThrow(/cannot be null.*give 'default'/)
+    expect(client.peerCommand).not.toHaveBeenCalled()
+  })
+
   it('a switch flag that is not a boolean throws before anything is sent', async () => {
     await expect(runAsHuman('peers.setNetwork', { enabled: 'yes' }) as Promise<unknown>).rejects.toThrow(/enabled must be a boolean/)
     expect(client.peerCommand).not.toHaveBeenCalled()

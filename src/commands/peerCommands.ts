@@ -15,7 +15,7 @@ import { agentClient } from '../api/clientFactory'
 import type { PeerCommandName } from '../api/agentClient'
 import { t } from '../i18n'
 import { usePeerStore } from '../store/peerStore'
-import { optionalFlag, optionalText } from './args'
+import { optionalFlag, optionalText, refuseNull } from './args'
 import { register, type CommandArgs } from './registry'
 
 /** The reason carried by a refusal on the LLM surface. */
@@ -116,6 +116,7 @@ registerHumanOnly('peers.deny', () => t('peers.deny'), 'peer.deny', ['request'],
 //   the four connection methods.
 registerHumanOnly('peers.setNetwork', () => t('peers.network'), 'peer.setNetwork', [], args => {
   const cmd = 'peers.setNetwork'
+  for (const key of ['port', 'lan_name']) refuseNull(args, key, cmd, "in the state it says the default is used — give 'default' for that, or leave it out to keep it")
   const out: Record<string, unknown> = {}
   for (const key of ['port', 'relay', 'address_lookup', 'lan_name'] as const) {
     const v = optStr(args, key, cmd)

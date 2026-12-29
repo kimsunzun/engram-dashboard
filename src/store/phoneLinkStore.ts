@@ -6,7 +6,7 @@ import { create } from 'zustand'
 
 import type { PhoneLinkMethods } from '../../src-tauri/bindings/PhoneLinkMethods'
 import type { PhoneLinkState } from '../../src-tauri/bindings/PhoneLinkState'
-import { phoneLink } from '../api/phoneLink'
+import { EVT_PHONE_LINK_CHANGED, phoneLink } from '../api/phoneLink'
 import { listenThen, readRetried } from '../api/shellMirror'
 
 interface PhoneLinkStore {
@@ -42,7 +42,7 @@ export function installPhoneLink(): () => void {
   return listenThen(
     {
       tag,
-      event: 'phone-link-changed',
+      event: EVT_PHONE_LINK_CHANGED,
       listen: (_event, handler) => phoneLink.onChanged(handler),
       onEvent: receive,
       deaf: 'the state of the phone\'s link stays unknown',
