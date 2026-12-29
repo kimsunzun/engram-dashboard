@@ -49,6 +49,19 @@ describe('keyForCommand', () => {
     expect(labelFor('tab.next', null, [{ key: 'ctrl+tab', command: null }])).toBeNull()
   })
 
+  it('a key taken first by a command whose key is shown for this one is shown; without that word it is not', () => {
+    register({ id: 'send.ownWay', title: () => 'own way', keyShownFor: 'send', run: () => {} })
+    registerDefaultKeybindings([
+      { key: 'ctrl+v', area: 'chat', command: 'send' },
+      { key: 'ctrl+shift+v', area: 'chat', command: 'send' },
+      { key: 'ctrl+v', area: 'chat', command: 'send.ownWay' },
+    ])
+    const chat = document.getElementById('chat')
+    expect(labelFor('send', chat)).toBe('ctrl+v')
+    expect(labelFor('send', chat, [{ key: 'ctrl+v', area: 'chat', command: null }])).toBe('ctrl+shift+v')
+    expect(labelFor('send', chat, [{ key: 'ctrl+v', area: 'chat', command: 'other' }])).toBe('ctrl+shift+v')
+  })
+
   it('deepest area first: a key of the place\'s own area is shown before an outer area\'s', () => {
     document.body.innerHTML = '<div class="engram-slot-frame" data-slot-id="s1"><div id="in-slot"></div></div>'
     registerDefaultKeybindings([

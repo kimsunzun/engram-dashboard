@@ -150,6 +150,8 @@ const FIXTURE_FAILURES: Record<string, RegExp> = {
   'rename.cancel': /runs only from a key/,
   'referenceGraph.activateNode': /runs only from a key/,
   'referenceGraph.focusNode': /runs only from a key/,
+  // Likewise the terminal a key was pressed in.
+  'terminal.pasteByShell': /runs only from a key/,
 }
 
 let windowOnly: string[] = []

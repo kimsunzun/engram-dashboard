@@ -708,7 +708,8 @@ describe('xterm refuses every write while 50 MB wait to be parsed', () => {
     startReplay(80, 36)
     bytes(0, 'lost')
     phase('live')
-    expect(said).toHaveBeenCalledTimes(4)
+    // The reset, the size, the bytes, the size step and what a paste waits for.
+    expect(said).toHaveBeenCalledTimes(5)
 
     parser.full = false
     bytes(1, 'next')

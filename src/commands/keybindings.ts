@@ -1,8 +1,9 @@
 // ADR-0505: one keymap per webview — the window's capture-phase keydown listener and the resolver entry it shares with the terminal
 //   pre-key hook. Both entry points run the same order: the repeats of a spent press (not under a Modal), then the IME and key-shape checks
 //   (`keymap/keyEvent.ts`), then the area chain from DOM focus and the row choice (`keymap/areas.ts`, `keymap/resolver.ts`), then the Modal pause,
-//   which lets only an `underModal` command run (ADR-0580). A consumed key has its default prevented and its propagation stopped and runs exactly
-//   one command, or none when it is a repeat that has no business where it arrives (`handleKeydown`); any other key reaches the element untouched.
+//   which lets only an `underModal` command run (ADR-0580). A consumed key has its default prevented (but for a `keepsDefault` command) and its
+//   propagation stopped and runs exactly one command, or none when it is a repeat that has no business where it arrives (`handleKeydown`); any
+//   other key reaches the element untouched.
 // Rows = default rows (code) + the user rows of the shell's keybindings file (`api/keybindingsClient.ts`).
 
 import { keybindingsClient, type KeybindingsClient, type KeybindingsSnapshot } from '../api/keybindingsClient'
@@ -54,8 +55,18 @@ interface Press {
    * what an agent asks.
    */
   spent: boolean
+  /** Its keydown, or the last repeat, met an unbind row. Ends with the release. */
+  unbound: boolean
 }
 let press: Press | null = null
+
+/**
+ * Whether an unbind row gave the key held now to its element. For what the browser does by itself on such a key (a paste): the event it raises comes
+ * before the release and does not say which key made it.
+ */
+export function heldKeyIsUnbound(): boolean {
+  return press?.unbound === true
+}
 
 const keyOf = (e: KeyboardEvent): string => e.code || e.key
 
@@ -64,12 +75,13 @@ const isEscape = (e: KeyboardEvent): boolean => e.key === 'Escape' || e.code ===
 
 function notePress(e: KeyboardEvent): void {
   if (e.repeat || isBareModifier(e.key)) return
-  press = { key: keyOf(e), target: e.target, command: null, spent: pauses.size > 0 && !isEscape(e) }
+  press = { key: keyOf(e), target: e.target, command: null, spent: pauses.size > 0 && !isEscape(e), unbound: false }
 }
 
 /**
  * The resolver entry of both entry points — the window listener below and the terminal pre-key hook. Returns `true` when the key was
- * consumed (a command ran, or the key is a repeat that has no business here; default prevented, propagation stopped); `false` = the key goes on to its element.
+ * consumed (a command ran, or the key is a repeat that has no business here; default prevented unless the command `keepsDefault`, propagation stopped);
+ * `false` = the key goes on to its element.
  * ★A repeat only goes on with what its press did★: on another element than the press it runs no other command, and a terminal or a text field does not
  * get it — the press sent the focus there. Tab still goes on through the fields. On the element of the last press nothing is held back but what is
  * spent: an IME can end a syllable by one Enter and send another. While a modal is open none of this holds a repeat back: every key is the modal's but
@@ -94,6 +106,7 @@ export function handleKeydown(e: KeyboardEvent): boolean {
           focusedSlot,
         )
       : null
+  if (began !== null) began.unbound = decision?.kind === 'unbound'
   if (paused && !(decision?.kind === 'run' && decision.command.underModal)) return false
   if (decision?.kind !== 'run') return strayed && (inTerminal || (isTypingTarget(target) && e.key !== 'Tab')) ? consume(e) : false
   if (decision.command.oncePerPress && e.repeat) return consume(e)
@@ -102,7 +115,8 @@ export function handleKeydown(e: KeyboardEvent): boolean {
     began.command = decision.command.id
     began.spent = decision.command.oncePerPress === true
   }
-  consume(e)
+  if (decision.command.keepsDefault) e.stopPropagation()
+  else consume(e)
   runFromKey(decision.command.id, decision.ctx.args, decision.ctx)
   return true
 }
@@ -160,6 +174,10 @@ export function installKeybindings(source: KeybindingsClient = keybindingsClient
     press = null
   }
   window.addEventListener('blur', onBlur)
+  const onKeyUp = (): void => {
+    if (press !== null) press.unbound = false
+  }
+  window.addEventListener('keyup', onKeyUp, true)
   let live = true
   installed++
   const stopTracking = trackComposition(window, composition)
@@ -167,6 +185,7 @@ export function installKeybindings(source: KeybindingsClient = keybindingsClient
   return () => {
     window.removeEventListener('keydown', onKeyDown, true)
     window.removeEventListener('blur', onBlur)
+    window.removeEventListener('keyup', onKeyUp, true)
     if (live) installed--
     live = false
     stopTracking()

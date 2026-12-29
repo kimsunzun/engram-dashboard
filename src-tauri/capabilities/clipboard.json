@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "clipboard",
+  "description": "The Paste entry of a terminal's menu reads the text of the clipboard (ADR-0584 decision 7) — reading text only: nothing else of the clipboard plugin is allowed. The windows are main and the pop-outs (slot-popup-*), the only ones that hold a slot; without a `remote` entry the permission holds for the app's own pages alone, not for a page of the web that a link opened. No `platforms`: a phone's Paste reads the phone's clipboard the same way.",
+  "windows": [
+    "main",
+    "slot-popup-*"
+  ],
+  "permissions": [
+    "clipboard-manager:allow-read-text"
+  ]
+}

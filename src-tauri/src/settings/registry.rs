@@ -100,9 +100,15 @@ pub(super) const SETTINGS: &[SettingDef] = &[
     // ADR-0493: the key and its ids are an LLM-facing contract once shipped.
     SettingDef {
         key: "confirm.hidden",
-        kind: Kind::IdSet(&["agent-stop", "app.quit", "detach-default", "mount-remove"]),
+        kind: Kind::IdSet(&[
+            "agent-stop",
+            "app.quit",
+            "detach-default",
+            "mount-remove",
+            "terminal-paste",
+        ]),
         default: "",
-        desc: "confirmations hidden by \"Do not ask me again\": a comma-separated list of confirmation ids — agent-stop (a person stopping an agent that works) · app.quit (the tray's Quit, which stops the daemon and every agent it runs too) · detach-default (detaching built-in/presets/default.yaml from an agent) · mount-remove (removing a mount on the library screen); \"\" = none hidden; settings.reset brings every one back",
+        desc: "confirmations hidden by \"Do not ask me again\": a comma-separated list of confirmation ids — agent-stop (a person stopping an agent that works) · app.quit (the tray's Quit, which stops the daemon and every agent it runs too) · detach-default (detaching built-in/presets/default.yaml from an agent) · mount-remove (removing a mount on the library screen) · terminal-paste (pasting several lines into a terminal whose program does not take a paste as one); \"\" = none hidden; settings.reset brings every one back",
     },
     spacing(
         "chat.style.railRowPt",
@@ -480,14 +486,17 @@ mod tests {
                 "agent-stop".into(),
                 "app.quit".into(),
                 "detach-default".into(),
-                "mount-remove".into()
+                "mount-remove".into(),
+                "terminal-paste".into()
             ])
         );
         assert_eq!(hidden.bounds(), (None, None));
         assert!(
-            ["agent-stop", "app.quit", "detach-default", "mount-remove"]
+            hidden
+                .choices()
+                .unwrap()
                 .iter()
-                .all(|id| hidden.desc.contains(id)),
+                .all(|id| hidden.desc.contains(id.as_str())),
             "the description names the ids settings.set takes: {}",
             hidden.desc
         );

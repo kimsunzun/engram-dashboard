@@ -16,6 +16,7 @@ use std::time::Duration;
 use engram_dashboard_base::panic::uncontained;
 
 use crate::backend::TurnClassifier;
+use crate::bracketed_paste::BracketedPaste;
 use crate::inputs_pending::InputsPendingTable;
 use crate::output_pause::PauseGate;
 use crate::queued_input::QueuedInputs;
@@ -1236,6 +1237,9 @@ pub struct Ring {
     ///   items, plus one. Empty for an agent without a terminal.
     // ADR-0567
     sizes: VecDeque<PtySizeFrom>,
+    /// What the dropped console bytes left behind of bracketed paste. Untouched for an agent without a terminal: only console bytes are read.
+    // ADR-0584
+    dropped_paste: BracketedPaste,
     total_bytes: usize,
     max_bytes: usize,
     max_events: usize,
@@ -1254,6 +1258,7 @@ impl Ring {
         Self {
             items: VecDeque::new(),
             sizes: VecDeque::new(),
+            dropped_paste: BracketedPaste::default(),
             total_bytes: 0,
             max_bytes: REPLAY_MAX_BYTES,
             // One replay must fit the daemon's outgoing queue of a link (`CONN_TX_CAP`) with room for control frames — a replay is
@@ -1278,6 +1283,9 @@ impl Ring {
         {
             if let Some(oldest) = self.items.pop_front() {
                 self.total_bytes -= oldest.cost_bytes;
+                if let OutputEvent::TerminalBytes(data) = &*oldest.event {
+                    self.dropped_paste.feed(data);
+                }
             } else {
                 break;
             }
@@ -1340,10 +1348,28 @@ impl Ring {
         parts.concat()
     }
 
-    /// The whole current buffer (seq ascending), sharing its events — no payload is copied. The caller filters after_seq with partition_point.
+    /// The whole current buffer (seq ascending), sharing its events. The caller filters after_seq with partition_point.
     /// An owned list is needed so the caller (subscribe) can read it outside the lock (minimizing lock hold time).
+    ///
+    /// The oldest console bytes are a copy with the lead-in of `dropped_paste` in front, when there is one: same seq, no item more, and no
+    ///   size changes with it (it prints nothing). `cost_bytes` stays that of the kept item.
+    // ADR-0584
     pub fn snapshot(&self) -> Vec<StoredOutput> {
-        self.items.iter().cloned().collect()
+        let mut items: Vec<StoredOutput> = self.items.iter().cloned().collect();
+        let mut lead_in = self.dropped_paste.lead_in();
+        if !lead_in.is_empty() {
+            let first = items.iter_mut().find_map(|item| match &*item.event {
+                OutputEvent::TerminalBytes(data) => {
+                    lead_in.extend_from_slice(data);
+                    Some(item)
+                }
+                _ => None,
+            });
+            if let Some(item) = first {
+                item.event = Arc::new(OutputEvent::TerminalBytes(lead_in));
+            }
+        }
+        items
     }
 }
 
@@ -2300,6 +2326,102 @@ mod tests {
         assert_eq!(sizes(Some(1)), [second, last], "from 2 on");
         assert_eq!(sizes(Some(2)), [second, last], "from 3 on");
         assert_eq!(sizes(Some(3)), [last], "nothing to replay");
+    }
+
+    // ── ADR-0584: bracketed paste past what the ring drops ──────────────────────────
+
+    const PASTE_ON: &[u8] = b"\x1b[?2004h";
+    const PASTE_OFF: &[u8] = b"\x1b[?2004l";
+
+    /// The replay of a viewer that attaches now: seq and bytes.
+    fn replayed(core: &OutputCore, after_seq: Option<u64>) -> Vec<(u64, Vec<u8>)> {
+        let sink = MockSink::new();
+        core.subscribe_from(sink.clone(), after_seq, true, |_| {});
+        let frames = sink.events.lock().unwrap();
+        frames.iter().map(|e| (e.0, e.1.clone())).collect()
+    }
+
+    fn print_until_dropped(core: &OutputCore) {
+        for _ in 0..REPLAY_MAX_EVENTS {
+            core.emit(OutputEvent::TerminalBytes(b"x".to_vec()));
+        }
+    }
+
+    #[test]
+    fn a_viewer_attached_after_the_switch_was_dropped_still_learns_the_mode() {
+        let switched_twice: Vec<&[u8]> = vec![PASTE_ON, PASTE_OFF, PASTE_ON];
+        let cut: Vec<&[u8]> = vec![b"$ \x1b[?20", b"04h"];
+        for (written, lead_in) in [
+            (vec![PASTE_ON], PASTE_ON),
+            (vec![PASTE_ON, PASTE_OFF], PASTE_OFF),
+            (switched_twice, PASTE_ON),
+            (cut, PASTE_ON),
+            (vec![b"\x1b[?1049;2004h"], PASTE_ON),
+            (vec![PASTE_ON, b"\x1bc"], PASTE_OFF),
+            (vec![PASTE_ON, b"\x1b[!p"], PASTE_OFF),
+            (vec![b"no switch"], b""),
+        ] {
+            let core = new_core(MockStatusSink::new());
+            core.record_pty_size(80, 24);
+            for bytes in &written {
+                core.emit(OutputEvent::TerminalBytes(bytes.to_vec()));
+            }
+            print_until_dropped(&core);
+            let frames = replayed(&core, None);
+            assert_eq!(frames.len(), REPLAY_MAX_EVENTS, "no frame more");
+            assert_eq!(
+                frames[0],
+                (written.len() as u64, [lead_in, b"x"].concat()),
+                "in front of the oldest frame, under its own seq"
+            );
+            assert!(frames[1..].iter().all(|(_, bytes)| bytes == b"x"));
+        }
+    }
+
+    #[test]
+    fn a_switch_the_cut_went_through_is_whole_for_a_new_viewer() {
+        let mut ring = Ring::new();
+        ring.max_events = 1;
+        ring.push(stored(
+            0,
+            OutputEvent::TerminalBytes(b"$ \x1b[?20".to_vec()),
+        ));
+        ring.push(stored(1, OutputEvent::TerminalBytes(b"04h".to_vec())));
+        assert!(
+            matches!(&*ring.snapshot()[0].event, OutputEvent::TerminalBytes(v) if v == PASTE_ON)
+        );
+        assert_eq!(ring.total_bytes, 3, "the budget counts what is kept");
+    }
+
+    #[test]
+    fn a_viewer_that_goes_on_gets_no_lead_in_and_one_with_nothing_dropped_gets_the_bytes_as_they_are(
+    ) {
+        let core = new_core(MockStatusSink::new());
+        core.emit(OutputEvent::TerminalBytes(PASTE_ON.to_vec()));
+        assert_eq!(replayed(&core, None), [(0, PASTE_ON.to_vec())]);
+        print_until_dropped(&core);
+        assert_eq!(replayed(&core, Some(1))[0], (2, b"x".to_vec()));
+    }
+
+    #[test]
+    fn the_lead_in_stands_before_console_bytes_and_never_changes_another_event() {
+        let mut ring = Ring::new();
+        ring.max_events = 2;
+        ring.push(stored(0, OutputEvent::TerminalBytes(PASTE_ON.to_vec())));
+        ring.push(stored(1, OutputEvent::Error("boom".into())));
+        ring.push(stored(2, OutputEvent::TerminalBytes(b"x".to_vec())));
+        let kept = ring.snapshot();
+        assert!(matches!(&*kept[0].event, OutputEvent::Error(e) if e == "boom"));
+        assert!(
+            matches!(&*kept[1].event, OutputEvent::TerminalBytes(v) if *v == [PASTE_ON, b"x"].concat())
+        );
+        ring.push(stored(3, OutputEvent::Error("boom".into())));
+        ring.push(stored(4, OutputEvent::Error("boom".into())));
+        assert_eq!(
+            ring.snapshot().len(),
+            2,
+            "no console bytes left to stand before"
+        );
     }
 
     // ── ADR-0172: the tail that failure classification reads (is the cap hard · is it console bytes only) ────────────────

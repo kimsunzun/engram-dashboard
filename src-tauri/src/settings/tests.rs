@@ -121,7 +121,8 @@ fn an_unknown_confirmation_id_is_refused_with_the_ids_and_writes_nothing() {
                 "agent-stop".to_string(),
                 "app.quit".to_string(),
                 "detach-default".to_string(),
-                "mount-remove".to_string()
+                "mount-remove".to_string(),
+                "terminal-paste".to_string()
             ],
         }
     );
