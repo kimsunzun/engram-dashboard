@@ -14,6 +14,9 @@
 //
 // Layer separation: parsing/accumulation = structuredAccumulator.ts (pure TS), rendering = StructuredTextView; this component is only the I/O wiring
 // (subscribe → feed → render + capture input; §5 hands/brain separation).
+//
+// Pace: every message is fed at once, but the drawing goes over the whole conversation, so what React draws of the accumulator is published through one `DrawThrottle` only
+//   (`drawThrottle.ts`) — a long conversation that streams leaves the main thread free for a key between two drawings.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
@@ -25,6 +28,7 @@ import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import { useAgentStore } from '../../store/agentStore'
 import { useToolGroupStore } from '../../store/toolGroupStore'
 import { pendingInterrupt, useInterruptStore } from '../../store/interruptStore'
+import { DrawThrottle } from './drawThrottle'
 import { StructuredEventAccumulator, type StructuredItem } from './structuredAccumulator'
 import type { QueuedEntry } from './queuedInputReducer'
 import { QueuedInputList } from './QueuedInputList'
@@ -58,6 +62,24 @@ export default function RichSlot({ viewId, agentId }: RichSlotProps) {
   return <LiveRichSlot key={`${vid}|${agentId}`} viewId={vid} agentId={agentId} />
 }
 
+// Does the conversation have a row? — first term ending the resume loading (ADR-0226).
+//   ★Not items.length★: a resume's first live frame is usage, which draws no row. Turn dividers (separator) do not count either: closeTurn attaches an empty 12px spacer even
+//   when the preceding item is only usage. ★Do not drop all of 'boundary'★ — the user bubble is also 'boundary' (StructuredTextView rowKindOf).
+function hasRow(items: readonly StructuredItem[]): boolean {
+  return items.some((item) => isRenderedItem(item) && item.kind !== 'separator')
+}
+
+// Does the wait indicator show a running turn? One rule for the render and for the flush on a turn's start (the subscription effect).
+// FIX 5: initial turnDone=false with empty items would show the streaming badge on a fresh slot, so require items.length>0.
+// ADR-0226: not during history wait (it would overlap the loading panel). ★Gated by the missing row, not by the panel (`awaitingHistory`)★ — the panel briefly drops during 'buffering'
+//   of a same-incarnation reattach or the absent curtain, which would flicker panel → indicator → panel.
+// ADR-0226: nor while the rows of the history come in — its end is the first turn boundary, up to seconds after its first row.
+//   ★Output the agent makes on its own after a resume that loaded nothing looks the same★ (rows, no boundary, no live bubble) and shows no indicator either; no prompt runs then, so there is nothing to interrupt.
+function showsTurn(items: readonly StructuredItem[], turnDone: boolean, unendedHistory: boolean, continuesConversation: boolean): boolean {
+  if (turnDone || items.length === 0) return false
+  return !continuesConversation || (!unendedHistory && hasRow(items))
+}
+
 // ══════════════════════════════════════════════════════════════════════════════════
 // ② Live mode — live stream subscription + accumulation + input box
 // ══════════════════════════════════════════════════════════════════════════════════
@@ -87,6 +109,10 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
   // The resubscribe effect resets it (replay discipline).
   const accRef = useRef<StructuredEventAccumulator>(null as unknown as StructuredEventAccumulator)
   if (accRef.current === null) accRef.current = new StructuredEventAccumulator()
+  // The pace of the current subscription's drawings; the subscription effect sets it.
+  const drawingRef = useRef<DrawThrottle | null>(null)
+  // Every publish sets a new `items`, so this is its commit.
+  useLayoutEffect(() => drawingRef.current?.drawn(), [items])
   const follow = useScrollFollow(viewId)
   // Send sequence: an outcome callback acts only if it belongs to the latest send, so a belated outcome neither erases the latest send's indicator nor fabricates a send fact
   //   for a new incarnation. onReset bumps it to invalidate sends in flight (a ref: not used for display).
@@ -132,10 +158,28 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
     // ADR-0244: past this incarnation's first 'live'? Earlier frames are history this view builds for the first time (filtered from the turn-end measurement below).
     let caughtUp = false
 
-    // While the list stays empty it keeps the same reference — almost every frame is this case, so re-renders are not increased.
-    const refreshQueued = (): void => {
+    // As the last 'live' told — the flush on a turn's start below reads it outside a render, and only after a 'live'.
+    let continues = false
+    const turnRuns = (): boolean => showsTurn(acc.snapshot(), acc.isTurnDone(), acc.isUnendedHistory(), continues)
+
+    // ADR-0241: one of the messages since the last publish may release the wait — the value of `feed` belongs to its message, and the publish covers several.
+    let releasesAwaiting = false
+    // ADR-0231: the only place that hands the accumulator's state to React, so one publish never splits a delivery — the text leaves the queued list and stands in the conversation together.
+    const drawing = new DrawThrottle(() => {
+      // New reference (the accumulator mutates its array in place) to guarantee a re-render.
+      setItems([...acc.snapshot()])
+      // While the list stays empty it keeps the same reference — almost every publish is this case.
       const next = acc.snapshotQueued()
       setQueued((prev) => (prev.length === 0 && next.length === 0 ? prev : next))
+      setTurnDone(acc.isTurnDone())
+      setUnendedHistory(acc.isUnendedHistory())
+      if (releasesAwaiting) setAwaiting(false)
+      releasesAwaiting = false
+    })
+    drawingRef.current = drawing
+    const publishNow = (): void => {
+      drawing.changed()
+      drawing.flush()
     }
 
     // Re-attach check (ADR-0231 · TRD §5-7): after attaching mid-long-turn past the ring cap, `Queued` may be pushed out of the ring and waiting items vanish from the list — each `'live'` asks the daemon registry once.
@@ -145,7 +189,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
       agentClient.listQueuedInputs(agentId).then(
         (listing) => {
           if (cancelled) return
-          if (acc.offerQueuedSnapshot(gen, listing) === 'applied') refreshQueued()
+          if (acc.offerQueuedSnapshot(gen, listing) === 'applied') publishNow()
         },
         // Sleeping agent (NOT_FOUND) · disconnect — the list is left as the ring gave it. Only the record stops.
         () => {
@@ -165,33 +209,40 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
           // ★Tag gate (ADR-0045)★: this slot renders only structured (tag1); tag0 (terminal raw bytes, possibly streamed transitionally) is ignored.
           //   seq was already advanced above (one seq space) and is also told to the accumulator — a held check reply may wait for it.
           if (chunk.tag !== FRAME_TAG_STRUCTURED_EVENT) {
-            if (acc.observeSeq(chunk.seq)) refreshQueued()
+            if (acc.observeSeq(chunk.seq)) publishNow()
             return
           }
           // tag1 payload = one StructuredEvent JSON.
           const boundariesBefore = acc.turnBoundaryCount()
-          const releasesAwaiting = acc.feed(chunk.bytes, chunk.seq)
+          const ranBefore = turnRuns()
+          // Hand display to turnDone only for frames `feed` says may release. `false` = ① not understood (unknown kind · malformed JSON): turnDone is not updated,
+          //   so releasing awaiting would use the previous turn's stale turnDone (true from the second turn) and the wait indicator would go off mid-response.
+          //   ② a tool end result (`ToolResult`): understood but not a response — codex keeps a running command alive after interrupt, so a late end landing right after a send
+          //   would turn off the new turn's wait indicator with no reply (ADR-0241).
+          if (acc.feed(chunk.bytes, chunk.seq)) releasesAwaiting = true
           // ADR-0244: a turn boundary frame (MessageDone · TurnEnd, any outcome) lifts 「interrupting」. Measured on the frame, not on the render (`streaming`):
           //   if an end event and the next turn's first frame batch into one render, `streaming` never draws false and the next turn's Esc is ignored.
           //   ★Do not measure by the accumulator's not-end → end transition★: a turn interrupted right after a send (accumulator still reading the previous end) has none.
           // ★Frames before the first 'live' are not counted★: a new view's empty accumulator rebuilds history through every old turn end, lifting early the indicator
           //   of a turn being interrupted from another view (a second Esc would send a second interrupt). Later same-incarnation re-buffering frames may count — they passed the seq filter, so are new to this view.
-          if (caughtUp && acc.turnBoundaryCount() !== boundariesBefore) useInterruptStore.getState().end(agentId)
-          // New reference (the accumulator mutates its array in place) to guarantee a re-render. Drawn regardless of the return value — a frame that does not release the wait may still have changed an earlier row.
-          setItems([...acc.snapshot()])
-          refreshQueued()
-          setTurnDone(acc.isTurnDone())
-          setUnendedHistory(acc.isUnendedHistory())
-          // Hand display to turnDone only for frames `feed` says may release. `false` = ① not understood (unknown kind · malformed JSON): turnDone is not updated,
-          //   so releasing awaiting would use the previous turn's stale turnDone (true from the second turn) and the wait indicator would go off mid-response.
-          //   ② a tool end result (`ToolResult`): understood but not a response — codex keeps a running command alive after interrupt, so a late end landing right after a send
-          //   would turn off the new turn's wait indicator with no reply (ADR-0241).
-          if (releasesAwaiting) setAwaiting(false)
+          const endsTurn = caughtUp && acc.turnBoundaryCount() !== boundariesBefore
+          if (endsTurn) useInterruptStore.getState().end(agentId)
+          const runs = turnRuns()
+          // Drawn regardless of what `feed` returned — a frame that does not release the wait may still have changed an earlier row.
+          // ADR-0231: with an input queued and no turn running, the hand-over comes a moment later. Drawn before that, the input would end the wait of its own send and stand in the list only for that moment.
+          //   Not while interrupting (ADR-0244): an interrupt sent before the hand-over ends no turn, and only the wait row going off lifts it.
+          if (!runs && acc.snapshotQueued().length > 0 && pendingInterrupt(useInterruptStore.getState(), agentId) === undefined) drawing.defer()
+          else drawing.changed()
+          // A turn's end and its start are drawn at once.
+          //   End (ADR-0244): in the same step as the lift above — drawn later, the wait row and `data-rich-interruptible` would come back for a moment.
+          //   Start (ADR-0231): what is on the screen says that no turn runs, and the text may still stand in the queued list — drawn later, that would stay for the quiet time.
+          if (endsTurn || (caughtUp && !ranBefore && runs)) drawing.flush()
         },
         // ADR-0145: replay phase callback — 'live' = the client consumed the daemon's end-of-restore marker and emptied the buffer (protocolClient.flushToLive); a new agent
         //   with 0 history gets it too, so "restore end + 0 items" is exact. Lowered on 'buffering' and 'error' — spans where the empty state must not draw.
         (state, info) => {
           if (cancelled) return
+          drawing.flush() // ADR-0145 · ADR-0226: a phase is never drawn with rows missing that came before it.
           setReplayDone(state === 'live')
           setPhase(state)
           if (state === 'live') {
@@ -199,7 +250,8 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
             //   command during first buffering), invisible to the measurement above and the wait indicator. ★With an open turn, do not lift★ — that is the turn being interrupted from another view.
             if (!caughtUp && acc.isTurnDone()) useInterruptStore.getState().end(agentId)
             caughtUp = true
-            setContinuesConversation(info?.continuesConversation ?? false)
+            continues = info?.continuesConversation ?? false
+            setContinuesConversation(continues)
             // No marker → cannot tell which incarnation the reply belongs to, so no check (list as the ring gave it).
             if (info?.epoch !== undefined) reconcileQueued(info.epoch)
           } else {
@@ -214,6 +266,8 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
         // ★replayDone is not lowered★: this callback is where the new replay has arrived, 'live' follows in the same tick; the 'buffering' notification before it opens the restoring span (ADR-0145).
         () => {
           if (cancelled) return
+          drawing.drop() // What waits belongs to the incarnation being cleared.
+          releasesAwaiting = false
           // Item ids start over at 0, so a code block of the new history can keep the scroll offset of an old one with the same id — accepted.
           acc.reset()
           setItems([])
@@ -248,6 +302,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
 
     return () => {
       cancelled = true
+      drawing.drop()
       sub?.unsubscribe()
     }
     // viewId is the subscription key (ADR-0046). The incarnation is not in it (see the key comment above); `follow.pin` is stable for the whole mount (ADR-0242, `useScrollFollow`).
@@ -265,6 +320,10 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
     [agentId, subscriptionDown],
   )
   const interrupting = useInterruptStore((s) => pendingInterrupt(s, agentId) !== undefined)
+  // ADR-0244: an interrupt sent while a queued input still waits to be drawn (`defer` in the subscription effect) may end no turn either. Drawn now, the wait row goes off and lifts it.
+  useLayoutEffect(() => {
+    if (interrupting) drawingRef.current?.flush()
+  }, [interrupting])
 
   // ADR-0242 · TRD S21-chat-ux §4-5: expanding a non-last bundle releases follow — staying pinned would scroll down by the expanded height and push the pressed head off screen.
   //   The reference must be stable for StructuredTextView's memo to hold.
@@ -287,6 +346,7 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
     const text = input.trim()
     setInput('')
     if (REPIN_ON_SEND) follow.pin() // ADR-0242 · U4: keeps the reply to sent text from flowing off screen.
+    drawingRef.current?.flush() // A release that came before this send must not end the wait it opens.
     setAwaiting(true) // FIX 5b: switch to the streaming hint at once without waiting for the first byte
     setHasSent(true) // ADR-0145: a conversation has started, so the first-run screen is taken down (reverted below on failure)
     const token = ++sendSeqRef.current
@@ -320,11 +380,6 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
     return box === null ? undefined : provideWidgetHandler(box, 'chat.send', send)
   })
 
-  // Has at least one history row arrived? — first term ending the resume loading (ADR-0226).
-  //   ★Not items.length★: a resume's first live frame is usage, which draws no row. Turn dividers (separator) do not count either: closeTurn attaches an empty 12px spacer even
-  //   when the preceding item is only usage. ★Do not drop all of 'boundary'★ — the user bubble is also 'boundary' (StructuredTextView rowKindOf).
-  const hasHistoryRow = items.some((item) => isRenderedItem(item) && item.kind !== 'separator')
-
   // ADR-0145: empty state = restore-complete + 0 items + nothing sent on this subscription (0 items alone would flash the intro for sessions with history; hasSent covers the span after the first send before items fill).
   //   ADR-0226: a resumed incarnation may still receive history at restore end + 0 items, so it draws the loading panel instead.
   //   ADR-0231: queued input from another window or an LLM is not the first screen either.
@@ -332,21 +387,15 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
   const showEmpty =
     replayDone && !continuesConversation && !hasSent && items.length === 0 && !hasQueued
 
-  // ADR-0226: a resumed incarnation has not yet received history (independent of phase). Ends on the first row (hasHistoryRow — history or a delivered bubble) or on restart (new incarnation's clearing + 'live' false).
+  // ADR-0226: a resumed incarnation has not yet received history (independent of phase). Ends on the first row (hasRow — history or a delivered bubble) or on restart (new incarnation's clearing + 'live' false).
   // ADR-0231: ★do not use input (hasSent) to end it★ — text typed while connecting stands in the queued list, not as a row; lifting by input would show an empty panel before history.
-  const historyPending = continuesConversation && !hasHistoryRow
+  const historyPending = continuesConversation && !hasRow(items)
   // Draw the wait as a loading panel only when restore ended and there is no curtain (the absent curtain wins). ★No timer (ADR-0038)★ — if history never comes, this is the way out for input.
   const awaitingHistory = replayDone && historyPending && !agentUnavailable
 
-  // FIX 5: initial turnDone=false with empty items would show the streaming badge on a fresh slot, so require items.length>0; the real streaming signal and `awaiting` are kept.
-  //   ADR-0226: no wait indicator during history wait (it would overlap the loading panel). ★Gated by historyPending, not awaitingHistory★ — the panel briefly drops during 'buffering'
-  //   of a same-incarnation reattach or the absent curtain, which would flicker panel → indicator → panel.
-  //   ★The awaiting term stays outside the gate★: text typed while connecting does not lift the loading, and where no queued-list event comes (before the decision / unused path)
+  // ADR-0226: ★the awaiting term stays outside `showsTurn`★ — text typed while connecting does not lift the loading, and where no queued-list event comes (before the decision / unused path)
   //   this indicator is the only sign that sent text is pending.
-  // ADR-0226: nor while the rows of the history come in — its end is the first turn boundary, up to seconds after its first row.
-  //   ★Output the agent makes on its own after a resume that loaded nothing looks the same★ (rows, no boundary, no live bubble) and shows no indicator either; no prompt runs then, so there is nothing to interrupt.
-  const historyLoading = continuesConversation && unendedHistory
-  const streaming = awaiting || (!turnDone && items.length > 0 && !historyPending && !historyLoading)
+  const streaming = awaiting || showsTurn(items, turnDone, unendedHistory, continuesConversation)
 
   // ADR-0244: lift 「interrupting」 when the wait indicator goes off with no turn boundary — sent text stood in the queued list without opening a turn. Only on on → off (false at mount is not an end).
   const wasStreamingRef = useRef(streaming)
