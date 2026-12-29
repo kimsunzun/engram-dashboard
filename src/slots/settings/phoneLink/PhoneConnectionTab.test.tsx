@@ -36,6 +36,7 @@ const control = vi.hoisted(() => ({ start: vi.fn(async () => undefined as unknow
 vi.mock('../../../api/clientFactory', () => ({ agentClient: client, getDaemonControl: () => control }))
 
 import '../../../commands/peerCommands' // side-effect: peers.* registration
+import { en } from '../../../i18n/en'
 import { registerPhoneLinkCommands } from '../../../commands/phoneLinkCommands'
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
@@ -341,6 +342,26 @@ describe('the PC', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(el('phone-pc').textContent).toContain('No PC added yet.')
     vi.restoreAllMocks()
+  })
+})
+
+describe('a copy that failed', () => {
+  it.each([
+    ['Copy ID of the PC, under its group', () => menu('copy-id'), 'phone-pc'],
+    ["[Copy] of this phone's ID, beside it", () => click(within(el('phone-this')).getByRole('button', { name: en.peers.copy })), 'phone-this'],
+  ])('%s: it says so for a moment', async (_name, copy, group) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: () => Promise.reject(new Error('denied')) } })
+    try {
+      await mount()
+      await copy()
+      expect(within(el(group)).getByText(en.pcLink.copyFailed)).toBeTruthy()
+      await advance(1500)
+      expect(within(el(group)).queryByText(en.pcLink.copyFailed)).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+      warn.mockRestore()
+    }
   })
 })
 

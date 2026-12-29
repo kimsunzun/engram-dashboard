@@ -31,6 +31,8 @@ interface FieldText {
   help?: ReactNode
   /** What is wrong with the value; set = the field is invalid. */
   error?: ReactNode
+  /** The value is wrong and the caller says why elsewhere (`SettingsField`'s `error`). */
+  invalid?: boolean
   /** The error is a box over what is below the field, for a field with no room under it; answers where the field can be seen, in window coordinates. */
   errorOver?: () => Rect
   /** Monospace, for an ID. */
@@ -96,7 +98,7 @@ export interface TextFieldProps extends FieldText, Omit<ComponentPropsWithoutRef
   ref?: Ref<HTMLInputElement>
 }
 
-export function TextField({ label, help, error, errorOver, mono, disabled, width, testId, className, readOnly, ...rest }: TextFieldProps) {
+export function TextField({ label, help, error, invalid, errorOver, mono, disabled, width, testId, className, readOnly, ...rest }: TextFieldProps) {
   const groupOff = useContext(GroupOffContext)
   const off = groupOff || disabled
   const { id, describedBy, frame } = useFieldFrame({ label, help, error, errorOver, width, testId }, { id: rest.id, describedBy: rest['aria-describedby'] })
@@ -107,7 +109,7 @@ export function TextField({ label, help, error, errorOver, mono, disabled, width
       {...(groupOff && UNHEARD)}
       id={id}
       aria-describedby={describedBy}
-      aria-invalid={hasContent(error) || undefined}
+      aria-invalid={invalid || hasContent(error) || undefined}
       aria-disabled={off || undefined}
       readOnly={off || readOnly}
       data-mono={mono ? '' : undefined}
@@ -121,7 +123,7 @@ export interface TextAreaProps extends FieldText, Omit<ComponentPropsWithoutRef<
   ref?: Ref<HTMLTextAreaElement>
 }
 
-export function TextArea({ label, help, error, errorOver, mono, disabled, width, testId, className, readOnly, ...rest }: TextAreaProps) {
+export function TextArea({ label, help, error, invalid, errorOver, mono, disabled, width, testId, className, readOnly, ...rest }: TextAreaProps) {
   const groupOff = useContext(GroupOffContext)
   const off = groupOff || disabled
   const { id, describedBy, frame } = useFieldFrame({ label, help, error, errorOver, width, testId }, { id: rest.id, describedBy: rest['aria-describedby'] })
@@ -132,7 +134,7 @@ export function TextArea({ label, help, error, errorOver, mono, disabled, width,
       {...(groupOff && UNHEARD)}
       id={id}
       aria-describedby={describedBy}
-      aria-invalid={hasContent(error) || undefined}
+      aria-invalid={invalid || hasContent(error) || undefined}
       aria-disabled={off || undefined}
       readOnly={off || readOnly}
       data-mono={mono ? '' : undefined}

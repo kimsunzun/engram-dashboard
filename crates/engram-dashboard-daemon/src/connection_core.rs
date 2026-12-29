@@ -460,7 +460,7 @@ impl ConnectionCore {
             // ADR-0372: the language of the daemon's own dialogs. No answer — the shell does not wait on it.
             AgentCommand::SetUiLanguage { language } => {
                 self.control_registry.set_ui_language(&language);
-                // The app's request cards carry the question in this language too (ADR-0394) — rebuild them now.
+                // The requests in the app's peer state carry the question in this language too (ADR-0394) — rebuild it now.
                 self.peer_state.nudge();
             }
             // ADR-0394, ADR-0468: the shell's subscription (its UI is built), which also routes the questions to the app. No answer —

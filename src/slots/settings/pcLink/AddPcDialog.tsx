@@ -48,8 +48,9 @@ import { Spinner } from '../../../components/ui/Spinner'
 import { t, type StringKey } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
+import { useBlocked } from './pageBlock'
 import { pcNameError } from './pcName'
-import { groupId, NoticeLine, pcsMayLink, peerCall, Sentence, type Notice } from './peerUi'
+import { DialogLine, EndpointProblem, groupId, pcsMayLink, peerCall, refusedAt, Sentence, useForgetNotice, type Notice } from './peerUi'
 
 /**
  * How long the add dialog waits for the new PC, from the `peers.add` answer: the daemon's connect deadline (`CONNECT_TIMEOUT`, 20 s, in
@@ -163,6 +164,8 @@ export function AddPcDialog({
   const [round, setRound] = useState(0)
   const [refusal, setRefusal] = useState<Notice | undefined>(undefined)
   const [outcome, setOutcome] = useState<Outcome | null>(null)
+  const blocked = useBlocked()
+  useForgetNotice(refusal, () => setRefusal(undefined))
   const wait = useDaemonWait()
   const mounted = useRef(false)
   // The state as of now, for the answer of a command started from an older render.
@@ -191,6 +194,9 @@ export function AddPcDialog({
     formError ??
     (parsed !== null && parsed === alreadyAdded && state.pcs.some(pc => pc.id === parsed) ? t('pcLink.alreadyAdded') : null)
   const nameError = pcNameError(nameText.trim())
+  const refused = refusedAt(refusal)
+  /** What the daemon refused about the value of a field. */
+  const refusedIn = (field: 'id' | 'name' | 'address') => (refused?.field === field ? refused.words : null)
   // The name it was, or will be, added under.
   const shownName = nameText.trim() !== '' ? nameText.trim() : (parsed ?? '').slice(-8)
 
@@ -269,7 +275,7 @@ export function AddPcDialog({
   }, [broadcasts]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const add = async () => {
-    if (parsed === null || idError !== null || nameError !== null) return
+    if (parsed === null || idError !== null || nameError !== null || blocked) return
     const id = parsed
     const name = nameText.trim() === '' ? id.slice(-8) : nameText.trim()
     const address = direct ? addressText.trim() : ''
@@ -393,12 +399,13 @@ export function AddPcDialog({
       {label}
     </Button>
   )
-  const turnOn = (
+  // Not the reason while the page is blocked.
+  const turnOn = !blocked && (
     <div role="alert" data-testid="pc-add-turn-on">
       <div>{t('pcLink.turnOnHint')}</div>
       {state.endpoint === 'error' && state.endpoint_error !== null && (
         <div>
-          <Sentence text={t('peers.endpointError', { error: '{error}' })} values={{ error: state.endpoint_error }} />
+          <EndpointProblem state={state} />
         </div>
       )}
     </div>
@@ -419,7 +426,7 @@ export function AddPcDialog({
               spellCheck={false}
               readOnly={adding}
               value={idText}
-              error={!adding && idError}
+              error={!adding && (idError ?? refusedIn('id'))}
               onChange={e => {
                 setIdText(idShown(e.target.value))
                 setRefusal(undefined)
@@ -428,11 +435,11 @@ export function AddPcDialog({
             <TextField
               testId="pc-add-name"
               label={t('pcLink.name')}
-              help={<Sentence text={t('pcLink.nameHelp', { name: '{name}' })} values={{ name: shownName }} />}
+              help={refusedIn('name') === null && <Sentence text={t('pcLink.nameHelp', { name: '{name}' })} values={{ name: shownName }} />}
               readOnly={adding}
               value={nameText}
               placeholder={parsed !== null ? parsed.slice(-8) : undefined}
-              error={!adding && nameError !== null && t(nameError)}
+              error={!adding && (nameError !== null ? t(nameError) : refusedIn('name'))}
               onChange={e => {
                 setNameText(e.target.value)
                 setRefusal(undefined)
@@ -442,7 +449,8 @@ export function AddPcDialog({
             <TextField
               testId="pc-add-address"
               label={t('pcLink.addressOptional')}
-              help={direct ? t('pcLink.addressHelp') : t('pcLink.addressOff')}
+              help={refusedIn('address') === null && (direct ? t('pcLink.addressHelp') : t('pcLink.addressOff'))}
+              error={refusedIn('address')}
               disabled={!direct}
               readOnly={adding}
               value={addressText}
@@ -462,7 +470,7 @@ export function AddPcDialog({
               testId="pc-add-submit"
               wait={wait}
               tag="add"
-              disabled={adding || parsed === null || idError !== null || nameError !== null}
+              disabled={adding || blocked || parsed === null || idError !== null || nameError !== null}
               label={t('pcLink.add')}
               busyLabel={t('pcLink.adding')}
               onClick={() => void add()}
@@ -521,6 +529,7 @@ export function AddPcDialog({
               tag="retry"
               label={t('pcLink.tryAgain')}
               busyLabel={t('pcLink.retrying')}
+              disabled={blocked}
               onClick={() => void retry()}
             />
           </>
@@ -562,7 +571,7 @@ export function AddPcDialog({
       onBack={dismissible ? onClose : 'must-answer'}
     >
       {body}
-      <NoticeLine notice={refusal} />
+      <DialogLine notice={refused !== null && question === 'form' ? undefined : refusal} />
     </Dialog>
   )
 }

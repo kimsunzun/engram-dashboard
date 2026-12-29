@@ -26,6 +26,7 @@ import WindowLayout from '../components/layout/WindowLayout'
 // ★Single source★: parsing this window's label uses viewStore's shared helper (WindowLayout · useCurrentViewId ·
 //   SlotContextMenu share the same decision — §5 control surface consistency).
 import { readWindowLabelFromHash } from '../store/viewStore'
+import ApprovalPopup from '../slots/settings/pcLink/ApprovalPopup'
 
 export default function PopoutPage() {
   // Fixed once from URL `?window=` — unchanged for the window's lifetime. If it is not a popup route it falls back to 'main', but
@@ -56,6 +57,7 @@ export default function PopoutPage() {
           }
         />
       </div>
+      <ApprovalPopup openedOnly />
     </div>
   )
 }

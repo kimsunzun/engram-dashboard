@@ -1420,7 +1420,7 @@ mod tests {
         task.abort();
     }
 
-    /// A language switch rebuilds the app's peer state — its request cards carry the question in the UI language (ADR-0394, ADR-0406).
+    /// A language switch rebuilds the app's peer state — its requests carry the question in the UI language (ADR-0394, ADR-0406).
     #[tokio::test]
     async fn a_language_switch_re_sends_the_peer_state() {
         let hub = crate::peer_state::PeerStateHub::new();

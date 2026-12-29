@@ -8,10 +8,11 @@ import type { PeerStatePhone } from '../../../../crates/engram-dashboard-protoco
 import { RowMenu } from '../../../components/ui/RowMenu'
 import { SettingsGroup, SettingsRow } from '../../../components/ui/SettingsParts'
 import { t } from '../../../i18n'
+import { useBlocked } from './pageBlock'
 import type { PcDialogRequest } from './PcDialogs'
 import { Outside } from './peerUi'
 import { PHONE_REMOVAL, RemovableRows, RemovalNotice, type RemovalLine, type RowRemoval } from './removal'
-import { ago, StateDot, useLostFocus } from './rowParts'
+import { ago, EmptyRow, StateDot, useLostFocus } from './rowParts'
 
 export function PhonesSection({
   state,
@@ -29,11 +30,13 @@ export function PhonesSection({
   accessNotSaved: boolean
 }) {
   const [line, setLine] = useState<RemovalLine | undefined>(undefined)
+  const blocked = useBlocked()
   const phones = state.phones ?? []
   return (
     <SettingsGroup
       title={t('phones.title')}
       testId="phones"
+      off={blocked}
       note={
         <>
           {accessNotSaved && (
@@ -42,13 +45,13 @@ export function PhonesSection({
             </div>
           )}
           <div data-testid="phones-line">
-            <RemovalNotice what={PHONE_REMOVAL} line={line} />
+            <RemovalNotice what={PHONE_REMOVAL} line={line} forget={() => setLine(undefined)} />
           </div>
         </>
       }
     >
       {access}
-      {phones.length === 0 && <SettingsRow name={<span className="text-muted">{t('phones.none')}</span>} />}
+      {phones.length === 0 && <EmptyRow>{t('phones.none')}</EmptyRow>}
       <RemovableRows what={PHONE_REMOVAL} entries={phones} page={page} showLine={setLine}>
         {(phone, removal) => (
           <PhoneRow key={phone.id} phone={phone} onRename={() => openDialog({ kind: 'renamePhone', id: phone.id })} removal={removal} />

@@ -10,6 +10,7 @@ import { useDaemonWait } from '../../../components/ui/daemonWait'
 import { SendButton } from '../../../components/ui/SendButton'
 import { SettingsGroup, SettingsRow } from '../../../components/ui/SettingsParts'
 import { t } from '../../../i18n'
+import { useBlocked } from './pageBlock'
 import { HOLD_MS, NoticeLine, noKeyRepeat, Outside, type Notice, type RunCommand } from './peerUi'
 import { ago, AnnouncedName, endOf, sectionOf, useLostFocus } from './rowParts'
 
@@ -52,6 +53,7 @@ export function KnocksSection({
   onAdd: (knock: Knock) => void
 }) {
   const words = ASKING[kind]
+  const blocked = useBlocked()
   const knocks = state.knocks.filter(knock => kindOf(knock) === kind)
   // A knock row that goes with the focus in it (ignored, added, evicted) hands the focus on instead of dropping it to the page: the
   //   [Ignore] of the nearest row still listed — the first after it in the old order, else the nearest before — else the section's
@@ -60,7 +62,7 @@ export function KnocksSection({
   // The rows' order as last shown — read when the focused row has gone, before this render's order replaces it.
   const shownOrder = useRef<string[]>([])
   const [holdsFocus, setHoldsFocus] = useState(false)
-  // ★A row keeps its place from the press of its [Ignore]★, as a request card does (`RequestList`): the push that answers the ignore takes the
+  // ★A row keeps its place from the press of its [Ignore]★: the push that answers the ignore takes the
   //   row away, often before the reply, and the second click of a double click would ignore the next PC.
   const [held, setHeld] = useState<{ knock: Knock; index: number }[]>([])
   const rows: { knock: Knock; gone: boolean }[] = knocks.map(knock => ({ knock, gone: false }))
@@ -103,6 +105,7 @@ export function KnocksSection({
     <SettingsGroup
       title={t(words.title)}
       testId={words.testId}
+      off={blocked}
       note={notice && <NoticeLine notice={notice} />}
       onFocus={() => setHoldsFocus(true)}
       onBlur={e => {

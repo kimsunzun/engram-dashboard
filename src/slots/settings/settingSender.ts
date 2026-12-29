@@ -9,6 +9,8 @@
 // ★A refusal or no answer★: a typed value stays, with the problem beside it; any other value (a switch) goes back to the daemon's state. After no
 //   answer the state is read again first — a value found there has landed and is no problem. A value the daemon's state comes to hold is
 //   not refused any more.
+// ★A control that is off holds nothing of its own★ (`Host.off`): what was typed or refused goes, a send that comes back refused leaves nothing, and a leave
+//   sends nothing — a value out of sight must not go out later.
 // DOM-free: the component's part is `Host`.
 
 import { refusalOf, type Refusal } from '../../components/ui/daemonWait'
@@ -36,6 +38,8 @@ export interface Host<F extends SettingFields> {
   word(field: string, value: SettingValue): SettingValue
   /** The value is one the screen itself refuses: it stays typed and is never sent. */
   refuses(field: string, value: SettingValue): boolean
+  /** Unavailable now: it shows what the daemon has (head). Its host calls [`SettingSender.drop`] as this turns on. */
+  off: boolean
   /**
    * Sends the worded values; rejects when they did not land. Resolves with the values as they landed when the answer says them, else with
    * nothing. `superseded()` = a newer value of one of these fields waits.
@@ -120,6 +124,18 @@ export class SettingSender<F extends SettingFields> {
     this.changed()
   }
 
+  /** Back to the daemon's values, but for what is on its way; its problem goes too. */
+  drop(): void {
+    let changed = this.problem !== null
+    this.problem = null
+    for (const [field, own] of this.own) {
+      if (own.state === 'sent') continue
+      this.own.delete(field)
+      changed = true
+    }
+    if (changed) this.changed()
+  }
+
   /** A typed value the daemon does not have — a leave drops it. */
   pending(): boolean {
     return [...this.own].some(([field, own]) => own.state !== 'sent' && !this.same(field, own.value, this.known(field)))
@@ -170,7 +186,7 @@ export class SettingSender<F extends SettingFields> {
   private take(states: readonly Own['state'][]): SettingFields {
     const patch: SettingFields = {}
     const host = this.host()
-    if (host.saved === null) return patch
+    if (host.saved === null || host.off) return patch
     for (const field of host.typed) {
       const own = this.own.get(field)
       if (own === undefined || !states.includes(own.state) || host.refuses(field, own.value)) continue
@@ -247,7 +263,7 @@ export class SettingSender<F extends SettingFields> {
     for (const field of Object.keys(patch)) {
       const own = this.own.get(field)
       if (own?.state !== 'sent') continue
-      if (this.host().typed.includes(field)) this.own.set(field, { value: own.value, state: 'typed' })
+      if (this.host().typed.includes(field) && !this.host().off) this.own.set(field, { value: own.value, state: 'typed' })
       else this.own.delete(field)
     }
   }
@@ -269,7 +285,11 @@ export class SettingSender<F extends SettingFields> {
       for (const field of about) this.own.delete(field)
       return
     }
-    const { typed } = this.host()
+    const { typed, off } = this.host()
+    if (off) {
+      for (const field of about) this.own.delete(field)
+      return
+    }
     // The state came to hold it while the send was out. By `known`: after a newer answer the state may still be the one from before it.
     const held = about.every(field => !typed.includes(field) && this.same(field, patch[field], this.known(field)))
     for (const field of about) {

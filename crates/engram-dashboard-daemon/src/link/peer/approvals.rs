@@ -26,7 +26,7 @@
 //!   from the start.
 //!   ★A yes binds to what that question showed★ (ADR-0552 decision 3): both questions keep the list they were written from ([`SystemKey`]) and
 //!   hand it back with the yes; the store takes that list or none. When the state shows another one, the question is replaced by a new one, a
-//!   question put off included. The adopt question's third answer = "start fresh" (a new identity instead of the saved one).
+//!   question put off included. The adopt question's third answer = "Start with a new ID" (a new identity instead of the saved one).
 //! - ★While the state blocks the area ([`PeerStatus::blocks`]), an agent's request is listed but not asked★ (ADR-0586 decision 6), on neither route: it could not be
 //!   applied, and it would lie over what ends the block. One being asked when the block begins is taken back unanswered; all are asked once it ended,
 //!   written anew from the state then ([`Approvals::settle`]) — but a new-key request goes when this PC got a new ID meanwhile, which the agent learns
@@ -409,7 +409,7 @@ pub(crate) enum NoRequest {
     Unknown,
     /// The peer link has not started, so nothing can be applied (the request stays).
     NotRunning,
-    /// "Start fresh" answers only the adopt question (the request stays).
+    /// "Start with a new ID" answers only the adopt question (the request stays).
     NotAdopt,
     /// The answer names another asking than the one listed now — it was put off, asked again or rewritten since — or the request is about to be
     ///   asked, a block having just ended (the request stays).
@@ -1043,7 +1043,7 @@ impl Approvals {
     }
 
     /// The dialog's answer to the question it showed — the same consume, then the same application. The adopt question's third
-    ///   choice is "start fresh".
+    ///   choice is "Start with a new ID".
     fn answer_question(&self, question: QuestionId, answer: Answer) {
         let now = self.clock.now();
         let stopped = read(&self.stopped);

@@ -1,8 +1,10 @@
 // What the lists of the PC connection page share — PCs, phones, those asking to connect, nearby PCs: how long ago, a name from outside, and where the
 //   focus goes when a row leaves with it.
 
-import { useLayoutEffect, useRef, type RefObject } from 'react'
+import { useContext, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 
+import { GroupOffContext } from '../../../components/ui/groupOff'
+import { SettingsRow } from '../../../components/ui/SettingsParts'
 import { perLanguage } from '../../../i18n/intlLocale'
 import { idEnd, Outside } from './peerUi'
 
@@ -21,6 +23,20 @@ export function ago(ms: number, now: number = Date.now()): string {
 /** The element of the page marked `testId` — a settings part hands out no ref of its own. */
 export function sectionOf(page: RefObject<HTMLElement | null>, testId: string): HTMLElement | null {
   return page.current?.querySelector<HTMLElement>(`[data-testid="${testId}"]`) ?? null
+}
+
+/** For an element in the line that says what blocks the page: finds the [Copy] of this PC's ID, which stays when the line goes with the focus; `null` = not there. */
+export function idCopyBeside(el: Element | null): (() => HTMLElement | null) | null {
+  const page = el?.closest(`[data-testid="${STATE_LINE}"]`)?.closest('[data-testid="settings-pc-connection"]')
+  return page ? () => page.querySelector<HTMLElement>(`[data-testid="${ID_COPY}"]`) : null
+}
+export const STATE_LINE = 'pc-state-line'
+export const ID_COPY = 'pc-id-copy'
+
+/** What a list says when it has no row, dimmed one step — or as the rest of its group, when that is off. */
+export function EmptyRow({ children }: { children: ReactNode }) {
+  const off = useContext(GroupOffContext)
+  return <SettingsRow name={<span className={off ? undefined : 'text-muted'}>{children}</span>} />
 }
 
 /** The colour of the state beside its word, which says it: connected, something to do, not connected. */

@@ -27,7 +27,7 @@ import { SendButton } from '../../../components/ui/SendButton'
 import { t } from '../../../i18n'
 import { usePeerStore } from '../../../store/peerStore'
 import { pcNameError } from './pcName'
-import { groupId, NoticeLine, Outside, peerCall, Sentence } from './peerUi'
+import { DialogLine, groupId, Outside, peerCall, refusedAt, Sentence, type Notice } from './peerUi'
 import { useDialogSubmit } from './useDialogSubmit'
 
 /**
@@ -120,6 +120,14 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
     },
   })
 
+  const refused = refusedAt(save.notice)
+  const refusedName = refused?.field === 'name' ? refused.words : null
+  const refusedAddress = refused?.field === 'address' ? refused.words : null
+  // ADR-0519: what an address refused after the rename does not say by itself is that the name was saved.
+  const renamed = save.notice?.kind === 'failed' && save.notice.refusal.tag === 'setAddressAfterRename'
+  const line: Notice | undefined =
+    refusedName === null && refusedAddress === null ? save.notice : renamed ? { kind: 'line', key: 'pcLink.refusedSetAddressAfterRename' } : undefined
+
   return (
     <Dialog
       testId="pc-edit-overlay"
@@ -143,8 +151,8 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
           ref={nameField}
           testId="pc-edit-name"
           label={t('pcLink.name')}
-          help={<Sentence text={t('pcLink.nameHelp', { name: '{name}' })} values={{ name: name.text.trim() }} />}
-          error={!gone && nameError !== null && t(nameError)}
+          help={refusedName === null && <Sentence text={t('pcLink.nameHelp', { name: '{name}' })} values={{ name: name.text.trim() }} />}
+          error={!gone && (nameError !== null ? t(nameError) : refusedName)}
           readOnly={gone || save.waiting}
           value={name.text}
           onBlur={name.blur}
@@ -159,7 +167,7 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
         label={t('pcLink.addressOptional')}
         help={
           <>
-            <div>{direct ? t('pcLink.addressHelp') : t('pcLink.addressOff')}</div>
+            {refusedAddress === null && <div>{direct ? t('pcLink.addressHelp') : t('pcLink.addressOff')}</div>}
             {inUse !== null && (
               <div data-testid="pc-edit-address-in-use">
                 <Sentence
@@ -170,6 +178,7 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
             )}
           </>
         }
+        error={refusedAddress}
         disabled={!direct}
         readOnly={gone || save.waiting}
         value={address.text}
@@ -192,7 +201,7 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
           {t('pcLink.alreadyRemoved')}
         </p>
       )}
-      <NoticeLine notice={save.notice} />
+      <DialogLine notice={line} />
       {readFailed && (
         <p role="status" data-testid="pc-edit-read-failed">
           {t('pcLink.readFailedStale')}

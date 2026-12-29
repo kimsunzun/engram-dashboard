@@ -21,10 +21,12 @@ import {
   ProblemText,
   RequestBody,
   RequestButtons,
+  RequestTitle,
   groupId,
   noticeOf,
   peerCall,
   refusalLine,
+  RunLine,
   type PeerOp,
 } from './peerUi'
 
@@ -150,6 +152,42 @@ describe('RequestBody (ADR-0549)', () => {
     expect(screen.getByTestId('peers-request-changes').textContent).toBe('"laptop" → "office"')
   })
 
+  it('without a heading (an older daemon) the kind is the title and the summary stands in the body', () => {
+    render(<RequestTitle request={question({ heading: '' })} />)
+    expect(screen.getByText(t('peers.kindAdd'))).toBeTruthy()
+    render(<RequestBody request={question({ heading: '', summary: 'add PC office (bbbb…)', lines: [] })} />)
+    expect(screen.getByText('add PC office (bbbb…)')).toBeTruthy()
+    cleanup()
+    render(<RequestBody request={question({ summary: 'add PC office (bbbb…)' })} />)
+    expect(screen.queryByText('add PC office (bbbb…)')).toBeNull()
+  })
+
+  it('an agent without a name is said without an empty name part; a name the daemon quoted keeps its quotes', () => {
+    const agent = { agent_id: '6f1c2a90-0000-4000-8000-000000000001' }
+    const { container } = render(<RequestBody request={question({ ...agent, agent_name: null })} />)
+    expect(container.textContent).toContain(t('peers.askedByNoName', { id: '6f1c2a90' }))
+    render(<RequestBody request={question({ ...agent, agent_name: '"builder"' })} />)
+    expect(screen.getByText('"builder"').matches('bdi[data-outside]')).toBe(true)
+  })
+
+  // ADR-0586: a run of PCs in one column does not say where one ends.
+  it.each([
+    [
+      'the changed list: phones, PCs and the network settings',
+      [['Phones', '2'], ['Phone', '"a"'], ['Phone ID', ID], ['Phone', '"b"'], ['Phone ID', ID], ['PC list', '2'], ['PC name', '"c"'], ['PC ID', ID], ['Direct address', 'none'], ['PC name', '"d"'], ['PC ID', ID], ['Direct address', 'none'], ['Connect with other PCs', 'on'], ['Local network', 'on']],
+      ['Phone "a"', 'Phone "b"', 'PC list 2', 'PC name "c"', 'PC name "d"', 'Connect with other PCs on'],
+    ],
+    [
+      'the old ID: phones and their switch',
+      [['Machine ID', '"m"'], ['Phones', '1'], ['Phone', '"a"'], ['Phone ID', ID], ['Allow phones to connect', 'on']],
+      ['Phone "a"', 'Allow phones to connect on'],
+    ],
+    ['an agent\'s request', [['PC name', '"c"'], ['Direct address', 'none']], []],
+  ])('each PC and phone stands apart — %s', (_name, lines, apart) => {
+    render(<RequestBody request={question({ title_text: 'question', changes: lines.map(([label, to]) => ({ label, to: to === ID ? groupId(ID) : to })) })} />)
+    expect([...screen.getByTestId('peers-request-changes').children].filter(el => el.classList.contains('mt-2.5')).map(el => el.textContent)).toEqual(apart)
+  })
+
   it('a daemon without the fields: its finished lines and who asks', () => {
     render(<RequestBody request={question()} />)
     expect(screen.getByTestId('peers-request-lines').textContent).toBe('the finished text')
@@ -178,7 +216,7 @@ describe('the notice for a new ID — by the operation the daemon names (`id_cha
   it.each([
     ['the tab\'s own [Make a new ID key…] that made a new key', 'peers.regenerateKey', 'new_key', 'regenerated'],
     ['the tab\'s own [Make a new ID key…] the daemon turned into a fresh start', 'peers.regenerateKey', 'fresh', 'startedFresh'],
-    ['[Start fresh] on the adopt question', 'peers.approve', 'fresh', 'startedFresh'],
+    ['[Start with a new ID] on the adopt question', 'peers.approve', 'fresh', 'startedFresh'],
     ['an approved agent new-key request done as a new key', 'peers.approve', 'new_key', 'regenerated'],
     ['an approved agent new-key request done as a fresh start', 'peers.approve', 'fresh', 'startedFresh'],
   ] as const)('%s shows its whole line with the grouped ID', (_, command, idChange, key) => {
@@ -275,7 +313,7 @@ describe('a refusal line (ADR-0519)', () => {
     ['CONFLICT, a re-ask outcome this build does not know', 'CONFLICT', { reason: 'reasked', reask: 'later' }, undefined],
     ['a link reason on a code it does not go with', 'INTERNAL', { reason: 'link_off' }, 'pcLink.refusalTryAgain'],
     ['a re-ask reason on a code it does not go with', 'INTERNAL', { reason: 'reasked', reask: 'asked' }, 'pcLink.refusalTryAgain'],
-    // ADR-0586 decision 4: known, with no line of their own here.
+    // ADR-0586 decision 4: the page has a sentence of its own for these (below); this is what a reason without its typed field reads as.
     ['CONFLICT, blocked', 'CONFLICT', { reason: 'blocked', state: 'list_corrupt' }, undefined],
     ['CONFLICT, the list not writable', 'CONFLICT', { reason: 'list_not_writable' }, undefined],
     ['CONFLICT, link busy', 'CONFLICT', { reason: 'link_busy' }, undefined],
@@ -306,6 +344,41 @@ describe('a refusal line (ADR-0519)', () => {
     ['newKey', false],
   ] as const)('INVALID_ARGUMENT on %s asks to check the value only when it sends a typed value', (op, input) => {
     expect(answer('INVALID_ARGUMENT', undefined, op).action).toBe(input ? 'pcLink.refusalCheckValue' : undefined)
+  })
+
+  // ADR-0586 decision 4.
+  it.each<[string, string, Record<string, unknown>, PeerOp, string]>([
+    ['blocked', 'CONFLICT', { reason: 'blocked', state: 'list_corrupt' }, 'add', `${en.pcLink.refusedAdd} ${en.peers.stateListCorrupt}`],
+    ['blocked by a list that cannot be read, whatever the cause', 'CONFLICT', { reason: 'blocked', state: 'list_refused' }, 'remove', `${en.pcLink.refusedRemove} ${en.peers.stateListRefused}`],
+    ['link busy', 'CONFLICT', { reason: 'link_busy' }, 'redial', en.pcLink.linkBusy],
+    ['a server address, at a switch', 'INVALID_ARGUMENT', { reason: 'bad_value', field: 'relay' }, 'networkSwitch', en.pcLink.switchHeldBack.replace('{field}', en.pcLink.methodRelay)],
+    ['an address, away from its field', 'INVALID_ARGUMENT', { reason: 'bad_value', field: 'address' }, 'setAddress', `${en.pcLink.refusedSetAddress} ${en.pcLink.badAddress}`],
+    ['a PC name', 'INVALID_ARGUMENT', { reason: 'bad_value', field: 'name' }, 'rename', `${en.pcLink.refusedRename} ${en.pcLink.nameCharacters}`],
+    ['a phone name, by the phones\' rule', 'INVALID_ARGUMENT', { reason: 'bad_value', field: 'name' }, 'phoneRename', `${en.phones.refusedRename} ${en.phones.nameCharacters}`],
+    ['a name another PC has', 'CONFLICT', { reason: 'name_taken', kind: 'pc' }, 'phoneAdd', en.pcLink.nameTaken],
+    ['a name a phone has', 'INVALID_ARGUMENT', { reason: 'name_taken', kind: 'phone' }, 'add', en.phones.nameTaken],
+    ['a PC listed already', 'INVALID_ARGUMENT', { reason: 'already_listed', kind: 'pc' }, 'add', en.pcLink.alreadyAdded],
+    ['a phone listed already', 'CONFLICT', { reason: 'already_listed', kind: 'phone' }, 'phoneAdd', en.phones.alreadyAdded],
+    ['this PC\'s own ID', 'INVALID_ARGUMENT', { reason: 'own_id', kind: 'pc' }, 'add', en.pcLink.ownId],
+  ])('%s: the page\'s own sentence and no English detail', (_name, code, args, tag, words) => {
+    render(<NoticeLine notice={{ kind: 'failed', refusal: { code, args, detail: 'daemon words', tag } }} />)
+    expect(screen.getByRole('status').textContent).toBe(words)
+  })
+
+  it.each([
+    ['a field this page does not know', { reason: 'bad_value', field: 'later' }],
+    ['a block without its state', { reason: 'blocked' }],
+  ])('%s falls back to head, action and detail', (_name, args) => {
+    const code = args.reason === 'blocked' ? 'CONFLICT' : 'INVALID_ARGUMENT'
+    render(<NoticeLine notice={{ kind: 'failed', refusal: { code, args, detail: 'daemon words', tag: 'add' } }} />)
+    expect(screen.getByRole('status').textContent).toMatch(/daemon words$/)
+  })
+
+  // ADR-0519: the answer was recorded, so no line that says otherwise replaces it.
+  it('a leave shows that an approval was used up, not the line for a request no longer waiting', () => {
+    const refusal = { code: 'NOT_FOUND', args: { reason: 'applied_failed' }, detail: 'no trusted PC has the ID', tag: 'answer' }
+    render(<RunLine result={{ outcome: 'failed', refusal, label: 'pcLink.noLongerWaiting' }} />)
+    expect(document.body.textContent).toBe(`${en.pcLink.refusedAppliedFailed} no trusted PC has the ID`)
   })
 
   it('the notice shows head, action and the detail as the cause — the cause isolated outside text, no code', () => {

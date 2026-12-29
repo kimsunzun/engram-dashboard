@@ -85,6 +85,18 @@ describe('SettingsField', () => {
     expect(field.getAttribute('aria-describedby')).toBe(screen.getByTestId('relay-help').id)
     expect(screen.getByTestId('relay-help').textContent).toBe('Leave empty to use the default.')
   })
+
+  it('what the value has to be takes the place of the help line and describes the field', () => {
+    render(
+      <SettingsField label="Server address" help="Leave empty to use the default." error="Enter an address." testId="relay">
+        {({ id, helpId }) => <TextField id={id} aria-describedby={helpId} testId="relay" invalid />}
+      </SettingsField>,
+    )
+    const field = screen.getByTestId('relay')
+    expect(screen.queryByTestId('relay-help')).toBeNull()
+    expect(screen.getByRole('alert').textContent).toBe('Enter an address.')
+    expect([field.getAttribute('aria-describedby'), field.getAttribute('aria-invalid')]).toEqual([screen.getByRole('alert').id, 'true'])
+  })
 })
 
 // `cond && <X/>`, an empty text and a list of nothing: a part draws no box, alert or gap for them.

@@ -854,7 +854,7 @@ describe('a press in a slot beside its terminal', () => {
     expect(fireEvent.mouseDown(margin('c1'))).toBe(true)
   })
 
-  it("a press on its scroll bar, which makes no mousedown: the focus comes with the ring", async () => {
+  it("a press on its scroll bar, which makes no mousedown: the slot takes the focus and becomes the focused slot", async () => {
     await open([tab('v1', beside(agent('c1'), agent('t2')))], 'chat-input-c1')
     fireEvent.click(at('term-t2').closest('.xterm')!)
     expect(focused()).toBe('term-t2')
@@ -1506,7 +1506,7 @@ describe('one slot over the whole tab', () => {
     expect(shell.calls).not.toContain('focus_slot')
   })
 
-  it('F6 to a content slot shows all slots by its focus write, and the focus and the ring arrive there', async () => {
+  it('F6 to a content slot shows all slots by its focus write, and the focus arrives there with the focused slot', async () => {
     await open([tab('v1', beside(agent('t1'), agent('t2')))], 'term-t1')
     await press('ctrl+shift+enter')
     let reply: unknown
@@ -1734,7 +1734,7 @@ describe('an agent chosen in the monitoring picker', () => {
   it.each([
     ['a terminal, its input', 'agent-t2', 'term-e1'],
     ['a chat, its root', 'agent-c1', 'chat-e1'],
-  ])('%s has the focus, and the ring is on that slot', async (_kind, agentId, target) => {
+  ])('%s has the focus, and that slot is the focused one', async (_kind, agentId, target) => {
     await open([tab('v1', beside(agent('t1'), empty('e1')))], 'term-t1')
     await pick('e1', agentId)
     expect(focused()).toBe(target)
@@ -1753,7 +1753,7 @@ describe('an agent chosen in the monitoring picker', () => {
   it.each([
     ['a click into another terminal', () => mousePress(at('term-t1'))],
     ['the focus going into another terminal by itself', async () => act(() => at('term-t1').focus())],
-  ])('%s before the slot shows the agent: the filled slot gets neither focus nor ring', async (_how, go) => {
+  ])('%s before the slot shows the agent: the filled slot neither gets the focus nor becomes the focused slot', async (_how, go) => {
     await open([tab('v1', beside(agent('t1'), empty('e1')))], 'term-t1')
     const end = holdAssignment()
     await pick('e1', 'agent-t2')
@@ -1793,7 +1793,7 @@ describe('an agent chosen in the monitoring picker', () => {
     expect([tabs()[0].focused, asked()]).toEqual(['t1', null])
   })
 
-  it('a click into the chat box of that slot meanwhile: the focus stays in it, and the ring is there', async () => {
+  it('a click into the chat box of that slot meanwhile: the focus stays in it, and it is the focused slot', async () => {
     await open([tab('v1', beside(agent('t1'), agent('c1')))], 'term-t1')
     const end = holdAssignment()
     await pick('c1', 'agent-c2')
@@ -1925,7 +1925,7 @@ describe('an agent chosen in the monitoring picker', () => {
     expect([focused(), tabs()[0].focused]).toEqual(['term-e1', 'e1'])
   })
 
-  it('a finger: the terminal gets no focus, a chat root does; the ring comes along', async () => {
+  it('a finger: the terminal gets no focus, a chat root does; it becomes the focused slot either way', async () => {
     mainPointer('finger')
     await open([tab('v1', beside(agent('t1'), beside(empty('e1'), empty('e2'))))])
     await pick('e1', 'agent-t2')
@@ -1982,7 +1982,7 @@ describe('an agent chosen in the monitoring picker', () => {
       expect([focused(), tabs()[0].focused, asked()]).toEqual([target, 'e1', null])
     })
 
-    it('another slot fills the tab: all slots show, and the focus and the ring are in the chosen one', async () => {
+    it('another slot fills the tab: all slots show, and the chosen one has the focus and is the focused slot', async () => {
       await open([tab('v1', beside(agent('t1'), empty('e1')))], 'term-t1')
       await press('ctrl+shift+enter')
       expect(drawnSlots()).toEqual(['t1'])
@@ -2067,7 +2067,7 @@ describe('an agent chosen in the monitoring picker', () => {
       expect([focused(), tabs()[0].focused]).toEqual(['term-t3', 't3'])
     })
 
-    it('F6 still on its way to another slot: the choice after it has the focus and the ring', async () => {
+    it('F6 still on its way to another slot: the choice after it has the focus and is the focused slot', async () => {
       await open([tab('v1', beside(agent('t1'), beside(agent('t3'), empty('e1'))))], 'term-t1')
       await press('ctrl+shift+enter')
       let runs!: () => void

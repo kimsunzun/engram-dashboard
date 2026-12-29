@@ -6,13 +6,15 @@
 //   outcome that comes after it is only logged (`daemonWait.tsx`), never the next dialog's.
 // Not for `AddPcDialog` (it goes on to wait for the new PC, and a pushed list can answer for the command) nor for the confirms of `removal.tsx` (their wait
 //   outlives the dialog).
+// ★While the page is blocked nothing is sent★ (`pageBlock.ts`): the button is off and the dialog keeps what was typed; its `DialogLine` says why.
 // ADR-0547
 
 import { useEffect, useRef, useState } from 'react'
 
 import { useDaemonWait, type DaemonWait } from '../../../components/ui/daemonWait'
 import type { DialogProps } from '../../../components/ui/Dialog'
-import type { Notice } from './peerUi'
+import { useBlocked } from './pageBlock'
+import { useForgetNotice, type Notice } from './peerUi'
 
 const NO_ANSWER = 'pcLink.noAnswerChange'
 const SEND = 'send'
@@ -43,6 +45,8 @@ export function useDialogSubmit({ send, onClose, onRefused }: DialogSubmitOption
   const wait = useDaemonWait()
   const [notice, setNotice] = useState<Notice | undefined>(undefined)
   const [sent, setSent] = useState(false)
+  const blocked = useBlocked()
+  useForgetNotice(notice, () => setNotice(undefined))
   const mounted = useRef(false)
   useEffect(() => {
     mounted.current = true
@@ -52,7 +56,7 @@ export function useDialogSubmit({ send, onClose, onRefused }: DialogSubmitOption
   }, [])
 
   const submit = async () => {
-    if (send === null) return
+    if (send === null || blocked) return
     const result = await wait.run(
       () => {
         setNotice(undefined)
@@ -84,6 +88,6 @@ export function useDialogSubmit({ send, onClose, onRefused }: DialogSubmitOption
       },
       onBack: wait.waiting ? 'must-answer' : onClose,
     },
-    button: { wait, tag: SEND, disabled: send === null, onClick: () => void submit() },
+    button: { wait, tag: SEND, disabled: send === null || blocked, onClick: () => void submit() },
   }
 }

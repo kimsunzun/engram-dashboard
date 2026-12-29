@@ -93,6 +93,28 @@ describe('a control in a group that is off', () => {
     expect(onPress).toHaveBeenCalledTimes(1)
   })
 
+  it('a row that is off alone: its control and its words, not the row beside it', () => {
+    const onPress = vi.fn()
+    render(
+      <SettingsGroup title="This PC">
+        <SettingsRow testId="off" name="Name" off control={<Button onClick={onPress}>a</Button>} />
+        <SettingsRow testId="on" name="ID" control={<Button onClick={onPress}>b</Button>} />
+      </SettingsGroup>,
+    )
+    press(screen.getByRole('button', { name: 'a' }))
+    expect(onPress).not.toHaveBeenCalled()
+    press(screen.getByRole('button', { name: 'b' }))
+    expect(onPress).toHaveBeenCalledTimes(1)
+    expect([screen.getByTestId('off').hasAttribute('data-off'), screen.getByTestId('on').hasAttribute('data-off')]).toEqual([true, false])
+  })
+
+  it('a row that is on in a group that is off is off', () => {
+    const onPress = vi.fn()
+    render(group(true, <Button onClick={onPress}>x</Button>))
+    press(screen.getByRole('button'))
+    expect(onPress).not.toHaveBeenCalled()
+  })
+
   it('the action beside the title is off too', () => {
     const onPress = vi.fn()
     render(

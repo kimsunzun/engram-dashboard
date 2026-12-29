@@ -185,10 +185,6 @@ function drawnPairs(theme: Theme): Pair[] {
   check(3, root, ['--tab-text-inactive'], { 'hovered tab-bar button': over(colour(root, '--tab-button-hover-bg'), tabBar) })
   check(4.5, root, ['--caption-close-hover-fg'], { 'hovered close button': colour(root, '--caption-close-hover-bg') })
 
-  // The requests card of the PC page (`PcConnectionTab.tsx`).
-  const requests = over(parseColor(`color-mix(in srgb, ${root.get('--status-blocked')} 12%, transparent)`), page)
-  check(4.5, root, ['--text', '--text-muted', '--status-danger'], { 'requests card': requests })
-
   // Reference graph: a node, its problem badge, the problem banner.
   const node = colour(root, '--graph-node-bg')
   check(4.5, root, [...root.keys()].filter(name => name.startsWith('--graph-kind-')), { 'graph node': node })

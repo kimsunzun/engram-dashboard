@@ -19,7 +19,7 @@ const laptop = (o = {}) => pc('laptop', { online: 'online', directory: 'connecte
 const office = (o = {}) => pc('office', { online: 'refused', ...o })
 const studio = (o = {}) => pc('studio', { online: 'offline', last_connected_ms: NOW - 3 * HOUR, ...o })
 const KNOCK_ACTION = 'PCs not on the trusted list tried to link (knocks) — a human pairs one only after its owner confirms its ID another way; an unknown ID is not a reason to add it (peer.ignore --id hides one until the daemon restarts)'
-const state = o => ({ state: 'ready', reason: null, id: ID.me, addresses: ['192.168.0.10:51377'], network: net(), name: 'my-pc', endpoint: 'up', endpoint_error: null, pcs: [], knocks: [], phone_access: false, phones: [], nearby: [], requests: [], actions: [], ...o })
+const state = o => ({ state: 'ready', retrying: false, endpoint_reason: null, reason: null, id: ID.me, addresses: ['192.168.0.10:51377'], network: net(), name: 'my-pc', endpoint: 'up', endpoint_error: null, pcs: [], knocks: [], phone_access: false, phones: [], nearby: [], requests: [], actions: [], ...o })
 const onList = o => state({
   pcs: [laptop(), office(), studio()],
   // No name: a knock's name is the one that ID announces on the same network (knock_row), and this one came over the relay.
@@ -34,7 +34,7 @@ const request = ({ id, kind, summary, title, changes, compare_id = null, consequ
   const det = [...details, { label: '에이전트', value: AG.builder.slice(0, 8) + '… · "builder"' }, { label: '요청 번호', value: id }]
   const blocks = [[...changes.map(line), ...(compare_id ? ['PC ID: ' + compare_id] : [])].join('\n'), consequence, notes.join('\n'), det.map(d => d.label + ': ' + d.value).join('\n')]
   return { request: id, kind, summary, agent_id: AG.builder, agent_name: '"builder"', origin: null, asked_at_ms: NOW - 5000, expires_in_s: 86395, title: 'Engram — 승인 필요', heading: title,
-    lines: blocks.filter(b => b !== '').join('\n\n').split('\n'), popup: true, title_text: title, changes, consequence, notes, details: det, compare_id, put_off: false, presentation: 1, takes_yes: true }
+    lines: blocks.filter(b => b !== '').join('\n\n').split('\n'), popup: true, title_text: title, changes, consequence, notes, details: det, compare_id, put_off: null, waits_for_ready: false, presentation: 1, takes_yes: true }
 }
 const askAdd = request({ id: '9c41e07ab52d', kind: 'add', summary: 'add PC "studio" (' + group(ID.studio) + ')',
   title: '「builder」 에이전트가 PC를 추가하려고 합니다',
@@ -47,7 +47,33 @@ const askRename = request({ id: '27f0b8d3e61c', kind: 'rename', summary: 'rename
   consequence: '허용하면 메일 주소도 바뀝니다. 에이전트@laptop(으)로는 더 이상 메일을 보낼 수 없습니다.', details: [{ label: 'PC ID', value: group(ID.laptop) }] })
 const asked = r => state({ pcs: [laptop(), office()], requests: [r], actions: ["1 request(s) from agents wait for a human's answer (the app or the dialog) — agents cannot answer them"] })
 
+const sys = (kind, o) => ({ request: 'q41c07aa19ef', kind, summary: '', agent_id: null, agent_name: null, origin: null, asked_at_ms: NOW, expires_in_s: null, title: 'Engram', heading: o.title_text, lines: [], popup: false, compare_id: null, notes: [], details: [{ label: '요청 번호', value: 'q41c07aa19ef' }], put_off: null, waits_for_ready: false, presentation: 3, takes_yes: true, ...o })
+const only = (label, to) => ({ label, from: null, to })
+const askList = o => sys('acceptList', { title_text: 'PC 목록이 Engram 밖에서 바뀌었습니다',
+  changes: [only('PC 목록', '3대'), ...['laptop', 'office', 'studio'].flatMap(n => [only('PC 이름', '"' + n + '"'), only('PC ID', group(ID[n])), only('직접 주소', '없음')]), only('다른 PC와 연결', '켜짐'), only('휴대폰 연결 허용', '꺼짐'), only('로컬 네트워크', '켜짐'), only('릴레이 서버', '켜짐'), only('외부 직접 연결', '꺼짐'), only('주소 조회 서버', '꺼짐')],
+  consequence: '받아들이면 지금 목록 그대로 다른 PC와의 연결이 켜집니다. 받아들이기 전에는 다른 PC와의 연결이 꺼져 있습니다.', ...o })
+const askAdopt = o => sys('adopt', { title_text: '예전 PC에서도 Engram을 계속 쓰나요?', changes: [only('기기 ID', '"8f1c2a77b0"'), only('휴대폰', '2대'), ...[['pixel', 'near'], ['tablet', 'knock']].flatMap(([n, id]) => [only('휴대폰', '"' + n + '" — Engram의 모든 기능을 쓸 수 있음'), only('휴대폰 ID', group(ID[id]))]), only('휴대폰 연결 허용', '켜짐')],
+  consequence: '계속 쓴다면 「새 ID로 시작」을 고르세요: 현재 PC에 새 ID와 빈 PC 목록이 생기고 예전 ID는 그대로 남습니다. 연결할 PC를 여기에서 추가하고, 각 PC에서도 새 ID를 추가하세요. 더 쓰지 않는다면 「예전 ID 계속 쓰기」를 고르세요: 예전 ID와 PC 목록이 현재 PC의 것이 됩니다. 두 PC가 한 ID를 함께 쓰면 안 됩니다.', ...o })
+const askAdoptDamaged = o => askAdopt({ title_text: '예전 ID의 PC 목록을 읽을 수 없습니다. 새 ID로 시작할까요?', takes_yes: false, changes: [only('기기 ID', '"8f1c2a77b0"')],
+  notes: ['예전 ID와 함께 저장된 목록을 지금 읽을 수 없어 거기에 있는 휴대폰을 알 수 없고, 예전 ID를 계속 쓸 수도 없습니다. Engram이 목록 읽기를 계속 다시 시도합니다.'],
+  consequence: '그러면 현재 PC에 새 ID와 빈 PC 목록이 생기고 예전 ID는 그대로 남습니다. 연결할 PC를 여기에서 추가하고, 각 PC에서도 새 ID를 추가하세요.', ...o })
+const askKey = request({ id: '5ab07c19d2ee', kind: 'regenerateKey', summary: 'make a new ID key', title: '「builder」 에이전트가 새 ID 키를 만들려고 합니다', changes: [only('ID', '새로 만듦')], consequence: '허용하면 현재 PC의 ID가 바뀝니다. 다른 모든 PC에서 옛 ID를 지우고 새 ID를 추가해야 합니다.', details: [] })
+const far = { pcs: ['laptop', 'office', 'studio'].map(n => pc(n, { last_connected_ms: NOW - 26 * HOUR })) }
+const full = o => state({ endpoint: 'off', addresses: [], ...far, knocks: [{ kind: 'pc', id: ID.knock, name: null, count: 2, last_at_ms: NOW - 4 * MIN }], nearby: [], phones: [{ id: ID.near, name: 'pixel', connected: false, last_connected_ms: NOW - 5 * HOUR }], ...o })
+
 const STATES = {
+  'blk-list': () => full({ state: 'list_changed_outside', requests: [askList({ put_off: q.get('put') })] }),
+  'blk-busy': () => full({ state: 'list_changed_outside' }),
+  'blk-adopt': () => full({ state: 'adopt_or_fresh', id: null, pcs: [], phones: [], requests: [askAdopt({ put_off: 'run' })] }),
+  'blk-adopt1': () => full({ state: 'adopt_or_fresh', retrying: true, id: null, pcs: [], phones: [], requests: [askAdoptDamaged({ put_off: 'run' })] }),
+  'blk-key': () => full({ state: 'key_unreadable', id: null }),
+  'blk-transient': () => full({ state: 'key_transient', retrying: true, id: null }),
+  'blk-newer': () => full({ state: 'list_refused' }),
+  'pop-list': () => full({ state: 'list_changed_outside', requests: [askList({ popup: true })] }),
+  'pop-adopt': () => full({ state: 'adopt_or_fresh', id: null, pcs: [], phones: [], requests: [askAdopt({ popup: true })] }),
+  'pop-key': () => state({ pcs: [laptop()], requests: [askKey] }),
+  'err-server': () => state({ pcs: [laptop()], endpoint: 'error', endpoint_error: 'relay url', endpoint_reason: { reason: 'bad_server', field: 'relay' }, phone_access: true, network: net({ relay: 'relay.example.com', direct: true, lookup_on: true }) }),
+  'err-port': () => state({ pcs: [laptop()], endpoint: 'error', endpoint_error: 'bind', endpoint_reason: { reason: 'port_in_use', port: 47120 }, network: net({ direct: true, lookup_on: true }) }),
   'plain': () => state({ pcs: [laptop(), office(), studio()], nearby: [{ id: ID.near, name: 'PC-' + ID.near.slice(-8), addresses: ['192.168.0.31:50962'], last_seen_ms: NOW - 20000 }] }),
   'blocked': () => state({ state: 'list_changed_outside', endpoint: 'off', addresses: [], network: net({ relay_on: true }), pcs: [laptop({ online: 'offline', directory: 'disconnected', route: null, address_in_use: null, last_connected_ms: NOW - 26 * HOUR })] }),
   'on-list': () => onList(),
@@ -103,7 +129,13 @@ function bus({ name, request_id, args }) {
     push({ ...peer, pcs: [...peer.pcs, { ...pc('studio'), id: args.id, name: args.name, address: args.address ?? null }] })
     return reply(request_id, { Ok: { outcome: 'applied', request: null, message: 'applied', entry: '1' } })
   }
-  if (name === 'peer.setNetwork') return reply(request_id, { Err: { code: 'BLOCKED', message: 'trusted list was changed outside Engram' } })
+  const refuse = (code, reason) => reply(request_id, { Err: { code, message: 'the daemon says no', args: reason } })
+  if (name === 'peer.setNetwork') { const f = ['port', 'address_lookup', 'relay'].find(k => k in args); return refuse('INVALID_ARGUMENT', { reason: 'bad_value', field: f }) }
+  if (name === 'peer.edit' && args.address) return refuse('INVALID_ARGUMENT', { reason: 'bad_value', field: 'address' })
+  if (name === 'peer.edit') return refuse('INVALID_ARGUMENT', { reason: 'name_taken', kind: 'pc' })
+  if (name === 'peer.approve' && q.get('late')) return reply(request_id, { Err: { code: 'TIMEOUT', message: 'no answer in time' } })
+  if (name === 'peer.approve' && q.get('fail')) return reply(request_id, { Err: { code: 'INTERNAL', message: 'peers.json could not be written', args: { reason: 'applied_failed' } } })
+  if (name === 'peer.approve') return reply(request_id, { Ok: { outcome: 'applied', id: ID.studio, id_change: 'new_key', moved: [] } })
   if (name === 'agent.rosterSummary') return reply(request_id, { Ok: { agents: profiles.map(p => ({ agent_id: p.id, name: p.display_name, harness: 'claude', mode: 'StreamJson', takes_presets: true, severity: 'none', reasons: [], skipped: [], omissions: [], last_refusal: [] })) } })
   unhandled.push('bus ' + name)
   return reply(request_id, { Err: { code: 'NOT_FOUND', message: 'shots: ' + name } })
@@ -127,7 +159,7 @@ const COMMANDS = {
   window_role: () => ({ role: 'model', generation: null }),
   window_frame: () => ({ restored: { w: innerWidth, h: innerHeight }, maximized: false, fullscreen: false, insets: { t: 0, r: 8, b: 8, l: 8 }, focused: true, caption: { buttons: true, leading_inset: 0, snap_overlay: false }, zoom: 1 }),
   get_ui_settings: () => ({ theme: 'dark' }),
-  settings_get: () => ({ rev: 0, items: [{ key: 'ui.language', value: 'ko', is_default: false }, { key: 'theme.default', value: 'dark', is_default: true }] }),
+  settings_get: () => ({ rev: 0, items: [{ key: 'ui.language', value: q.get('lang') ?? 'ko', is_default: false }, { key: 'theme.default', value: 'dark', is_default: true }] }),
   keybindings_get: () => ({ rev: 0, file: 'missing', bindings: [] }),
   restore_status: () => ({ crash_copy: 'none', saved_at_ms: null, windows: null, tabs: null, durable: null, saves: true, state_file: 'ok' }),
   peer_state_cached: () => peer, peer_agents_cached: () => agentsOf,
@@ -139,4 +171,4 @@ window.__TAURI_INTERNALS__ = {
   unregisterCallback: id => cbs.delete(id), runCallback: (id, d) => cbs.get(id)?.(d), callbacks: cbs, convertFileSrc: p => p,
   invoke: async (cmd, args) => { const f = COMMANDS[cmd]; if (f) return f(args ?? {}); if (!unhandled.includes(cmd)) unhandled.push(cmd); return null },
 }
-window.__shots = { unhandled, push, ID, group, get peer() { return peer } }
+window.__shots = { STATES, full, askList, unhandled, push, ID, group, get peer() { return peer } }

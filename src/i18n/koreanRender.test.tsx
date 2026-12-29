@@ -220,12 +220,12 @@ function profile(id: string, displayName: string | null): AgentProfile {
 }
 
 /** A peer state for the PC connection tab; daemon-written text is Korean, as the daemon writes it in the Korean UI. */
-function peerFixture(o: { endpoint?: string; enabled?: boolean; lan?: boolean; filled?: boolean }): PeerState {
+function peerFixture(o: { endpoint?: string; enabled?: boolean; lan?: boolean; filled?: boolean; state?: string }): PeerState {
   const id = (c: string) => c.repeat(64)
   const now = Date.now()
   const filled = o.filled === true
   return {
-    state: filled ? 'list_changed_outside' : 'ready',
+    state: o.state ?? (filled ? 'list_changed_outside' : 'ready'),
     retrying: false,
     reason: null,
     id: id('a'),
@@ -269,7 +269,7 @@ function peerFixture(o: { endpoint?: string; enabled?: boolean; lan?: boolean; f
           },
           {
             request: 's1', kind: 'acceptList', summary: '', agent_id: null, agent_name: null, origin: null, asked_at_ms: 0, expires_in_s: null,
-            title: 'Engram — 승인 필요', heading: '신뢰 PC 목록을 받아들이시겠습니까?', lines: [], popup: false, waits_for_ready: false, // hangul-ok
+            title: 'Engram — 승인 필요', heading: 'PC 목록이 Engram 밖에서 바뀌었습니다', lines: [], popup: false, waits_for_ready: false, // hangul-ok
           },
         ]
       : [],
@@ -539,7 +539,7 @@ describe('Korean render shows no English table text', () => {
 
   // ADR-0518: a row's Remove… opens its confirm from the page.
   it('PcConnectionTab — a PC row with its remove confirm open', async () => {
-    const s = peerFixture({ filled: true })
+    const s = peerFixture({ filled: true, state: 'ready' })
     client.peerState = s
     usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
     render(<PcConnectionTab />)

@@ -9,7 +9,7 @@ import { Switch } from '../../../components/ui/Switch'
 import { t } from '../../../i18n'
 import type { SettingFields } from '../settingSender'
 import type { SettingSend } from '../useSettingSend'
-import { ProblemText } from './peerUi'
+import { ProblemText, refusedName, refusedValue } from './peerUi'
 
 /** The spinner of a switch that has waited a while, before it so that it does not move. */
 export function BusySwitch<F extends SettingFields>({
@@ -35,7 +35,10 @@ export function BusySwitch<F extends SettingFields>({
   )
 }
 
-/** A typed setting: Enter or leaving it sends it (ADR-0548); its problem shows under it until it is typed in again. */
+/**
+ * A typed setting: Enter or leaving it sends it (ADR-0548); its problem shows under it until it is typed in again — but what the value has to be
+ * ([`refusedValue`]) stands in place of the help line of the `SettingsField` around it.
+ */
 export function SentField<F extends SettingFields>({
   control,
   field,
@@ -57,12 +60,17 @@ export function SentField<F extends SettingFields>({
   'aria-describedby'?: string
 }) {
   const problem = control.problem?.fields.includes(field) ? control.problem : null
+  const text = String(control.shown(field) ?? '')
+  // This PC's name has no help line of its own to give way.
+  const name = field === 'lan_name' ? refusedName(problem, field, text.trim()) : null
+  const inHelp = name === null && refusedValue(problem, field) !== null
   return (
     <TextField
       {...rest}
       spellCheck={false}
-      value={String(control.shown(field) ?? '')}
-      error={error ?? (problem && <ProblemText problem={problem} noAnswer={noAnswer} />)}
+      value={text}
+      invalid={inHelp}
+      error={error ?? name ?? (problem && !inHelp && <ProblemText problem={problem} noAnswer={noAnswer} />)}
       onChange={e => control.type(field, e.target.value)}
       onBlur={() => control.commit()}
       onKeyDown={e => {
@@ -76,7 +84,7 @@ export function SentField<F extends SettingFields>({
 /** The address of a relay or lookup server; empty = the default one. */
 export function ServerField<F extends SettingFields>({ control, field, testId }: { control: SettingSend<F>; field: keyof F & string; testId: string }) {
   return (
-    <SettingsField label={t('pcLink.serverAddress')} help={t('pcLink.serverHelp')} testId={testId}>
+    <SettingsField label={t('pcLink.serverAddress')} help={t('pcLink.serverHelp')} error={refusedValue(control.problem, field)} testId={testId}>
       {({ id, helpId }) => (
         <SentField
           control={control}

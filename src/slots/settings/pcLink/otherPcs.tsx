@@ -6,18 +6,20 @@ import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bin
 import type { PeerStatePc } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStatePc'
 import { Button } from '../../../components/ui/Button'
 import { RowMenu } from '../../../components/ui/RowMenu'
-import { SettingsGroup, SettingsRow } from '../../../components/ui/SettingsParts'
+import { SettingsGroup, SettingsRow, StaysOn } from '../../../components/ui/SettingsParts'
+import { useCopyResult } from '../../../components/ui/useCopyResult'
 import { t } from '../../../i18n'
-import { copyText } from '../../../lib/copyText'
+import { useBlocked } from './pageBlock'
 import type { PcDialogRequest } from './PcDialogs'
-import { OnlineWord, Outside, pcsMayLink, Sentence } from './peerUi'
+import { CopyFailed, OnlineWord, Outside, pcsMayLink, Sentence } from './peerUi'
 import { PC_REMOVAL, RemovableRows, RemovalNotice, type RemovalLine, type RowRemoval } from './removal'
-import { ago, StateDot, useLostFocus } from './rowParts'
+import { ago, EmptyRow, StateDot, useLostFocus } from './rowParts'
 
 /**
  * The listed PCs, each row with its ⋮ menu: Edit…, Copy ID, Remove… (ui-rules R34). Remove… opens one confirm from the page
  * (`RemoveConfirm`, ADR-0518 d2); the Remove itself runs on the PC's guard (`RemoveGuards`), so it outlives the confirm and the row. A
- * Remove's outcome the confirm does not show goes to the section's line, below the rows, since the row goes with any removal.
+ * Remove's outcome the confirm does not show goes to the section's line, below the rows, since the row goes with any removal. A failed Copy ID is
+ * said there for a moment, over it: the menu it was chosen in has closed.
  */
 export function OtherPcsSection({
   state,
@@ -32,11 +34,14 @@ export function OtherPcsSection({
   readFrom?: ReactNode
 }) {
   const [line, setLine] = useState<RemovalLine | undefined>(undefined)
+  const copied = useCopyResult('pcLink')
+  const blocked = useBlocked()
   const here = readFrom === undefined
   return (
     <SettingsGroup
       title={here ? t('pcLink.otherPcs') : readFrom}
       testId="pc-others"
+      off={blocked}
       action={
         here && (
           <Button testId="pc-add" onClick={() => openDialog({ kind: 'add' })}>
@@ -46,14 +51,14 @@ export function OtherPcsSection({
       }
       note={
         <>
-          {here && !pcsMayLink(state) && <div data-testid="pc-turn-on-hint">{t('pcLink.turnOnHint')}</div>}
+          {here && !blocked && !pcsMayLink(state) && <div data-testid="pc-turn-on-hint">{t('pcLink.turnOnHint')}</div>}
           <div data-testid="pc-others-line">
-            <RemovalNotice what={PC_REMOVAL} line={line} />
+            {copied.result === 'failed' ? <CopyFailed /> : <RemovalNotice what={PC_REMOVAL} line={line} forget={() => setLine(undefined)} />}
           </div>
         </>
       }
     >
-      {state.pcs.length === 0 && <SettingsRow name={<span className="text-muted">{t('pcLink.noPcs')}</span>} />}
+      {state.pcs.length === 0 && <EmptyRow>{t('pcLink.noPcs')}</EmptyRow>}
       <RemovableRows what={PC_REMOVAL} entries={state.pcs} page={page} showLine={setLine}>
         {(pc, removal) => (
           <PcRow
@@ -62,9 +67,8 @@ export function OtherPcsSection({
             relayOff={state.network?.relay_on === false}
             onEdit={() => openDialog({ kind: 'edit', id: pc.id })}
             removal={removal}
-            onCopied={ok =>
-              setLine(shown => (!ok ? { kind: 'line', key: 'pcLink.copyFailed' } : shown?.kind === 'line' && shown.key === 'pcLink.copyFailed' ? undefined : shown))
-            }
+            blocked={blocked}
+            onCopyId={() => copied.copy(pc.id)}
           />
         )}
       </RemovableRows>
@@ -96,15 +100,17 @@ function PcRow({
   relayOff,
   onEdit,
   removal,
-  onCopied,
+  blocked,
+  onCopyId,
 }: {
   pc: PeerStatePc
   /** This PC does not use the relay server. */
   relayOff: boolean
   onEdit: () => void
   removal: RowRemoval
-  /** Copy ID ran; `ok` = the ID is on the clipboard. */
-  onCopied: (ok: boolean) => void
+  /** The page is blocked: the daemon refuses every change. */
+  blocked: boolean
+  onCopyId: () => void
 }) {
   const inRow = useLostFocus(removal.onFocusLost)
   return (
@@ -127,16 +133,19 @@ function PcRow({
       }
       error={pc.warning !== null && <Outside>{pc.warning}</Outside>}
       control={
-        <RowMenu
-          testId="pc-more"
-          label={t('ui.moreActionsFor', { name: pc.name })}
-          markerPrefix="pc-menu"
-          items={[
-            { id: 'edit', label: t('pcLink.edit'), onSelect: onEdit },
-            { id: 'copy-id', label: t('pcLink.copyId'), onSelect: () => void copyText(pc.id, 'pcLink').then(onCopied) },
-            { id: 'remove', label: t('pcLink.removeItem'), danger: true, separatorBefore: true, disabled: removal.off, onSelect: removal.ask },
-          ]}
-        />
+        // Copy ID works while the page is blocked.
+        <StaysOn>
+          <RowMenu
+            testId="pc-more"
+            label={t('ui.moreActionsFor', { name: pc.name })}
+            markerPrefix="pc-menu"
+            items={[
+              { id: 'edit', label: t('pcLink.edit'), disabled: blocked, onSelect: onEdit },
+              { id: 'copy-id', label: t('pcLink.copyId'), onSelect: onCopyId },
+              { id: 'remove', label: t('pcLink.removeItem'), danger: true, separatorBefore: true, disabled: removal.off || blocked, onSelect: removal.ask },
+            ]}
+          />
+        </StaysOn>
       }
     />
   )

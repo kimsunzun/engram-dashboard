@@ -25,7 +25,7 @@ Basis: ADR-0548 decision 3. Before it such values sat in a card with one [Save] 
 
 ### 3. What a control shows
 
-A control shows its own value while that is unsent or unanswered, else the daemon's state. A pushed state or a late read never replaces a value being typed or sent. One send per control is out at a time; a newer value waits and then goes, the ones between are dropped. The shared hook is `src/slots/settings/useSettingSend.ts` — a control that sends on its own breaks this rule.
+A control shows its own value while that is unsent or unanswered, else the daemon's state. A pushed state or a late read never replaces a value being typed or sent. Only a page the daemon blocks does (ADR-0586 decision 1): while its controls are off, a value typed and not on its way is dropped, a refused one too, and the control shows the daemon's state. One send per control is out at a time; a newer value waits and then goes, the ones between are dropped. The shared hook is `src/slots/settings/useSettingSend.ts` — a control that sends on its own breaks this rule.
 
 Basis: ADR-0548 decision 2 and its invariants.
 
@@ -37,7 +37,7 @@ Basis: KDE HIG "Switches take effect the moment they're clicked. CheckBoxes only
 
 ### 5. A refusal shows at its control
 
-After a refusal or no answer a typed value stays in its field with the error under it, and a switch goes back to the daemon's state with the error under its row. After no answer the state is read again before anything is said. Nothing marks a value as "changed" and nothing says "saved": what the control shows is what is set.
+After a refusal or no answer a typed value stays in its field with the error under it — until a block of the page drops it (rule 3) — and a switch goes back to the daemon's state with the error under its row. After no answer the state is read again before anything is said. Nothing marks a value as "changed" and nothing says "saved": what the control shows is what is set.
 
 Basis: ADR-0548 decision 2; rule 6 for the words after no answer.
 
@@ -69,9 +69,9 @@ Basis: Windows Community Toolkit SettingsCard — "Windows 11 style settings exp
 
 ### 9. Order on a page
 
-From the top: the feature's master on/off switch; items that need the person's action (requests, devices asking to connect), only while there are any; this device's own identity; lists; how it connects (methods, servers) last.
+From the top: the feature's master on/off switch; items that need the person's action (devices asking to connect), only while there are any — a question of the daemon is asked in a dialog, never on the page (ADR-0586 decision 2); this device's own identity; lists; how it connects (methods, servers) last.
 
-Basis: `ui-rules.md` R31 and `ui-conventions.md` C22 — PowerToys Mouse Without Borders starts with the switch, then this device; Syncthing shows a pending device above "This Device" (`gui/default/index.html`) and keeps connection settings in a modal of their own. Until 2026-12-27 this device stood above the requests (user 2026-12-12).
+Basis: `ui-rules.md` R31 and `ui-conventions.md` C22 — PowerToys Mouse Without Borders starts with the switch, then this device; Syncthing shows a pending device above "This Device" (`gui/default/index.html`) and keeps connection settings in a modal of their own. Until 2026-12-27 this device stood above what waits for the person (user 2026-12-12).
 
 ### 10. Actions act at once
 

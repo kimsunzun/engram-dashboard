@@ -253,6 +253,7 @@ fn address_text(lang: Lang, address: Option<SocketAddr>) -> String {
 
 struct Labels {
     name: &'static str,
+    /// The same in every language: the page tells a PC's lines from a phone's by it (`PC_ID_LABEL`, `peerUi.tsx`).
     id: &'static str,
     address: &'static str,
     enabled: &'static str,
@@ -288,7 +289,7 @@ const LABELS_EN: Labels = Labels {
     lookup_on: "Address lookup server",
     lookup: "Address lookup server address",
     lan_name: "This PC's name on the local network",
-    trusted: "Trusted PCs",
+    trusted: "PC list",
     phones: "Phones",
     phone: "Phone",
     phone_id: "Phone ID",
@@ -312,7 +313,7 @@ const LABELS_KO: Labels = Labels {
     lookup_on: "주소 조회 서버",
     lookup: "주소 조회 서버 주소",
     lan_name: "로컬 네트워크에 알리는 이름",
-    trusted: "신뢰하는 PC",
+    trusted: "PC 목록",
     phones: "휴대폰",
     phone: "휴대폰",
     phone_id: "휴대폰 ID",
@@ -865,8 +866,8 @@ fn change_wording(
             if *knocked {
                 notes.push(pick(
                     lang,
-                    "Note: that PC tried to link to this one while it was not on the trusted list.",
-                    "참고: 해당 PC는 신뢰 PC 목록에 없을 때 연결을 시도했습니다.",
+                    "Note: that PC tried to link to this one while it was not on the PC list.",
+                    "참고: 해당 PC는 PC 목록에 없을 때 연결을 시도했습니다.",
                 ));
             }
             if let Some(other) = name_was {
@@ -889,8 +890,8 @@ fn change_wording(
                 wants_title(lang, &who, "add a PC", "PC를 추가하"),
                 pick(
                     lang,
-                    "Allowing adds it to this PC's trusted list: that PC may link to this one and send mail to its agents. Check that the ID matches the one shown on that PC.",
-                    "허용하면 신뢰 PC 목록에 추가됩니다. 해당 PC가 현재 PC에 연결하고 현재 PC의 에이전트에게 메일을 보낼 수 있습니다. 해당 PC에 표시된 ID와 같은지 확인하세요.",
+                    "Allowing adds it to the PC list: that PC may link to this one and send mail to its agents. Check that the ID matches the one shown on that PC.",
+                    "허용하면 PC 목록에 추가됩니다. 해당 PC가 현재 PC에 연결하고 현재 PC의 에이전트에게 메일을 보낼 수 있습니다. 해당 PC에 표시된 ID와 같은지 확인하세요.",
                 ),
             )
         }
@@ -948,8 +949,8 @@ fn change_wording(
             let mut sentences = vec![if patch.turns_on(from) {
                 pick(
                     lang,
-                    "Allowing turns on connecting with other PCs: this PC links with the PCs on its trusted list through these methods.",
-                    "허용하면 다른 PC와 연결이 켜집니다. 표시된 연결 방법으로 신뢰 PC 목록의 PC와 연결합니다.",
+                    "Allowing turns on connecting with other PCs: this PC links with the PCs on the PC list through these methods.",
+                    "허용하면 다른 PC와 연결이 켜집니다. 표시된 연결 방법으로 PC 목록의 PC와 연결합니다.",
                 )
             } else {
                 // Approved while still on it changes nothing; approved after it went off it is refused (`trusted::check_as_asked`).
@@ -1013,8 +1014,8 @@ fn change_wording(
             ),
             pick(
                 lang,
-                "Allowing gives this PC a new ID and an empty trusted list; the identity this account saved under another machine id stays as it is. Then add the other PCs here, and this PC's new ID on each of them.",
-                "허용하면 현재 PC에 새 ID와 빈 신뢰 PC 목록이 생깁니다. 다른 기기 ID로 저장된 신원은 그대로 남습니다. 그런 다음 연결할 PC를 여기에서 추가하고, 각 PC에서도 새 ID를 추가하세요.",
+                "Allowing gives this PC a new ID and an empty PC list; the identity this account saved under another machine id stays as it is. Then add the other PCs here, and this PC's new ID on each of them.",
+                "허용하면 현재 PC에 새 ID와 빈 PC 목록이 생깁니다. 다른 기기 ID로 저장된 신원은 그대로 남습니다. 그런 다음 연결할 PC를 여기에서 추가하고, 각 PC에서도 새 ID를 추가하세요.",
             ),
         ),
         Asked::Rename {
@@ -1218,13 +1219,13 @@ pub(crate) fn accept_list_question(
             title: match corrupt {
                 false => pick(
                     lang,
-                    "The trusted list was changed outside Engram",
-                    "신뢰 PC 목록이 Engram 밖에서 바뀌었습니다",
+                    "The PC list was changed outside Engram",
+                    "PC 목록이 Engram 밖에서 바뀌었습니다",
                 ),
                 true => pick(
                     lang,
-                    "The trusted list file is damaged",
-                    "신뢰 PC 목록 파일이 손상되었습니다",
+                    "The PC list is damaged",
+                    "PC 목록 파일이 손상되었습니다",
                 ),
             },
             asked_again: None,

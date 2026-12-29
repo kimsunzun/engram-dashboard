@@ -396,7 +396,7 @@ fn a_changed_list_raises_the_accept_question_and_accepting_applies_it() {
     );
 
     let shown = &pending[0].text;
-    assert_eq!(shown.heading, "The trusted list was changed outside Engram");
+    assert_eq!(shown.heading, "The PC list was changed outside Engram");
     assert!(shown.body.contains(&pc(0x22).grouped()), "{}", shown.body);
     assert!(shown.body.contains("PC name: \"laptop\""), "{}", shown.body);
     assert!(
@@ -1222,6 +1222,48 @@ fn every_line_of_every_question_is_in_a_field_and_every_field_in_the_text() {
     }
 }
 
+/// The app's page calls the list "PC list" ("PC 목록"), so no question gives it another name. // hangul-ok
+#[test]
+fn every_question_calls_the_list_by_the_name_the_page_has_for_it() {
+    for (what, worded) in every_question() {
+        let en = worded.question().en;
+        let ko = worded.question().ko;
+        for text in [&en.heading, &en.body, &ko.heading, &ko.body] {
+            assert!(!text.to_lowercase().contains("trusted"), "{what}: {text}");
+            assert!(!text.contains("신뢰"), "{what}: {text}"); // hangul-ok
+        }
+        for title in [&worded.en.title, &worded.ko.title] {
+            assert!(!title.to_lowercase().contains("trusted"), "{what}: {title}");
+            assert!(!title.contains("신뢰"), "{what}: {title}"); // hangul-ok
+        }
+    }
+}
+
+/// The page tells the lines of a PC from those of a phone by the label of the ID (`PC_ID_LABEL` in `peerUi.tsx`), and takes the one line after a PC's ID as
+///   its address.
+#[test]
+fn only_a_pcs_id_has_the_label_the_page_looks_for_and_its_address_follows() {
+    let phones = [TrustedPhone {
+        id: pc(0x81),
+        name: "phone".to_string(),
+    }];
+    let peers = [TrustedPeer {
+        id: pc(0x11),
+        name: "office".to_string(),
+        address: None,
+        permission: Permission::Mail,
+    }];
+    let worded = text::accept_list_question(false, &peers, &phones, None, "r1");
+    for (wording, phone_id, address) in [
+        (&worded.en, "Phone ID", "Direct address"),
+        (&worded.ko, "휴대폰 ID", "직접 주소"), // hangul-ok
+    ] {
+        let labels: Vec<&str> = wording.changes.iter().map(|c| c.label).collect();
+        assert_eq!(labels[2], phone_id);
+        assert_eq!(labels[5..], ["PC ID", address]);
+    }
+}
+
 /// ADR-0549 d1: what is folded behind Details is never what the answer rests on — only who asked, the request number and, where a name
 ///   says which PC is meant, that PC's ID. The ID of a PC to add is shown whole outside them.
 #[test]
@@ -1949,7 +1991,7 @@ fn the_add_question_marks_a_pc_ignored_this_run() {
     assert!(
         shown
             .body
-            .contains("that PC tried to link to this one while it was not on the trusted list"),
+            .contains("that PC tried to link to this one while it was not on the PC list"),
         "{}",
         shown.body
     );
@@ -1972,7 +2014,7 @@ fn the_add_question_marks_a_knocker_and_a_reused_name() {
     assert!(
         shown
             .body
-            .contains("that PC tried to link to this one while it was not on the trusted list"),
+            .contains("that PC tried to link to this one while it was not on the PC list"),
         "{}",
         shown.body
     );
@@ -2039,7 +2081,7 @@ fn the_accept_question_shows_every_pc_with_its_full_id() {
     rig.approvals.sync_state(&rig.ops.snapshot());
     let row = &rig.approvals.pending()[0];
     assert!(
-        row.text.body.starts_with("Trusted PCs: 40"),
+        row.text.body.starts_with("PC list: 40"),
         "{}",
         row.text.body
     );
@@ -2129,7 +2171,7 @@ fn a_regenerate_request_during_adopt_says_it_starts_fresh_and_keeps_the_saved_id
         shown.heading
     );
     assert!(
-        shown.body.contains("a new ID and an empty trusted list"),
+        shown.body.contains("a new ID and an empty PC list"),
         "{}",
         shown.body
     );

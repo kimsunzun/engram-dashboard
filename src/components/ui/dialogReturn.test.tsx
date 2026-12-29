@@ -282,7 +282,7 @@ const DIALOGS: Row[] = [
   {
     name: 'an approval, which comes by itself',
     dialog: 'slots/settings/pcLink/ApprovalPopup.tsx',
-    Host: ApprovalPopup,
+    Host: () => <ApprovalPopup />,
     open: () => {
       const asks: PeerState['requests'][number] = {
         request: 'r1',
@@ -303,6 +303,39 @@ const DIALOGS: Row[] = [
     },
     close: () => usePeerStore.getState().receive(state()),
     back: opener,
+  },
+  {
+    name: "Engram's own question, opened from the PC's page",
+    dialog: 'slots/settings/pcLink/ApprovalPopup.tsx',
+    Host: () => (
+      <>
+        <PcPage />
+        <ApprovalPopup />
+      </>
+    ),
+    open: async () => {
+      await shown('pc-new-key')
+      const asks: PeerState['requests'][number] = {
+        request: 'q1',
+        kind: 'acceptList',
+        summary: '',
+        agent_id: null,
+        agent_name: null,
+        origin: null,
+        asked_at_ms: 0,
+        expires_in_s: null,
+        title: '',
+        heading: 'The list was changed',
+        lines: [],
+        popup: false,
+        waits_for_ready: false,
+        put_off: 'run',
+      }
+      act(() => usePeerStore.getState().receive(pcState({ state: 'list_changed_outside', requests: [asks] })))
+      pressButton(el('pc-way-out'))
+    },
+    close: clicks('peers-question-close'),
+    back: () => el('pc-way-out'),
   },
   {
     name: 'leaving a page with a typed value',

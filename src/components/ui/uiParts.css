@@ -580,8 +580,8 @@
   .ui-settings-extra {
     margin-top: 7px;
   }
-  /* A group that is off: its words have the colour of its controls. Not its title, its note, which can say why, or an error. */
-  .ui-settings-group[data-off] :is(.ui-settings-name, .ui-settings-description, .ui-settings-field-label, .ui-field-label, .ui-field-help) {
+  /* A group or a row that is off: its words have the colour of its controls. Not its title, its note, which can say why, or an error. */
+  :is(.ui-settings-group, .ui-settings-row)[data-off] :is(.ui-settings-name, .ui-settings-description, .ui-settings-field-label, .ui-field-label, .ui-field-help) {
     color: color-mix(in srgb, var(--text) 43%, transparent);
   }
   .ui-settings-control {
@@ -715,7 +715,7 @@
     font-style: italic;
   }
   :root[data-theme='e-ink']
-    .ui-settings-group[data-off]
+    :is(.ui-settings-group, .ui-settings-row)[data-off]
     :is(.ui-settings-name, .ui-settings-description, .ui-settings-field-label, .ui-field-label, .ui-field-help) {
     color: var(--text);
     font-style: italic;
