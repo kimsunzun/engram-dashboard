@@ -4,6 +4,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { windowFrame, type WindowFrame } from '../dock/windowFrame'
 import { CMD_REPORT_MAX_BUTTON_RECT, EVT_SNAP_HOVER, physicalRect, useSnapOverlay, type SnapOverlayIpc } from './snapOverlay'
 
 function fakeIpc() {
@@ -73,6 +74,19 @@ describe('useSnapOverlay', () => {
     b.move({ x: 960, y: 0, width: 46, height: 34 })
     act(() => void window.dispatchEvent(new Event('resize')))
     expect(f.rects().slice(-1)[0]).toEqual({ x: 1200, y: 0, width: 58, height: 43 })
+  })
+
+  // ADR-0578 — measured: the device pixel ratio of a zoomed page holds the zoom already.
+  it.each([-3, -1, 0, 1, 6])('at zoom level %i the device pixel ratio alone makes the rectangle', async level => {
+    const scale = 1.25 * 1.2 ** level
+    vi.stubGlobal('devicePixelRatio', scale)
+    const facts = vi.spyOn(windowFrame, 'current').mockReturnValue({ zoom: 1.2 ** level } as WindowFrame)
+    const f = fakeIpc()
+    const b = button({ x: 800, y: 0, width: 46, height: 34 })
+    renderHook(() => useSnapOverlay(true, b.ref, f.ipc))
+    await settle()
+    expect(f.rects()).toEqual([physicalRect({ left: 800, top: 0, right: 846, bottom: 34 }, scale)])
+    facts.mockRestore()
   })
 
   it('hover event (this window\'s share) = returns true / false as is · false if not a bool', async () => {

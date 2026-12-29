@@ -35,7 +35,7 @@ pub fn report_ui_metrics(
     spare.report_metrics(&state, window.label(), metrics)
 }
 
-/// The window webview reports the minimum window size counted from its own title row (integer CSS px = logical px · normal-state based) — `invoke('report_window_min_width', { width, height, seq, epoch })` (TRD S26-window-chrome §7-7).
+/// The window webview reports the minimum window size counted from its own title row (integer window px — its page px times the window's zoom, ADR-0578 · normal-state based) — `invoke('report_window_min_width', { width, height, seq, epoch })` (TRD S26-window-chrome §7-7).
 /// - No window label argument — the injected [`Window`] is the sole authority (same rule as `report_window_canvas`). Not a bus command: a measurement report, not a value for the LLM to forge (ADR-0227).
 /// - `seq` rises on every send within that web page (retries included); `epoch` = wall-clock ms at which that page loaded (`Math.floor(performance.timeOrigin)` — a later reload is larger). An older `epoch` than accepted, or the same `epoch` with a sequence not newer than accepted, is not recorded and `Ok` — an old attempt the web left on a deadline (including from the page before a reload) arriving late cannot overwrite the last sent value.
 /// - Width or height outside 1~4096 → `Err`, that window's previous value kept.

@@ -41,6 +41,7 @@ const FRAME: WindowFrame = {
   insets: { t: 0, r: 0, b: 0, l: 0 },
   focused: true,
   caption: { buttons: true, leading_inset: 0, snap_overlay: false },
+  zoom: 1,
 }
 
 function fakeFrame(initial: WindowFrame | null = FRAME) {
@@ -469,6 +470,22 @@ describe('TitleRow — minimum window size report', () => {
       { width: 314, height: 64 },
       { width: 176, height: 64 },
       { width: 394, height: 64 },
+    ])
+  })
+
+  // ADR-0578
+  it('waits for the window facts, which say the zoom, and sends again after each zoom step', async () => {
+    const f = fakeFrame(null)
+    render(rowWith(1, f.source))
+    await act(async () => {})
+    expect(minReports()).toEqual([])
+    f.set({ ...FRAME, zoom: 1.2 ** -1 })
+    await settle()
+    f.set({ ...FRAME, zoom: 1.2 })
+    await settle()
+    expect(minReports()).toEqual([
+      { width: 262, height: 54 },
+      { width: 377, height: 77 },
     ])
   })
 

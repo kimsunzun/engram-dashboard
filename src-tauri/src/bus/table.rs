@@ -29,7 +29,8 @@ use super::tab_verbs::{
 };
 use super::window_verbs::{
     show_all_reply, unload_all_reply, verb_window_act, verb_window_close, verb_window_create,
-    verb_window_get_theme, verb_window_list, verb_window_set_theme,
+    verb_window_get_theme, verb_window_get_zoom, verb_window_list, verb_window_set_theme,
+    verb_window_set_zoom,
 };
 use super::{
     AgentPresetsSetCollapseArgs, LibraryViewBackArgs, LibraryViewBackOk, LibraryViewForwardArgs,
@@ -38,10 +39,10 @@ use super::{
     RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs, SettingsResetArgs, SettingsSchemaArgs,
     SettingsSetArgs, ShellPorts, SlotResolveSpatialArgs, SplitListArgs, SplitSetRatioArgs,
     TabCreateArgs, TabListArgs, WindowCloseArgs, WindowCreateArgs, WindowGetThemeArgs,
-    WindowHideAllArgs, WindowHideAllOk, WindowListArgs, WindowMaximizeArgs, WindowMaximizeOk,
-    WindowMinimizeArgs, WindowMinimizeOk, WindowRaiseArgs, WindowRaiseOk, WindowSetThemeArgs,
-    WindowShowAllArgs, WindowUnloadAllArgs, WindowUnmaximizeArgs, WindowUnmaximizeOk,
-    COMMAND_SPECS,
+    WindowGetZoomArgs, WindowHideAllArgs, WindowHideAllOk, WindowListArgs, WindowMaximizeArgs,
+    WindowMaximizeOk, WindowMinimizeArgs, WindowMinimizeOk, WindowRaiseArgs, WindowRaiseOk,
+    WindowSetThemeArgs, WindowSetZoomArgs, WindowShowAllArgs, WindowUnloadAllArgs,
+    WindowUnmaximizeArgs, WindowUnmaximizeOk, COMMAND_SPECS,
 };
 use crate::layout::window_ctl::{Activation, HideOrigin, WindowAction};
 
@@ -149,6 +150,16 @@ pub fn make_table(ports: ShellPorts) -> CommandTable {
     table.plug(
         "window.setTheme",
         blocking_handler(move |args: WindowSetThemeArgs| verb_window_set_theme(&p, args)),
+    );
+    let p = Arc::clone(&ports);
+    table.plug(
+        "window.getZoom",
+        blocking_handler(move |args: WindowGetZoomArgs| verb_window_get_zoom(&p, args)),
+    );
+    let p = Arc::clone(&ports);
+    table.plug(
+        "window.setZoom",
+        blocking_handler(move |args: WindowSetZoomArgs| verb_window_set_zoom(&p, args)),
     );
     table.plug("slot.split", targeted_handler(&ports, verb_slot_split));
     table.plug("slot.close", targeted_handler(&ports, verb_slot_close));

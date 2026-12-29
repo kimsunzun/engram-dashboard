@@ -97,13 +97,14 @@ pub(crate) use window_verbs::show_all_reply;
 // Generation 43: the `restore.status` summary names the `state_file` value `folder_unwritable` (a phone only).
 // Generation 44: `slot.expand` · `slot.collapse` join; the area row and the `tab.list` row gain `expanded`; the `tab.dock` summary names the
 //   refusal of a tab that one area fills (ADR-0574).
+// Generation 45: `window.getZoom` · `window.setZoom` join; the `window.list` row gains `zoom_level` (ADR-0578).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 44;
+    catalog_version: 45;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content) · `expanded` = one area fills the tab (slot.expand).
     struct TabRow {
@@ -182,7 +183,7 @@ declare_commands! {
 
     /// One window — window_id = the same window across restarts (the value to pass as the window argument) · window = label (only within that run) · number = the visible
     /// window number (reused — not accepted as a window argument) · main = whether it is the main window · visible · minimized · maximized = the OS
-    /// state at that moment · focused = whether that window is the OS foreground window. A window whose OS window could not be read has all four false.
+    /// state at that moment · focused = whether that window is the OS foreground window. A window whose OS window could not be read has all four false. zoom_level = its zoom (window.getZoom).
     struct WindowRow {
         window_id: String,
         window: String,
@@ -192,6 +193,7 @@ declare_commands! {
         minimized: bool,
         maximized: bool,
         focused: bool,
+        zoom_level: i32,
     }
 
     /// The outcome of window.close — Closed = closed the popout · HiddenAll = it is main, so instead of closing, all windows were hidden · Kept =
@@ -544,6 +546,36 @@ declare_commands! {
     } -> ok WindowSetThemeOk {
         theme: Option<String>,
         effective: String,
+    } errors [CONFLICT];
+
+    // ADR-0578
+    /// Reads the zoom of one window's page. level = -3 to 6, 0 = 100%, each level a fifth more than the one below; percent = the size at that
+    /// level (58 to 299). window is the same as window.getTheme (window_id or a label within the same run · numbers are not accepted). A missing
+    /// window = CONFLICT.
+    #[effect(Read)]
+    #[since(45)]
+    "window.getZoom" => args WindowGetZoomArgs {
+        window: String,
+    } -> ok WindowGetZoomOk {
+        level: i32,
+        percent: u32,
+    } errors [CONFLICT];
+
+    // ADR-0578
+    /// Makes everything in one window larger or smaller, terminals and the title row included — level as in window.getZoom (0 = back to 100%); a
+    /// level out of range becomes the nearest one. The window keeps its size, but grows if it is too small for its title row at that zoom. The
+    /// terminals it shows get fewer or more columns and rows. It is saved with that window and survives restarts; a window made from one of its
+    /// tabs or areas starts with the same zoom, any other new window at 0. window is the same as window.getTheme (window_id or a label within the
+    /// same run · numbers are not accepted).
+    /// Answer = level · percent after the write (a window not up yet receives it when it comes up). A missing window = CONFLICT.
+    #[effect(Write)]
+    #[since(45)]
+    "window.setZoom" => args WindowSetZoomArgs {
+        window: String,
+        level: i32,
+    } -> ok WindowSetZoomOk {
+        level: i32,
+        percent: u32,
     } errors [CONFLICT];
 
     // ADR-0307

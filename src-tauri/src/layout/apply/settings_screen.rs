@@ -227,7 +227,8 @@ fn open_settings_popout(
     tab: Option<SettingsTabId>,
 ) -> Result<SettingsOpened, OpenSettingsError> {
     let (label, claim) = new_window_label(host, labels).map_err(OpenSettingsError::NotApplied)?;
-    host.open(&label).map_err(OpenSettingsError::NotApplied)?;
+    host.open(&label, 0)
+        .map_err(OpenSettingsError::NotApplied)?;
     let inserted = settings_lock(state).and_then(|mut mgr| {
         if let Some(place) = settings_slot(&mgr) {
             return show_settings(&mut mgr, subs, place, tab).map(|shown| (shown, false));

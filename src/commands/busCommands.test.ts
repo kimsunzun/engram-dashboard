@@ -37,6 +37,9 @@ const ON_THE_BUS = [
   'tab.next',
   'tab.previous',
   'tab.switchByIndex',
+  'window.zoomIn',
+  'window.zoomOut',
+  'window.zoomReset',
 ]
 
 describe('screen commands that go on the bus', () => {

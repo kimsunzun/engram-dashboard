@@ -91,8 +91,13 @@ describe('classifyKeydown — candidates', () => {
     expect(candidates(ev({ key: 'Process', code: 'NumpadDecimal', keyCode: 229, ctrlKey: true }))).toBe('pass')
   })
 
-  it('NumpadAdd and NumpadMultiply give no candidate (the grammar has no spelling for + or *)', () => {
-    expect(candidates(ev({ key: '+', code: 'NumpadAdd', keyCode: 107, ctrlKey: true }))).toBe('pass')
+  // ADR-0578
+  it('NumpadAdd means the key that has +', () => {
+    expect(candidates(ev({ key: '+', code: 'NumpadAdd', keyCode: 107, ctrlKey: true }))).toEqual(['ctrl+='])
+    expect(candidates(ev({ key: '+', code: 'NumpadAdd', keyCode: 107, ctrlKey: true, shiftKey: true }))).toEqual(['ctrl+shift+='])
+  })
+
+  it('NumpadMultiply gives no candidate (the grammar has no spelling for *)', () => {
     expect(candidates(ev({ key: '*', code: 'NumpadMultiply', keyCode: 106, ctrlKey: true }))).toBe('pass')
   })
 

@@ -3,7 +3,7 @@
 //! - Unusable as a whole ([`Unusable`]) — corrupt (`not JSON` · `not a JSON object` · `` `version` is not an integer of 1 or more `` · the head (`saved_at_ms` · `clean_exit` · `resolved_crash_copy` · the `windows` array) unreadable · `exceeded the {cap} byte cap` · not UTF-8) or a `version` newer than this shell. Without `version` it is version 1.
 //! - Skip only that window — unknown `kind` · an unreadable window field (tab fields included).
 //! - Skip only that tab — an unreadable tab (unknown node kind · slot content that is not an object, etc.).
-//! A window's `theme` unknown or `number` not an integer in `1..=MAX_SAVED_NUMBER` keeps the window and folds only that field to `None` (global theme · no number). `bounds` · `number` absent or `null` are `None` (a window whose position was never seen · a file that wrote no numbers) — not a warning; restore does not look at main's `number` (D3), so a missing one warns not at all. A tab's `expanded` is read the same way (`None` = no slot fills it, ADR-0574). A tab's `named` absent or not a bool keeps the tab and reads `None` (auto name) — not a warning either (TRD S26-window-chrome §3-3; decided by the serde of `schema::TabEntry`). What was skipped and folded is returned as [`DecodeWarning`] — the caller emits the logs.
+//! A window's `theme` unknown or `number` not an integer in `1..=MAX_SAVED_NUMBER` keeps the window and folds only that field to `None` (global theme · no number). `bounds` · `number` absent or `null` are `None` (a window whose position was never seen · a file that wrote no numbers) — not a warning; restore does not look at main's `number` (D3), so a missing one warns not at all. `zoom_level` absent or `null` is 0, an integer out of range the nearest level (no warning), anything else 0 (ADR-0578). A tab's `expanded` is read the same way (`None` = no slot fills it, ADR-0574). A tab's `named` absent or not a bool keeps the tab and reads `None` (auto name) — not a warning either (TRD S26-window-chrome §3-3; decided by the serde of `schema::TabEntry`). What was skipped and folded is returned as [`DecodeWarning`] — the caller emits the logs.
 
 use std::fmt;
 
@@ -19,6 +19,7 @@ use crate::fnv1a::fnv1a_hex;
 use crate::layout::library_view::{self, AgentPresetsCollapse, LibraryViewState, SavedPanels};
 use crate::layout::numbering;
 use crate::layout::types::LIBRARY_NUMBERS;
+use crate::layout::zoom::clamp_level;
 use crate::ui_theme::UiTheme;
 
 /// The read cap and also the write cap — text over it makes the next boot fold the whole file as unusable (I4). The caller reads with `engram_dashboard_base::file::read_file_capped` using this value.
@@ -69,6 +70,12 @@ pub enum DecodeWarning {
         window_id: String,
         raw: String,
     },
+    /// A window's zoom level that is not an integer — the window opens at 100%. Absent · `null` do not raise this warning; an integer out of range is clamped without one.
+    // ADR-0578
+    ZoomDropped {
+        window_id: String,
+        raw: String,
+    },
     /// A popout's window number field has a value that is not an integer in `1..=MAX_SAVED_NUMBER` — only that field folds to `None` and the window is kept (TRD S26-window-chrome §3-3). Absent · `null` · main's field do not raise this warning. `raw` = the JSON raw text of the received value, with the same cap as `ThemeDropped`.
     // ADR-0300
     NumberDropped {
@@ -101,6 +108,12 @@ impl fmt::Display for DecodeWarning {
                 write!(
                     f,
                     "unknown theme {raw} of window {window_id} — following the global theme"
+                )
+            }
+            DecodeWarning::ZoomDropped { window_id, raw } => {
+                write!(
+                    f,
+                    "zoom level {raw} of window {window_id} is unusable — opening it at 100%"
                 )
             }
             DecodeWarning::NumberDropped { window_id, raw } => {
@@ -308,6 +321,8 @@ struct WindowHead {
     #[serde(default)]
     bounds: Option<Bounds>,
     maximized: bool,
+    #[serde(default)]
+    zoom_level: Value,
 }
 
 #[derive(Deserialize)]
@@ -377,6 +392,19 @@ fn decode_window(
             }
         },
     };
+    let zoom_level = match &head.zoom_level {
+        Value::Null => 0,
+        raw => match raw.as_i64() {
+            Some(level) => clamp_level(level),
+            None => {
+                warnings.push(DecodeWarning::ZoomDropped {
+                    window_id: head.id.clone(),
+                    raw: raw_for_warning(raw),
+                });
+                0
+            }
+        },
+    };
     let number = numbering::saved_number(&head.number);
     if number.is_none() && !head.number.is_null() && matches!(kind, WindowKind::Popout(_)) {
         warnings.push(DecodeWarning::NumberDropped {
@@ -391,6 +419,7 @@ fn decode_window(
         theme,
         bounds: head.bounds,
         maximized: head.maximized,
+        zoom_level,
     })
 }
 
@@ -527,6 +556,7 @@ mod tests {
                     theme: Some(UiTheme::Light),
                     bounds: Some(bounds()),
                     maximized: true,
+                    zoom_level: 6,
                 },
                 WindowEntry {
                     id: Uuid::new_v4().to_string(),
@@ -538,6 +568,7 @@ mod tests {
                     theme: None,
                     bounds: Some(bounds()),
                     maximized: false,
+                    zoom_level: -3,
                 },
             ],
         }
@@ -921,6 +952,51 @@ mod tests {
         );
     }
 
+    // ADR-0578
+    #[test]
+    fn a_zoom_level_is_clamped_and_one_that_is_no_integer_opens_the_window_at_100_percent() {
+        let given = [
+            None,
+            Some(json!(null)),
+            Some(json!(4)),
+            Some(json!(-3)),
+            Some(json!(7)),
+            Some(json!(-900)),
+            Some(json!("2")),
+            Some(json!(1.5)),
+            Some(json!(u64::MAX)),
+        ];
+        let windows = given
+            .iter()
+            .enumerate()
+            .map(|(i, level)| {
+                let mut window = readable(&format!("w-{i}"));
+                match level {
+                    Some(level) => window["zoom_level"] = level.clone(),
+                    None => {
+                        window.as_object_mut().unwrap().remove("zoom_level");
+                    }
+                }
+                window
+            })
+            .collect();
+        let (state, warnings) = decode_value(&file(windows));
+        let levels: Vec<i8> = state.windows.iter().map(|w| w.zoom_level).collect();
+        assert_eq!(levels, [0, 0, 4, -3, 6, -3, 0, 0, 0]);
+        let dropped = |i: usize, raw: String| DecodeWarning::ZoomDropped {
+            window_id: format!("w-{i}"),
+            raw,
+        };
+        assert_eq!(
+            warnings,
+            [
+                dropped(6, "\"2\"".into()),
+                dropped(7, "1.5".into()),
+                dropped(8, u64::MAX.to_string()),
+            ]
+        );
+    }
+
     #[test]
     fn a_number_that_is_not_a_saved_number_keeps_the_window_and_drops_the_number() {
         // The first two (no field · `null`) = a file that did not write numbers — folded without a warning.
@@ -1225,6 +1301,7 @@ mod tests {
                 theme: None,
                 bounds: Some(bounds()),
                 maximized: false,
+                zoom_level: 0,
             }],
         }
     }

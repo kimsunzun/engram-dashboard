@@ -486,16 +486,18 @@ pub trait RestoreWindows: Send + Sync {
     fn app_has_focus(&self) -> bool;
     fn monitors(&self) -> Vec<MonitorArea>;
     /// Create popout `label` hidden and place it at `at` (saved normal placement · its monitor; `None` = the label's default). `Err` = no window (any deferral set was withdrawn too).
+    /// `zoom_level` = that of the copy's window (ADR-0578).
     /// `maximized` defers the copy's maximize until the window is first shown — maximizing a hidden window shows then hides it. While deferred the window's placement is not recorded ([`Self::record_placement`] · `Moved` · `Resized`); the show (`set_shown` `true` · the tray show) applies the maximize and clears it, and destruction clears it. Set the deferral before creating the window: if set after, a close of a window the tray 「Show」 revealed in between passes destruction cleanup before the deferral and it stays.
     fn open_hidden(
         &self,
         label: &str,
         at: Option<(WindowBounds, Landing)>,
         maximized: bool,
+        zoom_level: i8,
     ) -> Result<(), String>;
     fn visibility(&self, label: &str) -> Option<bool>;
-    /// Apply the copy's normal placement (`at`; `None` = leave current) and maximize to main; maximize is followed both ways (`false` unmaximizes and clears the deferred maximize). A hidden main's maximize is deferred until first shown — set the deferral before applying the placement, else the `Moved` · `Resized` it emits are recorded as 「not maximized」. A visible main uses the same deferral, cleared only if applied: if it could not be applied it stays, main's placement is not recorded meanwhile (including [`Self::record_placement`]) and the next show applies it again.
-    fn place_main(&self, at: Option<(WindowBounds, Landing)>, maximized: bool);
+    /// Apply the copy's normal placement (`at`; `None` = leave current) and maximize to main, and its zoom; maximize is followed both ways (`false` unmaximizes and clears the deferred maximize). A hidden main's maximize is deferred until first shown — set the deferral before applying the placement, else the `Moved` · `Resized` it emits are recorded as 「not maximized」. A visible main uses the same deferral, cleared only if applied: if it could not be applied it stays, main's placement is not recorded meanwhile (including [`Self::record_placement`]) and the next show applies it again.
+    fn place_main(&self, at: Option<(WindowBounds, Landing)>, maximized: bool, zoom_level: i8);
     /// Show (`true`) or hide, and tell usage interest — same order as a show or hide of all windows (ADR-0229 · `pc::windows::ui_windows::for_each_ui_window`). The show comes after that window's first paint (at once if already notified, else at the time limit — `first_paint`) and applies the deferred maximize; it activates and fronts the window (`pc::windows::placement::show_placed`). Hiding withdraws the first-paint wait. No window: nothing.
     fn set_shown(&self, label: &str, shown: bool);
     /// Record that window's current placement in the model — after the window is in the model (an earlier `Moved` is dropped). A window with a deferred maximize is not recorded.
@@ -800,7 +802,7 @@ impl RestoreCoordinator {
         let main_at = main.bounds.and_then(|bounds| {
             land(MAIN_WINDOW_LABEL, bounds, monitors, Fallback::StayPut).map(|at| (bounds, at))
         });
-        windows.place_main(main_at, main.maximized);
+        windows.place_main(main_at, main.maximized, main.zoom_level);
         // If the copy's placement was discarded or could not be applied, the model holds a placement the window never went to — align it to the current one. If main's maximize could not be applied, main is not recorded (the deferral stays — `place_main`).
         windows.record_placement(MAIN_WINDOW_LABEL);
 
@@ -871,7 +873,7 @@ fn open_hidden_popouts(
         let at = attrs.bounds.and_then(|bounds| {
             land(label, bounds, monitors, Fallback::DefaultPlace).map(|at| (bounds, at))
         });
-        if let Err(e) = windows.open_hidden(label, at, attrs.maximized) {
+        if let Err(e) = windows.open_hidden(label, at, attrs.maximized, attrs.zoom_level) {
             destroy_all(windows, &created, Leftover::HiddenRestored);
             return Err(format!(
                 "could not create popout window {label} to restore: {e}"
@@ -969,6 +971,7 @@ mod tests {
             theme: None,
             bounds: None,
             maximized: false,
+            zoom_level: 0,
         }
     }
 
@@ -1506,6 +1509,8 @@ mod tests {
         /// The effective theme the production port looks at when choosing the window background · first theme — if present, the answer at creation is written to `opened_with`.
         themes: OnceLock<Arc<EffectiveThemes>>,
         opened_with: Mutex<Vec<(String, String)>>,
+        /// The zoom level each window was given, in order.
+        zoomed: Mutex<Vec<(String, i8)>>,
     }
 
     impl FakeWindows {
@@ -1571,7 +1576,12 @@ mod tests {
             label: &str,
             at: Option<(WindowBounds, Landing)>,
             maximized: bool,
+            zoom_level: i8,
         ) -> Result<(), String> {
+            self.zoomed
+                .lock()
+                .unwrap()
+                .push((label.to_string(), zoom_level));
             if maximized {
                 self.note(format!(
                     "defer_maximize {label} in_model={}",
@@ -1609,7 +1619,11 @@ mod tests {
             Some(!Self::listed(&self.hidden, label))
         }
 
-        fn place_main(&self, at: Option<(WindowBounds, Landing)>, maximized: bool) {
+        fn place_main(&self, at: Option<(WindowBounds, Landing)>, maximized: bool, zoom_level: i8) {
+            self.zoomed
+                .lock()
+                .unwrap()
+                .push((MAIN_WINDOW_LABEL.to_string(), zoom_level));
             self.note(format!(
                 "place_main at={} maximized={maximized}",
                 at.is_some()
@@ -2046,6 +2060,33 @@ mod tests {
                 sent.contains(window),
                 "at creation {window:?} · pushed values {sent:?}"
             );
+        }
+    }
+
+    // ADR-0578
+    #[test]
+    fn an_accept_gives_every_window_the_copys_zoom() {
+        let rig = Rig::new(None);
+        rig.attach();
+        let mut prev = ViewManager::new();
+        prev.create_window("slot-popup-70").unwrap();
+        prev.set_window_zoom("slot-popup-70", 4).unwrap();
+        prev.set_window_zoom(MAIN_WINDOW_LABEL, -2).unwrap();
+        rig.service.set_boot(
+            Some(copy_of(to_persisted(&prev))),
+            StateFileStatus::Ok,
+            true,
+        );
+
+        rig.coordinator.answer(true).unwrap();
+
+        let given = rig.windows.zoomed.lock().unwrap().clone();
+        assert_eq!(given.len(), 2, "{given:?}");
+        assert_eq!(given[0].1, 4);
+        assert_eq!(given[1], (MAIN_WINDOW_LABEL.to_string(), -2));
+        let mgr = rig.windows.layout.0.lock().unwrap();
+        for (label, level) in &given {
+            assert_eq!(mgr.window_attrs(label).unwrap().zoom_level, *level);
         }
     }
 

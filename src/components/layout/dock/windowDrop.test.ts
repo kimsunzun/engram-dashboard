@@ -67,6 +67,7 @@ interface State {
   views: Record<string, DropView>
   model: DropModel
   canvas: { left: number; top: number; width: number; height: number } | null
+  zoom: number
   geometry: () => StripGeometry | null
 }
 
@@ -96,6 +97,7 @@ function harness(over: Partial<State> = {}, extra: Partial<WindowDropPorts> = {}
     views: { T: VIEW_T },
     model: { tabs: ['T', 'U'], active: 'T' },
     canvas: { left: 0, top: 28, width: 1200, height: 800 },
+    zoom: 1,
     geometry: () => otherStrip(),
     ...over,
   }
@@ -103,6 +105,7 @@ function harness(over: Partial<State> = {}, extra: Partial<WindowDropPorts> = {}
   const ports: WindowDropPorts = {
     app: () => state.app,
     local,
+    zoom: () => state.zoom,
     canvasRect: () => state.canvas,
     shownTab: () => state.shown,
     view: id => state.views[id] ?? null,
@@ -305,6 +308,23 @@ describe('drawing — the canvas previews only on a valid band', () => {
     expect(g?.preview).toEqual({ x0: 0, y0: 0, x1: 600, y1: 300 })
     expect(g?.outer).toEqual([])
     expect(g?.slot).toEqual(HALVES.slots.find(s => s.id === SLOT_1)!.zones)
+  })
+
+  // ADR-0578: the drag says the original size in window px, whatever the zoom of the window it left; this page's canvas and bands stay page px.
+  it.each([-3, -1, 0, 1, 6])('at zoom level %i a tab takes the share it has on the screen, and the canvas is measured as it is', level => {
+    const zoom = 1.2 ** level
+    // 2000 × 1000 on the screen.
+    const canvas = { left: 0, top: 28, width: 2000 / zoom, height: 1000 / zoom }
+    const h = harness({ canvas, zoom })
+    const left = { x: 5, y: 28 + canvas.height / 2 }
+    enter(h, left)
+    const input = windowBands.mock.lastCall![0]
+    expect(input.canvas).toEqual({ w: Math.round(canvas.width), h: Math.round(canvas.height) })
+    expect(input.original).toEqual({ w: 400 / zoom, h: 300 / zoom })
+    h.ctl.drop(ev(left))
+    const { to } = h.sends[0]
+    expect(to).toMatchObject({ type: 'seam', side: 'Left', anchor: { type: 'outer' } })
+    expect(to.type === 'seam' && to.share).toBeCloseTo(0.2, 2)
   })
 
   it('area center = zone lines only (no preview) · outside the canvas = not drawn', () => {

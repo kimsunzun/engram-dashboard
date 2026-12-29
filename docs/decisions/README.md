@@ -621,3 +621,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0574](0574-one-slot-can-fill-its-tab-as-a-flag-of-the-tab-in-the-shell.md) | One slot can fill its tab, as a flag of the tab in the shell; showing anything else in the tab ends it | Accepted |
 | [0575](0575-a-usage-report-with-a-cost-ends-the-work-a-chat-agent-did-on.md) | A usage report with a cost ends the work a chat agent did on its own | Accepted |
 | [0577](0577-a-pick-in-the-monitoring-picker-moves-the-keyboard-focus.md) | A pick in the monitoring picker moves the keyboard focus into the slot it fills | Accepted |
+| [0578](0578-zoom-scales-one-windows-whole-page-the-page-converts-to.md) | Zoom scales one window's whole page; the page converts to window pixels where it sends them, and the level is saved per window | Accepted |

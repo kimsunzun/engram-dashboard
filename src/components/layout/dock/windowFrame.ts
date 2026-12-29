@@ -65,15 +65,18 @@ function frameOf(raw: unknown): WindowFrame | null {
   const restored = sizeOf(v.restored)
   const insets = insetsOf(v.insets)
   const caption = captionOf(v.caption)
+  const zoom = v.zoom
   if (
     restored === undefined ||
     insets === undefined ||
     caption === undefined ||
+    !finite(zoom) ||
+    zoom <= 0 ||
     typeof v.maximized !== 'boolean' ||
     typeof v.focused !== 'boolean'
   )
     return null
-  return { restored, maximized: v.maximized, insets, focused: v.focused, caption }
+  return { restored, maximized: v.maximized, insets, focused: v.focused, caption, zoom }
 }
 
 export function createWindowFrame(ipc: WindowFrameIpc): WindowFrameSource {
@@ -169,3 +172,11 @@ const tauriIpc: WindowFrameIpc = {
 
 /** One per webview. */
 export const windowFrame: WindowFrameSource = createWindowFrame(tauriIpc)
+
+/**
+ * Window pixels per page pixel of this window — 1 until the first window fact. What the page measures of itself (`getBoundingClientRect`, `clientX`, `innerWidth`) is page
+ * pixels; the shell takes and gives window pixels only, and so do `window:frame`, `screen.avail*` and another window's drag data. ★Multiply by this where a size or a
+ * position leaves the page, and divide what comes from another window★; a value compared only within this window (canvas, bands, ratios) stays as it is.
+ */
+// ADR-0578
+export const windowZoom = (): number => windowFrame.current()?.zoom ?? 1

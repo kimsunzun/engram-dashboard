@@ -188,6 +188,8 @@ struct Host {
     /// Runs once at the next `is_open` — a write slipping into phase B of a move into an existing window.
     during_is_open: Mutex<Option<DuringOpen>>,
     opened_at: Mutex<Vec<(String, WindowPlace, bool)>>,
+    /// The zoom level given with each `open` · `open_at`.
+    zoomed: Mutex<Vec<i8>>,
     moves: Mutex<Vec<(String, WindowPlace)>>,
     steps: Mutex<Vec<MoveStep>>,
     fail_steps: Mutex<Vec<MoveStep>>,
@@ -226,6 +228,7 @@ impl Host {
             during_open: Mutex::new(None),
             during_is_open: Mutex::new(None),
             opened_at: Mutex::new(Vec::new()),
+            zoomed: Mutex::new(Vec::new()),
             moves: Mutex::new(Vec::new()),
             steps: Mutex::new(Vec::new()),
             fail_steps: Mutex::new(Vec::new()),
@@ -315,17 +318,25 @@ impl WindowHost for Host {
     }
 
     // Must come before entering the model: all three new-window places open the window first (TRD S21-slot-docking §3-9 · ADR-0299).
-    fn open(&self, label: &str) -> Result<(), String> {
+    fn open(&self, label: &str, zoom_level: i8) -> Result<(), String> {
         self.probe.assert_outside("WindowHost::open");
         self.ui("open")?;
         self.windows("open")?;
+        self.zoomed.lock().unwrap().push(zoom_level);
         self.opening("open", label)
     }
 
-    fn open_at(&self, label: &str, at: &WindowPlace, activate: bool) -> Result<(), String> {
+    fn open_at(
+        &self,
+        label: &str,
+        at: &WindowPlace,
+        activate: bool,
+        zoom_level: i8,
+    ) -> Result<(), String> {
         self.probe.assert_outside("WindowHost::open_at");
         self.ui("open_at")?;
         self.windows("open_at")?;
+        self.zoomed.lock().unwrap().push(zoom_level);
         self.opened_at
             .lock()
             .unwrap()
@@ -689,7 +700,7 @@ fn the_fake_window_host_keeps_the_port_contract() {
     );
     assert_eq!(w.host.moves.lock().unwrap().len(), 2);
 
-    w.host.open_at("slot-popup-99", &at, false).unwrap();
+    w.host.open_at("slot-popup-99", &at, false, 0).unwrap();
     assert!(
         w.host.is_open("slot-popup-99"),
         "open_at also counts as an opened window"
@@ -1929,6 +1940,10 @@ impl WindowControl for Raises {
 
     fn unload_all(&self) -> UnloadAll {
         unreachable!("open_settings never unloads windows")
+    }
+
+    fn apply_zoom(&self, _label: &str) {
+        unreachable!("open_settings never zooms a window that is up")
     }
 
     fn state(&self, _label: &str) -> Option<OsWindowState> {
@@ -4922,6 +4937,89 @@ fn dock_tab_new_window_takes_the_source_popouts_normal_size_unless_given_one() {
     );
 }
 
+// ADR-0578: the OS window opens with the level its entry in the model gets.
+#[test]
+fn a_window_made_of_another_ones_tab_or_slot_starts_with_its_zoom_and_any_other_at_100_percent() {
+    let level_of = |w: &World, label: &str| {
+        w.state
+            .0
+            .lock()
+            .unwrap()
+            .window_attrs(label)
+            .unwrap()
+            .zoom_level
+    };
+    for prewarmed in [false, true] {
+        for level in [-3, -1, 0, 1, 6] {
+            let w = World::new();
+            let (from, tabs) = w.popup_with(3);
+            w.state
+                .0
+                .lock()
+                .unwrap()
+                .set_window_zoom(&from, level)
+                .unwrap();
+            let slot = w.slots(tabs[0])[0];
+            w.host.zoomed.lock().unwrap().clear();
+            let prewarm = || {
+                if prewarmed {
+                    w.prewarm();
+                }
+            };
+
+            prewarm();
+            let torn = w
+                .dock(tabs[2], DockDest::NewWindow { at: AT }, FocusPolicy::Reveal)
+                .unwrap()
+                .window;
+            prewarm();
+            let popped = apply::move_slot_to_window(
+                &w.state, &w.subs, &w.ev, &w.host, &w.labels, tabs[0], slot, None,
+            )
+            .unwrap()
+            .window;
+            prewarm();
+            let plain = apply::create_window(&w.state, &w.subs, &w.ev, &w.host, &w.labels)
+                .unwrap()
+                .window;
+            prewarm();
+            let raises = Raises::new(&w.state);
+            let settings = w.open_settings(&raises, None).unwrap().window.window;
+
+            let made = [&torn, &popped, &plain, &settings].map(|label| level_of(&w, label));
+            assert_eq!(made, [level, level, 0, 0], "prewarmed {prewarmed}");
+            assert_eq!(*w.host.zoomed.lock().unwrap(), made);
+            assert_eq!(level_of(&w, &from), level);
+        }
+    }
+}
+
+// The window is built between two locks: a zoom step of the source meanwhile must not leave the new one with two levels.
+#[test]
+fn a_zoom_step_of_the_source_while_the_new_window_opens_is_not_the_new_windows() {
+    let w = World::new();
+    let source = w.new_tab(MAIN_WINDOW_LABEL);
+    w.state
+        .0
+        .lock()
+        .unwrap()
+        .set_window_zoom(MAIN_WINDOW_LABEL, 2)
+        .unwrap();
+    *w.host.during_open.lock().unwrap() = Some(Box::new(|state: &LayoutState| {
+        let mut mgr = state.0.lock().unwrap();
+        mgr.set_window_zoom(MAIN_WINDOW_LABEL, 5).unwrap();
+    }));
+
+    let out = w
+        .dock(source, DockDest::NewWindow { at: AT }, FocusPolicy::Reveal)
+        .unwrap();
+
+    let mgr = w.state.0.lock().unwrap();
+    assert_eq!(mgr.window_attrs(&out.window).unwrap().zoom_level, 2);
+    assert_eq!(*w.host.zoomed.lock().unwrap(), [2]);
+    assert_eq!(mgr.window_attrs(MAIN_WINDOW_LABEL).unwrap().zoom_level, 5);
+}
+
 #[test]
 fn dock_tab_new_window_open_failure_changes_nothing() {
     let w = World::failing_host();
@@ -6611,6 +6709,46 @@ fn a_seam_dock_without_a_share_takes_the_mouse_formula_or_half_when_unmeasured()
             assert_eq!(attach_share(original, DockSide::Left, frame), want);
         }
         assert_invariants(&w);
+    }
+}
+
+// ADR-0578: each canvas is in its own page's pixels — a tab as wide on the screen takes the same share, whatever the zoom of either window.
+#[test]
+fn the_default_share_compares_two_windows_of_different_zoom_in_window_pixels() {
+    let page = |window_px: f64, level: i8| (window_px / 1.2_f64.powi(level.into())).round() as u32;
+    for to in [-3, -1, 0, 1, 6] {
+        for from in [-3, -1, 0, 1, 6] {
+            let w = World::new();
+            let target_tab = w.main_active();
+            let (label, tabs) = w.popup_with(2);
+            {
+                let mut mgr = w.state.0.lock().unwrap();
+                mgr.set_window_zoom(MAIN_WINDOW_LABEL, to).unwrap();
+                mgr.set_window_zoom(&label, from).unwrap();
+            }
+            // On the screen 3000 × 2400 and 900 × 600.
+            let (main, popup) = (
+                (page(3000.0, to), page(2400.0, to)),
+                (page(900.0, from), page(600.0, from)),
+            );
+            apply::report_window_canvas(&w.state, MAIN_WINDOW_LABEL, main.0, main.1).unwrap();
+            apply::report_window_canvas(&w.state, &label, popup.0, popup.1).unwrap();
+
+            w.dock_t(
+                Target::Tab(tabs[1]),
+                TargetDest::Seam {
+                    beside: Target::Tab(target_tab),
+                    whole: true,
+                    side: DockSide::Left,
+                    share: None,
+                },
+                FocusPolicy::Keep,
+            )
+            .unwrap();
+
+            let share = apply::list_splits(&w.state, target_tab).unwrap()[0].ratio;
+            assert!((share - 0.3).abs() < 0.002, "{from} into {to}: {share}");
+        }
     }
 }
 

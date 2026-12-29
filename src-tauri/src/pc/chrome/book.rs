@@ -2,9 +2,11 @@
 //!
 //! A window entry is created only after seeing that the OS window exists (the caller checks; if absent the ledger is untouched), so a late title job arriving after `Destroyed` forgot the entry does not revive it. Check and write are in the same main-thread job and `Destroyed` is handled on the main thread too, so forgetting cannot come between. A label is not reused within one run, so no tombstone is kept.
 //!
-//! The OS minimum size is applied only to normal-size windows — for maximized · minimized windows it is neither applied nor lifted. tao 0.35.3's `set_min_inner_size` re-applies the current size (`set_inner_size`) so the OS sees the new limit, which lowers the maximized flag and returns a maximized window to its original size with `SW_RESTORE` — a hidden window becomes visible and activated (tao `platform_impl/windows/window.rs` `set_min_inner_size` · `set_inner_size` → `window_state.rs` `apply_diff`, source reading). So reports arriving during maximize · minimize are recorded and applied when the window becomes normal size (`Resized` — [`ChromeBook::on_frame`]). The minimum is not lifted during maximize because the maximized rectangle is the work area (tao's frameless `WM_NCCALCSIZE`) and the reported minimum (a few hundred px) is smaller (narrower work areas are measured by QA S8).
+//! The OS minimum size is applied only to normal-size windows — for maximized · minimized windows it is neither applied nor lifted. tao 0.35.3's `set_min_inner_size` re-applies the current size (`set_inner_size`) so the OS sees the new limit, which lowers the maximized flag and returns a maximized window to its original size with `SW_RESTORE` — a hidden window becomes visible and activated (tao `platform_impl/windows/window.rs` `set_min_inner_size` · `set_inner_size` → `window_state.rs` `apply_diff`, source reading). So reports arriving during maximize · minimize are recorded and applied when the window becomes normal size (`Resized` — [`ChromeBook::on_frame`]). The minimum is not lifted during maximize because the maximized rectangle is the work area (tao's frameless `WM_NCCALCSIZE`) and the reported minimum is usually smaller — about 300 px wide at 100 %, over 900 at zoom level 6 (ADR-0578) (narrower work areas are measured by QA S8).
 //!
 //! The opening mark is decided once after the window's minimum size has been received ([`ChromeBook::mark_opening`]) — right where the mark is written if already received (a window not rebuilt — main in runtime copy acceptance; its page does not report again if unchanged), else at the next accepted report. The web does not report before receiving the window number (prewarmed window waiting · loading · boot failure), so the mark written when a prewarmed window is taken in cannot be withdrawn first by a report made while waiting (`titleRow/TitleRow.tsx`). Applying a new place to a window not rebuilt lifts the previously applied OS minimum size and raises the mark ([`ChromeBook::lift_min`]) — unlifted, the OS grows a narrow place to the minimum keeping its left edge fixed and widen-and-pull-in has nothing left to do. The ledger's lift write and the OS lift are a single main-thread job ([`lift`]): split, a report arriving between them would have its applied value erased by the late OS lift, leaving the ledger saying "applied" with no OS minimum (U8b review 2). While the mark is raised a size change does not apply the OS minimum ([`ChromeBook::on_frame`]), so the size change the lift emits does not immediately re-apply it. The mark of a window with a received minimum always re-applies that value ([`ChromeBook::mark_opening`]) — fixing any ledger/OS drift on opening.
+//!
+//! Besides the opening, a minimum width larger than the one before (a zoom step, ADR-0578) widens and pulls in, before the OS minimum is applied: the OS would grow the window to the right only, out of the work area. If it is reported during maximize · minimize, the return to normal size does it. A larger height alone (a touch pointer) moves nothing, and a window already wide enough stays where it is, off-screen parts included (`state::landing::fit_min_width`).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -21,20 +23,29 @@ pub(crate) struct ChromeBook {
 struct WindowChrome {
     title: Option<TitleMark>,
     min: Option<MinMark>,
-    // Opening mark — raised when the shell opens the window ([`ChromeBook::mark_opening`] · [`ChromeBook::lift_min`] before a new place) and withdrawn by the first decision that receives the minimum size (right there if already received when the mark is written, else the next report). Widen-and-pull-in happens only in the decision that withdraws this mark (once on opening — TRD §7-7 · PRD R20 · AC34). While up, a size change does not apply the OS minimum size.
+    // Opening mark — raised when the shell opens the window ([`ChromeBook::mark_opening`] · [`ChromeBook::lift_min`] before a new place) and withdrawn by the first decision that receives the minimum size (right there if already received when the mark is written, else the next report). The decision that withdraws it widens and pulls in (once on opening — TRD §7-7 · PRD R20 · AC34); after that only a larger minimum width does (`fitted`). While up, a size change does not apply the OS minimum size.
     opening: bool,
     applied: Option<MinSize>,
+    // The minimum width the normal-size window was last fitted to, or was opened with (`None` = no report yet) — a larger one widens and pulls in. Not `applied`: a window opened maximized has none.
+    // ADR-0578
+    fitted: Option<u32>,
 }
 
 impl WindowChrome {
-    // If the recorded minimum differs from the value applied to the OS, that value — recorded as applied (if it could not be applied the caller calls [`ChromeBook::min_failed`]).
-    fn next_min(&mut self) -> Option<MinSize> {
-        let want = self.min.as_ref()?.size;
-        if self.applied == Some(want) {
-            return None;
+    // What the recorded minimum asks of the window at normal size: widen and pull in if its width is larger than the one last fitted to, apply it if it differs from the value on the OS. Recorded as done (if it could not be applied the caller calls [`ChromeBook::min_failed`]).
+    fn next_min(&mut self) -> MinPlan {
+        let Some(want) = self.min.as_ref().map(|mark| mark.size) else {
+            return MinPlan::default();
+        };
+        let wider = self
+            .fitted
+            .replace(want.width)
+            .is_some_and(|fitted| want.width > fitted);
+        let changed = self.applied.replace(want) != Some(want);
+        MinPlan {
+            widen: wider.then_some(want),
+            set_min: changed.then_some(want),
         }
-        self.applied = Some(want);
-        Some(want)
     }
 }
 
@@ -56,7 +67,7 @@ pub(crate) struct MinReport {
     pub(crate) plan: MinPlan,
 }
 
-/// The minimum window size the web measured for that window's title row (CSS px = logical px, normal-state based — TRD S26-window-chrome §7-7). Both values are `1..=MIN_SIZE_MAX` ([`MinSize::new`]).
+/// The minimum window size the web measured for that window's title row (window px, sent anew after each zoom step (ADR-0578), normal-state based — TRD S26-window-chrome §7-7). Both values are `1..=MIN_SIZE_MAX` ([`MinSize::new`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MinSize {
     pub(crate) width: u32,
@@ -159,7 +170,7 @@ impl ChromeBook {
         verdict
     }
 
-    /// The shell has just opened window `label` (TRD §7-7 — a window port's fresh build · confirmation of an entrusted prewarmed window · boot-restore window build · copy acceptance's hidden pop-out build · placing copy acceptance's main slot) — decide widen-and-pull-in once. If that window's minimum size has not been received, raise the mark so the next accepted report decides ([`Self::on_min_report`]) and return an empty decision. If received, decide now with `state` (read after the place is applied) and withdraw the mark: normal size → widen and pull in and always re-apply that value to the OS (even if equal to the recorded applied value — this fixes ledger/OS drift, TRD §7-7 · U8b review 2); maximized · minimized → neither widen nor apply (once on opening — module head). A missing entry is created (module head).
+    /// The shell has just opened window `label` (TRD §7-7 — a window port's fresh build · confirmation of an entrusted prewarmed window · boot-restore window build · copy acceptance's hidden pop-out build · placing copy acceptance's main slot) — decide widen-and-pull-in for the opening. If that window's minimum size has not been received, raise the mark so the next accepted report decides ([`Self::on_min_report`]) and return an empty decision. If received, decide now with `state` (read after the place is applied) and withdraw the mark: normal size → widen and pull in and always re-apply that value to the OS (even if equal to the recorded applied value — this fixes ledger/OS drift, TRD §7-7 · U8b review 2); maximized · minimized → neither widen nor apply (once on opening — module head). A missing entry is created (module head).
     // ADR-0303
     pub(crate) fn mark_opening(&mut self, label: &str, state: FrameState) -> MinPlan {
         let window = self.windows.entry(label.to_owned()).or_default();
@@ -168,6 +179,7 @@ impl ChromeBook {
             return MinPlan::default();
         };
         window.opening = false;
+        window.fitted = Some(min.width);
         if state != FrameState::Normal {
             return MinPlan::default();
         }
@@ -188,7 +200,7 @@ impl ChromeBook {
         state == FrameState::Normal && window.applied.take().is_some()
     }
 
-    /// One minimum-size report — record it ([`Self::record_min`]) and decide what to apply. A `Stale` sequence applies nothing and does not withdraw the opening mark. An accepted report withdraws the mark, and widen-and-pull-in happens only if the mark was up and the window is now normal size (a window opened during maximize · minimize is not widened — once on opening). At normal size the OS minimum is applied if it differs from the applied value (else [`Self::on_frame`] applies it when the window becomes normal size — module head).
+    /// One minimum-size report — record it ([`Self::record_min`]) and decide what to apply. A `Stale` sequence applies nothing and does not withdraw the opening mark. An accepted report withdraws the mark. At normal size it widens and pulls in if the mark was up or the minimum width is larger than the one before, and applies the OS minimum if it differs from the applied value. During maximize · minimize nothing is applied — [`Self::on_frame`] does it when the window becomes normal size, but not the widening of the opening (a window opened maximized is not widened for it — module head).
     // ADR-0303
     pub(crate) fn on_min_report(
         &mut self,
@@ -206,25 +218,24 @@ impl ChromeBook {
         }
         let window = self.windows.entry(label.to_owned()).or_default();
         let opening = std::mem::take(&mut window.opening);
-        let normal = state == FrameState::Normal;
-        MinReport {
-            verdict,
-            plan: MinPlan {
-                widen: (opening && normal).then_some(min),
-                set_min: if normal { window.next_min() } else { None },
-            },
+        if opening || window.fitted.is_none() {
+            window.fitted = Some(min.width);
         }
+        let mut plan = MinPlan::default();
+        if state == FrameState::Normal {
+            plan = window.next_min();
+            if opening {
+                plan.widen = Some(min);
+            }
+        }
+        MinReport { verdict, plan }
     }
 
-    /// The size state of window `label` changed (`Resized` — including return from maximize · minimize): if it became normal size and the recorded minimum has not been applied to the OS, have it applied (no widen-and-pull-in). With the opening mark up nothing is applied — the decision that withdraws the mark applies it after widening and pulling in (module head). No entry is created.
+    /// The size state of window `label` changed (`Resized` — including return from maximize · minimize): if it became normal size and the recorded minimum has not been applied to the OS, have it applied, widening and pulling in first if its width grew meanwhile (module head). With the opening mark up nothing is applied — the decision that withdraws the mark applies it after widening and pulling in (module head). No entry is created.
     pub(crate) fn on_frame(&mut self, label: &str, state: FrameState) -> MinPlan {
-        let set_min = match (state, self.windows.get_mut(label)) {
+        match (state, self.windows.get_mut(label)) {
             (FrameState::Normal, Some(window)) if !window.opening => window.next_min(),
-            _ => None,
-        };
-        MinPlan {
-            widen: None,
-            set_min,
+            _ => MinPlan::default(),
         }
     }
 
@@ -326,14 +337,14 @@ pub(crate) fn apply_min(
                 module = "chrome",
                 label,
                 min_width = min.width,
-                "opened window was narrower than the minimum width; widened and pulled in"
+                "window was narrower than the minimum width; widened and pulled in"
             ),
             Ok(false) => {}
             Err(e) => tracing::warn!(
                 module = "chrome",
                 label,
                 min_width = min.width,
-                "failed to widen the opened window to the minimum width (only the OS minimum size applies): {e}"
+                "failed to widen the window to the minimum width (only the OS minimum size applies): {e}"
             ),
         }
     }
@@ -796,8 +807,8 @@ mod tests {
             "the same value is not applied again"
         );
         assert_eq!(
-            plan(&mut book, 3, size(295, 64), Normal),
-            set_only(size(295, 64))
+            plan(&mut book, 3, size(286, 84), Normal),
+            set_only(size(286, 84))
         );
     }
 
@@ -838,7 +849,7 @@ mod tests {
         assert!(book.windows.is_empty());
     }
 
-    // Widen-and-pull-in is once on opening — while a person drags the window to a narrower monitor, only the OS minimum size applies (PRD R20 · AC34).
+    // The opening widens and pulls in once — after it only a larger minimum width does (below); while a person drags the window to a narrower monitor, only the OS minimum size applies (PRD R20 · AC34).
     #[test]
     fn only_the_first_report_after_an_opening_mark_widens() {
         let mut book = ChromeBook::default();
@@ -855,11 +866,14 @@ mod tests {
                 set_min: Some(size(286, 64)),
             }
         );
-        assert_eq!(plan(&mut book, 2, size(295, 64), Normal).widen, None);
+        assert_eq!(
+            plan(&mut book, 2, size(286, 84), Normal),
+            set_only(size(286, 84))
+        );
     }
 
     #[test]
-    fn a_report_without_an_opening_mark_never_widens() {
+    fn the_first_report_without_an_opening_mark_does_not_widen() {
         let mut book = ChromeBook::default();
 
         assert_eq!(
@@ -875,10 +889,88 @@ mod tests {
 
         assert_eq!(plan(&mut book, 1, size(286, 64), Other), MinPlan::default());
         assert_eq!(
-            plan(&mut book, 2, size(295, 64), Normal),
-            set_only(size(295, 64)),
-            "a window that was maximized when opened is not widened or pulled in even after returning to its original size"
+            plan(&mut book, 2, size(286, 84), Normal),
+            set_only(size(286, 84)),
+            "a window that was maximized when opened is not widened or pulled in for its opening even after returning to its original size"
         );
+    }
+
+    // ADR-0578: without the widening first, the OS grows the window to the right only, out of the work area.
+    #[test]
+    fn a_larger_min_width_widens_a_normal_window_each_time() {
+        let mut book = ChromeBook::default();
+        plan(&mut book, 1, size(314, 64), Normal);
+        let both = |min| MinPlan {
+            widen: Some(min),
+            set_min: Some(min),
+        };
+
+        assert_eq!(
+            plan(&mut book, 2, size(377, 77), Normal),
+            both(size(377, 77))
+        );
+        assert_eq!(
+            plan(&mut book, 3, size(377, 77), Normal),
+            MinPlan::default()
+        );
+        assert_eq!(
+            plan(&mut book, 4, size(314, 64), Normal),
+            set_only(size(314, 64)),
+            "a smaller one moves nothing"
+        );
+        assert_eq!(
+            plan(&mut book, 5, size(377, 77), Normal),
+            both(size(377, 77)),
+            "larger than the one before, though not than the largest so far"
+        );
+    }
+
+    // A touch pointer raises only the height.
+    #[test]
+    fn a_larger_min_height_alone_never_widens() {
+        let mut book = ChromeBook::default();
+        plan(&mut book, 1, size(286, 64), Normal);
+
+        assert_eq!(
+            plan(&mut book, 2, size(286, 84), Normal),
+            set_only(size(286, 84))
+        );
+        assert_eq!(
+            plan(&mut book, 3, size(286, 104), Other),
+            MinPlan::default()
+        );
+        assert_eq!(book.on_frame(POPUP, Normal), set_only(size(286, 104)));
+    }
+
+    // Also for a window opened maximized, which no minimum was applied to yet.
+    #[test]
+    fn a_larger_min_width_reported_while_maximized_widens_once_on_the_return() {
+        let mut book = ChromeBook::default();
+        book.mark_opening(POPUP, Other);
+        plan(&mut book, 1, size(314, 64), Other);
+
+        assert_eq!(plan(&mut book, 2, size(452, 93), Other), MinPlan::default());
+        assert_eq!(plan(&mut book, 3, size(377, 77), Other), MinPlan::default());
+        assert_eq!(book.on_frame(POPUP, Other), MinPlan::default());
+        assert_eq!(
+            book.on_frame(POPUP, Normal),
+            MinPlan {
+                widen: Some(size(377, 77)),
+                set_min: Some(size(377, 77)),
+            }
+        );
+        assert_eq!(book.on_frame(POPUP, Normal), MinPlan::default());
+    }
+
+    #[test]
+    fn a_min_width_back_at_the_old_one_before_the_return_widens_nothing() {
+        let mut book = ChromeBook::default();
+        book.mark_opening(POPUP, Other);
+        plan(&mut book, 1, size(314, 64), Other);
+        plan(&mut book, 2, size(377, 77), Other);
+        plan(&mut book, 3, size(314, 64), Other);
+
+        assert_eq!(book.on_frame(POPUP, Normal), set_only(size(314, 64)));
     }
 
     // A window not rebuilt (main in runtime copy acceptance): its page does not report again if the value is unchanged, so the decision is made where the mark is written (module head).
@@ -896,8 +988,8 @@ mod tests {
             "even for the same value it tries widening and applies again — fixes a ledger/OS mismatch too"
         );
         assert_eq!(
-            plan(&mut book, 2, size(295, 64), Normal),
-            set_only(size(295, 64)),
+            plan(&mut book, 2, size(286, 84), Normal),
+            set_only(size(286, 84)),
             "the mark was withdrawn"
         );
     }
@@ -908,7 +1000,10 @@ mod tests {
         plan(&mut book, 1, size(286, 64), Normal);
 
         assert_eq!(book.mark_opening(POPUP, Other), MinPlan::default());
-        assert_eq!(plan(&mut book, 2, size(295, 64), Normal).widen, None);
+        assert_eq!(
+            plan(&mut book, 2, size(286, 84), Normal),
+            set_only(size(286, 84))
+        );
     }
 
     // The OS minimum lifted before a new place is re-applied by the decision that withdraws the mark, after widen-and-pull-in; size changes in between (emitted by lifting · placing) are not applied (module head).

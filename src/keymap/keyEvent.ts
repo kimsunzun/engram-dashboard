@@ -60,11 +60,12 @@ const CODE_CHARACTERS = new Map<string, string>([
 ])
 
 /**
- * Keypad codes → the grammar key they mean while they produce a character (NumLock on). `NumpadAdd` and `NumpadMultiply` are absent:
- * the grammar has no spelling for `+` (the joiner) or `*` (a shifted symbol), so they give no candidate.
+ * Keypad codes → the grammar key they mean while they produce a character (NumLock on). `NumpadAdd` means `=`, the key that has `+`: the grammar
+ * has no spelling for `+` (the joiner), and Ctrl with it zooms in like Ctrl+= (ADR-0578). `NumpadMultiply` is absent: `*` is a shifted symbol, so it gives no candidate.
  */
 const NUMPAD_CHARACTERS = new Map<string, string>([
   ...Array.from({ length: 10 }, (_, i): [string, string] => [`Numpad${i}`, String(i)]),
+  ['NumpadAdd', '='],
   ['NumpadSubtract', '-'],
   ['NumpadDivide', '/'],
   ['NumpadDecimal', '.'],

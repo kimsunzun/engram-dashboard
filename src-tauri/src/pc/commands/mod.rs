@@ -25,3 +25,5 @@ pub mod spare;
 pub mod tab_drop;
 // Measurement reports (webview → shell) — not bus commands (ADR-0227).
 pub mod window_measures;
+// Invoke `zoom_window` (ADR-0578).
+pub mod window_zoom;

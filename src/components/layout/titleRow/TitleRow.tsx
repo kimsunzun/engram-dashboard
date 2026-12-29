@@ -49,6 +49,7 @@ export default function TitleRow({ label, number, standby = false, frame = windo
   const active = facts?.focused ?? true
   const buttons = !standby && (facts?.caption.buttons ?? true)
   const leading = facts?.caption.leading_inset ?? 0
+  const zoom = facts?.zoom ?? null
   const height = titleRowHeight(maximized)
   const coarse = useCoarsePointer()
 
@@ -60,7 +61,7 @@ export default function TitleRow({ label, number, standby = false, frame = windo
     }
   }, [height])
 
-  // ★Layout effect★ — the report must be handed over before the `WindowLayout` first-screen effect (passive) of the same commit, so the first-screen notice waits for it (§7-7). Re-measure when the number · buttons · left margin · main pointer change and when the badge width changes (digits · font · scale — observed); no number → not sent.
+  // ★Layout effect★ — the report must be handed over before the `WindowLayout` first-screen effect (passive) of the same commit, so the first-screen notice waits for it (§7-7). Re-measure when the number · buttons · left margin · main pointer · zoom change and when the badge width changes (digits · font · scale — observed); no number → not sent.
   const markerRef = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => {
     if (number === null) return
@@ -72,6 +73,7 @@ export default function TitleRow({ label, number, standby = false, frame = windo
           buttons,
           coarse,
         }),
+        zoom,
       )
     measure()
     const marker = markerRef.current
@@ -80,7 +82,7 @@ export default function TitleRow({ label, number, standby = false, frame = windo
     const ro = new ResizeObserver(measure)
     ro.observe(marker)
     return () => ro.disconnect()
-  }, [number, buttons, leading, coarse])
+  }, [number, buttons, leading, coarse, zoom])
 
   return (
     <div
