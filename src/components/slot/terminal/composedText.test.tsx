@@ -95,8 +95,11 @@ beforeEach(async () => {
   await vi.waitFor(() => expect(terminalOf(field())!.pasteTarget()).not.toBeNull())
   state.sent = []
 })
-afterEach(() => {
+afterEach(async () => {
   off()
+  // xterm places its composition box from a timer that sets one more: run on a closed terminal it throws, outside any test.
+  await timers()
+  await timers()
   cleanup()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
