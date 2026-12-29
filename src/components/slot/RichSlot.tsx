@@ -320,6 +320,10 @@ function LiveRichSlot({ viewId, agentId }: { viewId: string; agentId: string }) 
     [agentId, subscriptionDown],
   )
   const interrupting = useInterruptStore((s) => pendingInterrupt(s, agentId) !== undefined)
+  // ADR-0244: an interrupt sent while a queued input still waits to be drawn (`defer` in the subscription effect) may end no turn either. Drawn now, the wait row goes off and lifts it.
+  useLayoutEffect(() => {
+    if (interrupting) drawingRef.current?.flush()
+  }, [interrupting])
 
   // ADR-0242 · TRD S21-chat-ux §4-5: expanding a non-last bundle releases follow — staying pinned would scroll down by the expanded height and push the pressed head off screen.
   //   The reference must be stable for StructuredTextView's memo to hold.

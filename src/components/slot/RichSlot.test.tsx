@@ -3024,12 +3024,14 @@ describe('RichSlot(live) — what comes in the quiet time after a drawing', () =
     expect(waiting()).toBe(false)
   })
 
-  it('an interrupt that came before the hand-over does not stay for the turn that starts after it', async () => {
+  it.each(['before', 'after'])('an interrupt that came before the hand-over, %s the input was queued, does not stay for the turn that starts after it', async (when) => {
     await mountInterruptible()
     feedCompletedTurn()
     await send()
-    act(() => useInterruptStore.getState().begin(AGENT, Promise.resolve()))
+    const interrupt = (): void => act(() => useInterruptStore.getState().begin(AGENT, Promise.resolve()))
+    if (when === 'before') interrupt()
     step(queuedFrame(2, { kind: 'Queued', id: 'Q', text: 'hello' }))
+    if (when === 'after') interrupt()
     handOver(3, 'Q', 'hello')
     drawnAll()
     expect(pendingInterrupt(useInterruptStore.getState(), AGENT)).toBeUndefined()
