@@ -1,6 +1,6 @@
 # TRD - the zoom percentage and a default zoom (S90 item 8, part 7)
 
-- Status: draft 2 (reviewed) · 2026-12-30 · ADR-0578 (zoom of a window; decisions 1 and 3 change here: "back to 100%" and "any other new window at 0"), ADR-0568 (the bar for a convention)
+- Status: Implemented · 2026-12-30 · ADR-0589 · ADR-0578 (zoom of a window; decisions 1 and 3 change here: "back to 100%" and "any other new window at 0"), ADR-0568 (the bar for a convention)
 - Source: R = `docs/research/zoom-percentage-default-2026-12-30.md` (products read in source; nothing was run). User decisions = `README.md` "The zoom percentage" with the pictures `zoom-indicator-mocks.html`.
 
 ## 1. What is wrong today
