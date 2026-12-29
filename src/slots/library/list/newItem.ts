@@ -10,7 +10,7 @@ import { t } from '../../../i18n'
 import { escapeControls } from '../../../lib/launchText'
 import { failureWhy, reasonCode } from '../detail/detailWords'
 import { readReferrerPlan, type ReferrerPlan } from './ReferrerList'
-import { firstFreeNumber, numberedName, parentFolder, type NewItemKind } from './listRows'
+import { firstFreeNumber, numberedName, parentFolder, type ListItem, type NewItemKind } from './listRows'
 
 /** How many numbered names past the first free one a create tries when the daemon keeps answering `name-exists`. */
 const NAME_ATTEMPTS = 20
@@ -71,7 +71,7 @@ function refusedWhy(row: RenameRow, name: string): string {
 }
 
 /** A daemon reason in words — never its code: one without words of its own gives the system's (`why`). */
-function reasonWhy(code: string | null | undefined, args: unknown): string {
+export function reasonWhy(code: string | null | undefined, args: unknown): string {
   switch (code) {
     case 'not-found':
     case 'path-through-link':
@@ -137,11 +137,11 @@ function record(value: unknown): Record<string, unknown> | null {
 const REFERS_TO_NOTHING: ReadonlySet<string> = new Set(['not-found', 'wrong-kind'])
 
 /**
- * The references a done rename did not bring along, each file with why; `null` = none is known.
- * ★A skipped row whose path is a mount's top is none of them★: every rename answers one for each mount that was never read, whether or
+ * The references a done rename did not bring along, or a delete was to remove and did not, each file with why; `null` = none is known.
+ * ★A skipped row whose path is a mount's top is none of them★: every such answer has one for each mount that was never read, whether or
  * not anything there refers to the item (`walk_refs`, asset-library crate). A known referrer in such a mount has a row of its own.
  */
-function referencesLeft(answer: LibraryRenameOk): string | null {
+function referencesLeft(answer: Pick<LibraryRenameOk, 'skipped' | 'stopped'>): string | null {
   const line = (path: string | null | undefined, code: string, args: unknown) => {
     const why = reasonWhy(code, args)
     // A stop without a path is the agents' own file: its reason names it.
@@ -153,6 +153,12 @@ function referencesLeft(answer: LibraryRenameOk): string | null {
   return lines.length === 0 ? null : [t('libraryList.referencesLeft'), ...lines].join('\n')
 }
 
+/** What did not follow a done rename or delete, for the person who did it; `drafts` = why the unsaved drafts did not (`followReply`). */
+export function leftBehind(answer: Pick<LibraryRenameOk, 'skipped' | 'stopped'>, drafts: string | null): string | null {
+  const left = [referencesLeft(answer), drafts === null ? null : t('presetDrafts.notFollowed', { why: drafts })].filter(line => line !== null)
+  return left.length === 0 ? null : left.join('\n')
+}
+
 export interface Renamed {
   /** The new path. */
   path: string
@@ -162,7 +168,10 @@ export interface Renamed {
   left: string | null
 }
 
-/** Whether the library knows no item at `path`; a read that failed another way does not say so. */
+/**
+ * Whether the library knows no item at the `path` a file got; a read that failed another way does not say so. ★Not for a folder★: a plain one is
+ * no item, so every read of it answers not-found, and no name takes a folder out of the library.
+ */
 async function isOutside(path: string): Promise<boolean> {
   try {
     await agentClient.busCommand('library.read', { path, text: false })
@@ -173,7 +182,7 @@ async function isOutside(path: string): Promise<boolean> {
 }
 
 /**
- * Renames the item at `path` to `name`; `generation` = the mounts' `root_generation` as its name field opened. `null` = the person
+ * Renames `item` to `name`; `generation` = the mounts' `root_generation` as its name field opened. `null` = the person
  * said no to a question of the daemon, which `confirm` shows: 'keep' leaves the references as they are, 'detach' removes them — and is
  * asked again when what refers to the item changed meanwhile. The drafts of daemon `daemonId` (`null` = not known yet) follow the
  * reply before it resolves (ADR-0525 decision 3).
@@ -182,7 +191,7 @@ async function isOutside(path: string): Promise<boolean> {
  */
 // ADR-0581
 export async function renameItem(
-  path: string,
+  { path, folderish }: Pick<ListItem, 'path' | 'folderish'>,
   name: string,
   generation: bigint,
   daemonId: string | null,
@@ -204,9 +213,8 @@ export async function renameItem(
     const refused = answer.items.find(row => row.status === 'conflict' || row.status === 'failed')
     if (refused !== undefined) throw new RenameRefused(refused, name)
     const drafts = await followReply(daemonId, () => moveReplyMap(answer))
-    const left = [referencesLeft(answer), drafts === null ? null : t('presetDrafts.notFollowed', { why: drafts })].filter(line => line !== null)
     const parent = parentFolder(path)
     const to = parent === null ? name : `${parent}/${name}`
-    return { path: to, outside: await isOutside(to), left: left.length === 0 ? null : left.join('\n') }
+    return { path: to, outside: !folderish && (await isOutside(to)), left: leftBehind(answer, drafts) }
   }
 }

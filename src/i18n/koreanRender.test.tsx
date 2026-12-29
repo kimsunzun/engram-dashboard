@@ -183,7 +183,8 @@ function visibleStrings(root: Element): string[] {
 
 /** Asserts the rendered document is Korean and shows no English table text. */
 function expectNoEnglish(): void {
-  const strings = visibleStrings(document.body)
+  // A key's name is what is printed on it, in Korean too: the word before "key" is no English text.
+  const strings = visibleStrings(document.body).map(s => s.replace(/\b(Enter|Esc|Delete) (?=\u{D0A4})/gu, ''))
   expect(strings.some(s => HANGUL.test(s)), 'the surface rendered Korean text').toBe(true)
   const found: string[] = []
   for (const s of strings) {

@@ -60,7 +60,7 @@ export interface DraftMap {
   removed: string[]
   /** The preset files the reply rewrote. */
   written: string[]
-  /** What the reply's `done` items displaced into the trash (an overwrite's old destination). */
+  /** What the reply's `done` items put into the trash: a deleted item, an overwrite's old destination. */
   trashed: string[]
 }
 

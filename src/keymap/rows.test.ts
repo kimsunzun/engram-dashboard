@@ -156,6 +156,8 @@ describe('every default row names a registered command', () => {
       expect.arrayContaining([
         ['libraryScreen', 'f5', 'libraryScreen.refresh'],
         ['libraryScreen', 'f2', 'libraryScreen.rename'],
+        ['libraryScreen', 'delete', 'libraryScreen.delete'],
+        ['libraryScreen', 'shift+delete', 'libraryScreen.delete'],
         ['presetEditor', 'escape', 'presetEditor.closeCard'],
       ]),
     )

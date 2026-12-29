@@ -1,6 +1,7 @@
 // The command-failure bands and the keymap's file band (failure-reporting rules a and c) — drawn on the notice layer (`NoticeOverlay`) of
 //   every window:
-//   - a failure band per key and command, or per command for a click (`keymap/keyFailures.ts`), closable;
+//   - a failure band per key and command, or per command for a click (`keymap/keyFailures.ts`), closable; what a click's command left undone
+//     although it went through (`done`) has the same band, not worded as a failure;
 //   - the keybindings-file band while the loaded file is not applied (`newer` · `unusable` · `oversized` · `unreadable`) or rows of it
 //     were skipped. Closing it hides it until the shell publishes another snapshot (`rev`).
 
@@ -14,8 +15,9 @@ import { dismissKeyFailure, keyFailures, subscribeKeyFailures, type KeyFailure }
 import { userRowsOf } from '../../keymap/rows'
 import NoticeBand from './NoticeBand'
 
-function failureSentence({ key, commandId, message }: KeyFailure): string {
+function failureSentence({ key, commandId, message, done }: KeyFailure): string {
   const command = getCommand(commandId)?.title() ?? commandId
+  if (done !== undefined && message !== null) return t('commandFailure.left', { command, item: done, left: message })
   if (message === null) return key === null ? t('commandFailure.mayFinish', { command }) : t('keybindings.keyRunMayFinish', { key, command })
   return key === null
     ? t('commandFailure.failed', { command, error: message })
@@ -31,13 +33,14 @@ export function KeyFailureNotices() {
       {failures.map(f => (
         <NoticeBand
           key={f.id}
-          severity={f.message === null ? 'warning' : 'danger'}
+          severity={f.message === null || f.done !== undefined ? 'warning' : 'danger'}
           role="alert"
           data-key-failure={f.commandId}
           dismissLabel={f.key === null ? t('commandFailure.dismiss') : t('keybindings.dismissKeyRunFailed')}
           onDismiss={() => dismissKeyFailure(f.id)}
         >
-          {failureSentence(f)}
+          {/* What was left undone has a line per file. */}
+          <span className="whitespace-pre-line">{failureSentence(f)}</span>
         </NoticeBand>
       ))}
     </>

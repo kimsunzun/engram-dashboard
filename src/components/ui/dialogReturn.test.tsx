@@ -21,6 +21,10 @@ vi.mock('../../api/clientFactory', () => ({
     busCommand: async (name: string) => {
       if (name === 'library.renameMount' && refusal.rename !== null) throw refusal.rename
       if (name === 'host.folders') return { path: '', display: '', parent: null, entries: [], truncated: false, unspellable: 0 }
+      if (name === 'library.deletePlan') {
+        const plan = { presets: [], agents: [], new_agent_preset: null, default_slot: [], new_agent_preset_unset: false, roles: [] }
+        return { items: [{ path: 'team/a.md', would: 'delete', reason: null, plan: null }], plan, plan_digest: 'x' }
+      }
       const rows = name === 'library.list' ? [{ path: 'team/a.md', name: 'a.md', kind: 'Instruction', references: 0, description: '' }] : []
       return { rows, folders: [], unavailable: [], errors: [] }
     },
@@ -333,6 +337,22 @@ const DIALOGS: Row[] = [
       await act(async () => void fireEvent.keyDown(field, { key: 'Enter' }))
     },
     close: clicks('library-rename-extension-cancel'),
+    back: listBody,
+    instead: undefined,
+  }),
+  libraryRow({
+    name: 'delete an item of the library list',
+    dialog: 'slots/library/list/LibraryListPane.tsx',
+    host: undefined,
+    Host: LibraryList,
+    open: async () => {
+      const row = await until(() => document.querySelector<HTMLElement>('[data-library-list-row]'))
+      act(() => listBody().focus())
+      fireEvent.contextMenu(row)
+      await press(await until(() => document.querySelector<HTMLElement>('[data-library-list-menu-item="delete"]')))
+      await shown('library-delete-overlay')
+    },
+    close: clicks('library-delete-cancel'),
     back: listBody,
     instead: undefined,
   }),

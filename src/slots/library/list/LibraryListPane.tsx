@@ -2,7 +2,8 @@
 //   the search box above them (PRD R12 · R13). Sort, filter, selection and the folder are the number's view state in the shell: a
 //   gesture is a `libraryView.*` write (`actions`) and the list redraws from the shell's notice. The search text is not view state.
 // Each gesture's LLM path: navigate / select / setLayout / back / forward = the shell bus commands `libraryView.*`; New = the daemon's
-//   `library.newFolder` / `library.newFile`, the name edit after it, F2's and the menu's = `library.rename`, Refresh = `library.refresh`, search =
+//   `library.newFolder` / `library.newFile`, the name edit after it, F2's and the menu's = `library.rename`, Del and the menu's Delete =
+//   `library.delete` (seen first with `library.deletePlan`, as the question here shows it), Refresh = `library.refresh`, search =
 //   `library.list {folder, query}`, "Show in reference graph" = `referenceGraph.show {item}` (its own group before Refresh, on item
 //   rows only — a plain folder is no graph node); a double-click's open is the screen-only `os_open_path` (ADR-0496).
 // ADR-0428
@@ -28,22 +29,25 @@ import { useOpenerPress } from '../../../components/ui/openerPress'
 import { subscribeBackLayers } from '../../../device/backLayers'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
-import { fireAndForget, reportClickFailure } from '../../../commands/dispatch'
+import { fireAndForget, reportClickFailure, reportClickLeft } from '../../../commands/dispatch'
 import { CommandFailure } from '../../../commands/registry'
 import { useKeyLabels, usePlaceChain } from '../../../keymap/labels'
 import { topmostOpenPopup } from '../../../keymap/openPopups'
 import { isMenuKey } from '../../../lib/contextMenuKey'
 import { problemReason } from '../../../lib/launchText'
-import { lastPart, pathKey } from '../../../lib/libraryPath'
+import { atOrUnder, lastPart, pathKey } from '../../../lib/libraryPath'
 import { isNoAnswer } from '../../../lib/refusalCode'
 import { useUnsavedKeys, watchDrafts } from '../../../components/preset/draftSummary'
 import type { LibrarySortColumn } from '../libraryActions'
 import { invalidateLibrary, readErrorText, useLibraryFolders, useLibraryList } from '../libraryQueries'
 import { mountStateCue } from '../mountState'
 import type { LibraryPaneProps } from '../paneProps'
+import { deleteFailureWhy, deleteItems, type DeleteAsk, type DeleteAnswer, type Stayed } from './deleteItems'
+import { deleteQuestion, namesLine } from './deleteQuestion'
 import { attachListKeys, LIBRARY_COMMANDS, registerListCommands, type ListKeyHandlers } from './listCommands'
 import {
   BUILTIN_MOUNT,
+  changeBlock,
   changesExtension,
   doubleClickAction,
   FILTER_KINDS,
@@ -53,7 +57,6 @@ import {
   NEW_ITEM_KINDS,
   newItemRow,
   parentFolder,
-  renameBlock,
   rowAfter,
   selectionKind,
   sortItems,
@@ -71,6 +74,8 @@ import './libraryList.css'
 
 // T-110: the ⟳ delay — a read answered sooner shows no cue.
 export const INDEXING_CUE_DELAY_MS = 300
+/** A question that comes later than this after the person's press is one nobody waits for (ADR-0547 decision 2). */
+const LATE_ANSWER_MS = 1000
 /** The pause in typing after which the search term is sent — one read per settled term, not per key. */
 export const SEARCH_DELAY_MS = 200
 /**
@@ -170,6 +175,20 @@ interface NameFlow {
   phase: 'creating' | 'editing' | 'renaming'
   /** Still the event that opened its field: the keymap's listener may run before this pane's, which then sees the same F2. */
   opening?: boolean
+}
+
+/** A delete the person started: all of it is as it was at that press, and nothing changes it afterwards. */
+interface DeleteAct {
+  /** What is to go: the chosen rows the list showed. */
+  items: ListItem[]
+  /** Every row the list showed, for the focus after it. */
+  rows: string[]
+  /** The whole selection and the focused row, to tell whether somebody has gone on meanwhile. */
+  selection: string[]
+  focused: string | null
+  folder: string | null
+  generation: bigint
+  daemonId: string | null
 }
 
 interface Menu {
@@ -426,7 +445,9 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     if (daemonId !== null) watchDrafts(daemonId)
   }, [daemonId])
   const unsavedKeys = useUnsavedKeys(daemonId)
-  const indexing = useDelayedFlag(list.isFetching || folders.isFetching, INDEXING_CUE_DELAY_MS)
+  /** What a delete would do is being read. */
+  const [planning, setPlanning] = useState(false)
+  const indexing = useDelayedFlag(list.isFetching || folders.isFetching || planning, INDEXING_CUE_DELAY_MS)
   const title = t('slot.libraryTitle', { number: String(number) })
 
   /** Logs a failed gesture and shows `line` with the failure's text. */
@@ -519,11 +540,12 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       .catch(fail('library.refresh', err => t('libraryList.refreshFailed', { err })))
   }
 
-  // F5, Ctrl+F and F2 reach the list through the slot's key commands.
-  const keys = useRef<ListKeyHandlers>({ refresh, find: () => {}, rename: () => false })
+  // F5, Ctrl+F, F2 and Del reach the list through the slot's key commands.
+  const keys = useRef<ListKeyHandlers>({ refresh, find: () => {}, rename: () => false, delete: () => false })
   keys.current = {
     refresh,
     rename: (path, byPerson) => startRename(path, byPerson),
+    delete: paths => startDelete(paths),
     find: () => {
       searchRef.current?.focus()
       searchRef.current?.select()
@@ -543,6 +565,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       },
       find: () => keys.current.find(),
       rename: (path, byPerson) => keys.current.rename(path, byPerson),
+      delete: paths => keys.current.delete(paths),
     })
   }, [])
 
@@ -597,6 +620,27 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   const listBody = () => rootRef.current?.querySelector<HTMLElement>('[data-library-list-body]') ?? null
   const { ask, dialog } = useConfirm({ fallback: listBody })
 
+  /** Nothing comes up and no row moves under a press (`nameFlow`), also one that began while an answer was on its way. */
+  const unpressed = () => presses.current?.idle()
+
+  /** Asks over whatever this window shows now, once no press is under way; `null` = the pane is gone, so nobody can be asked. */
+  const question = async (options: ConfirmOptions): Promise<ConfirmAnswer | null> => {
+    await unpressed()
+    if (!mounted.current) return null
+    const had = document.activeElement
+    const answer = await ask(options)
+    // Its own return gives no focus while this tab is hidden (`useDialogReturn.ts`): the tab shown over it had it (ui-rules R45).
+    if (!tabShown.current && !rootRef.current?.contains(had)) {
+      setTimeout(() => {
+        if (focusOnBody()) returnFocus(had, null)
+      }, 0)
+    }
+    return answer
+  }
+
+  /** A person names an item in this list: it is being made, its field is open with their focus or text in it, or its rename is not answered. */
+  const personNames = () => nameFlow.current !== null && (nameFlow.current.phase !== 'editing' || editingNow.current?.byPerson === true)
+
   /**
    * Opens the name field on the row at `path`, absent = the focused one, and leaves the selection as it is; `false` = the list shows no
    * such row, or it keeps its name. A person's field that is still open gets the focus back instead: nothing typed is lost or sent. The same
@@ -607,8 +651,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   const startRename = (path: string | undefined, byPerson: boolean): boolean => {
     const refuse = (message: string) => new CommandFailure('CONFLICT', `[${LIBRARY_COMMANDS.rename}] ${message}`)
     const open = editingNow.current
-    const inProgress = nameFlow.current !== null && (nameFlow.current.phase !== 'editing' || open?.byPerson === true)
-    if (!byPerson && inProgress) throw refuse('a person is naming an item in this list; call again once that is done')
+    if (!byPerson && personNames()) throw refuse('a person is naming an item in this list; call again once that is done')
     const item = items.find(i => i.path === (path ?? focused))
     const field = nameField()
     if (byPerson && field !== null && (open?.byPerson || open?.item.path === item?.path)) {
@@ -623,7 +666,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       }
       finishLeft()
     }
-    if (item === undefined || renameBlock(item) !== null) return false
+    if (item === undefined || changeBlock(item) !== null) return false
     // ADR-0581: the rename goes under the generation the person sees now, or not at all.
     const generation = status.data?.root_generation
     if (generation === undefined) {
@@ -725,23 +768,10 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     const settle = () => {
       if (flow !== null && nameFlow.current === flow) nameFlow.current = null
     }
-    // Nothing comes up and no row moves under a press (`nameFlow`), also one that began while the answer was on its way.
-    const unpressed = () => presses.current?.idle()
-    const question = async (options: ConfirmOptions): Promise<ConfirmAnswer> => {
-      await unpressed()
-      if (!mounted.current) {
-        tell(from, t('libraryList.notAsked'), new Error(`no answer to its question: ${path}`))
-        return 'cancel'
-      }
-      const had = document.activeElement
-      const answer = await ask(options)
-      // Its own return gives no focus while this tab is hidden (`useDialogReturn.ts`): the tab shown over it had it (ui-rules R45).
-      if (!tabShown.current && !rootRef.current?.contains(had)) {
-        setTimeout(() => {
-          if (focusOnBody()) returnFocus(had, null)
-        }, 0)
-      }
-      return answer
+    const asked = async (options: ConfirmOptions): Promise<ConfirmAnswer> => {
+      const answer = await question(options)
+      if (answer === null) tell(from, t('libraryList.notAsked'), new Error(`no answer to its question: ${path}`))
+      return answer ?? 'cancel'
     }
     try {
       if (name === from) {
@@ -751,13 +781,13 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       if (changesExtension(edit.item, name)) {
         // The key that took the focus out of the field has yet to put it somewhere: a dialog opened now would find it nowhere.
         if (flow === null) await new Promise(resolve => setTimeout(resolve, 0))
-        if ((await question(extensionQuestion(from, name))) !== 'confirm') {
+        if ((await asked(extensionQuestion(from, name))) !== 'confirm') {
           settle()
           return edit.item
         }
       }
-      const renamed = await renameItem(path, name, edit.generation, daemonId, async asked => {
-        const answer = await question(referencesQuestion(path, name, asked))
+      const renamed = await renameItem(edit.item, name, edit.generation, daemonId, async references => {
+        const answer = await asked(referencesQuestion(path, name, references))
         return answer === 'cancel' ? null : answer === 'alternative' ? 'detach' : 'keep'
       })
       await unpressed()
@@ -766,9 +796,12 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
       // A name of its own (a skill's) stays as it is until the list answers.
       const item = { ...edit.item, path: renamed.path, name: edit.item.name === from ? name : edit.item.name }
       knownKinds.current.set(renamed.path, selectionKind(edit.item))
+      // The rename stands; the person who made it hears what did not follow it (ADR-0525 decision 3 for the drafts).
+      if (renamed.left !== null) {
+        if (mounted.current && tabShown.current) setNotice(renamed.left)
+        else reportClickLeft(LIBRARY_COMMANDS.rename, name, renamed.left)
+      }
       if (mounted.current) {
-        // The rename stands; the person who made it hears what did not follow it (ADR-0525 decision 3 for the drafts).
-        if (renamed.left !== null) setNotice(renamed.left)
         // The field opened again on the item meanwhile goes on with what is typed in it.
         const open = editingNow.current
         if (open?.item.path === path) setField({ ...open, item, was: path, draft: open.draft === nameOnDisk(open.item) ? name : open.draft })
@@ -810,6 +843,136 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     }
   }
   finishEditNow.current = finishEdit
+
+  /** One delete at a time: from its press until all of it is told. */
+  const deleting = useRef(false)
+
+  /**
+   * Starts the delete of the rows at `paths`, absent = the selected ones, for the person who pressed; `false` = none of them is shown and can be
+   * deleted here, or a delete is not over. ★What goes is fixed here★, before anything is awaited (`DeleteAct`).
+   * A name half typed in a field still open gets the focus back instead, as with F2: nothing typed is lost or sent, and nothing is deleted. One
+   * that a press left waiting is sent first.
+   */
+  // ADR-0581
+  const startDelete = (paths: string[] | undefined): boolean => {
+    if (deleting.current) return false
+    const selected = selectionNow()
+    const chosen = new Set(paths ?? selected)
+    const shown = itemsNow.current
+    const chosenItems = shown.filter(item => chosen.has(item.path))
+    // With others chosen too, the daemon answers why such a one stays.
+    if (chosenItems.every(item => changeBlock(item) !== null)) return false
+    const field = nameField()
+    if (field !== null && editingNow.current?.byPerson) {
+      field.focus()
+      return true
+    }
+    finishLeft()
+    if (nameFlow.current !== null) endNameFlow()
+    setNotice(null)
+    // ADR-0581: under the generation the person sees now, or not at all.
+    const generation = status.data?.root_generation
+    if (generation === undefined) {
+      setNotice(deleteFailedText(chosenItems, t('libraryMount.unavailable')))
+      return false
+    }
+    deleting.current = true
+    void remove({ items: chosenItems, rows: shown.map(item => item.path), selection: selected, focused: focusedNow.current, folder, generation, daemonId }).finally(() => {
+      deleting.current = false
+    })
+    return true
+  }
+
+  const deleteFailedText = (items: readonly ListItem[], err: string) =>
+    items.length === 1 ? t('libraryList.deleteFailed', { name: nameOnDisk(items[0]), err }) : t('libraryList.deleteFailedMany', { n: String(items.length), err })
+
+  /** Asks about the delete `act`, does it and tells what came of it; never rejects. */
+  const remove = async (act: DeleteAct): Promise<void> => {
+    // The person's last act for it: the press, then each answer.
+    let actedAt = performance.now()
+    let answered = false
+    /** The person is still where the delete was started: that folder, a shown tab, this slot, and not naming an item since. */
+    const stillHere = () => {
+      if (!mounted.current || !tabShown.current || folderNow.current !== act.folder || personNames()) return false
+      return focusOnBody() || rootRef.current?.closest(`[${LIBRARY_SLOT_ATTR}]`)?.contains(document.activeElement) === true
+    }
+    /** One dialog at a time (settings-ui rule 11), and none over a menu or popup, which it would close: it waits until none is open. */
+    const alone = async () => {
+      for (await unpressed(); modalOpen() || topmostOpenPopup()?.element.isConnected === true; await unpressed()) {
+        await new Promise<void>(resolve => {
+          const off = subscribeBackLayers(() => {
+            off()
+            // One that goes is told while it is still listed, and gives the focus back after that.
+            setTimeout(resolve, 0)
+          })
+        })
+      }
+    }
+    const confirm = async (about: DeleteAsk): Promise<DeleteAnswer> => {
+      await alone()
+      // Later on the person has said yes once and waits for what comes of it, wherever they are.
+      if (!answered && !stillHere()) return null
+      const late = performance.now() - actedAt > LATE_ANSWER_MS
+      const answer = await question({ ...deleteQuestion(about, act.folder), appearedByItself: late })
+      if (answer === null) throw new Error(t('libraryList.notAsked'))
+      actedAt = performance.now()
+      answered = true
+      return answer === 'cancel' ? null : answer === 'alternative' ? 'detach' : 'delete'
+    }
+    const onScreen = () => mounted.current && tabShown.current
+    try {
+      // A name sent before this comes first. What it moved is not at the path that was chosen any more, and another item can be there by now.
+      const moved = new Set<string>()
+      while (moving.current.size > 0) {
+        for (const [path, renamed] of [...moving.current]) if ((await renamed).path !== path) moved.add(path)
+      }
+      const items = act.items.filter(item => !moved.has(item.path))
+      const away: Stayed[] = act.items.filter(item => moved.has(item.path)).map(item => ({ item, why: t('libraryDetail.whyNotFound') }))
+      const done = items.length === 0 ? { gone: [], stayed: [], left: null } : await deleteItems(items, act.generation, act.daemonId, setPlanning, confirm)
+      await unpressed()
+      if (done === null) return
+      const stayed = [...away, ...done.stayed]
+      for (const { item, why } of stayed) console.error(`[LibraryListPane] library.delete: ${JSON.stringify(item.path)} stayed: ${why}`)
+      if (onScreen()) {
+        const lines = [...stayed.map(({ item, why }) => deleteFailedText([item], why)), ...(done.left === null ? [] : [done.left])]
+        if (lines.length > 0) setNotice(lines.join('\n'))
+      } else if (stayed.length > 0) {
+        const lines = [...stayed.map(({ item, why }) => `${namesLine([item], act.folder)}: ${why}`), ...(done.left === null ? [] : [done.left])]
+        reportClickFailure(LIBRARY_COMMANDS.delete, new Error(`${stayed.length} stayed`), '', lines.join('\n'))
+      } else if (done.left !== null) reportClickLeft(LIBRARY_COMMANDS.delete, namesLine(items, act.folder), done.left)
+      if (mounted.current && done.gone.length > 0) leaveDeleted(act, done.gone, stayed.map(({ item }) => item.path))
+      void invalidateLibrary()
+    } catch (e) {
+      console.error(`[LibraryListPane] library.delete failed: ${String(e)}`)
+      await unpressed()
+      if (isNoAnswer(e)) {
+        if (onScreen()) setNotice(t('libraryList.deleteMayFinish'))
+        else reportClickFailure(LIBRARY_COMMANDS.delete, e)
+      } else if (onScreen()) setNotice(deleteFailedText(act.items, deleteFailureWhy(e)))
+      else reportClickFailure(LIBRARY_COMMANDS.delete, e, '', `${namesLine(act.items, act.folder)}: ${deleteFailureWhy(e)}`)
+      // The mounts and the list are read anew, for the person's next try.
+      void invalidateLibrary()
+    }
+  }
+
+  /**
+   * After a delete: what stayed is selected, with nothing left behind the next row (VS Code, `AgentList.tsx`) — unless somebody chose something else
+   * meanwhile, which keeps all but what went.
+   */
+  const leaveDeleted = (act: DeleteAct, gone: string[], stayed: string[]) => {
+    const isGone = (path: string) => gone.some(at => atOrUnder(path, at))
+    const shown = itemsNow.current.map(item => item.path).filter(path => !isGone(path))
+    const from = act.focused !== null && isGone(act.focused) ? act.focused : act.rows.filter(isGone).pop()
+    const next = stayed.find(path => shown.includes(path)) ?? (from === undefined ? null : rowAfter(act.rows, from, shown))
+    const at = focusedNow.current
+    if (at === act.focused || (at !== null && isGone(at))) {
+      setFocused(next)
+      anchor.current = next
+    }
+    const selected = selectionNow()
+    if (sameSet(selected, act.selection)) select(stayed.length > 0 ? stayed : next === null ? [] : [next])
+    else if (selected.some(isGone)) select(selected.filter(path => !isGone(path)))
+  }
 
   /**
    * "New ▸" making its item in `target`. Nothing is made at the library's top (`virtual-root-read-only`) or in a mount whose
@@ -874,10 +1037,16 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
     })
   }
 
+  /** What the open row menu's Delete is about, fixed as the menu opened: its row, or the selection it stood in. */
+  const menuTakes = useRef<{ row: string; paths: string[] } | null>(null)
+
   /** A row whose menu opens is the focused one, and selected unless it is in the selection already. */
   const takeForMenu = (item: ListItem) => {
     setFocused(item.path)
-    if (selection.has(item.path)) return
+    const selected = new Set(selectionNow())
+    const inIt = selected.has(item.path)
+    menuTakes.current = { row: item.path, paths: inIt ? items.map(i => i.path).filter(path => selected.has(path)) : [item.path] }
+    if (inIt) return
     anchor.current = item.path
     select([item.path])
   }
@@ -885,23 +1054,37 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
   const labels = useKeyLabels()
   const rowsPlace = usePlaceChain(rootRef, listBody)
   const renameKey = labels(LIBRARY_COMMANDS.rename, rowsPlace) ?? undefined
+  const deleteKey = labels(LIBRARY_COMMANDS.delete, rowsPlace) ?? undefined
 
-  const renameItemRow = (item: ListItem, separatorBefore: boolean): ContextMenuItem => {
-    const block = renameBlock(item)
-    const reason =
-      block === 'link' && item.problem !== null
-        ? problemReason(item.problem)
-        : block === 'builtin'
-          ? t('libraryList.renameBuiltin')
-          : t('libraryList.renameInTree')
-    return {
-      id: 'rename',
-      label: t('libraryList.rename'),
-      separatorBefore,
-      ...(block === null ? {} : { disabled: true, disabledReason: reason }),
-      keyLabel: renameKey,
-      onSelect: () => fireAndForget(LIBRARY_COMMANDS.rename, { number, path: item.path }),
+  /** "Rename" and "Delete" of a row, both dimmed with the reason where the list can do neither. */
+  const changeRows = (item: ListItem, separatorBefore: boolean): ContextMenuItem[] => {
+    const block = changeBlock(item)
+    const dimmed = (builtin: string, inTree: string) => {
+      if (block === null) return {}
+      const reason = block === 'link' && item.problem !== null ? problemReason(item.problem) : block === 'builtin' ? builtin : inTree
+      return { disabled: true, disabledReason: reason }
     }
+    return [
+      {
+        id: 'rename',
+        label: t('libraryList.rename'),
+        separatorBefore,
+        ...dimmed(t('libraryList.renameBuiltin'), t('libraryList.renameInTree')),
+        keyLabel: renameKey,
+        onSelect: () => fireAndForget(LIBRARY_COMMANDS.rename, { number, path: item.path }),
+      },
+      {
+        id: 'delete',
+        label: t('libraryList.delete'),
+        danger: true,
+        ...dimmed(t('libraryList.deleteBuiltin'), t('libraryList.deleteInTree')),
+        keyLabel: deleteKey,
+        onSelect: () => {
+          const takes = menuTakes.current
+          fireAndForget(LIBRARY_COMMANDS.delete, { number, paths: takes?.row === item.path ? takes.paths : [item.path] })
+        },
+      },
+    ]
   }
 
   /** ui-rules R34: the one list of a row's actions, for its right-click, the Menu key and its ⋮ button. */
@@ -946,7 +1129,7 @@ export default function LibraryListPane({ number, view, status, actions }: Libra
         onSelect: () => restoreDefault(item),
       })
     }
-    rows.push(renameItemRow(item, rows.length > 0))
+    rows.push(...changeRows(item, rows.length > 0))
     rows.push({ ...refreshItem, separatorBefore: rows.length > 0 })
     return rows
   }

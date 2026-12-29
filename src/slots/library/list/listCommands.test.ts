@@ -9,7 +9,7 @@ vi.mock('../../../api/clientFactory', () => ({ agentClient: {} }))
 import { LIBRARY_SLOT_ATTR } from '../../../commands/focusScope'
 import { fakeKeybindingsClient } from '../../../api/testing/fakeKeybindingsClient'
 import { installKeybindings } from '../../../commands/keybindings'
-import { __resetRegistryForTest, list, runAsHuman } from '../../../commands/registry'
+import { __resetRegistryForTest, list, run, runAsHuman } from '../../../commands/registry'
 import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../../../keymap/rows'
 import { attachListKeys, LIBRARY_COMMANDS, libraryKeyRows, registerListCommands } from './listCommands'
 
@@ -32,7 +32,7 @@ function focusInLibrary(number: number): void {
 }
 
 describe('the library key commands', () => {
-  it('registers back, forward, refresh, find and rename once — a second call keeps the first (no duplicate warning)', () => {
+  it('registers back, forward, refresh, find, rename and delete once — a second call keeps the first (no duplicate warning)', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     registerListCommands()
     registerListCommands()
@@ -42,12 +42,13 @@ describe('the library key commands', () => {
       LIBRARY_COMMANDS.refresh,
       LIBRARY_COMMANDS.find,
       LIBRARY_COMMANDS.rename,
+      LIBRARY_COMMANDS.delete,
     ])
     expect(warn).not.toHaveBeenCalled()
     warn.mockRestore()
   })
 
-  it('they are not offered on the bus (no help) — the LLM uses libraryView.back / forward and library.rename', () => {
+  it('they are not offered on the bus (no help) — the LLM uses libraryView.back / forward, library.rename and library.delete', () => {
     registerListCommands()
     for (const id of Object.values(LIBRARY_COMMANDS)) expect(list().find(c => c.id === id)?.help).toBeUndefined()
   })
@@ -81,8 +82,8 @@ describe('the library key commands', () => {
     }
     const one = slot('1')
     const two = slot('2')
-    const listOne = { refresh: vi.fn(), find: vi.fn(), rename: vi.fn(() => true) }
-    const listTwo = { refresh: vi.fn(), find: vi.fn(), rename: vi.fn(() => true) }
+    const listOne = { refresh: vi.fn(), find: vi.fn(), rename: vi.fn(() => true), delete: vi.fn(() => true) }
+    const listTwo = { refresh: vi.fn(), find: vi.fn(), rename: vi.fn(() => true), delete: vi.fn(() => true) }
     attachListKeys(one.root, listOne)
     const release = attachListKeys(two.root, listTwo)
     two.button.focus()
@@ -93,6 +94,29 @@ describe('the library key commands', () => {
     expect(listOne.refresh).not.toHaveBeenCalled()
     release()
     expect(runAsHuman(LIBRARY_COMMANDS.refresh)).toBe(false)
+  })
+})
+
+describe('libraryScreen.delete by its caller', () => {
+  const root = () => {
+    focusInLibrary(2)
+    return document.querySelector(`[${LIBRARY_SLOT_ATTR}]`)!
+  }
+
+  it("an agent's run brings up no question: it is refused, naming the command that deletes", () => {
+    registerListCommands()
+    const handlers = { refresh: vi.fn(), find: vi.fn(), rename: vi.fn(() => true), delete: vi.fn(() => true) }
+    attachListKeys(root(), handlers)
+    expect(() => run(LIBRARY_COMMANDS.delete, { number: 2, paths: ['m/a.md'] })).toThrow(/library\.delete \{paths\}/)
+    expect(handlers.delete).not.toHaveBeenCalled()
+    expect(runAsHuman(LIBRARY_COMMANDS.delete, { number: 2, paths: ['m/a.md'] })).toBe(true)
+    expect(handlers.delete.mock.calls).toEqual([[['m/a.md']]])
+  })
+
+  it.each([{ number: '2' }, { paths: 'm/a.md' }, { paths: [1] }])('refuses arguments of another shape: %j', args => {
+    registerListCommands()
+    root()
+    expect(() => runAsHuman(LIBRARY_COMMANDS.delete, args)).toThrow(/must be/)
   })
 })
 
@@ -123,7 +147,7 @@ describe('the library keys', () => {
     focusInLibrary(2)
     const button = document.activeElement as HTMLButtonElement
     const root = button.parentElement as HTMLElement
-    const list = { refresh: vi.fn(), find: vi.fn(), rename: vi.fn(() => true) }
+    const list = { refresh: vi.fn(), find: vi.fn(), rename: vi.fn(() => true), delete: vi.fn(() => true) }
     attachListKeys(root, list)
     const steps = () => shell.invoke.mock.calls.map(([, args]) => (args as { name: string }).name)
     const field = () => {
@@ -205,12 +229,36 @@ describe('the library keys', () => {
     expect(list.rename.mock.calls).toEqual([[undefined, true]])
   })
 
-  it('Mac: F2 is not taken', () => {
+  it('Del and Shift+Del on the list delete what is selected, once while held; on a button or field in it, elsewhere in the slot and outside it falls through', () => {
+    const { button, list, field } = library()
+    const rows = button.parentElement!.appendChild(document.createElement('div'))
+    rows.setAttribute('data-library-list-body', '')
+    rows.tabIndex = 0
+    install()
+    const inRows = rows.appendChild(document.createElement('button'))
+    const name = rows.appendChild(document.createElement('input'))
+    for (const el of [button, field(), inRows, name, outsideButton()]) {
+      el.focus()
+      expect(press(el, { key: 'Delete' }).defaultPrevented).toBe(false)
+      expect(press(el, { key: 'Delete', shiftKey: true }).defaultPrevented).toBe(false)
+    }
+    expect(list.delete).not.toHaveBeenCalled()
+    rows.focus()
+    expect(press(rows, { key: 'Delete' }).defaultPrevented).toBe(true)
+    expect(press(rows, { key: 'Delete', repeat: true }).defaultPrevented).toBe(true)
+    expect(list.delete.mock.calls).toEqual([[undefined]])
+    expect(press(rows, { key: 'Delete', shiftKey: true }).defaultPrevented).toBe(true)
+    expect(press(rows, { key: 'Delete', ctrlKey: true }).defaultPrevented).toBe(false)
+    expect(list.delete).toHaveBeenCalledTimes(2)
+  })
+
+  it('Mac: F2 and Del are not taken', () => {
     const { button, list } = library()
     button.setAttribute('data-library-list-body', '')
     install(true)
-    expect(press(button, { key: 'F2' }).defaultPrevented).toBe(false)
+    for (const key of ['F2', 'Delete']) expect(press(button, { key }).defaultPrevented).toBe(false)
     expect(list.rename).not.toHaveBeenCalled()
+    expect(list.delete).not.toHaveBeenCalled()
   })
 
   it('Mac: Cmd+R / Cmd+F run refresh / find; F5 does not', () => {

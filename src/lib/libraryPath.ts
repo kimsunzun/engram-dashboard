@@ -20,6 +20,11 @@ export function samePath(a: string, b: string): boolean {
   return a === b || pathKey(a) === pathKey(b)
 }
 
+/** Whether `path` is `folder` itself or lies in it, compared as `samePath` does. */
+export function atOrUnder(path: string, folder: string): boolean {
+  return samePath(path, folder) || pathKey(path).startsWith(`${pathKey(folder)}/`)
+}
+
 /** A library path's identity as `samePath` compares it — equal for two spellings of one item; a key for maps and sets. */
 export function pathKey(path: string): string {
   return path.toUpperCase()

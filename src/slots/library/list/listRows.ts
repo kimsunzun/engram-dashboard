@@ -200,14 +200,17 @@ export function doubleClickAction(item: ListItem): 'enter' | 'open' | null {
   return isPhone() ? null : 'open'
 }
 
-/** Why an item keeps its name: a mount's top (the tree renames it; the built-in never), or behind a link. `null` = it can be renamed. */
-export function renameBlock(item: ListItem): 'mount' | 'builtin' | 'link' | null {
+/**
+ * Why an item can be neither renamed nor deleted in the list: a mount's top (the tree renames and removes it; the built-in never), or behind a
+ * link. `null` = it can.
+ */
+export function changeBlock(item: ListItem): 'mount' | 'builtin' | 'link' | null {
   if (item.path === BUILTIN_MOUNT) return 'builtin'
   if (parentFolder(item.path) === null) return 'mount'
   return item.problem?.code === 'path-through-link' ? 'link' : null
 }
 
-/** The name a rename changes, whatever name the row shows. */
+/** The name a rename changes and a delete names, whatever name the row shows. */
 export function nameOnDisk(item: ListItem): string {
   return lastPart(item.path)
 }

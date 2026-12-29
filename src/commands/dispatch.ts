@@ -58,6 +58,15 @@ export function reportClickFailure(id: string, err: unknown, how = '', shown = b
   reportKeyFailure({ key: null, commandId: id, message: shown })
 }
 
+/**
+ * What a click's command left undone although it went through, on the same band: `item` = what it was done to, `left` = the caller's
+ * words for the rest. Not worded as a failure.
+ */
+export function reportClickLeft(id: string, item: string, left: string): void {
+  console.warn(`[commands] '${id}' done, not all:`, left)
+  reportKeyFailure({ key: null, commandId: id, message: left, done: item })
+}
+
 /** For a run the screen starts itself, with nobody waiting on it: as [`fireAndForget`], but a failure is only a warn line (rule c). */
 export function runAutomatic(id: string, args?: CommandArgs): void {
   runGuarded(id, args, (err, how) => warnFailure(id, err, how))

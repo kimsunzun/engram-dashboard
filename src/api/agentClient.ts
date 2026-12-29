@@ -30,6 +30,8 @@ import type {
   LibraryCopyOk,
   LibraryDeleteArgs,
   LibraryDeleteOk,
+  LibraryDeletePlanArgs,
+  LibraryDeletePlanOk,
   LibraryEmptyTrashArgs,
   LibraryEmptyTrashOk,
   LibraryFoldersArgs,
@@ -185,6 +187,8 @@ export interface BusCommands {
   'library.addMount': { args: LibraryAddMountArgs; ok: LibraryAddMountOk }
   'library.copy': { args: LibraryCopyArgs; ok: LibraryCopyOk }
   'library.delete': { args: LibraryDeleteArgs; ok: LibraryDeleteOk }
+  // ADR-0581: what a delete of the same paths would do; it changes nothing.
+  'library.deletePlan': { args: LibraryDeletePlanArgs; ok: LibraryDeletePlanOk }
   'library.emptyTrash': { args: LibraryEmptyTrashArgs; ok: LibraryEmptyTrashOk }
   'library.folders': { args: LibraryFoldersArgs; ok: LibraryFoldersOk }
   'library.list': { args: LibraryListArgs; ok: LibraryListOk }

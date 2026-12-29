@@ -955,6 +955,31 @@ export const en = {
     // As File Explorer words a failure it cannot name: "An unexpected error is keeping you from renaming the file" (from knowledge).
     whyUnexpected: 'an unexpected error occurred',
     notAsked: 'the library was closed before it could be confirmed', // Reason clause of `commandFailure.failed`.
+    delete: 'Delete', // The menu item and the button of its question (File Explorer, VS Code — from knowledge); as `agent.rowCancelReserved`.
+    // Why the menu item is dimmed, after `renameInTree` and `renameBuiltin`.
+    deleteInTree: 'Remove this folder in the folder tree',
+    deleteBuiltin: 'The built-in folder cannot be deleted',
+    // The question before a delete: `agent.deleteTitle`, PRD R18 and the S90 TRD (decision 11).
+    deleteTitle: 'Delete “{name}”?',
+    deleteTitleMany: 'Delete {n} items?',
+    deleteAnyway: 'Delete anyway',
+    deleteDetach: 'Move and remove references too',
+    withContents: '{name} and everything in it',
+    movedToTrash: 'It is moved to the .trash folder of its library folder.',
+    movedToTrashMany: 'They are moved to the .trash folder of their library folder.',
+    referenceThem: '{n} items reference them.', // `referencedBy` for several deleted at once.
+    referenceThemOne: '1 item references them.',
+    newAgentPresetResets: 'Removing the references resets “{setting}” to {preset}.', // PRD R44.
+    unsavedLost: 'Unsaved changes to {names} will be lost.',
+    unsavedUnknown: 'Unsaved changes could not be checked.',
+    shippedBack: '“{command}” brings the shipped version back, not edits.',
+    deleteFailed: 'Could not delete {name}: {err}',
+    deleteFailedMany: 'Could not delete {n} items: {err}',
+    deleteMayFinish: 'Delete may still finish — check the list.', // As `agent.cancelReservedMayFinish`.
+    // Reason clauses of a delete; no product's wording was found, so they follow the other reasons here.
+    whyNoAnswer: 'Engram did not answer in time',
+    whyTrashUnusable: 'its .trash folder cannot be used',
+    whyAgentsNotChanged: 'the references of the agents could not be removed, so nothing was deleted',
     // ADR-0515 decision 4: a built-in file that differs from the one Engram ships, and the two ways back.
     editedDefault: 'Edited — differs from the file Engram ships',
     restoreDefault: 'Restore default',
@@ -1418,6 +1443,7 @@ export const en = {
   commandFailure: {
     failed: '{command} failed: {error}',
     mayFinish: '{command} may still finish — check before trying again.',
+    left: '{command} {item}: {left}', // It went through; {left} = `libraryList.referencesLeft` with its lines, or `presetDrafts.notFollowed`.
     dismiss: 'Dismiss notice',
   },
 } as const

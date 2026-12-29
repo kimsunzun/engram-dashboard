@@ -12,6 +12,11 @@ export interface ReferrerPlan {
   agents: string[]
   /** Names of the agents whose Default slot is on, when the default preset goes: they keep naming its path, whatever the answer. */
   defaultSlot: string[]
+  /**
+   * "Preset attached to new agents" names a preset that goes: the preset it means once the references are removed. Only a delete tells it; a
+   * rename takes that reference along.
+   */
+  newAgentPresetResetsTo: string | null
   /** "Preset attached to new agents" is not set, so it means the default preset that goes. */
   newAgentPresetUnset: boolean
   /** The built-in files that stop working until they are back. */
@@ -28,10 +33,12 @@ function names(value: unknown): string[] {
 
 /** The answer's `plan` object. */
 export function readReferrerPlan(plan: Record<string, unknown>): ReferrerPlan {
+  const [newAgentPreset] = records([plan.new_agent_preset])
   return {
     presets: Array.isArray(plan.presets) ? plan.presets.filter((p): p is string => typeof p === 'string') : [],
     agents: names(plan.agents),
     defaultSlot: names(plan.default_slot),
+    newAgentPresetResetsTo: typeof newAgentPreset?.detach_resets_to === 'string' ? newAgentPreset.detach_resets_to : null,
     newAgentPresetUnset: plan.new_agent_preset_unset === true,
     roles: records(plan.roles)
       .map(row => row.role)
@@ -39,14 +46,13 @@ export function readReferrerPlan(plan: Record<string, unknown>): ReferrerPlan {
   }
 }
 
-/** How many referrers [`ReferrerList`] lists. */
+/** How many referrers [`ReferrerRows`] lists. */
 export function referrerCount(plan: ReferrerPlan): number {
-  return plan.presets.length + plan.agents.length + plan.defaultSlot.length + (plan.newAgentPresetUnset ? 1 : 0)
+  return plan.presets.length + plan.agents.length + plan.defaultSlot.length + (plan.newAgentPresetUnset || plan.newAgentPresetResetsTo !== null ? 1 : 0)
 }
 
-/** PRD R18: every referrer in a row of its own, under what it is; nothing without one. The roles are the caller's (`roleLine`). */
-export function ReferrerList({ plan }: { plan: ReferrerPlan }) {
-  if (referrerCount(plan) === 0) return null
+/** PRD R18: every referrer in a row of its own, under what it is. The roles are the caller's (`roleLine`). */
+export function ReferrerRows({ plan }: { plan: ReferrerPlan }) {
   const slots = plan.defaultSlot.length
   const groups = [
     { id: 'presets', title: t('libraryDetail.presets', { n: String(plan.presets.length) }), rows: plan.presets },
@@ -58,7 +64,7 @@ export function ReferrerList({ plan }: { plan: ReferrerPlan }) {
     },
   ].filter(group => group.rows.length > 0)
   return (
-    <div data-testid="library-referrers" className="ui-dialog-block flex max-h-[160px] flex-col gap-2 overflow-y-auto">
+    <>
       {groups.map(group => (
         <div key={group.id}>
           <div style={{ fontWeight: 600 }}>{group.title}</div>
@@ -72,7 +78,18 @@ export function ReferrerList({ plan }: { plan: ReferrerPlan }) {
           </ul>
         </div>
       ))}
+      {plan.newAgentPresetResetsTo !== null && <div style={{ fontWeight: 600 }}>{t('settings.newAgentPreset')}</div>}
       {plan.newAgentPresetUnset && <div style={{ fontWeight: 600 }}>{t('libraryList.newAgentPresetUnset')}</div>}
+    </>
+  )
+}
+
+/** The block of one item's referrers; nothing without one. */
+export function ReferrerList({ plan }: { plan: ReferrerPlan }) {
+  if (referrerCount(plan) === 0) return null
+  return (
+    <div data-testid="library-referrers" className="ui-dialog-block flex max-h-[160px] flex-col gap-2 overflow-y-auto">
+      <ReferrerRows plan={plan} />
     </div>
   )
 }

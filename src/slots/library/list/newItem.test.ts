@@ -30,7 +30,7 @@ function answering(row: { status: string; code: string | null; args: unknown; to
 }
 
 const confirm = vi.fn(async (_ask: ReferencesAsk): Promise<'keep' | 'detach' | null> => null)
-const rename = () => renameItem('m/a.md', 'b.md', 1n, 'd', confirm)
+const rename = (folderish = false) => renameItem({ path: 'm/a.md', folderish }, 'b.md', 1n, 'd', confirm)
 async function refusal(): Promise<RenameRefused> {
   const e: unknown = await rename().then(
     () => null,
@@ -68,6 +68,12 @@ describe("renameItem — the status of the answer's row", () => {
       return renamed(name, args)
     })
     expect(await rename()).toEqual({ path: 'm/b.md', outside, left: null })
+  })
+
+  it('a folder is not looked for: no read finds a plain one', async () => {
+    answering({ status: 'done', to: 'm/b.md', code: null, args: null })
+    expect((await rename(true))?.outside).toBe(false)
+    expect(daemon.busCommand.mock.calls.map(([name]) => name)).toEqual(['library.rename'])
   })
 
   it('skipped (the item has that name already) is no refusal', async () => {

@@ -13,7 +13,7 @@ import {
   newItemRow,
   numberedName,
   parentFolder,
-  renameBlock,
+  changeBlock,
   rowAfter,
   selectionKind,
   sortItems,
@@ -165,8 +165,8 @@ describe('row helpers', () => {
     ])
   })
 
-  it("a mount's top and a folder behind a link keep their names; everything else can be renamed, in the built-in too", () => {
-    const blocked = (path: string, extra: Partial<ListItem> = {}) => renameBlock(item('Folder', { path, ...extra }))
+  it("a mount's top and a folder behind a link can be neither renamed nor deleted; everything else can, in the built-in too", () => {
+    const blocked = (path: string, extra: Partial<ListItem> = {}) => changeBlock(item('Folder', { path, ...extra }))
     expect(blocked('team')).toBe('mount')
     expect(blocked('built-in')).toBe('builtin')
     expect(blocked('team/link', { kind: null, problem: { code: 'path-through-link', args: {} } })).toBe('link')

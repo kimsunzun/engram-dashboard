@@ -1,5 +1,5 @@
 // A structural reply this window received, sent on to the shell's drafts (ADR-0525 decision 3 — amends ADR-0338 decision 8): every
-//   draft of the daemon, open or not, follows a `library.move` · `rename` · `relink` (and, when they come, `delete` and a `copy` that
+//   draft of the daemon, open or not, follows a `library.move` · `rename` · `relink` · `delete` (and, when it comes, a `copy` that
 //   overwrote) — the shell rewrites their lists and keys, and every view's undo history follows the map (`draftViews`). The reply
 //   already went through, so a failure here does not undo the person's action: it is answered to the caller, which tells the person
 //   who acted (failure-reporting rule a) — the drafts then keep the old paths, and a save of such a draft writes them back.
@@ -7,7 +7,7 @@
 // ADR-0525
 
 import { agentClient } from '../../api/clientFactory'
-import type { LibraryMoveOk, LibraryRelinkOk } from '../../api/busTypes'
+import type { LibraryDeleteOk, LibraryMoveOk, LibraryRelinkOk } from '../../api/busTypes'
 import { draftFailureText, type DraftMap } from '../../api/presetDrafts'
 import { escapeControls } from '../../lib/launchText'
 import { sendDraftMap } from './draftViews'
@@ -20,6 +20,20 @@ export function moveReplyMap(reply: Pick<LibraryMoveOk, 'items' | 'mapping' | 'd
     removed: reply.detached,
     written: reply.written,
     trashed: reply.items.filter(item => item.status === 'done').flatMap(item => item.trashed.map(row => `${row.mount}/${row.path}`)),
+  }
+}
+
+/**
+ * A delete reply as `draft_apply_map` rows: the drafts at and under what went are dropped; the references it removed leave the others' lists, so
+ * the next save of one does not write them back.
+ */
+// ADR-0581
+export function deleteReplyMap(reply: Pick<LibraryDeleteOk, 'items' | 'detached' | 'written'>): DraftMap {
+  return {
+    mapping: [],
+    removed: reply.detached,
+    written: reply.written,
+    trashed: reply.items.filter(item => item.status === 'done').map(item => item.path),
   }
 }
 

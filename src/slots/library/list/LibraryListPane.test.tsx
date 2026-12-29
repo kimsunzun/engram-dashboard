@@ -1,7 +1,15 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { LibraryListOk, LibraryRenameOk, LibraryStatusOk } from '../../../api/busTypes'
+import type {
+  LibraryDeleteArgs,
+  LibraryDeleteOk,
+  LibraryDeletePlanArgs,
+  LibraryDeletePlanOk,
+  LibraryListOk,
+  LibraryRenameOk,
+  LibraryStatusOk,
+} from '../../../api/busTypes'
 
 const shell = vi.hoisted(() => ({ invoke: vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => ({ opened: true })) }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (cmd: string, args?: unknown) => shell.invoke(cmd, args) }))
@@ -25,6 +33,7 @@ import type { LibraryActions } from '../libraryActions'
 import { clearLibraryQueriesForTest, invalidateLibrary, LibraryQueryProvider } from '../libraryQueries'
 import type { LibraryViewState } from '../libraryViewStore'
 import type { LibraryPaneProps } from '../paneProps'
+import { resetModalCloseForTest } from '../../../components/ui/modalStack'
 import { pressButton } from '../../../components/ui/testing/pressButton'
 import { TabShownContext } from '../../../components/ui/tabShown'
 import { registerOpenPopup } from '../../../keymap/openPopups'
@@ -158,6 +167,15 @@ function renamedAs(args: unknown): LibraryRenameOk {
   const { path, name } = args as { path: string; name: string }
   return renameAnswer(path, name)
 }
+/** The plain folders of the fake library; the ones a test makes or renames join it. */
+let plain: Set<string>
+/** What `library.read` answers: only an item is known — no plain folder, and no file of a name that makes none. */
+function readAnswer(args: unknown): unknown {
+  const { path } = args as { path: string }
+  const name = path.slice(path.lastIndexOf('/') + 1)
+  if (!plain.has(path) && (!name.includes('.') || /\.(md|ya?ml)$/i.test(name) || name === 'hooks.json')) return {}
+  throw new BusCommandError({ code: 'NOT_FOUND', message: 'library.read: not-found', args: { code: 'not-found', args: { path } } })
+}
 const listCalls = () => daemon.busCommand.mock.calls.filter(([n]) => n === 'library.list').map(([, a]) => a)
 const menuItem = (id: string) => document.querySelector(`[data-library-list-menu-item="${id}"]`) as HTMLElement
 const body = () => document.querySelector('[data-library-list-body]') as HTMLElement
@@ -192,8 +210,10 @@ beforeEach(() => {
   daemon.busCommand.mockImplementation(async (name, args) => {
     if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
     if (name === 'library.refresh') return { changed: 0, problems: [], no_kind: [], skipped_links: [], errors: [] }
+    if (name === 'library.read') return readAnswer(args)
     return {}
   })
+  plain = new Set(['m/sub'])
   listAnswer = async () =>
     answer(
       [
@@ -940,6 +960,8 @@ describe('LibraryListPane — the ⋮ button of a row (ui-rules R34)', () => {
     fireEvent.click(menuItem('open'))
     expect(actions.navigate).toHaveBeenCalledWith('m/sub')
     expect(actions.select).toHaveBeenCalledTimes(1)
+    // The shell has taken the first selection by the time it tells the next.
+    await settled()
     rerender({ selection: ['m/sub', 'm/b.md'], selection_kinds: ['folder', 'instruction'] })
     fireEvent.click(more('b.md'))
     expect(menuBox()).not.toBeNull()
@@ -1631,17 +1653,17 @@ describe('LibraryListPane — "Show in reference graph" (OD6 · Q10 · Q11)', ()
     renderPane()
     await waitFor(() => expect(rowOf('m/sub')).toBeTruthy())
     fireEvent.contextMenu(rowOf('m/b.md'))
-    expect(menuShape()).toEqual(['open', 'new', '|', 'show-in-graph', '|', 'rename', '|', 'refresh'])
+    expect(menuShape()).toEqual(['open', 'new', '|', 'show-in-graph', '|', 'rename', 'delete', '|', 'refresh'])
     expect(menuItem('show-in-graph').textContent).toBe('Show in reference graph')
     fireEvent.mouseDown(document.body)
     fireEvent.contextMenu(rowOf('m/skill'))
-    expect(menuShape()).toEqual(['open', 'new', '|', 'show-in-graph', '|', 'rename', '|', 'refresh'])
+    expect(menuShape()).toEqual(['open', 'new', '|', 'show-in-graph', '|', 'rename', 'delete', '|', 'refresh'])
     fireEvent.mouseDown(document.body)
     fireEvent.contextMenu(rowOf('m/a.yaml'))
-    expect(menuShape()).toEqual(['new', '|', 'show-in-graph', '|', 'rename', '|', 'refresh'])
+    expect(menuShape()).toEqual(['new', '|', 'show-in-graph', '|', 'rename', 'delete', '|', 'refresh'])
     fireEvent.mouseDown(document.body)
     fireEvent.contextMenu(rowOf('m/sub'))
-    expect(menuShape()).toEqual(['open', 'new', '|', 'rename', '|', 'refresh'])
+    expect(menuShape()).toEqual(['open', 'new', '|', 'rename', 'delete', '|', 'refresh'])
   })
 
   it('it shows the row in the reference graph; a failure shows in the dismissable line', async () => {
@@ -1670,7 +1692,7 @@ describe('LibraryListPane — "Show in reference graph" (OD6 · Q10 · Q11)', ()
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'ab' } })
     await waitFor(() => expect(rowPaths()).toEqual(['m/sub/Abc.md']))
     fireEvent.contextMenu(rowOf('m/sub/Abc.md'))
-    expect(menuShape()).toEqual(['open', '|', 'show-in-graph', '|', 'rename', '|', 'refresh'])
+    expect(menuShape()).toEqual(['open', '|', 'show-in-graph', '|', 'rename', 'delete', '|', 'refresh'])
   })
 })
 
@@ -2143,9 +2165,15 @@ describe('LibraryListPane — rename (S90, ADR-0581)', () => {
       if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
       if (name === 'library.status') return STATUS
       if (name === 'library.newFile') return { path: 'm/New markdown.md' }
-      if (name === 'library.rename') return rename(args as Record<string, unknown>)
+      if (name === 'library.rename') {
+        const { path, name: to } = args as { path: string; name: string }
+        if (plain.has(path)) plain.add(path.slice(0, path.lastIndexOf('/') + 1) + to)
+        return rename(args as Record<string, unknown>)
+      }
+      if (name === 'library.read') return readAnswer(args)
       return {}
     })
+    plain = new Set(['m/v1.2'])
   })
   afterEach(() => {
     dispose?.()
@@ -2155,6 +2183,7 @@ describe('LibraryListPane — rename (S90, ADR-0581)', () => {
   })
 
   const sent = () => daemon.busCommand.mock.calls.filter(([n]) => n === 'library.rename').map(([, a]) => a)
+  const reads = () => daemon.busCommand.mock.calls.filter(([n]) => n === 'library.read').map(([, a]) => a)
   const field = () => screen.queryByRole('textbox', { name: 'Name' }) as HTMLInputElement | null
   const notice = () => document.querySelector('[data-library-list-notice]')?.textContent ?? null
   const dialog = (id: string) => screen.queryByTestId(`library-rename-${id}-overlay`)
@@ -2204,6 +2233,23 @@ describe('LibraryListPane — rename (S90, ADR-0581)', () => {
       expect(sent()).toEqual([{ path: 'm/b.md', name: 'c.md', root_generation: 1n }])
       expect(actions.select).toHaveBeenLastCalledWith(['m/c.md'], ['instruction'])
       expect(document.activeElement).toBe(body())
+    })
+
+    it.each([
+      ['a plain folder', 'm/v1.2', 'v2', 'folder'],
+      ['a plain folder with a dot in its new name', 'm/v1.2', 'v1.3', 'folder'],
+      ['a skill', 'm/skill', 'review', 'skill'],
+      ['a hook', 'm/hook', 'stop', 'hook'],
+    ])('%s keeps the selection and the focus under its new name, and no read asks whether the library has it', async (_what, path, name, kind) => {
+      const { actions } = await shown({ selection: [path] })
+      f2(path)
+      const [to, rows] = [`m/${name}`, ROWS.filter(r => r.path !== path)]
+      listAnswer = async () => (kind === 'folder' ? answer(rows, [{ path: to, name }]) : answer([...rows, row(to, kind === 'skill' ? 'Skill' : 'Hook')]))
+      await type(name)
+      await waitFor(() => expect(rowOf(to)).toBeTruthy())
+      expect(actions.select).toHaveBeenLastCalledWith([to], [kind])
+      expect(rowOf(to).hasAttribute('data-focused')).toBe(true)
+      expect(reads()).toEqual([])
     })
 
     it('Enter on the unchanged name and Esc send nothing and give the focus to the list', async () => {
@@ -3226,6 +3272,31 @@ describe('LibraryListPane — rename (S90, ADR-0581)', () => {
       }
       afterEach(() => document.querySelectorAll('body > div:empty').forEach(el => el.remove()))
       const bands = () => keyFailures().map(f => f.message)
+      /** References and drafts that stay behind a rename that goes through. */
+      const leaveSome = () => {
+        drafts.refuseNext('draft_apply_map', 'invalid-argument', 'map refused')
+        rename = async args => ({ ...renamedAs(args), skipped: [{ path: 'm/p.yaml', code: 'rev-mismatch', args: { why: 'changed' } }] })
+      }
+      const LEFT = 'Some references still name the old path:\nm/p.yaml: changed\nUnsaved drafts still name the old paths: map refused'
+
+      it('what did not follow a rename made while the tab goes is told on a band of the window, not as a failure', async () => {
+        leaveSome()
+        const pane = await naming('c.md')
+        const tab = tabHead()
+        holdOn(tab)
+        hide(pane)
+        letGo(tab)
+        await waitFor(() => expect(keyFailures()).toMatchObject([{ commandId: LIBRARY_COMMANDS.rename, done: 'c.md', message: LEFT }]))
+        expect(notice()).toBeNull()
+      })
+
+      it('the same with the slot closed', async () => {
+        leaveSome()
+        const { unmount } = await naming('c.md')
+        holdOn(tabHead())
+        unmount()
+        await waitFor(() => expect(keyFailures()).toMatchObject([{ commandId: LIBRARY_COMMANDS.rename, done: 'c.md', message: LEFT }]))
+      })
 
       it.each([
         ['before the browser took the focus from the field', false],
@@ -3402,11 +3473,6 @@ describe('LibraryListPane — rename (S90, ADR-0581)', () => {
       async function renamedOut(path: string, name: string, all = ROWS) {
         let rows = all
         listAnswer = async () => answer(rows, [{ path: 'm/v1.2', name: 'v1.2' }])
-        const bus = daemon.busCommand.getMockImplementation()!
-        daemon.busCommand.mockImplementation(async (command, args) => {
-          if (command === 'library.read') throw new BusCommandError({ code: 'NOT_FOUND', message: 'gone', args: { code: 'not-found', args: {} } })
-          return bus(command, args)
-        })
         rename = async args => {
           rows = all.filter(r => r.path !== path)
           return renamedAs(args)
@@ -3577,5 +3643,981 @@ describe('LibraryListPane — rename (S90, ADR-0581)', () => {
     await type('zzz.md')
     await waitFor(() => expect(rowPaths()).toEqual([]))
     expect(document.activeElement).toBe(body())
+  })
+})
+
+describe('LibraryListPane — delete (S90, ADR-0581)', () => {
+  type Plan = LibraryDeletePlanOk['plan']
+  const NOTHING: Plan = { presets: [], agents: [], new_agent_preset: null, default_slot: [], new_agent_preset_unset: false, roles: [] }
+  const ROWS = [row('m/a.yaml', 'Preset'), row('m/b.md', 'Instruction'), row('m/c.md', 'Instruction'), row('m/d.md', 'Instruction')]
+  /** The library of the fake daemon: `plans` = who refers to a path, `fails` = why a path cannot go, `generation` = the mounts' now. */
+  let rows: Row[]
+  let folders: LibraryListOk['folders']
+  let plans: Record<string, Partial<Plan>>
+  let fails: Record<string, { code: string; args: unknown }>
+  let generation: bigint
+  let detached: string[]
+  let dispose: (() => void) | null = null
+  let drafts: ReturnType<typeof installFakeDraftShell>
+  let errors: ReturnType<typeof vi.spyOn>
+
+  const refused = (word: string, args: unknown = {}) => new BusCommandError({ code: 'CONFLICT', message: `library: ${word}`, args: { code: word, args } })
+  /** What the daemon foresees: a row per path, and the plan and digest of exactly this list (`plan_delete`, asset-library crate). */
+  function foreseen(paths: string[]): LibraryDeletePlanOk {
+    const inside = (path: string) => paths.some(at => at !== path && path.startsWith(`${at}/`))
+    const items = paths.map((path): LibraryDeletePlanOk['items'][number] => {
+      if (inside(path)) return { path, would: 'skip', reason: { code: 'inside-given-folder', args: {} }, plan: null }
+      const plan = plans[path] === undefined ? null : { ...NOTHING, ...plans[path] }
+      return fails[path] === undefined ? { path, would: 'delete', reason: null, plan } : { path, would: 'fail', reason: { ...fails[path], line: null }, plan }
+    })
+    const own = items.flatMap(item => item.plan ?? [])
+    const plan: Plan = {
+      presets: [...new Set(own.flatMap(p => p.presets))],
+      agents: own.flatMap(p => p.agents),
+      new_agent_preset: own.find(p => p.new_agent_preset)?.new_agent_preset ?? null,
+      default_slot: own.flatMap(p => p.default_slot),
+      new_agent_preset_unset: own.some(p => p.new_agent_preset_unset),
+      roles: own.flatMap(p => p.roles),
+    }
+    return { items, plan, plan_digest: JSON.stringify([paths, plan]) }
+  }
+  function remove(args: LibraryDeleteArgs): LibraryDeleteOk {
+    const { items, plan, plan_digest } = foreseen(args.paths)
+    const same = JSON.stringify(plan) === JSON.stringify(NOTHING)
+    if (!same && (!args.yes || (args.detach_refs && args.plan_digest !== plan_digest))) throw refused('delete-unconfirmed', { plan, plan_digest })
+    const gone = items.filter(item => item.would === 'delete').map(item => item.path)
+    const stays = (path: string) => !gone.some(at => path === at || path.startsWith(`${at}/`))
+    rows = rows.filter(r => stays(r.path))
+    folders = folders.filter(f => stays(f.path))
+    return {
+      items: items.map(({ path, would, reason }) =>
+        would === 'delete'
+          ? { path, status: 'done', trashed: { mount: 'm', bundle: 'x', path: path.slice(2) }, code: null, args: null }
+          : { path, status: would === 'skip' ? 'skipped' : 'failed', trashed: null, code: reason!.code, args: reason!.args },
+      ),
+      detached: args.detach_refs ? detached : [],
+      written: args.detach_refs ? plan.presets : [],
+      skipped: [],
+      agents: [],
+      stopped: null,
+      new_agent_preset: null,
+    }
+  }
+  let onPlan: (args: LibraryDeletePlanArgs) => Promise<unknown>
+  let onDelete: (args: LibraryDeleteArgs) => Promise<unknown>
+  beforeEach(() => {
+    __resetKeyFailuresForTest()
+    errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    drafts = installFakeDraftShell()
+    dispose = installKeybindings()
+    rows = ROWS
+    folders = []
+    plans = {}
+    fails = {}
+    detached = []
+    generation = 1n
+    onPlan = async args => foreseen(args.paths)
+    onDelete = async args => remove(args)
+    listAnswer = async () => answer(rows, folders)
+    daemon.busCommand.mockImplementation(async (name, args) => {
+      if (name === 'library.list') return listAnswer(args as Parameters<typeof listAnswer>[0])
+      if (name === 'library.status') return STATUS
+      if (name === 'library.read') return readAnswer(args)
+      if (name === 'library.rename') return renamedAs(args)
+      if (name === 'library.deletePlan' || name === 'library.delete') {
+        if ((args as { root_generation: bigint }).root_generation !== generation) throw refused('root-generation-stale', { given: 1, current: 2 })
+        return name === 'library.delete' ? onDelete(args as LibraryDeleteArgs) : onPlan(args as LibraryDeletePlanArgs)
+      }
+      return {}
+    })
+  })
+  afterEach(() => {
+    dispose?.()
+    dispose = null
+    removeFakeDraftShell()
+    errors.mockRestore()
+  })
+
+  const calls = (name: string) => daemon.busCommand.mock.calls.filter(([n]) => n === name).map(([, a]) => a as Record<string, unknown>)
+  const planned = () => calls('library.deletePlan').map(args => args.paths)
+  const sent = () => calls('library.delete')
+  const notice = () => document.querySelector('[data-library-list-notice]')?.textContent ?? null
+  const box = () => screen.queryByTestId('library-delete-overlay')
+  const names = () => screen.getByTestId('library-delete-names')
+  const buttons = () => [...box()!.querySelectorAll('button')].map(b => b.textContent)
+  const press = async (id: string) => {
+    await act(async () => pressButton(screen.getByTestId(`library-delete-${id}`)))
+    await settled()
+  }
+  const chosen = () => [...document.querySelectorAll('[aria-selected="true"]')].map(r => r.getAttribute('data-library-list-row'))
+  const focusedRow = () => document.querySelector('[data-focused]')?.getAttribute('data-library-list-row') ?? null
+  /** The pane with the shell's side of the selection: a `select` comes back as the view's. */
+  async function shown(over: Partial<LibraryViewState> = {}, status?: LibraryPaneProps['status']) {
+    const pane = renderPane(over, status)
+    let view = over
+    const show = (next: Partial<LibraryViewState>, s?: LibraryPaneProps['status']) => pane.rerender((view = { ...view, ...next }), s)
+    pane.actions.select.mockImplementation(async (selection, selection_kinds) => {
+      await Promise.resolve()
+      act(() => show({ selection, selection_kinds }))
+    })
+    await waitFor(() => expect(rowPaths().length).toBeGreaterThan(0))
+    return { ...pane, show }
+  }
+  const del = (init: KeyboardEventInit = {}) => fireEvent.keyDown(document.activeElement!, { key: 'Delete', ...init })
+  /** Clicks the rows — the first alone, the others with Ctrl — then Del with the focus on the list. */
+  async function delOn(...paths: string[]) {
+    paths.forEach((path, i) => fireEvent.click(rowOf(path), { ctrlKey: i > 0 }))
+    body().focus()
+    del()
+    await settled()
+  }
+  /** Holds the plans until the returned release. */
+  function holdPlan() {
+    let release = () => {}
+    const held = new Promise<void>(resolve => (release = resolve))
+    onPlan = async args => {
+      await held
+      return foreseen(args.paths)
+    }
+    return async () => {
+      await act(async () => release())
+      await settled()
+    }
+  }
+  /** Presses until the shared dialog takes it: one that follows another holds its first second. */
+  const pressOnceHeld = (id: string, taken: () => void) =>
+    waitFor(
+      async () => {
+        await press(id)
+        taken()
+      },
+      { timeout: 3000 },
+    )
+
+  describe('without anything that refers to it', () => {
+    it('one item: its name, where it goes, Cancel the default and a red Delete; nothing is sent before a press', async () => {
+      await shown()
+      await delOn('m/b.md')
+      expect(box()!.querySelector('h2')!.textContent).toBe('Delete “b.md”?')
+      expect(box()!.textContent).toContain('It is moved to the .trash folder of its library folder.')
+      expect(buttons()).toEqual(['Cancel', 'Delete'])
+      expect(document.activeElement).toBe(screen.getByTestId('library-delete-cancel'))
+      expect(screen.getByTestId('library-delete-confirm').dataset.danger).toBe('')
+      expect(screen.queryByTestId('library-delete-names')).toBeNull()
+      expect(box()!.textContent).not.toContain('Do not ask me again')
+      expect(sent()).toEqual([])
+    })
+
+    it('Cancel, Esc and Enter on the question delete nothing and give the focus back to the list', async () => {
+      const { actions } = await shown()
+      const answers = [
+        () => press('cancel'),
+        () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' }),
+        () => fireEvent.keyDown(document.activeElement!, { key: 'Enter' }),
+      ]
+      for (const answerIt of answers) {
+        resetModalCloseForTest()
+        await delOn('m/b.md')
+        const selects = actions.select.mock.calls.length
+        await act(async () => void (await answerIt()))
+        await settled()
+        expect(box()).toBeNull()
+        expect(document.activeElement).toBe(body())
+        expect(actions.select).toHaveBeenCalledTimes(selects)
+      }
+      expect(sent()).toEqual([])
+      expect(chosen()).toEqual(['m/b.md'])
+    })
+
+    it('Delete sends the paths and the generation, with no yes; the next row is then selected and has the focus', async () => {
+      await shown()
+      await delOn('m/b.md')
+      await press('confirm')
+      expect(sent()).toEqual([{ paths: ['m/b.md'], root_generation: 1n }])
+      await waitFor(() => expect(rowPaths()).toEqual(['m/a.yaml', 'm/c.md', 'm/d.md']))
+      expect(chosen()).toEqual(['m/c.md'])
+      expect(focusedRow()).toBe('m/c.md')
+      expect(document.activeElement).toBe(body())
+      expect(notice()).toBeNull()
+    })
+
+    it.each([
+      ['the last rows: the one before them', ['m/d.md', 'm/c.md'], 'm/b.md'],
+      ['rows apart: the next of the focused one', ['m/a.yaml', 'm/c.md'], 'm/d.md'],
+      ['all of them: the list alone', ['m/a.yaml', 'm/b.md', 'm/c.md', 'm/d.md'], null],
+    ])('the focus after %s', async (_what, paths, next) => {
+      await shown()
+      await delOn(...paths)
+      await press('confirm')
+      await waitFor(() => expect(rowPaths()).toHaveLength(4 - paths.length))
+      expect(chosen()).toEqual(next === null ? [] : [next])
+      expect(focusedRow()).toBe(next)
+      expect(document.activeElement).toBe(body())
+    })
+
+    it('Shift+Del asks the same', async () => {
+      await shown()
+      fireEvent.click(rowOf('m/b.md'))
+      body().focus()
+      del({ shiftKey: true })
+      await settled()
+      expect(buttons()).toEqual(['Cancel', 'Delete'])
+      expect(box()!.textContent).toContain('.trash')
+    })
+  })
+
+  describe('what the question names', () => {
+    it('several: each by name in the order of the list; a folder and a skill with everything in it, a path inside a chosen folder not again', async () => {
+      folders = [{ path: 'm/sub', name: 'sub' }]
+      rows = [...ROWS, row('m/review-old', 'Skill', { name: 'review' })]
+      await shown()
+      await delOn('m/b.md', 'm/sub', 'm/review-old')
+      expect(box()!.querySelector('h2')!.textContent).toBe('Delete 3 items?')
+      expect([...names().children].map(el => el.textContent)).toEqual(['review-old and everything in it', 'sub and everything in it', 'b.md'])
+      expect(box()!.textContent).toContain('They are moved to the .trash folder of their library folder.')
+    })
+
+    it('one folder says that everything in it goes', async () => {
+      folders = [{ path: 'm/sub', name: 'sub' }]
+      await shown()
+      await delOn('m/sub')
+      expect(box()!.querySelector('h2')!.textContent).toBe('Delete “sub”?')
+      expect(names().textContent).toBe('sub and everything in it')
+    })
+
+    it('more than ten: ten and the number of the rest, and every one with a referrer', async () => {
+      rows = Array.from({ length: 14 }, (_, i) => row(`m/n${String(i + 10)}.md`, 'Instruction'))
+      plans = { 'm/n23.md': { presets: ['m/p.yaml'] } }
+      await shown()
+      fireEvent.click(rowOf('m/n10.md'))
+      body().focus()
+      fireEvent.keyDown(body(), { key: 'a', ctrlKey: true })
+      del()
+      await settled()
+      expect(box()!.querySelector('h2')!.textContent).toBe('Delete 14 items?')
+      const lines = [...names().children].map(el => el.textContent)
+      expect(lines).toHaveLength(12)
+      expect(lines[9]).toBe('n19.md')
+      expect(lines[10]).toBe('n23.mdPresets 1m/p.yaml')
+      expect(lines[11]).toBe('and 3 more')
+    })
+
+    it('search hits: with their path where they share a name or lie in a subfolder', async () => {
+      rows = [row('m/b.md', 'Instruction'), row('m/x/b.md', 'Instruction'), row('m/x/c.md', 'Instruction'), row('m/e.md', 'Instruction')]
+      await shown()
+      fireEvent.change(screen.getByRole('searchbox', { name: 'Search' }), { target: { value: 'm' } })
+      await waitFor(() => expect(screen.getByRole('columnheader', { name: 'Location' })).toBeTruthy())
+      await delOn('m/b.md', 'm/x/b.md', 'm/x/c.md', 'm/e.md')
+      expect([...names().children].map(el => el.textContent)).toEqual(['m/b.md', 'm/x/b.md', 'm/x/c.md', 'e.md'])
+      await press('cancel')
+      resetModalCloseForTest()
+      await delOn('m/x/c.md')
+      expect(names().textContent).toBe('m/x/c.md')
+    })
+
+    it('a shipped file: what "Restore deleted defaults" brings back', async () => {
+      rows = [row('m/a.md', 'Instruction', { default_state: 'edited' }), row('m/b.md', 'Instruction')]
+      await shown()
+      await delOn('m/a.md')
+      expect(box()!.textContent).toContain('“Restore deleted defaults” brings the shipped version back, not edits.')
+      await press('cancel')
+      resetModalCloseForTest()
+      await delOn('m/b.md')
+      expect(box()!.textContent).not.toContain('shipped')
+    })
+  })
+
+  describe('with something that refers to it', () => {
+    const used = { presets: ['m/p.yaml', 'm/q.yaml'], agents: [{ id: '1', name: 'builder' }] }
+
+    it('one item: every referrer in a row, three buttons, Cancel the default', async () => {
+      plans = { 'm/b.md': used }
+      await shown()
+      await delOn('m/b.md')
+      expect(box()!.textContent).toContain('3 items reference it.')
+      expect([...screen.getByTestId('library-referrers').querySelectorAll('li')].map(li => li.textContent)).toEqual(['m/p.yaml', 'm/q.yaml', 'builder'])
+      expect(buttons()).toEqual(['Move and remove references too', 'Cancel', 'Delete anyway'])
+      expect(document.activeElement).toBe(screen.getByTestId('library-delete-cancel'))
+      expect(screen.getByTestId('library-delete-confirm').dataset.danger).toBe('')
+    })
+
+    it('several: the referrers under the item they refer to, the count over all', async () => {
+      plans = { 'm/b.md': { presets: ['m/p.yaml', 'm/q.yaml'] }, 'm/c.md': { presets: ['m/p.yaml'] } }
+      await shown()
+      await delOn('m/a.yaml', 'm/b.md', 'm/c.md')
+      expect(box()!.textContent).toContain('2 items reference them.')
+      expect([...names().children].map(el => [el.firstChild!.textContent, ...[...el.querySelectorAll('li')].map(li => li.textContent)])).toEqual([
+        ['a.yaml'],
+        ['b.md', 'm/p.yaml', 'm/q.yaml'],
+        ['c.md', 'm/p.yaml'],
+      ])
+    })
+
+    it('Delete anyway keeps the references: a plain yes, without a digest', async () => {
+      plans = { 'm/b.md': used }
+      await shown()
+      await delOn('m/b.md')
+      await press('confirm')
+      expect(sent()).toEqual([{ paths: ['m/b.md'], root_generation: 1n, yes: true }])
+      expect(chosen()).toEqual(['m/c.md'])
+    })
+
+    it('Move and remove references too sends the digest of the plan shown', async () => {
+      plans = { 'm/b.md': used }
+      await shown()
+      await delOn('m/b.md')
+      const { plan_digest } = foreseen(['m/b.md'])
+      await press('alternative')
+      expect(sent()).toEqual([{ paths: ['m/b.md'], root_generation: 1n, yes: true, detach_refs: true, plan_digest }])
+    })
+
+    it('a preset that new agents get: the setting is reset with the references', async () => {
+      plans = { 'm/a.yaml': { new_agent_preset: { path: 'm/a.yaml', detach_resets_to: 'built-in/presets/default.yaml' } } }
+      await shown()
+      await delOn('m/a.yaml')
+      expect(box()!.textContent).toContain('1 item references it.')
+      expect(screen.getByTestId('library-referrers').textContent).toBe('Preset attached to new agents')
+      expect(box()!.textContent).toContain('Removing the references resets “Preset attached to new agents” to Default (built-in).')
+      expect(buttons()).toHaveLength(3)
+    })
+
+    it('only what no delete can remove: no middle button, the yes goes all the same', async () => {
+      plans = { 'm/b.md': { default_slot: [{ id: '1', name: 'builder' }], new_agent_preset_unset: true, roles: [{ role: 'priming', path: 'm/b.md' }] } }
+      await shown()
+      await delOn('m/b.md')
+      expect(buttons()).toEqual(['Cancel', 'Delete anyway'])
+      for (const line of ['2 items reference it.', 'Default slot of 1 agent', 'Preset attached to new agents (not set)', 'The priming will not load until restored.']) {
+        expect(box()!.textContent).toContain(line)
+      }
+      await press('confirm')
+      expect(sent()).toEqual([{ paths: ['m/b.md'], root_generation: 1n, yes: true }])
+    })
+
+    it.each([
+      ['m/review/SKILL.md', 'SkillFile', 'Without this file, the skill review disappears.'],
+      ['m/stop/hooks.json', 'HookFile', 'Without this file, the hook stop disappears.'],
+    ] as const)('%s alone: what is none any more', async (path, kind, line) => {
+      rows = [row(path, kind)]
+      plans = { [path]: { presets: ['m/p.yaml'] } }
+      await shown({ folder: path.slice(0, path.lastIndexOf('/')) })
+      await delOn(path)
+      expect(box()!.textContent).toContain(line)
+    })
+
+    it('a referrer that came after the question: nothing goes, and it is asked again with it over the same paths', async () => {
+      const { show } = await shown()
+      await delOn('m/b.md', 'm/c.md')
+      plans = { 'm/c.md': { presets: ['m/p.yaml'] } }
+      act(() => show({ selection: ['m/d.md'], selection_kinds: ['instruction'] }))
+      await press('confirm')
+      expect(rows).toHaveLength(4)
+      expect(box()!.textContent).toContain('The library changed in the meantime')
+      expect(box()!.textContent).toContain('1 item references them.')
+      await pressOnceHeld('alternative', () => expect(sent()).toHaveLength(2))
+      expect(planned()).toEqual([
+        ['m/b.md', 'm/c.md'],
+        ['m/b.md', 'm/c.md'],
+      ])
+      expect(sent()[1]).toMatchObject({ paths: ['m/b.md', 'm/c.md'], root_generation: 1n, detach_refs: true })
+      expect(rows.map(r => r.path)).toEqual(['m/a.yaml', 'm/d.md'])
+    })
+
+    it('a plan that changed under Move and remove references too is asked about again', async () => {
+      plans = { 'm/b.md': { presets: ['m/p.yaml'] } }
+      await shown()
+      await delOn('m/b.md')
+      plans = { 'm/b.md': used }
+      await press('alternative')
+      expect(rows).toHaveLength(4)
+      expect(box()!.textContent).toContain('3 items reference it.')
+    })
+
+    it('the agents that cannot be changed now: said in words, nothing is gone', async () => {
+      plans = { 'm/b.md': used }
+      onDelete = async () => {
+        throw new BusCommandError({ code: 'CONFLICT', message: 'library.delete: agent-profiles.json could not be read', retry: 'human' })
+      }
+      await shown()
+      await delOn('m/b.md')
+      await press('alternative')
+      expect(notice()).toBe('Could not delete b.md: the references of the agents could not be removed, so nothing was deleted')
+      expect(chosen()).toEqual(['m/b.md'])
+    })
+
+    it('references that could not be removed are told; the delete stands', async () => {
+      plans = { 'm/b.md': used }
+      onDelete = async args => ({
+        ...remove(args),
+        skipped: [{ path: 'team', code: 'library-unavailable', args: {} }],
+        stopped: { path: 'm/q.yaml', code: 'library-write-failed', args: { why: 'Access is denied.' }, message: '' },
+      })
+      await shown()
+      await delOn('m/b.md')
+      await press('alternative')
+      expect(notice()).toBe('Some references still name the old path:\nm/q.yaml: Access is denied.')
+      expect(chosen()).toEqual(['m/c.md'])
+    })
+  })
+
+  describe('unsaved edits', () => {
+    const list = (...paths: string[]) => ({ instructions: paths.map(path => ({ path, backend: null })) })
+    /** An unsaved draft of the preset at `path` that holds `items`. */
+    const draft = (path: string, ...items: string[]) => drafts.put('d', path, list(...items), { baseline: list() })
+
+    it('of a preset that goes, also one inside a folder, are named as lost; another one is not', async () => {
+      draft('m/A.yaml', 'm/x.md')
+      draft('m/sub/deep/p.yaml', 'm/x.md')
+      draft('m/subway.yaml', 'm/x.md')
+      folders = [{ path: 'm/sub', name: 'sub' }]
+      await shown()
+      await delOn('m/a.yaml', 'm/sub')
+      expect(box()!.textContent).toContain('Unsaved changes to A.yaml, p.yaml will be lost.')
+      await press('confirm')
+      expect([...drafts.entries.values()].map(e => e.path)).toEqual(['m/subway.yaml'])
+    })
+
+    it('are read for the question, not taken from what the list knew', async () => {
+      await shown()
+      const reads = drafts.callsOf('draft_list').length
+      draft('m/a.yaml', 'm/x.md')
+      await delOn('m/a.yaml')
+      expect(drafts.callsOf('draft_list').length).toBeGreaterThan(reads)
+      expect(box()!.textContent).toContain('Unsaved changes to a.yaml will be lost.')
+    })
+
+    it('that cannot be read are said to be unknown', async () => {
+      await shown()
+      drafts.refuseNext('draft_list', 'ipc', 'no answer')
+      await delOn('m/b.md')
+      expect(box()!.textContent).toContain('Unsaved changes could not be checked.')
+    })
+
+    it('of another preset lose the removed reference, so its next save does not write it back', async () => {
+      draft('m/p.yaml', 'm/b.md', 'm/x.md')
+      plans = { 'm/b.md': { presets: ['m/p.yaml'] } }
+      detached = ['m/b.md']
+      await shown()
+      await delOn('m/b.md')
+      expect(box()!.textContent).not.toContain('Unsaved')
+      await press('alternative')
+      expect(drafts.callsOf('draft_apply_map')).toEqual([{ daemonId: 'd', mapping: [], removed: ['m/b.md'], written: ['m/p.yaml'], trashed: ['m/b.md'] }])
+      expect(JSON.stringify(drafts.entry('d', 'm/p.yaml')!.current)).not.toContain('m/b.md')
+      expect(JSON.stringify(drafts.entry('d', 'm/p.yaml')!.current)).toContain('m/x.md')
+    })
+
+    it('that did not follow are told', async () => {
+      await shown()
+      drafts.refuseNext('draft_apply_map', 'invalid-argument', 'map refused')
+      await delOn('m/b.md')
+      await press('confirm')
+      expect(notice()).toBe('Unsaved drafts still name the old paths: map refused')
+    })
+  })
+
+  describe('the paths are fixed at the press', () => {
+    it('a click then Del at once: the clicked row, although the shell has not answered the selection yet', async () => {
+      const { actions } = await shown({ selection: ['m/a.yaml'] })
+      actions.select.mockImplementation(() => new Promise(() => {}))
+      await delOn('m/c.md')
+      expect(planned()).toEqual([['m/c.md']])
+      expect(box()!.textContent).toContain('c.md')
+    })
+
+    it('a select that failed: what the list shows as selected', async () => {
+      const { actions } = await shown({ selection: ['m/a.yaml'] })
+      actions.select.mockRejectedValueOnce(new Error('lost'))
+      fireEvent.click(rowOf('m/c.md'))
+      await settled()
+      body().focus()
+      del()
+      await settled()
+      expect(planned()).toEqual([['m/a.yaml']])
+    })
+
+    it('selected rows the list does not show are no part of it; with none shown Del does nothing', async () => {
+      const { show } = await shown({ selection: ['m/b.md', 'm/hidden.md', 'other/x.md'] })
+      body().focus()
+      del()
+      await settled()
+      expect(planned()).toEqual([['m/b.md']])
+      await press('cancel')
+      act(() => show({ selection: ['m/hidden.md'] }))
+      del()
+      await settled()
+      expect(planned()).toHaveLength(1)
+      expect(box()).toBeNull()
+    })
+
+    it.each([
+      ["an agent's select", (pane: Awaited<ReturnType<typeof shown>>) => pane.show({ selection: ['m/d.md'], selection_kinds: ['instruction'] })],
+      ['a click on another row', () => void fireEvent.click(rowOf('m/d.md'))],
+      ['a sort', (pane: Awaited<ReturnType<typeof shown>>) => pane.show({ sort_column: 'name', sort_descending: true })],
+      ['a filter that hides them', (pane: Awaited<ReturnType<typeof shown>>) => pane.show({ filter: ['preset'] })],
+    ])('while the plan is read, %s changes nothing of it', async (_what, meanwhile) => {
+      const pane = await shown()
+      const release = holdPlan()
+      await delOn('m/b.md', 'm/c.md')
+      await act(async () => void meanwhile(pane))
+      await release()
+      expect([...names().children].map(el => el.textContent)).toEqual(['b.md', 'c.md'])
+      await press('confirm')
+      expect(sent()).toEqual([{ paths: ['m/b.md', 'm/c.md'], root_generation: 1n }])
+    })
+
+    it('while the question is open, an agent selects others and takes the list elsewhere: the named items go, the new selection stays', async () => {
+      const { show, actions } = await shown()
+      await delOn('m/b.md')
+      await act(async () => show({ selection: ['m/d.md'], selection_kinds: ['instruction'], folder: 'm/sub' }))
+      const selects = actions.select.mock.calls.length
+      await press('confirm')
+      expect(sent()).toEqual([{ paths: ['m/b.md'], root_generation: 1n }])
+      expect(actions.select).toHaveBeenCalledTimes(selects)
+    })
+
+    it('a selection somebody added to meanwhile loses only what went', async () => {
+      const { show } = await shown()
+      await delOn('m/b.md')
+      await act(async () => show({ selection: ['m/b.md', 'm/d.md'], selection_kinds: ['instruction'] }))
+      await press('confirm')
+      expect(chosen()).toEqual(['m/d.md'])
+    })
+
+    it('the generation too: mounts that changed since the press end it with a notice, not a second try', async () => {
+      const { show } = await shown()
+      await delOn('m/b.md')
+      generation = 2n
+      act(() => show({}, { ...STATUS_READ, data: { ...STATUS, root_generation: 2n } }))
+      await press('confirm')
+      expect(sent()).toEqual([{ paths: ['m/b.md'], root_generation: 1n }])
+      expect(box()).toBeNull()
+      expect(notice()).toBe('Could not delete b.md: the library folders changed since they were read — they are read again, try again')
+      expect(chosen()).toEqual(['m/b.md'])
+    })
+
+    it('a stale generation at the plan: no question', async () => {
+      await shown()
+      generation = 2n
+      await delOn('m/b.md', 'm/c.md')
+      expect(box()).toBeNull()
+      expect(notice()).toBe('Could not delete 2 items: the library folders changed since they were read — they are read again, try again')
+    })
+
+    it('with no status read yet the delete is refused with that reason', async () => {
+      await shown({}, { data: undefined, error: null, isPending: true, isFetching: true })
+      await delOn('m/b.md')
+      expect(planned()).toEqual([])
+      expect(notice()).toBe('Could not delete b.md: The library is not ready yet — try again.')
+    })
+  })
+
+  describe('one press, one question', () => {
+    it('a held Del and a second one while the plan is read ask once', async () => {
+      await shown()
+      const release = holdPlan()
+      await delOn('m/b.md')
+      expect(del({ repeat: true })).toBe(false)
+      expect(del()).toBe(false)
+      fireEvent.click(rowOf('m/c.md'))
+      del()
+      await release()
+      expect(planned()).toEqual([['m/b.md']])
+      expect(box()!.querySelector('h2')!.textContent).toBe('Delete “b.md”?')
+      await press('cancel')
+      expect(box()).toBeNull()
+    })
+
+    it("the repeats of the Enter that chose the menu's Delete answer nothing", async () => {
+      await shown()
+      fireEvent.contextMenu(rowOf('m/b.md'))
+      fireEvent.click(menuItem('delete'))
+      await waitFor(() => expect(box()).not.toBeNull())
+      act(() => screen.getByTestId('library-delete-confirm').focus())
+      for (const key of ['Enter', ' ']) fireEvent.keyDown(document.activeElement!, { key, repeat: true })
+      fireEvent.keyUp(document.activeElement!, { key: ' ' })
+      await settled()
+      expect(sent()).toEqual([])
+      expect(box()).not.toBeNull()
+    })
+
+    it('one that comes more than a second after the press holds its buttons and has the focus on none', async () => {
+      await shown()
+      const now = vi.spyOn(performance, 'now')
+      const release = holdPlan()
+      await delOn('m/b.md')
+      const at = performance.now()
+      now.mockImplementation(() => at + 1500)
+      await release()
+      expect(screen.getByTestId('library-delete-cancel')).not.toBe(document.activeElement)
+      await press('confirm')
+      expect(sent()).toEqual([])
+      now.mockRestore()
+    })
+
+    it('Del is left alone in the search box and in the name field', async () => {
+      await shown()
+      fireEvent.click(rowOf('m/b.md'))
+      const search = screen.getByRole('searchbox', { name: 'Search' })
+      search.focus()
+      expect(fireEvent.keyDown(search, { key: 'Delete' })).toBe(true)
+      body().focus()
+      fireEvent.keyDown(body(), { key: 'F2' })
+      expect(fireEvent.keyDown(screen.getByRole('textbox', { name: 'Name' }), { key: 'Delete' })).toBe(true)
+      await settled()
+      expect(planned()).toEqual([])
+    })
+
+    it('the waiting cue shows once the plan takes longer than 0.3 s, and goes with the question', async () => {
+      await shown()
+      await settled()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const release = holdPlan()
+      fireEvent.click(rowOf('m/b.md'))
+      body().focus()
+      del()
+      await act(async () => vi.advanceTimersByTime(INDEXING_CUE_DELAY_MS - 1))
+      expect(screen.queryByText('Indexing…')).toBeNull()
+      await act(async () => vi.advanceTimersByTime(1))
+      expect(screen.getByText('Indexing…')).toBeTruthy()
+      vi.useRealTimers()
+      await release()
+      await waitFor(() => expect(box()).not.toBeNull())
+      expect(screen.queryByText('Indexing…')).toBeNull()
+    })
+  })
+
+  describe('the person goes on while the plan is read: the question is dropped', () => {
+    it.each([
+      ['to another folder', (pane: Awaited<ReturnType<typeof shown>>) => pane.show({ folder: 'm/sub' })],
+      ['to another tab', (pane: Awaited<ReturnType<typeof shown>>) => pane.showTab(false)],
+      ['and closes the slot', (pane: Awaited<ReturnType<typeof shown>>) => pane.unmount()],
+      [
+        'to another slot',
+        () => {
+          const other = document.body.appendChild(document.createElement('button'))
+          other.dataset.other = ''
+          other.focus()
+        },
+      ],
+      ['and names an item', () => void fireEvent.keyDown(body(), { key: 'F2' })],
+    ])('%s', async (_what, go) => {
+      const pane = await shown()
+      const release = holdPlan()
+      await delOn('m/b.md')
+      await act(async () => void go(pane))
+      await release()
+      await settled()
+      expect(box()).toBeNull()
+      expect(sent()).toEqual([])
+      expect(keyFailures()).toEqual([])
+      document.querySelector('[data-other]')?.remove()
+    })
+
+    it('a menu opened meanwhile is not closed by it: the question waits until it is gone', async () => {
+      await shown()
+      const release = holdPlan()
+      await delOn('m/b.md')
+      fireEvent.contextMenu(rowOf('m/c.md'))
+      await release()
+      expect(box()).toBeNull()
+      expect(menuItem('delete')).not.toBeNull()
+      pressOn(document.body)
+      await waitFor(() => expect(box()).not.toBeNull())
+      expect(box()!.querySelector('h2')!.textContent).toBe('Delete “b.md”?')
+    })
+
+    it('another dialog open then comes first', async () => {
+      await shown()
+      const release = holdPlan()
+      await delOn('m/b.md')
+      const other = render(
+        <Modal testId="other-overlay" labelledBy="x" onBack={() => {}}>
+          <button>other</button>
+        </Modal>,
+      )
+      await release()
+      expect(box()).toBeNull()
+      other.unmount()
+      body().focus()
+      await waitFor(() => expect(box()).not.toBeNull())
+    })
+  })
+
+  describe('a name typed in the list is dealt with before it', () => {
+    const field = () => screen.queryByRole('textbox', { name: 'Name' }) as HTMLInputElement | null
+    const renames = () => calls('library.rename').map(({ path, name }) => [path, name])
+    async function naming(path: string, typed: string) {
+      fireEvent.click(rowOf(path))
+      body().focus()
+      fireEvent.keyDown(body(), { key: 'F2' })
+      await settled()
+      fireEvent.change(field()!, { target: { value: typed } })
+    }
+
+    it('half typed with the focus taken from it: Del gives it the focus back and deletes nothing', async () => {
+      await shown()
+      await naming('m/b.md', 'half.md')
+      act(() => body().focus())
+      await settled()
+      expect(field()!.value).toBe('half.md')
+      del()
+      await settled()
+      expect(document.activeElement).toBe(field())
+      expect(field()!.value).toBe('half.md')
+      expect(planned()).toEqual([])
+      expect(renames()).toEqual([])
+    })
+
+    it("left by the press on another row's menu: it is sent and answered first, then that row is asked about", async () => {
+      await shown()
+      await naming('m/b.md', 'new.md')
+      const more = rowOf('m/d.md').querySelector<HTMLElement>('[aria-haspopup="menu"]')!
+      pressOn(more)
+      await settled()
+      expect(renames()).toEqual([])
+      pressOn(menuItem('delete'))
+      await waitFor(() => expect(box()).not.toBeNull())
+      expect(box()!.querySelector('h2')!.textContent).toBe('Delete “d.md”?')
+      const order = daemon.busCommand.mock.calls.map(([name]) => name).filter(name => name === 'library.rename' || name === 'library.deletePlan')
+      expect(order).toEqual(['library.rename', 'library.deletePlan'])
+      expect(renames()).toEqual([['m/b.md', 'new.md']])
+    })
+
+    it('an unanswered rename of the chosen row itself: once it is done, nothing is at the chosen path, and what stands there by then stays', async () => {
+      await shown()
+      await naming('m/b.md', 'new.md')
+      let settle = () => {}
+      const bus = daemon.busCommand.getMockImplementation()!
+      daemon.busCommand.mockImplementation(async (name, args) => {
+        if (name !== 'library.rename') return bus(name, args)
+        await new Promise<void>(resolve => (settle = resolve))
+        return renamedAs(args)
+      })
+      await act(async () => void fireEvent.keyDown(field()!, { key: 'Enter' }))
+      del()
+      await settled()
+      expect(planned()).toEqual([])
+      await act(async () => settle())
+      await settled()
+      expect(planned()).toEqual([])
+      expect(sent()).toEqual([])
+      expect(box()).toBeNull()
+      expect(notice()).toBe('Could not delete b.md: it is no longer there')
+    })
+  })
+
+  describe('the menu', () => {
+    const openOn = (path: string) => fireEvent.contextMenu(rowOf(path))
+    const choose = async () => {
+      fireEvent.click(menuItem('delete'))
+      await settled()
+    }
+
+    it('has Delete in red under Rename, with its key, before Refresh', async () => {
+      await shown()
+      openOn('m/b.md')
+      const ids = [...document.querySelectorAll('[data-library-list-menu-item]')].map(el => el.getAttribute('data-library-list-menu-item'))
+      expect(ids.slice(-3)).toEqual(['rename', 'delete', 'refresh'])
+      expect(menuItem('delete').hasAttribute('data-danger')).toBe(true)
+      expect(menuItem('delete').textContent).toBe('DeleteDelete')
+    })
+
+    it('on a row outside the selection: that row alone', async () => {
+      await shown({ selection: ['m/a.yaml', 'm/d.md'] })
+      openOn('m/b.md')
+      await choose()
+      expect(planned()).toEqual([['m/b.md']])
+    })
+
+    it('on a row of the selection: the selected rows the list shows', async () => {
+      await shown({ selection: ['m/d.md', 'm/hidden.md', 'm/b.md'] })
+      openOn('m/b.md')
+      await choose()
+      expect(planned()).toEqual([['m/b.md', 'm/d.md']])
+    })
+
+    it('what it is about is what was selected as it opened, whatever an agent selects while it is open', async () => {
+      const { show } = await shown({ selection: ['m/b.md', 'm/d.md'] })
+      openOn('m/b.md')
+      act(() => show({ selection: ['m/a.yaml'], selection_kinds: ['preset'] }))
+      await choose()
+      expect(planned()).toEqual([['m/b.md', 'm/d.md']])
+    })
+
+    it("a finger's long press opens it, and the question follows", async () => {
+      mainPointer('finger')
+      await shown()
+      longPress(rowOf('m/b.md'))
+      await waitFor(() => expect(menuItem('delete')).not.toBeNull())
+      await choose()
+      expect(box()!.querySelector('h2')!.textContent).toBe('Delete “b.md”?')
+    })
+
+    it.each([
+      ['a mount', null, 'team', 'Remove this folder in the folder tree'],
+      ['the built-in mount', null, 'built-in', 'The built-in folder cannot be deleted'],
+      ['a folder behind a link', 'm', 'm/link', 'the path goes through a link inside the library'],
+    ])('on %s it is dimmed with the reason, and Del does nothing', async (_what, folder, path, reason) => {
+      rows = folder === null ? [] : [row('m/link', null, { state: { code: 'path-through-link', args: {} } })]
+      folders = folder === null ? [{ path: 'team', name: 'team', state: 'ok' }, { path: 'built-in', name: 'built-in', state: 'ok' }] : []
+      await shown({ folder })
+      openOn(path)
+      expect(menuItem('delete').getAttribute('aria-disabled')).toBe('true')
+      expect(menuItem('delete').title).toContain(reason)
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+      await delOn(path)
+      expect(planned()).toEqual([])
+      expect(box()).toBeNull()
+      expect(notice()).toBeNull()
+    })
+  })
+
+  describe('what stays', () => {
+    const LOCKED = { code: 'library-write-failed', args: { why: 'It is being used by another process.' } }
+
+    it('a file that cannot go at the act is named with why and stays selected; the others are gone', async () => {
+      await shown()
+      await delOn('m/b.md', 'm/c.md')
+      fails = { 'm/c.md': LOCKED }
+      await press('confirm')
+      expect(notice()).toBe('Could not delete c.md: It is being used by another process.')
+      await waitFor(() => expect(rowPaths()).toEqual(['m/a.yaml', 'm/c.md', 'm/d.md']))
+      expect(chosen()).toEqual(['m/c.md'])
+      expect(focusedRow()).toBe('m/c.md')
+    })
+
+    it('one the plan already knows leaves the call: the question does not name it, nor who refers to it, and it is not deleted should it be back', async () => {
+      fails = { 'm/b.md': { code: 'not-found', args: {} } }
+      plans = { 'm/b.md': { presets: ['m/p.yaml'] } }
+      await shown()
+      await delOn('m/b.md', 'm/c.md', 'm/d.md')
+      expect(planned()).toEqual([
+        ['m/b.md', 'm/c.md', 'm/d.md'],
+        ['m/c.md', 'm/d.md'],
+      ])
+      expect(box()!.querySelector('h2')!.textContent).toBe('Delete 2 items?')
+      expect(buttons()).toEqual(['Cancel', 'Delete'])
+      fails = {}
+      await press('confirm')
+      expect(sent()).toEqual([{ paths: ['m/c.md', 'm/d.md'], root_generation: 1n }])
+      expect(notice()).toBe('Could not delete b.md: it is no longer there')
+    })
+
+    it.each([
+      [{ code: 'library-unavailable', args: { mount: 'm' } }, 'its library folder cannot be read'],
+      [{ code: 'trash-unusable', args: { mount: 'm' } }, 'its .trash folder cannot be used'],
+      [{ code: 'a-code-of-tomorrow', args: {} }, 'an unexpected error occurred'],
+    ])('nothing that can go: no question, the reason of each (%j)', async (why, words) => {
+      fails = { 'm/b.md': why }
+      await shown()
+      await delOn('m/b.md')
+      expect(box()).toBeNull()
+      expect(sent()).toEqual([])
+      expect(notice()).toBe(`Could not delete b.md: ${words}`)
+    })
+
+    it('no answer to the delete: it may still finish, and the list is read anew', async () => {
+      onDelete = async () => {
+        throw new OutcomeUnknownError('lost')
+      }
+      await shown()
+      await delOn('m/b.md')
+      const reads = listCalls().length
+      await press('confirm')
+      expect(notice()).toBe('Delete may still finish — check the list.')
+      await waitFor(() => expect(listCalls().length).toBeGreaterThan(reads))
+    })
+
+    it('no answer to the plan: nothing was deleted', async () => {
+      onPlan = async () => {
+        throw new OutcomeUnknownError('lost')
+      }
+      await shown()
+      await delOn('m/b.md')
+      expect(notice()).toBe('Could not delete b.md: Engram did not answer in time')
+    })
+  })
+
+  describe('an outcome with the pane off the screen is told on a band of the window', () => {
+    let settle: (answer: () => unknown) => void
+    const off: [string, (pane: Awaited<ReturnType<typeof shown>>) => void][] = [
+      ['its tab hidden', pane => pane.showTab(false)],
+      ['the slot closed', pane => pane.unmount()],
+    ]
+    async function confirmedThen(go: (pane: Awaited<ReturnType<typeof shown>>) => void) {
+      onDelete = args =>
+        new Promise((resolve, reject) => {
+          settle = answer => {
+            try {
+              resolve(answer() ?? remove(args))
+            } catch (e) {
+              reject(e)
+            }
+          }
+        })
+      const pane = await shown()
+      await delOn('m/b.md')
+      await press('confirm')
+      await act(async () => go(pane))
+    }
+    const told = () => keyFailures().map(({ commandId, message, done }) => [commandId, message, done])
+
+    it.each(off)('%s: what stayed, with why', async (_what, go) => {
+      await confirmedThen(go)
+      fails = { 'm/b.md': { code: 'not-found', args: {} } }
+      await act(async () => settle(() => undefined))
+      await settled()
+      expect(told()).toEqual([[LIBRARY_COMMANDS.delete, 'b.md: it is no longer there', undefined]])
+    })
+
+    it.each(off)('%s: a refusal, no answer, and what did not follow', async (_what, go) => {
+      await confirmedThen(go)
+      await act(async () =>
+        settle(() => {
+          throw refused('root-generation-stale')
+        }),
+      )
+      await settled()
+      expect(told()).toEqual([
+        [LIBRARY_COMMANDS.delete, 'b.md: the library folders changed since they were read — they are read again, try again', undefined],
+      ])
+    })
+
+    it.each(off)('%s: no answer', async (_what, go) => {
+      await confirmedThen(go)
+      await act(async () =>
+        settle(() => {
+          throw new OutcomeUnknownError('lost')
+        }),
+      )
+      await settled()
+      expect(told()).toEqual([[LIBRARY_COMMANDS.delete, null, undefined]])
+    })
+
+    it.each(off)('%s: what did not follow, not as a failure', async (_what, go) => {
+      await confirmedThen(go)
+      drafts.refuseNext('draft_apply_map', 'invalid-argument', 'map refused')
+      await act(async () => settle(() => undefined))
+      await settled()
+      expect(told()).toEqual([[LIBRARY_COMMANDS.delete, 'Unsaved drafts still name the old paths: map refused', 'b.md']])
+    })
+
+    it('a referrer that came meanwhile: asked over the shown tab; with the slot closed nothing is deleted and that is told', async () => {
+      await confirmedThen(pane => pane.unmount())
+      plans = { 'm/b.md': { presets: ['m/p.yaml'] } }
+      await act(async () => settle(() => undefined))
+      await settled()
+      expect(box()).toBeNull()
+      expect(rows).toHaveLength(4)
+      expect(told()).toEqual([[LIBRARY_COMMANDS.delete, 'b.md: the library was closed before it could be confirmed', undefined]])
+    })
+
+    it('the slot closed while the question is open: nothing is deleted', async () => {
+      const { unmount } = await shown()
+      await delOn('m/b.md')
+      unmount()
+      await settled()
+      expect(box()).toBeNull()
+      expect(sent()).toEqual([])
+    })
   })
 })
