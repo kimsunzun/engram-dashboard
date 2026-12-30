@@ -2,8 +2,8 @@
 // - ★It is in nobody's way★: it takes no focus, not from a press on it either, and is no popup of the keymap, so a terminal goes on getting the keys, Esc
 //   too. A press beside it and typing close it and go where they were meant for.
 // - ★It has one size in window px at every zoom, and [+] is under the pointer for the next press★: it scales itself against the page, and from the moment the
-//   pointer is on it keeps its place on the screen (`held`). Until then it goes down as the title row and the notices grow with the zoom: a pointer on its way to
-//   a ✕ must not land on the box, which would then stay there.
+//   pointer is on it keeps its place on the screen (`held`). Until then, and again once a key or the wheel zooms with the pointer elsewhere, it goes down as the
+//   title row and the notices grow with the zoom: a pointer on its way to a ✕ must not land on the box, which would then stay there.
 // - ★Its number is the zoom the window has★, whoever changed it, and each change starts its time again; only a person's own change brings it up.
 // ADR-0589
 // ADR-0595
@@ -16,6 +16,7 @@ import { settingsClient } from '../../api/settingsClient'
 import { fireAndForget } from '../../commands/dispatch'
 import { commandOfKey } from '../../commands/keybindings'
 import { LARGEST_ZOOM, SMALLEST_ZOOM } from '../../commands/zoomSteps'
+import { isZoomTurn } from '../../commands/zoomWheel'
 import { t } from '../../i18n'
 import { isTypingTarget } from '../../keymap/areas'
 import { isBareModifier } from '../../keymap/keyEvent'
@@ -50,8 +51,9 @@ function Box({ shown }: { shown: object }) {
   const zoom = useSyncExternalStore(windowFrame.subscribe, windowZoom)
   const defaultZoom = useSyncExternalStore(settingsClient.subscribe, () => settingsClient.get('zoom.default') ?? '100')
   const [, onWindowResize] = useReducer((n: number) => n + 1, 0)
-  // Its place on the screen, in window px; `null` until the pointer comes onto the box. A larger zoom raises the window's minimum size (`minSizeReport.ts`): the shell
-  //   widens the window, and at an edge of the screen moves it too, a settings window also upwards (`fit_min_width`, `fit_settings_min` of `landing.rs`).
+  // Its place on the screen, in window px, from when the pointer comes onto the box until `onZoomBeside`; else `null`. A larger zoom raises the window's
+  //   minimum size (`minSizeReport.ts`): the shell widens the window, and at an edge of the screen moves it too, a settings window also upwards (`fit_min_width`,
+  //   `fit_settings_min` of `landing.rs`).
   const [held, setHeld] = useState<{ x: number; y: number } | null>(null)
   const [origin, setOrigin] = useState(windowOrigin)
   const [pointed, setPointed] = useState(false)
@@ -59,7 +61,7 @@ function Box({ shown }: { shown: object }) {
   const percent = Math.round(zoom * 100)
   const holds = held !== null
 
-  // Clear of the ✕ of every band, measured at each render until the pointer comes onto the box. `zoomBoxPlace` divides by the same `zoom`, so the measured part
+  // Clear of the ✕ of every band, measured at each render while the place is not held. `zoomBoxPlace` divides by the same `zoom`, so the measured part
   //   comes out as the page px it was read in: right for the page as it is laid out now, also when `window:frame` is not here yet. A layout that comes after the render
   //   is told by the resize below. A band that comes or goes between two renders is not followed: nothing tells the box of it.
   const place = holds ? zoomBoxPlace(held.y - origin.y, held.x - origin.x, zoom) : zoomBoxPlace(belowNotices() * zoom + ZOOM_BOX_EDGE, null, zoom)
@@ -95,18 +97,28 @@ function Box({ shown }: { shown: object }) {
     const onPress = (e: PointerEvent): void => {
       if (!box.current?.contains(e.target as Node)) hide()
     }
+    // ★A zoom from elsewhere ends the hold; a leave of the pointer or a button of the box never does★: the browser sends a leave to a resting pointer when a press of
+    //   [+] draws the box beside it for a moment, and a finger is off the box between two presses.
+    const onZoomBeside = (): void => {
+      if (!pointed) setHeld(null)
+    }
+    const onWheel = (e: WheelEvent): void => {
+      if (isZoomTurn(e)) onZoomBeside()
+    }
     // As Chrome (`WebContentMouseHandler::OnEvent`): Esc anywhere, any other key where it is typed.
     const onKey = (e: KeyboardEvent): void => {
-      if (isBareModifier(e.key) || (e.key !== 'Escape' && !isTypingTarget(e.target instanceof Element ? e.target : null))) return
-      if (!commandOfKey(e)?.startsWith('window.zoom')) hide()
+      if (commandOfKey(e)?.startsWith('window.zoom')) onZoomBeside()
+      else if (!isBareModifier(e.key) && (e.key === 'Escape' || isTypingTarget(e.target instanceof Element ? e.target : null))) hide()
     }
     window.addEventListener('pointerdown', onPress, true)
     window.addEventListener('keydown', onKey, true)
+    window.addEventListener('wheel', onWheel, { capture: true, passive: true })
     return () => {
       window.removeEventListener('pointerdown', onPress, true)
       window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('wheel', onWheel, true)
     }
-  }, [hide])
+  }, [hide, pointed])
 
   const press = (command: string) => () => {
     setTime(SHOWN_AFTER_PRESS_MS)

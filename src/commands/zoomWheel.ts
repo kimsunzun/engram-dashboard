@@ -1,7 +1,7 @@
 // Ctrl+wheel zooms this window, one step a notch (`window.zoomIn` · `window.zoomOut`, run as the person's). Installed once per window, not on a phone (`App`).
 // - ★Nobody else gets such a turn★: it is taken in the window's capture phase, so a terminal sends it to no program and nothing scrolls. The shell leaves the
 //   webview's own zoom off (wry sets `IsZoomControlEnabled` and `IsPinchZoomEnabled` to false).
-// - ★What zooms by itself keeps it★: the reference graph, as a page that handles the wheel does in Chrome. A new such surface is named beside it in `onWheel`.
+// - ★What zooms by itself keeps it★: the reference graph, as a page that handles the wheel does in Chrome. A new such surface is named beside it in `isZoomTurn`.
 // - Not under a dialog, as the zoom keys.
 // ADR-0595
 
@@ -30,6 +30,11 @@ function notchesOf(e: WheelEvent): number {
   return Math.sign(turned) * Math.min(1, Math.abs(turned), scrolled)
 }
 
+/** Whether a turn of the wheel is this window's zoom, for `onWheel` and for one who only watches (the zoom box). A turn that is may still be less than a step, or at the limit. */
+export function isZoomTurn(e: WheelEvent): boolean {
+  return e.ctrlKey && !modalOpen() && !(e.target instanceof Element && e.target.closest('[data-reference-graph]') !== null)
+}
+
 /** Returns = disposer. */
 export function installZoomWheel(): () => void {
   /** What small events added up to since the last step. */
@@ -53,9 +58,9 @@ export function installZoomWheel(): () => void {
   }
 
   const onWheel = (e: WheelEvent): void => {
-    if (!e.ctrlKey || modalOpen()) return
-    if (e.target instanceof Element && e.target.closest('[data-reference-graph]') !== null) return
+    if (!isZoomTurn(e)) return
     e.preventDefault()
+    // Not `stopImmediatePropagation`: the zoom box listens on the window too.
     e.stopPropagation()
     const notches = notchesOf(e)
     // About a notch is a notch: the page can still count by the zoom before the last step.

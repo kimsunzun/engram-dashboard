@@ -9,6 +9,9 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke, Channel: class {} }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }))
 vi.mock('../../api/clientFactory', () => ({ agentClient: {} }))
 
+const dialog = vi.hoisted(() => ({ open: false }))
+vi.mock('../ui/modalStack', async importOriginal => ({ ...(await importOriginal<typeof import('../ui/modalStack')>()), modalOpen: () => dialog.open }))
+
 // jsdom drops a length with `clamp()`, so the place is read where it is made.
 vi.mock('./zoomBoxPlace', async importOriginal => {
   const real = await importOriginal<typeof import('./zoomBoxPlace')>()
@@ -18,6 +21,7 @@ vi.mock('./zoomBoxPlace', async importOriginal => {
 import { settingsClient } from '../../api/settingsClient'
 import '../../commands/zoomCommands'
 import { ZOOM_STEPS } from '../../commands/zoomSteps'
+import { installZoomWheel } from '../../commands/zoomWheel'
 import { setLanguage } from '../../i18n'
 import { useZoomPercentStore } from '../../store/zoomPercentStore'
 import { TITLE_ROW_HEIGHT_VAR } from '../ui/modalStack'
@@ -61,6 +65,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] })
   percent = 100
   defaultZoom = '100'
+  dialog.open = false
   invoke.mockClear()
   vi.spyOn(windowFrame, 'current').mockImplementation(() => ({ zoom: percent / 100 }) as WindowFrame)
   vi.spyOn(windowFrame, 'subscribe').mockImplementation(l => (frameListeners.add(l), () => void frameListeners.delete(l)))
@@ -398,6 +403,93 @@ describe('its place', () => {
     zoomTo(250)
     act(() => vi.advanceTimersToNextFrame())
     expect(standsAt()).toEqual({ top: 'clamp(0px, 116px, 100vh - 42px)', left: 'clamp(0px, 1004px, 100vw - 176px)' })
+  })
+
+  const turnWheel = (target: Element, ctrlKey = true) => {
+    const e = new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey, deltaY: -100 })
+    Object.defineProperty(e, 'wheelDeltaY', { value: 120 })
+    return act(async () => void target.dispatchEvent(e))
+  }
+  const pressZoomKey = () => act(async () => void fireEvent.keyDown(document.body, { key: '=', code: 'Equal', ctrlKey: true }))
+  /** Under a band that ends at 75, at 110 %, the pointer comes onto the box at 600, 132 in the window and presses [+] once. */
+  const pressPlusUnderBand = async () => {
+    withBands()(75)
+    zoomTo(110)
+    show()
+    vi.spyOn(place(), 'getBoundingClientRect').mockReturnValue({ left: 600 / 1.1, top: 120 } as DOMRect)
+    fireEvent.pointerEnter(place())
+    await act(async () => void fireEvent.click(button('Zoom in')))
+    zoomTo(125)
+    expect(standsAt()).toEqual(PRESSED_AT)
+  }
+  const PRESSED_AT = { top: 'clamp(0px, 132px, 100vh - 42px)', left: 'clamp(0px, 600px, 100vw - 176px)' }
+
+  // Else it lies on the band's ✕ for the 5 s after a press.
+  it.each([
+    ['the wheel', () => turnWheel(document.body)],
+    ['a key', pressZoomKey],
+  ])('is clear of the notices again when %s zooms after the pointer left it', async (_name, zoomBeside) => {
+    await pressPlusUnderBand()
+    fireEvent.pointerLeave(place())
+    for (const step of [150, 175, 200]) {
+      await zoomBeside()
+      zoomTo(step)
+      expect(standsAt(), `${step}%`).toEqual({ top: clearOf(75), right: 'clamp(0px, 20px, 100vw - 176px)' })
+    }
+  })
+
+  // `zoomWheel.ts` stops the turn on the window, where the box listens too.
+  it.each(['before', 'after'])('hears the wheel also when the window zoom is installed %s it', async order => {
+    let dispose = order === 'before' ? installZoomWheel() : () => {}
+    try {
+      await pressPlusUnderBand()
+      if (order === 'after') dispose = installZoomWheel()
+      invoke.mockClear()
+      fireEvent.pointerLeave(place())
+      await turnWheel(document.body)
+      expect(invoke.mock.calls).toEqual([['zoom_window', { step: 'in' }]])
+      zoomTo(150)
+      expect(standsAt().top).toBe(clearOf(75))
+    } finally {
+      dispose()
+    }
+  })
+
+  it.each([
+    ['over the reference graph', true, true, false],
+    ['under a dialog', false, true, true],
+    ['without Ctrl', false, false, false],
+  ])('a turn of the wheel that zooms nothing leaves it: %s', async (_name, graph, ctrlKey, open) => {
+    await pressPlusUnderBand()
+    fireEvent.pointerLeave(place())
+    dialog.open = open
+    const target = document.body.appendChild(document.createElement('div'))
+    if (graph) target.setAttribute('data-reference-graph', '')
+    await turnWheel(target, ctrlKey)
+    target.remove()
+    zoomTo(150)
+    expect(standsAt()).toEqual(PRESSED_AT)
+  })
+
+  // The browser says that the pointer left also when the box was drawn beside a pointer that rests.
+  it('stays for the next press of its button after the pointer left it', async () => {
+    await pressPlusUnderBand()
+    for (const step of [150, 175]) {
+      fireEvent.pointerLeave(place())
+      await act(async () => void fireEvent.click(button('Zoom in')))
+      zoomTo(step)
+      expect(standsAt(), `${step}%`).toEqual(PRESSED_AT)
+    }
+  })
+
+  it.each([
+    ['the wheel', () => turnWheel(place())],
+    ['a key', pressZoomKey],
+  ])('stays when %s zooms with the pointer on it', async (_name, zoomOver) => {
+    await pressPlusUnderBand()
+    await zoomOver()
+    zoomTo(150)
+    expect(standsAt()).toEqual(PRESSED_AT)
   })
 
   it('reads the place of the window no longer than it shows', () => {
