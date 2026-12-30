@@ -1,6 +1,6 @@
 # S100 — the round after the user looked at the result page (2026-12-30)
 
-One bundle, one round: code → review → QA with the app → result page → merge. Decided with the user item by item; nothing here is open but where it says so.
+**Status: done 2026-12-31** (points 1 – 7; what is left of it = T-390 (9) – (12)). One bundle, one round: code → review → QA with the app → result page → merge. Decided with the user item by item; nothing here is open but where it says so.
 
 ## What the user decided
 
