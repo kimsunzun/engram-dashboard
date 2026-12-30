@@ -566,7 +566,7 @@ function LinkSwitch<F extends Record<string, SettingValue>>({
     if (unknown) return
     setDetail(false)
     const row = detailButton.current?.contains(document.activeElement) ? detailButton.current.closest('.ui-settings-row') : null
-    row?.querySelector<HTMLElement>('[role="switch"]')?.focus()
+    row?.querySelector<HTMLElement>('[role="switch"]')?.focus({ preventScroll: true })
   }, [unknown])
   const port = state.endpoint_reason?.port ?? state.network?.port ?? state.network?.listen_port ?? 0
   const failure = (words: string) => (

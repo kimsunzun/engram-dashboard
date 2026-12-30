@@ -211,7 +211,8 @@ const ENTRIES = {
   'two PCs and a phone ask': { knocks: [...asking(2, 'pc'), { ...asking(3, 'phone')[2] }] },
   'five nearby': { nearby: nearBy(5, true) },
   // The same entries twice, so the second is compared with the first: more addresses heard for each. The first address coming or going is no such pair:
-  //   the PC enters or leaves PCs nearby at that moment.
+  //   the PC enters or leaves PCs nearby at that moment. Nor does this see how long ago a PC asked or a phone was connected: those words grow by themselves and
+  //   can take a second line in a narrow window.
   'two that ask, heard nearby': { knocks: asking(2, 'pc'), nearby: nearBy(2, true) },
   'the same, heard at more addresses': { knocks: asking(2, 'pc'), nearby: nearBy(2, true).map(n => ({ ...n, addresses: [...n.addresses, '[fe80::1c2d:3e4f:5a6b:7c8d]:50962', '10.0.0.7:50962'] })) },
 }

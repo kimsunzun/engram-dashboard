@@ -2,7 +2,7 @@
 
 - **Status:** light survey, 1 research worker, no cross review. Main opened two of the sources again (ChromeOS known networks' menu, Moonlight's PC menu) and they say what is written here.
 - **Trigger:** the user on the S100 result page, on [Edit…] being off while the switch is off: 「이거 관행이 이대로인지 확인해보고 맞으면 그냥 ㄱ 해.」
-- **Decision:** it was not the convention: Edit stays usable, like Copy ID and Remove (ui-rules R55, ADR-0586 decision 5).
+- **Decision:** it was not the convention: Edit stays usable, like Copy ID and Remove (ui-rules R55, ADR-0593).
 
 ## Answer
 

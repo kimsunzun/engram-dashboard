@@ -852,7 +852,7 @@ describe('the switch', () => {
     await click(details)
     expect(section.getByTestId('pc-switch-detail').querySelector('bdi[data-outside]')?.textContent).toBe(HOSTILE)
     // The failure ends: the button goes, and the focus on it goes to the switch; the next one starts closed.
-    push(state())
+    expect(focusCalls(() => push(state()))).toEqual(WITHOUT_SCROLL)
     expect(document.activeElement).toBe(screen.getByTestId('pc-switch'))
     expect(section.queryByTestId('pc-switch-detail')).toBeNull()
     push(failed)

@@ -21,7 +21,7 @@ import { EmptyRow, PcState, StateDot, useLostFocus } from './rowParts'
  * The listed PCs, each row with its ⋮ menu: Edit…, Copy ID, Remove… (ui-rules R34). Remove… opens one confirm from the page
  * (`RemoveConfirm`, ADR-0518 d2); the Remove itself runs on the PC's guard (`RemoveGuards`), so it outlives the confirm and the row. A
  * Remove's outcome the confirm does not show goes to the section's line, below the rows, since the row goes with any removal.
- * On the PC's page (ADR-0586 decision 5, ADR-0592): while the switch is off the list is grey, but its rows' menus work; why nothing connects stands in a
+ * On the PC's page (ADR-0586 decision 5, ADR-0592, ADR-0593): while the switch is off the list is grey, but its rows' menus work; why nothing connects stands in a
  * line of its own under the list, whose place stays, and there a failed Copy ID is said for a moment, since the menu it was chosen in has closed.
  */
 export function OtherPcsSection({
