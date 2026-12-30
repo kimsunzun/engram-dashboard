@@ -283,7 +283,7 @@ impl ViewManager {
         Ok(())
     }
 
-    /// Hands the view and the pending request of slot `from` to slot `to`, which holds the graph of `from` from now on.
+    /// Hands the view, the pending request and the last touch of slot `from` to slot `to`, which holds the graph of `from` from now on.
     pub(super) fn carry_graph(&mut self, from: Uuid, to: Uuid) {
         let viewers = &mut self.graph_viewers;
         if let Some(view) = viewers.views.remove(&from) {
@@ -292,6 +292,7 @@ impl ViewManager {
         if let Some(pending) = viewers.pending.remove(&from) {
             viewers.pending.insert(to, pending);
         }
+        self.carry_graph_touch(from, to);
     }
 
     /// Forgets every view, request and registration: the link stands for another daemon, whose graph has nothing of this one's. A viewer still mounted

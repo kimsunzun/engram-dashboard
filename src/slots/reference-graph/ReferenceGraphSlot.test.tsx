@@ -446,7 +446,6 @@ describe('ReferenceGraphSlot — referenceGraph.show (fake show channel)', () =>
   })
 })
 
-// ADR-0505: a key on a focused node resolves through the keymap's `referenceGraph` rows.
 // ADR-0594: a tab dragged to another window or into a slot mounts the viewer anew; what it showed comes along through the shell.
 describe('ReferenceGraphSlot — a graph that is moved', () => {
   const P1 = 'lib/p1.preset.yaml'
@@ -578,6 +577,7 @@ describe('ReferenceGraphSlot — a graph that is moved', () => {
   })
 })
 
+// ADR-0505: a key on a focused node resolves through the keymap's `referenceGraph` rows.
 describe('ReferenceGraphSlot — node keys through the keymap', () => {
   const wrapper = (id: string) => nodeEl(id)!.closest('.react-flow__node') as HTMLElement
   const focusChip = () => document.querySelector('[data-focus-chip]')

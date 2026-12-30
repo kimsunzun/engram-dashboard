@@ -328,6 +328,19 @@ impl ViewManager {
             .retain(|slot, t| live.get(slot) == Some(&t.identity));
     }
 
+    /// Hands the touch of the Reference Graph in slot `from`, its time and arrival kept, to slot `to`, which holds that graph from now on.
+    pub(super) fn carry_graph_touch(&mut self, from: Uuid, to: Uuid) {
+        let touched = &mut self.recency.touched;
+        if touched
+            .get(&from)
+            .is_some_and(|held| held.identity == Identity::ReferenceGraph)
+        {
+            if let Some(held) = touched.remove(&from) {
+                touched.insert(to, held);
+            }
+        }
+    }
+
     /// Drops the content generations of slots no view holds — called on every model change. Every view counts, the pop-out's
     /// temporary view included, so a slot that moved between views keeps its generation (module rules).
     pub(super) fn prune_generations(&mut self) {

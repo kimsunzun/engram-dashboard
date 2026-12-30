@@ -1976,6 +1976,38 @@ fn a_graph_moved_out_of_its_slot_takes_its_view_and_its_request_along() {
     assert_eq!(mgr.take_graph_request(landed, "new", &moved.window), held);
 }
 
+/// Two graphs, the second touched last and then moved out of its slot: a request still goes to that one, and its touch keeps its time.
+// ADR-0493
+#[test]
+fn a_graph_moved_out_of_its_slot_stays_the_one_touched_last() {
+    let w = World::new();
+    let view = w.main_active();
+    let a = w.empty_slot(view);
+    let b = apply::split_slot(&w.state, &w.subs, &w.ev, view, a, SplitDir::LeftRight).unwrap();
+    for slot in [a, b] {
+        w.write_raw(view, slot, SlotContent::ReferenceGraph);
+        let mut mgr = w.state.0.lock().unwrap();
+        mgr.register_graph_viewer(slot, "page".into(), MAIN_WINDOW_LABEL)
+            .unwrap();
+    }
+    let touch = |slot, at_ms| {
+        let mut mgr = w.state.0.lock().unwrap();
+        mgr.touch_graph_viewer(slot, "page", at_ms, MAIN_WINDOW_LABEL)
+    };
+    assert!(touch(a, 10) && touch(b, 20));
+
+    let moved =
+        apply::move_slot_to_window(&w.state, &w.subs, &w.ev, &w.host, &w.labels, view, b, None)
+            .unwrap();
+
+    let landed = w.slots(moved.tab)[0];
+    let chosen = || w.state.0.lock().unwrap().chosen_graph_slot();
+    assert_eq!(chosen(), Some((moved.window.clone(), landed)));
+    assert!(!touch(a, 19), "earlier than the touch that moved along");
+    assert!(touch(a, 21));
+    assert_eq!(chosen(), Some((MAIN_WINDOW_LABEL.to_string(), a)));
+}
+
 /// A request past its deadline changes nothing — the caller has already been answered `TIMEOUT`.
 #[test]
 fn show_in_graph_slot_past_its_deadline_changes_nothing() {
