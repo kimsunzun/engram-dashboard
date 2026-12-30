@@ -52,7 +52,7 @@ pub use self::remote_types::{
 };
 pub use self::types::{
     AddressingSources, ControlPlanePort, DeliveryPort, DormantAgent, FailCode, FlushTrigger,
-    InjectReceipt, LiveAgent, RecipientResult, SendMeta, SendReject, SendStatus,
+    InjectError, InjectReceipt, LiveAgent, RecipientResult, SendMeta, SendReject, SendStatus,
 };
 use super::busy::{AlwaysIdleGate, BusyGate, BusyReason};
 use super::groups::BuiltinGroups;
@@ -195,14 +195,17 @@ impl MessagingService {
         self
     }
 
-    /// ★The single query point of "is this recipient in a turn right now" (ADR-0121 §Impact, load-bearing)★. The idle gate applies only to backends whose turn boundary
-    /// is observable (ADR-0116 decision 7); the class decision (`turn_signal`) and the busy lookup live in one function so decision points cannot use different predicates
-    /// (the 2026-07-30 review defect class). ★Not asking the gate for the no-turn-signal class does not cover order★ — order is the enqueue order (ADR-0125), so this
-    /// function does not look at the queue.
-    // ADR-0121, ADR-0116
+    /// ★The single query point of "can this recipient take mail right now" (ADR-0121 §Impact, load-bearing)★. Turn, waiting list and halt apply only to backends whose turn
+    /// boundary is observable (ADR-0116 decision 7); for the others the gate is asked only whether the program still starts (ADR-0590). The class decision (`turn_signal`) and
+    /// the lookup live in one function so decision points cannot use different predicates (the 2026-07-30 review defect class). ★It does not cover order★ — order is the
+    /// enqueue order (ADR-0125), so this function does not look at the queue.
+    // ADR-0121, ADR-0116, ADR-0590
     fn gate_busy_reason(&self, target: &LiveAgent) -> Option<BusyReason> {
         if !target.turn_signal {
-            return None;
+            return self
+                .busy
+                .starting(target.id, target.epoch)
+                .then_some(BusyReason::Starting);
         }
         self.busy.busy_reason(target.id, target.epoch)
     }

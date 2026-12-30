@@ -8,8 +8,8 @@ use std::path::Path;
 
 use engram_dashboard_agent_harness_api::API_VERSION;
 use engram_dashboard_plugin_host::manifest::{
-    parse_manifest, InputTokens, Manifest, SessionIdSource, SignRange, UsageCost, WorkingReport,
-    MANIFEST_FILE,
+    parse_manifest, InputReady, InputTokens, Manifest, SessionIdSource, SignRange, UsageCost,
+    WorkingReport, MANIFEST_FILE,
 };
 
 fn builtin_manifest() -> Manifest {
@@ -77,6 +77,24 @@ fn each_builtin_terminal_says_how_its_output_tells_that_it_works() {
         };
         let terminal = harness.terminal.expect("a terminal table");
         assert_eq!(terminal.working_report, Some(expected), "{}", harness.id);
+    }
+}
+
+/// Claude says it by its title; codex has no such key, because it keeps what it gets before it is ready.
+// ADR-0590
+#[test]
+fn only_the_builtin_claude_terminal_names_a_sign_that_it_takes_input() {
+    let range = |from, to| SignRange { from, to };
+    for harness in builtin_manifest().agent_harnesses {
+        let expected = (harness.id == "claude").then(|| InputReady::TitleSign {
+            signs: vec![
+                range('\u{2733}', '\u{2733}'),
+                range('\u{25D0}', '\u{25D3}'),
+                range('\u{2800}', '\u{28FF}'),
+            ],
+        });
+        let terminal = harness.terminal.expect("a terminal table");
+        assert_eq!(terminal.input_ready, expected, "{}", harness.id);
     }
 }
 

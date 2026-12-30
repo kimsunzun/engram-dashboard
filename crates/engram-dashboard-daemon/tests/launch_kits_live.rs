@@ -1,5 +1,5 @@
 //! Real launch materials, live — the library service as the manager's launch-kit source, over the repo `defaults\`,
-//! with real claude and codex (scenes L1–L9). Both reach the harnesses through the daemon's registry over the repo
+//! with real claude and codex (scenes L1–L11). Both reach the harnesses through the daemon's registry over the repo
 //! `plugins\` (the built-in plugin, built by `node scripts/build-plugins.mjs`) as in production (ADR-0441): terminal
 //! launches as the plugin builds them, chat launches over ACP on the adapters of the shared runtime folder
 //! (`support/acp_live.rs`; the first lane that needs it fills it). The chat scenes are TRD S52.5 §9.4's launch-materials
@@ -9,7 +9,7 @@
 //!   claude L5, claude L6 and L7 spend **one real claude turn each** (claude L5 also spawns claude a second time, with no
 //!   turn); L3 and codex L5 each spawn codex twice (chat and terminal) and spend **one real model turn** on the chat
 //!   one; codex L6 is a refused codex chat start with no turn; claude L8 spawns claude terminal once with no turn; L9
-//!   spends one turn of a cheap model on each CLI's terminal. Auth needed.
+//!   spends one turn of a cheap model on each CLI's terminal; claude L10 one and claude L11 one or two of it. Auth needed.
 //! ★The service is built here, not through the daemon assembly★ — the same values as production (the repo built-in
 //!   folder, the production folder waits), but a temporary launch root, home and profile store under one scene root
 //!   (removed on drop), so the launch writes nothing outside it and codex's own skill roots under the home are empty.
@@ -31,6 +31,7 @@
 // ADR-0420
 // ADR-0475
 // ADR-0579
+// ADR-0590
 
 #[allow(dead_code)]
 #[path = "support/acp_live.rs"]
@@ -63,13 +64,18 @@ use engram_dashboard_asset_library::launch::merge_instructions;
 use engram_dashboard_asset_library::store::FsStore;
 use engram_dashboard_asset_library::{LibraryService, LibraryValues};
 use engram_dashboard_base::testing::wait_until;
+use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
 use engram_dashboard_daemon::control::mcp_server::{
     start_mcp_server_without_help, CommandTableSlot, ManagerSlot, McpServerHandle, MessagingSlot,
 };
-use engram_dashboard_daemon::control::registry::ControlRegistry;
+use engram_dashboard_daemon::control::registry::{BoundIdentity, ControlRegistry};
 use engram_dashboard_daemon::control::DaemonControlChannel;
 use engram_dashboard_daemon::harnesses::DaemonHarnesses;
+use engram_dashboard_daemon::messaging_host;
 use engram_dashboard_daemon::runtime_wiring::{DaemonRuntime, RuntimeHandle};
+use engram_dashboard_messaging::envelope::Entrance;
+use engram_dashboard_messaging::ledger::DeliveryStatus;
+use engram_dashboard_messaging::service::MessagingService;
 use engram_dashboard_plugin_host::HarnessRegistry;
 
 /// The runtime keys of the chat adapters (the manifest's `chat.adapter`).
@@ -284,6 +290,58 @@ async fn live(root: &Path, library: Option<PathBuf>) -> Live {
 /// `library.json` in the scene's state folder. No mount writes no file, and with no first start the library then has
 /// no mount.
 async fn live_mounts(root: &Path, mounts: &[(&str, &Path)]) -> Live {
+    live_over(
+        root,
+        mounts,
+        Arc::new(NoopStatus),
+        Arc::new(MessagingSlot::new()),
+    )
+    .await
+}
+
+/// [`live`] with no mount and with mail as the daemon wires it: the gate over the manager's turn table, and its bells rung through the flush
+///   worker.
+async fn live_with_mail(root: &Path) -> (Live, Arc<MessagingService>) {
+    let (flush_tx, flush_rx) = tokio::sync::mpsc::unbounded_channel();
+    let idle = Arc::new(messaging_host::IdleCoalescer::new());
+    let status = Arc::new(messaging_host::MessagingFlushSink::new_test(
+        Box::new(NoopStatus),
+        flush_tx.clone(),
+        idle.clone(),
+    ));
+    let slot = Arc::new(MessagingSlot::new());
+    let live = live_over(root, &[], status, slot.clone()).await;
+    let bell = Arc::new(messaging_host::ChannelIdleNotifier::new(
+        flush_tx,
+        idle.clone(),
+    ));
+    let gate = messaging_host::busy_gate_for_manager(live.manager.clone(), bell.clone());
+    let messaging = Arc::new(
+        messaging_host::messaging_for_manager_gated(
+            live.manager.clone(),
+            live.control.clone(),
+            Arc::new(gate),
+        )
+        .with_flush_trigger(bell),
+    );
+    slot.set(messaging.clone());
+    // Detached: it ends with the scene's runtime.
+    drop(messaging_host::spawn_flush_worker(
+        flush_rx,
+        messaging_host::FlushWiring {
+            messaging: slot,
+            idle,
+        },
+    ));
+    (live, messaging)
+}
+
+async fn live_over(
+    root: &Path,
+    mounts: &[(&str, &Path)],
+    status: Arc<dyn StatusSink>,
+    messaging: Arc<MessagingSlot>,
+) -> Live {
     let control_registry = Arc::new(ControlRegistry::new());
     let manager_slot = Arc::new(ManagerSlot::new());
     let (relay_bus, relay_sweeper) =
@@ -293,7 +351,7 @@ async fn live_mounts(root: &Path, mounts: &[(&str, &Path)]) -> Live {
     let mcp = start_mcp_server_without_help(
         control_registry.clone(),
         manager_slot.clone(),
-        Arc::new(MessagingSlot::new()),
+        messaging,
         Arc::new(CommandTableSlot::new()),
         relay_bus,
     )
@@ -353,7 +411,7 @@ async fn live_mounts(root: &Path, mounts: &[(&str, &Path)]) -> Live {
         Arc::new(|_, _| {}),
     ));
     let manager = Arc::new(
-        AgentManager::new_with_control(Arc::new(NoopStatus), profiles.clone(), tracker, control)
+        AgentManager::new_with_control(status, profiles.clone(), tracker, control)
             .with_harnesses(harnesses)
             .with_runtime(port.clone())
             .with_attach_watch(control_registry.clone())
@@ -2209,6 +2267,135 @@ async fn claude_l9_a_stop_asks_while_the_terminal_works() {
     );
     stop_asks_only_during_a_turn(&live, &profile, b"shift+tab", claude_reports, "claude L9");
     live.end().await;
+}
+
+// ── L10, L11 — letters to a claude terminal that was just started ──────────────────────────────
+
+/// What claude recorded of the session `sid`: `<config folder>/projects/<working folder>/<sid>.jsonl`. It holds what was submitted, and not
+///   what stands in the input box.
+fn claude_record(sid: &str) -> Option<String> {
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+            Some(PathBuf::from(home).join(".claude"))
+        })?;
+    std::fs::read_dir(config.join("projects"))
+        .ok()?
+        .flatten()
+        .find_map(|folder| std::fs::read_to_string(folder.path().join(format!("{sid}.jsonl"))).ok())
+}
+
+/// Starts a claude terminal, sends `count` letters at once and expects each of them in claude's own record of the session. A claude whose
+///   ready sign changed fails here; the cure is `input_ready` in the built-in `plugin.toml`.
+async fn letters_right_at_the_start_are_submitted(tag: &str, count: usize, scene: &str) {
+    let root = scene_root(tag);
+    let (live, messaging) = live_with_mail(&root).await;
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let args = ["--model", "haiku"].map(str::to_string).to_vec();
+    let profile = agent(
+        "live-claude-letter",
+        AgentLaunch::harness("claude", AgentOutputFormat::Terminal, args),
+        &work,
+    );
+    let sender = BoundIdentity {
+        agent_id: Uuid::new_v4(),
+        epoch: 0,
+    };
+    let marks: Vec<String> = (0..count).map(|_| Uuid::new_v4().to_string()).collect();
+    let (_, events) = live.start(&profile);
+    let reap = live.reap_on_drop(profile.id);
+    let letters: Vec<String> = marks
+        .iter()
+        .map(|mark| {
+            let answer = handle_send(
+                &live.manager,
+                &live.control,
+                &messaging,
+                Entrance::Cli,
+                ControlCommand {
+                    from: sender,
+                    to: vec![profile.id.to_string()],
+                    body: format!("Answer with the word ok only, no tools. Letter {mark}."),
+                    contract: Default::default(),
+                },
+            )
+            .to_json();
+            assert_eq!(
+                answer["results"][0]["status"], "pending",
+                "{scene}: not sent while claude starts: {answer}"
+            );
+            answer["id"].as_str().expect("a letter id").to_owned()
+        })
+        .collect();
+
+    // By the first character of each title, written here again on purpose, like `claude_reports`.
+    let reports = || claude_reports(&events.bytes.lock().unwrap());
+    let word_of = |sign: char| format!("U+{:04X}", u32::from(sign));
+    assert!(
+        wait_until(Duration::from_secs(90), || {
+            reports().iter().any(|(word, _)| *word == word_of('✳'))
+        }),
+        "{scene}: no title with the ready sign; the titles start with {:?}",
+        reports()
+    );
+    assert!(
+        wait_until(Duration::from_secs(60), || {
+            letters
+                .iter()
+                .all(|id| messaging.ledger_statuses(id) == [DeliveryStatus::Delivered])
+        }),
+        "{scene}: the sign came, but not every letter went out: {:?}",
+        letters
+            .iter()
+            .map(|id| messaging.ledger_statuses(id))
+            .collect::<Vec<_>>()
+    );
+
+    let record = || {
+        let sid = live.profiles.get(profile.id)?.backend_session_id?;
+        claude_record(sid.as_str())
+    };
+    let holds = |mark: &String| record().is_some_and(|text| text.contains(mark.as_str()));
+    assert!(
+        wait_until(TURN_DEADLINE, || marks.iter().all(holds)),
+        "{scene}: a letter was not submitted (recorded: {:?}); the titles start with {:?}",
+        marks.iter().map(holds).collect::<Vec<_>>(),
+        reports()
+    );
+    // Written down, not judged: letters without a gap between them can share a turn.
+    let kinds: Vec<Vec<String>> = marks
+        .iter()
+        .map(|mark| {
+            record()
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| line.contains(mark.as_str()))
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .map(|row| row["type"].as_str().unwrap_or("?").to_owned())
+                .collect()
+        })
+        .collect();
+    println!("{scene}: the records that hold each letter: {kinds:?}");
+    reap.now();
+    live.end().await;
+}
+
+/// Claude L10 — a letter sent right after the start is submitted.
+// ADR-0590
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "real claude — 1 model turn"]
+async fn claude_l10_a_letter_right_at_the_start_is_submitted() {
+    letters_right_at_the_start_are_submitted("claude-letter", 1, "claude L10").await;
+}
+
+/// Claude L11 — two letters sent right after the start both reach claude.
+// ADR-0590
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "real claude — 1 or 2 model turns"]
+async fn claude_l11_two_letters_right_at_the_start_both_arrive() {
+    letters_right_at_the_start_are_submitted("claude-letters", 2, "claude L11").await;
 }
 
 /// Codex L9 — [`stop_asks_only_during_a_turn`] by the program status codex sends.

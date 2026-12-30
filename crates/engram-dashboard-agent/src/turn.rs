@@ -2,15 +2,18 @@
 //!   ADR-0119 decision 4 — next to the registry).
 //!
 //! ★Owns observed facts only★: "is this incarnation in a turn now" · "when was the last turn signal" · "was the last turn end an error
-//!   with no clean end after it yet" (stall after error — ADR-0231). **Interpretation is the consumers' job** — fallbacks, bounds, doorbells
+//!   with no clean end after it yet" (stall after error — ADR-0231) · "does its program still start, so that it takes no input yet"
+//!   (ADR-0590 — no turn: it ends by an evidence, never by a clock). **Interpretation is the consumers' job** — fallbacks, bounds, doorbells
 //!   (ADR-0113 decision 2); a misjudgment costs differently per consumer (mail's worst case is "not delivered", so it falls back toward
 //!   idle; input locking wants another bound), and policy here would force one consumer's judgment on all.
 //!
 //! ★The event→signal **mapping is not here** (ADR-0004/0110 decision 4)★: which output event is turn progress is backend knowledge
 //!   (`backend::AgentHarness::turn_classifier`); this module knows only the signal vocabulary (`TurnSignal`) and accumulation.
 //!
-//! ★The write path = `OutputCore` alone (`emit` and the signal door `observe_turn_signal`), but with **several calling threads**
-//!   (load-bearing)★: the ACP link's pump, writer and hold threads, and the activation thread once at publication. An injecting thread
+//! ★The write path = `OutputCore` alone (`emit`, the signal door `observe_turn_signal` and `input_ready`), besides the two verbs of the
+//!   publication ([`TurnObservations::register`] and [`TurnObservations::begin_starting`]), but with **several calling threads**
+//!   (load-bearing)★: the pumps, the ACP link's writer and hold threads, the threads that serve an agent's tool calls, and the activation
+//!   thread once at publication. An injecting thread
 //!   emits only list events, which are no turn signal. A "single thread" argument does not hold. Instead: the table's mutex is a **leaf** (never held with another lock, no
 //!   outside call while held, so no cycle in the lock order — ADR-0006), and the critical section is a few hash-map operations (mandatory:
 //!   one caller is the **output pump**, whose whole output stream would back up behind a longer one).
@@ -30,6 +33,7 @@
 //!   to `register` closes it: a late signal is discarded because its marker does not match.
 // ADR-0113
 // ADR-0006
+// ADR-0590
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -74,6 +78,10 @@ pub struct TurnObservation {
     ///   does not change it. Right after registration = false.
     // ADR-0231
     pub last_end_failed: bool,
+    /// The program of this incarnation still starts and takes no input yet ([`TurnObservations::begin_starting`]). No turn: what asks
+    ///   whether the agent works does not read it, and no age of `last_signal` ends it.
+    // ADR-0590
+    pub starting: bool,
 }
 
 /// Turn observation table — one owned by `AgentManager`, shared by all of its `OutputCore`s.
@@ -99,6 +107,7 @@ struct Entry {
     /// The earliest seq of a `Failed` not yet folded by any `Ended` — an `Ended` with a larger seq folds it and clears it.
     error_seq: Option<u64>,
     last_end_failed: bool,
+    starting: bool,
 }
 
 impl Entry {
@@ -111,6 +120,7 @@ impl Entry {
             last_end_seq: None,
             error_seq: None,
             last_end_failed: false,
+            starting: false,
         }
     }
 }
@@ -155,6 +165,28 @@ impl TurnObservations {
 
     pub fn register_at(&self, id: AgentId, epoch: u32, at: Instant) {
         self.lock().insert(id, Entry::fresh(epoch, at));
+    }
+
+    /// Marks this incarnation as starting — only on its own entry, so it follows [`Self::register`].
+    /// ★Before the session is visible to mail★ (`AgentManager::spawn_session`, before the sessions map insert): set later, a letter that
+    ///   comes in between is written to a program that takes no input yet.
+    // ADR-0590
+    pub fn begin_starting(&self, id: AgentId, epoch: u32) {
+        if let Some(e) = self.lock().get_mut(&id).filter(|e| e.epoch == epoch) {
+            e.starting = true;
+        }
+    }
+
+    /// The program takes input — `true` only for the call that changed it. It never comes back in the same incarnation.
+    /// ★Changes only an entry of the same epoch that is still starting and never makes one★: a call after `finish` or for an old incarnation
+    ///   would leave an entry that nobody removes.
+    // ADR-0590
+    #[must_use = "the doorbell rings only when this changed the entry"]
+    pub fn end_starting(&self, id: AgentId, epoch: u32) -> bool {
+        self.lock()
+            .get_mut(&id)
+            .filter(|e| e.epoch == epoch)
+            .is_some_and(|e| std::mem::take(&mut e.starting))
     }
 
     /// Applies one turn signal (observation time = now). `seq` = that event's output sequence (canonical emit order — the order-inversion
@@ -263,6 +295,7 @@ impl TurnObservations {
                 in_turn: e.in_turn,
                 last_signal: e.last_signal,
                 last_end_failed: e.last_end_failed,
+                starting: e.starting,
             })
     }
 
@@ -512,6 +545,72 @@ mod tests {
         t.forget(id, 1);
         assert_eq!(t.get(id, 1), None);
         assert_eq!(t.len(), 0);
+    }
+
+    // ── The start of the program (ADR-0590) ──
+
+    fn starting(t: &TurnObservations, id: AgentId, epoch: u32) -> bool {
+        t.get(id, epoch).is_some_and(|o| o.starting)
+    }
+
+    #[test]
+    fn a_start_ends_once_and_does_not_come_back() {
+        let t = TurnObservations::new();
+        let id = AgentId::new_v4();
+        t.register(id, 4);
+        assert!(!starting(&t, id, 4), "registration alone is no start");
+        t.begin_starting(id, 4);
+        assert!(starting(&t, id, 4));
+        assert!(t.end_starting(id, 4));
+        assert!(!starting(&t, id, 4));
+        assert!(!t.end_starting(id, 4), "only the first call changed it");
+    }
+
+    #[test]
+    fn a_start_is_no_turn_and_a_turn_signal_does_not_end_it() {
+        let t = TurnObservations::new();
+        let id = AgentId::new_v4();
+        t.register(id, 0);
+        t.begin_starting(id, 0);
+        assert!(!t.is_in_turn(id, 0));
+        assert!(
+            t.in_turn_snapshot().is_empty(),
+            "the 30-minute sweep does not see it"
+        );
+        t.observe(id, 0, 1, TurnSignal::Progress);
+        t.observe(id, 0, 2, TurnSignal::Ended(TurnEndKind::Clean));
+        assert!(starting(&t, id, 0));
+    }
+
+    #[test]
+    fn the_verbs_of_a_start_touch_only_their_own_incarnation_and_make_no_entry() {
+        let t = TurnObservations::new();
+        let id = AgentId::new_v4();
+        t.begin_starting(id, 0);
+        assert!(!t.end_starting(id, 0));
+        assert_eq!(t.len(), 0);
+
+        t.register(id, 1);
+        t.begin_starting(id, 0);
+        assert!(!starting(&t, id, 1), "another incarnation's start");
+        t.begin_starting(id, 1);
+        assert!(!t.end_starting(id, 0));
+        assert!(starting(&t, id, 1), "a late sign of the old incarnation");
+
+        t.forget(id, 1);
+        assert!(!t.end_starting(id, 1));
+        assert_eq!(t.len(), 0, "a late sign after the end");
+    }
+
+    #[test]
+    fn a_new_incarnation_does_not_take_over_the_start_of_the_last() {
+        let t = TurnObservations::new();
+        let id = AgentId::new_v4();
+        t.register(id, 0);
+        t.begin_starting(id, 0);
+        t.register(id, 1);
+        assert!(!starting(&t, id, 1));
+        assert!(!starting(&t, id, 0));
     }
 
     // ── Stall after error — `last_end_failed` folding (ADR-0231) ──

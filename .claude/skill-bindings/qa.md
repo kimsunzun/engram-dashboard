@@ -48,7 +48,7 @@ Main finds the row for each changed file. If several rows match, use the bigger 
   ```
 - If no `HEAD=` line is printed, the fingerprint failed — put the printed error in the report. Do not discard the error output.
 - After staging what to commit, main compares `git rev-parse HEAD` · `git write-tree` against those two values — if they differ, rerun qa or commit the measured tree as is.
-- The test result page: leave it out of `changed.txt` on every run, stage it only after that comparison, and commit it with the change — qa writes it after measuring.
+- The test result page and the QA list `docs/qa/`: leave them out of `changed.txt` on every run, stage them only after that comparison, and commit them with the change — they are written after measuring.
 - The CI verdict does not enter the qa verdict. A test that breaks in a crate that was only compiled locally shows in the full CI run.
 - What CI cannot run = GUI measurement · real claude tests (CI `--skip` list) · `#[ignore]` tests → "Local lanes" · "GUI measurement".
 - The differences between local and CI command lines are intended — do not align them: `--locked` only in CI (exception: the built-in plugin row below has it in both) · the shell's target names only in CI · `--skip` of real claude tests only in CI · `-- --test-threads=4` only local · split runs only local.

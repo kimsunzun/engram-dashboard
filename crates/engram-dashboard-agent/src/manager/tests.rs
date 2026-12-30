@@ -137,13 +137,14 @@ pub(super) fn bare_manager_with_control(control: Arc<dyn ControlChannel>) -> Age
 /// Reinserting the same id = imitating a restart (incarnation replacement).
 fn put_session(manager: &AgentManager, id: AgentId, epoch: u32) -> Arc<Mutex<Vec<Vec<u8>>>> {
     let written = Arc::new(Mutex::new(Vec::new()));
+    // The manager's own table: an agent that no test registers there stays unobserved.
     let core = Arc::new(OutputCore::new(
         id,
         epoch,
         Arc::new(NoopStatus),
-        TurnWiring::detached(),
+        TurnWiring::new(manager.turns(), |_| None),
     ));
-    let session = Arc::new(AgentSession::new(
+    let session = AgentSession::new(
         id,
         std::path::PathBuf::from("."),
         epoch,
@@ -168,12 +169,13 @@ fn put_session(manager: &AgentManager, id: AgentId, epoch: u32) -> Arc<Mutex<Vec
         Box::new(RecordingTransport {
             written: written.clone(),
         }),
-    ));
+    )
+    .with_submit_pacing(Duration::ZERO, |_| {});
     manager
         .sessions
         .write()
         .expect("sessions poisoned")
-        .insert(id, session);
+        .insert(id, Arc::new(session));
     written
 }
 
@@ -601,6 +603,66 @@ fn write_stdin_observed_if_epoch_refuses_a_replaced_incarnation_without_writing(
         .write_stdin_observed_if_epoch(id, 1, b"broadcast")
         .expect("pointing at the current incarnation passes");
     assert_eq!(new_written.lock().unwrap().len(), 1);
+}
+
+// ── The mail write and the start of a program (ADR-0590) ──
+
+#[test]
+fn a_letter_goes_with_its_submit_to_the_incarnation_it_names() {
+    let manager = bare_manager();
+    let id = AgentId::new_v4();
+    let written = put_session(&manager, id, 3);
+    let outcome = manager
+        .submit_stdin_observed_if_epoch(id, 3, b"letter")
+        .expect("a normal write");
+    assert!(
+        matches!(outcome, SubmitOutcome::Submitted(o) if o.epoch == 3 && o.bytes_written == 6),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        *written.lock().unwrap(),
+        [b"letter".to_vec(), b"\r".to_vec()]
+    );
+}
+
+#[test]
+fn a_letter_for_a_replaced_incarnation_writes_nothing_to_the_new_one() {
+    let manager = bare_manager();
+    let id = AgentId::new_v4();
+    put_session(&manager, id, 9);
+    let new_written = put_session(&manager, id, 1);
+    let outcome = manager
+        .submit_stdin_observed_if_epoch(id, 9, b"letter")
+        .expect("a refusal is no error");
+    assert!(
+        matches!(outcome, SubmitOutcome::Replaced { epoch: 1 }),
+        "{outcome:?}"
+    );
+    assert!(new_written.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_letter_without_a_session_is_not_found_and_not_replaced() {
+    assert!(matches!(
+        bare_manager().submit_stdin_observed_if_epoch(AgentId::new_v4(), 0, b"letter"),
+        Err(PtyError::NotFound(_))
+    ));
+}
+
+#[test]
+fn a_tool_call_ends_the_start_of_its_own_incarnation_only() {
+    let manager = bare_manager();
+    let id = AgentId::new_v4();
+    put_session(&manager, id, 2);
+    let turns = manager.turns();
+    turns.register(id, 2);
+    turns.begin_starting(id, 2);
+    let starting = || turns.get(id, 2).expect("registered").starting;
+    manager.input_ready(id, 1);
+    manager.input_ready(AgentId::new_v4(), 2);
+    assert!(starting());
+    manager.input_ready(id, 2);
+    assert!(!starting());
 }
 
 // ── Waiting-list query and cancel (ADR-0231) ──

@@ -53,6 +53,11 @@ impl StatusSink for UsageObserveSink {
     fn inputs_drained(&self, id: AgentId, epoch: u32) {
         self.inner.inputs_drained(id, epoch);
     }
+
+    // ADR-0590
+    fn input_ready(&self, id: AgentId, epoch: u32) {
+        self.inner.input_ready(id, epoch);
+    }
 }
 
 #[cfg(test)]
@@ -103,6 +108,10 @@ mod tests {
         fn inputs_drained(&self, id: AgentId, epoch: u32) {
             self.note(format!("inputs_drained {id} {epoch}"));
         }
+
+        fn input_ready(&self, id: AgentId, epoch: u32) {
+            self.note(format!("input_ready {id} {epoch}"));
+        }
     }
 
     #[test]
@@ -124,6 +133,7 @@ mod tests {
         sink.usage_observed(obs.clone());
         sink.turn_ended(id, 5);
         sink.inputs_drained(id, 6);
+        sink.input_ready(id, 7);
 
         assert_eq!(
             *seen.lock().unwrap(),
@@ -135,6 +145,7 @@ mod tests {
                 format!("usage_observed {obs:?}"),
                 format!("turn_ended {id} 5"),
                 format!("inputs_drained {id} 6"),
+                format!("input_ready {id} 7"),
             ]
         );
     }

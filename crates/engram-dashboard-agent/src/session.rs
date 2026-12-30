@@ -503,6 +503,12 @@ impl AgentSession {
         (overlay_unconfirmed(rows, &unconfirmed), as_of_seq)
     }
 
+    /// This incarnation's program takes input ([`OutputCore::input_ready`]).
+    // ADR-0590
+    pub(crate) fn input_ready(&self) {
+        self.core.input_ready();
+    }
+
     /// Whether the link is in a handshake now ([`AgentTransport::in_handshake`]).
     // ADR-0576
     pub(crate) fn in_handshake(&self) -> bool {

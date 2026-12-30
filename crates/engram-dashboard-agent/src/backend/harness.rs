@@ -463,6 +463,7 @@ pub trait AgentHarness: Send + Sync {
             turn_classifier: self.turn_classifier(),
             reads_messages: self.reads_messages(),
             mid_turn: MidTurnPolicy::None,
+            starts_unready: false,
         })
     }
 

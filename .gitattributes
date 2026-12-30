@@ -22,3 +22,7 @@ src-tauri/gen/android/gradlew text eol=lf
 # ADR-0469: the runtime store names an adapter's install folder after the SHA-256 of its package-lock.json bytes, so git must
 #   hand those bytes over unchanged on every checkout (no line-end conversion, whatever core.autocrlf says).
 plugins/*/runtime/*/package-lock.json -text
+
+# The QA list has one row per line. Two branches that each add a page keep both rows instead of conflicting; the next
+#   engram-qa result-list run rebuilds the file.
+docs/qa/rows.js merge=union

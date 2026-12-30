@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QA 목록</title>
+<style>
+*{box-sizing:border-box}
+:root{--bg:#17181b;--card:#1f2125;--line:#363a42;--ink:#eceef1;--mut:#b0b5be;--ok:#5cc58a;--bad:#f0736a;--part:#e3b04f;--acc:#6aa9ff;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Segoe UI","Malgun Gothic",sans-serif;word-break:keep-all}
+main{max-width:1080px;margin:0 auto;padding:36px 20px}h1{font-size:27px;margin:0 0 20px}h2,summary{font-size:19px;font-weight:600;margin:28px 0 10px}summary{cursor:pointer}
+.row{display:flex;gap:16px;align-items:flex-start;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 20px;margin:10px 0}
+.row input{width:22px;height:22px;margin:3px 0 0;flex:none;accent-color:var(--ok);cursor:pointer}
+.row a{color:var(--ink);font-size:18px;font-weight:600;text-decoration:none}.row a:hover{color:var(--acc);text-decoration:underline}
+.t{flex:1 1 auto;min-width:0}.mut{color:var(--mut)}.r{flex:none;text-align:right}.f{color:var(--bad);font-weight:600}.h{color:var(--part)}.p{color:var(--ok)}
+.done .row{opacity:.65}
+</style></head><body><main>
+<h1>QA 목록</h1>
+<h2 id="wn"></h2><div id="w"></div>
+<details class="done"><summary id="dn"></summary><div id="d"></div></details>
+</main>
+<script>const ROWS=[],row=r=>ROWS.push(r)</script>
+<script src="rows.js"></script>
+<script>
+// A git merge that keeps both sides can leave two rows for one page: the newer one counts.
+const R=Object.values(ROWS.reduce((m,r)=>(m[r.page]?.time>r.time||(m[r.page]=r),m),{})).sort((a,b)=>(b.bad>0)-(a.bad>0)||(b.part>0)-(a.part>0)||b.time.localeCompare(a.time));
+const get=k=>{try{return JSON.parse(localStorage.getItem(k))}catch{return null}};
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e};
+// Done = every item closed, or checked here by the user. A new answer on the page drops the user's check.
+const state=r=>{const s=get('qa-page:'+r.id),m=get('qa-done:'+r.id);return{s,done:m!==null?m:!!s&&s.total>0&&s.closed===s.total}};
+const draw=()=>{const w=[],d=[];
+for(const r of R){const{s,done}=state(r),row=el('div','row'),c=el('input'),t=el('div','t'),a=el('a','',r.title),v=el('div','r');
+c.type='checkbox';c.checked=done;c.setAttribute('aria-label',r.title+' 완료');c.onchange=()=>{try{localStorage.setItem('qa-done:'+r.id,JSON.stringify(c.checked))}catch{}draw()};
+a.href=r.href;a.target='_blank';
+t.append(a,el('div','',r.work),el('div','mut',[r.task,r.folder,new Date(r.time).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})].join(' · ')));
+const n=el('div');[['f','문제',r.bad],['h','일부 확인',r.part],['p','통과',r.ok]].filter(x=>x[2]).forEach((x,i)=>{if(i)n.append(' · ');n.append(el('span',x[0],x[1]+' '+x[2]))});v.append(n);
+if(s&&s.closed+s.fix)v.append(el('div','mut','답변 '+(s.closed+s.fix)+' / '+s.total));
+if(s&&s.fix)v.append(el('div','f','고칠 것 '+s.fix));
+row.append(c,t,v);(done?d:w).push(row)}
+document.getElementById('w').replaceChildren(...(w.length?w:[el('p','mut','확인할 것이 없습니다.')]));document.getElementById('d').replaceChildren(...d);
+document.getElementById('wn').textContent='대기 '+w.length;document.getElementById('dn').textContent='완료 '+d.length};
+draw();addEventListener('storage',draw);
+// Coming back to this tab reloads it, so pages added meanwhile show up. 「완료」 stays open if it was.
+const D=document.querySelector('details');try{D.open=sessionStorage.getItem('qa-open')==='1'}catch{}
+D.ontoggle=()=>{try{sessionStorage.setItem('qa-open',D.open?'1':'0')}catch{}};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)location.reload()});
+</script></body></html>

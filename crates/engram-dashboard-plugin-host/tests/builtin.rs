@@ -21,7 +21,7 @@ use engram_dashboard_agent::backend::settings_check::{
     SkillFrontMatter, SubagentFrontMatter, UnsureWhy,
 };
 use engram_dashboard_agent::backend::{
-    AgentHarness, CallCtx, HarnessCallError, SessionIdSink, TransportShape,
+    AgentHarness, CallCtx, HarnessCallError, SessionIdSink, SpawnParts, TransportShape,
 };
 use engram_dashboard_agent::failure::AgentFailureKind;
 use engram_dashboard_agent::launch::{
@@ -32,6 +32,7 @@ use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode}
 use engram_dashboard_agent::runtime::store::AdapterLaunch;
 use engram_dashboard_agent::session_id::SessionId;
 use engram_dashboard_agent::transport::step_child::{StepChild, NEXT};
+use engram_dashboard_agent::turn::TurnObservations;
 use engram_dashboard_agent::types::{
     AgentId, AgentInfo, AgentStatus, CommandSpec, InputEvent, StatusSink,
 };
@@ -1152,6 +1153,25 @@ impl StatusSink for NoStatus {
     fn agent_list_updated(&self, _agents: Vec<AgentInfo>) {}
 }
 
+/// The terminal the built-in harness `id` opens, with `child` in it.
+fn builtin_terminal(builtin: &Builtin, id: &str, child: &StepChild) -> SpawnParts {
+    let plugin = builtin.registry.get(id).expect("admitted");
+    AgentHarness::open_spawn(
+        &plugin,
+        &launch(id, AgentOutputFormat::Terminal),
+        &child.spec(),
+        80,
+        24,
+        None,
+        None,
+        None,
+        None,
+        None,
+        &LaunchArtifacts::default(),
+    )
+    .expect("the terminal spawn")
+}
+
 /// The manifest's rule reaches the terminal `open_spawn` starts, on a real child that prints what each CLI prints.
 // ADR-0579
 #[test]
@@ -1169,22 +1189,8 @@ fn a_builtin_terminal_works_while_its_output_says_so() {
             "\x1b]7501;state=done:app=codex\x1b\\",
         ),
     ] {
-        let plugin = builtin.registry.get(id).expect("admitted");
         let child = StepChild::new(&[working.as_bytes(), idle.as_bytes()]);
-        let parts = AgentHarness::open_spawn(
-            &plugin,
-            &launch(id, AgentOutputFormat::Terminal),
-            &child.spec(),
-            80,
-            24,
-            None,
-            None,
-            None,
-            None,
-            None,
-            &LaunchArtifacts::default(),
-        )
-        .expect("the terminal spawn");
+        let parts = builtin_terminal(&builtin, id, &child);
         let core = Arc::new(OutputCore::new(
             uuid::Uuid::new_v4(),
             0,
@@ -1201,6 +1207,53 @@ fn a_builtin_terminal_works_while_its_output_says_so() {
         assert!(typed.is_ok(), "{id}");
         assert!(works, "{id}: its working output was not read");
         assert!(stops, "{id}: its idle output was not read");
+    }
+}
+
+/// A claude terminal starts unready and the same launch reads the sign that ends it; codex starts ready.
+// ADR-0590
+#[test]
+fn a_builtin_claude_terminal_starts_unready_until_its_title_has_a_sign() {
+    let (builtin, _) = Builtin::load(None);
+    let guard = Duration::from_secs(60);
+    for (sign, id) in [
+        (Some("\u{2733}"), "claude"),
+        (Some("\u{25D0}"), "claude"),
+        (None, "codex"),
+    ] {
+        let title = format!("\x1b]0;{} Task\x07", sign.unwrap_or("x"));
+        let child = StepChild::new(&[b"\x1b]0;tool\x07said-0", title.as_bytes()]);
+        let parts = builtin_terminal(&builtin, id, &child);
+        assert_eq!(parts.starts_unready, sign.is_some(), "{id}");
+        let agent = uuid::Uuid::new_v4();
+        let turns = Arc::new(TurnObservations::new());
+        turns.register(agent, 0);
+        if parts.starts_unready {
+            turns.begin_starting(agent, 0);
+        }
+        let core = Arc::new(OutputCore::new(
+            agent,
+            0,
+            Arc::new(NoStatus),
+            TurnWiring::new(turns.clone(), parts.turn_classifier),
+        ));
+        let starting = || turns.get(agent, 0).is_some_and(|turn| turn.starting);
+        parts.transport.start(core.clone());
+        let printed = wait_until(guard, || {
+            String::from_utf8_lossy(&core.terminal_tail(4096)).contains("said-0")
+        });
+        let unready = starting();
+        let typed = parts.transport.send_input(InputEvent::Raw(NEXT.to_vec()));
+        let ends = wait_until(guard, || !starting());
+        parts.transport.shutdown();
+        core.join_pump(guard);
+        assert!(printed && typed.is_ok(), "{id}");
+        assert_eq!(
+            unready,
+            sign.is_some(),
+            "{id}: after a title without a sign"
+        );
+        assert!(ends, "{id}: its sign was not read");
     }
 }
 

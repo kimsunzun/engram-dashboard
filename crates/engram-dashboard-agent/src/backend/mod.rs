@@ -193,6 +193,10 @@ pub struct SpawnParts {
     /// Who classifies and releases mid-turn input — the session decides only by this value.
     // ADR-0231
     pub mid_turn: MidTurnPolicy,
+    /// Whether the program takes no input until its output or a tool call of the agent says so — mail to this incarnation waits until then.
+    /// ★`true` only when `transport` was given the rule that ends it★ (`PtyTransport::with_input_ready_rule`).
+    // ADR-0590
+    pub starts_unready: bool,
 }
 
 /// The output event → turn signal mapping function (ADR-0113). The backend hands out its own function and `OutputCore` holds the pointer

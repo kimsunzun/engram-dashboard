@@ -1,5 +1,6 @@
 //! The reader over output cut at every place, and each rule in each state. The rules on a real terminal: `transport/pty.rs`.
 // ADR-0579
+// ADR-0590
 
 use super::*;
 
@@ -16,11 +17,11 @@ fn bodies(reads: &[&[u8]]) -> Vec<Vec<u8>> {
 /// The flag after each of `reads`.
 fn flags(rule: &WorkingRule, reads: &[&[u8]]) -> Vec<bool> {
     let working = Arc::new(AtomicBool::new(false));
-    let mut watch = WorkingWatch::new(rule.clone(), working.clone());
+    let mut watch = ReportWatch::new(Some(rule.clone()), None, working.clone()).expect("a rule");
     reads
         .iter()
         .map(|bytes| {
-            watch.look(bytes);
+            assert!(!watch.look(bytes), "no rule says that it takes input");
             working.load(Ordering::Relaxed)
         })
         .collect()
@@ -254,4 +255,119 @@ fn a_title_rule_without_a_range_or_with_a_reversed_one_is_refused() {
     let why = WorkingRule::title_sign(vec![('a', 'b'), ('\u{25D3}', '\u{25D0}')]).unwrap_err();
     assert!(why.contains("U+25D3 - U+25D0"), "{why}");
     assert!(WorkingRule::title_sign(vec![('*', '*')]).is_ok());
+}
+
+// ── "Takes input" ──
+
+fn ready_signs() -> InputReadyRule {
+    InputReadyRule::title_sign(vec![('\u{2733}', '\u{2733}'), ('\u{25D0}', '\u{25D3}')])
+        .expect("two ordered ranges")
+}
+
+/// What each of `reads` answers, and the working flag after it — one reader with both rules.
+fn answers(works: Option<WorkingRule>, reads: &[&[u8]]) -> Vec<(bool, bool)> {
+    let working = Arc::new(AtomicBool::new(false));
+    let mut watch = ReportWatch::new(works, Some(ready_signs()), working.clone()).expect("a rule");
+    reads
+        .iter()
+        .map(|bytes| {
+            let takes_input = watch.look(bytes);
+            (takes_input, working.load(Ordering::Relaxed))
+        })
+        .collect()
+}
+
+#[test]
+fn one_title_is_asked_by_both_rules() {
+    let working = "\x1b]0;\u{25D0} Task\x07".as_bytes();
+    let idle = "\x1b]0;\u{2733} Task\x07".as_bytes();
+    let plain = b"\x1b]0;tool\x07";
+    assert_eq!(
+        answers(Some(signs()), &[plain, working]),
+        [(false, false), (true, true)],
+        "a sign in both lists says both"
+    );
+    assert_eq!(
+        answers(Some(signs()), &[plain, idle, working]),
+        [(false, false), (true, false), (false, true)],
+        "the working rule goes on after the hit of the other"
+    );
+    assert_eq!(
+        answers(
+            Some(WorkingRule::osc7501()),
+            &[b"\x1b]7501;state=working\x07", idle]
+        ),
+        [(false, true), (true, true)],
+        "two rules on two kinds of sequence"
+    );
+}
+
+#[test]
+fn a_ready_sign_cut_over_two_reads_is_reported_once_by_the_read_that_ends_it() {
+    let output = "\x1b[?25l\x1b]0;\u{2733} Task\x1b\\".as_bytes();
+    for cut in 0..output.len() {
+        let (first, second) = output.split_at(cut);
+        assert_eq!(
+            answers(None, &[first, second]),
+            [(false, false), (true, false)],
+            "cut at {cut}"
+        );
+    }
+}
+
+#[test]
+fn only_the_first_ready_title_is_reported() {
+    let ready = "\x1b]0;\u{2733} Task\x07";
+    let twice = ready.repeat(2);
+    assert_eq!(
+        answers(
+            None,
+            &[
+                twice.as_bytes(),
+                ready.as_bytes(),
+                b"\x1b]0;x\x07",
+                ready.as_bytes()
+            ]
+        ),
+        [
+            (true, false),
+            (false, false),
+            (false, false),
+            (false, false)
+        ]
+    );
+}
+
+#[test]
+fn a_title_without_the_sign_and_a_space_in_front_is_not_ready() {
+    for other in [
+        "\x1b]0;tool\x07",
+        "\x1b]0;\x07",
+        "\x1b]0;\u{2733}Task\x07",
+        "\x1b]0;\u{2733}\x07",
+        "\x1b]0;Task \u{2733} \x07",
+        "\x1b]0;\u{2732} Task\x07",
+        "\x1b]1;\u{2733} Task\x07",
+        "\x1b]7501;state=idle\x07",
+        "\u{2733} Task",
+        "\x1b]0;\u{2733} Task",
+    ] {
+        assert_eq!(
+            answers(None, &[other.as_bytes()]),
+            [(false, false)],
+            "{other:?}"
+        );
+    }
+}
+
+#[test]
+fn without_a_rule_nothing_reads_the_output() {
+    assert!(ReportWatch::new(None, None, Arc::default()).is_none());
+}
+
+#[test]
+fn a_ready_rule_is_checked_like_the_title_rule() {
+    assert!(InputReadyRule::title_sign(Vec::new()).is_err());
+    let why = InputReadyRule::title_sign(vec![('\u{25D3}', '\u{25D0}')]).unwrap_err();
+    assert!(why.contains("U+25D3 - U+25D0"), "{why}");
 }
