@@ -12,13 +12,11 @@ import { AddPcDialog } from './AddPcDialog'
 import { AddPhoneDialog } from './AddPhoneDialog'
 import { EditPcDialog } from './EditPcDialog'
 import { PC_REMOVAL, PHONE_REMOVAL, rowOrHeir } from './removal'
-import { ASKING_REVIEW, sectionOf } from './rowParts'
 import { RenamePhoneDialog } from './RenamePhoneDialog'
 
 /** What the tab asks for: the add dialog, empty or prefilled from a nearby PC or a PC that tried to connect, one PC's edit dialog, or a phone's. */
 export type PcDialogRequest =
-  /** `asking` = the PC asked to connect: the list it was chosen in has closed for this dialog. */
-  | { kind: 'add'; prefill?: { id: string; name: string | null }; asking?: boolean }
+  | { kind: 'add'; prefill?: { id: string; name: string | null } }
   | { kind: 'edit'; id: string }
   /** A phone that asked to connect. */
   | { kind: 'addPhone'; id: string }
@@ -45,13 +43,8 @@ export function PcDialogHost({ request, state, page, onClose }: PcDialogHostProp
   if (shown.current.request !== request) shown.current = { request, key: shown.current.key + 1 }
   const about = useRef<ReturnType<typeof rowOf> | null>(null)
   if (request !== null) about.current = rowOf(request)
-  // One of those that ask was chosen in a list that has closed: the focus goes to that list's button. A nearby PC that was added takes the [Add] that
-  //   opened the dialog away: it goes to its new row.
-  const chosen = request?.kind === 'addPhone' || (request?.kind === 'add' && request.asking === true)
-  useDialogReturn(request !== null, {
-    opener: chosen && page ? sectionOf(page, ASKING_REVIEW) : null,
-    fallback: () => (page && about.current ? rowOrHeir(page, about.current.list, about.current.id) : null),
-  })
+  // What was added takes the [Add] that opened the dialog away: the focus goes to its new row.
+  useDialogReturn(request !== null, { fallback: () => (page && about.current ? rowOrHeir(page, about.current.list, about.current.id) : null) })
   if (request === null) return null
   const { key } = shown.current
   switch (request.kind) {

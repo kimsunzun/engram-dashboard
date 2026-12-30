@@ -1,6 +1,6 @@
 # ADR-0588: The focused slot has a neutral 1 px frame, drawn only while two or more content slots are visible
 
-- Status: Accepted (2026-12-30, basis: user 2026-12-30 「저 사각박스 파란색인거 맘에 안드네」, 「선택된거 맞아」; the colour and the rule for one slot are Claude's from the survey, shown to the user beside the old frame on the S100 result page: decision pending)
+- Status: Accepted (2026-12-30, basis: user 2026-12-30 「저 사각박스 파란색인거 맘에 안드네」, 「선택된거 맞아」; the colour and the rule for one slot are Claude's from the survey; the user saw both frames on the S100 result page, asked how others do it, and chose the grey on 2026-12-31: 「회색으로하고」)
 - Related: Amends ADR-0168 (decision 1 focus ring) · ADR-0066 (decision 4, the frame's first strength) · `docs/research/still-pages-and-active-pane-2026-12-30.md` 2 · `docs/tracking.md` T-382
 
 ## Context

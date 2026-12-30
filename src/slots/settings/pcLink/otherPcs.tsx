@@ -10,9 +10,10 @@ import { RowMenu } from '../../../components/ui/RowMenu'
 import { SettingsGroup, SettingsRow, StaysOn } from '../../../components/ui/SettingsParts'
 import { useCopyResult } from '../../../components/ui/useCopyResult'
 import { t } from '../../../i18n'
+import { ONLINE_WORDS } from '../../../lib/peerWords'
 import { useBlocked } from './pageBlock'
 import type { PcDialogRequest } from './PcDialogs'
-import { CopyFailed, notLinking, Outside } from './peerUi'
+import { CopyFailed, notLinking, Outside, warningAbout } from './peerUi'
 import { PC_REMOVAL, RemovableRows, RemovalNotice, type RemovalLine, type RowRemoval } from './removal'
 import { EmptyRow, PcState, StateDot, useLostFocus } from './rowParts'
 
@@ -20,7 +21,7 @@ import { EmptyRow, PcState, StateDot, useLostFocus } from './rowParts'
  * The listed PCs, each row with its ⋮ menu: Edit…, Copy ID, Remove… (ui-rules R34). Remove… opens one confirm from the page
  * (`RemoveConfirm`, ADR-0518 d2); the Remove itself runs on the PC's guard (`RemoveGuards`), so it outlives the confirm and the row. A
  * Remove's outcome the confirm does not show goes to the section's line, below the rows, since the row goes with any removal.
- * On the PC's page (ADR-0586 decisions 5 and 9): while the switch is off the list is grey, but Copy ID and Remove work; why nothing connects stands in a
+ * On the PC's page (ADR-0586 decision 5, ADR-0592, ADR-0593): while the switch is off the list is grey, but its rows' menus work; why nothing connects stands in a
  * line of its own under the list, whose place stays, and there a failed Copy ID is said for a moment, since the menu it was chosen in has closed.
  */
 export function OtherPcsSection({
@@ -78,8 +79,8 @@ export function OtherPcsSection({
             key={pc.id}
             pc={pc}
             relayOff={!here && state.network?.relay_on === false}
-            oneLine={here}
-            switchOff={switchOff}
+            still={here}
+            warning={warningAbout(pc, state)}
             onEdit={() => openDialog({ kind: 'edit', id: pc.id })}
             removal={removal}
             blocked={blocked}
@@ -94,8 +95,8 @@ export function OtherPcsSection({
 function PcRow({
   pc,
   relayOff,
-  oneLine,
-  switchOff,
+  still,
+  warning,
   onEdit,
   removal,
   blocked,
@@ -104,9 +105,9 @@ function PcRow({
   pc: PeerStatePc
   /** On a phone's page: the PC it reads the list from does not use the relay server. */
   relayOff: boolean
-  /** The state and the daemon's warning after it take one line whatever they say; the Edit dialog has them whole. */
-  oneLine: boolean
-  switchOff: boolean
+  /** The state keeps the row's height whatever it says, and the daemon's warning stands after it, cut; the Edit dialog has both whole. */
+  still: boolean
+  warning: string | null
   onEdit: () => void
   removal: RowRemoval
   /** The page is blocked: the daemon refuses every change. */
@@ -114,8 +115,6 @@ function PcRow({
   onCopyId: () => void
 }) {
   const inRow = useLostFocus(removal.onFocusLost)
-  // It stays while the daemon runs, so it says nothing about a PC that does not link now.
-  const warning = oneLine && !switchOff && !blocked ? pc.warning : null
   return (
     <SettingsRow
       data-pc={pc.id}
@@ -126,33 +125,29 @@ function PcRow({
       }
       description={
         <>
-          <div className={oneLine ? 'truncate' : undefined}>
-            <StateDot online={warning !== null ? 'warning' : pc.online} />
-            <span data-online={pc.online}>
-              <PcState pc={pc} />
-            </span>
-            {warning !== null && (
-              <>
-                {' · '}
-                <span role="alert">
-                  <Outside>{warning}</Outside>
-                </span>
-              </>
-            )}
-          </div>
+          {still ? (
+            <StateCell pc={pc} warning={warning} />
+          ) : (
+            <div>
+              <StateDot online={pc.online} />
+              <span data-online={pc.online}>
+                <PcState pc={pc} />
+              </span>
+            </div>
+          )}
           {pc.online === 'offline' && relayOff && <div data-testid="pc-relay-hint">{t('pcLink.relayHint')}</div>}
         </>
       }
-      error={!oneLine && pc.warning !== null && <Outside>{pc.warning}</Outside>}
+      error={!still && warning !== null && <Outside>{warning}</Outside>}
       control={
-        // Copy ID works while the page is blocked, Remove also while the switch is off.
+        // Copy ID works while the page is blocked, all of them while the switch is off: they are about stored data (ui-rules R55).
         <StaysOn>
           <RowMenu
             testId="pc-more"
             label={t('ui.moreActionsFor', { name: pc.name })}
             markerPrefix="pc-menu"
             items={[
-              { id: 'edit', label: t('pcLink.edit'), disabled: blocked || switchOff, onSelect: onEdit },
+              { id: 'edit', label: t('pcLink.edit'), disabled: blocked, onSelect: onEdit },
               { id: 'copy-id', label: t('pcLink.copyId'), onSelect: onCopyId },
               { id: 'remove', label: t('pcLink.removeItem'), danger: true, separatorBefore: true, disabled: removal.off || blocked, onSelect: removal.ask },
             ]}
@@ -161,4 +156,35 @@ function PcRow({
       }
     />
   )
+}
+
+/** The state, in one cell with every other one it can have (ui-rules R56). The warning after the visible one has only the room left on its line, so it moves nothing. */
+function StateCell({ pc, warning }: { pc: PeerStatePc; warning: string | null }) {
+  // A word of a newer daemon stands beside the known ones.
+  const words = new Set([...ONLINE_WORDS, pc.online])
+  const texts = Object.fromEntries(
+    [...words].map(online => {
+      const visible = online === pc.online
+      return [
+        online,
+        <div className="flex items-baseline">
+          <div>
+            <StateDot online={visible && warning !== null ? 'warning' : online} />
+            <span data-online={visible ? online : undefined}>
+              <PcState pc={{ ...pc, online }} />
+            </span>
+          </div>
+          {visible && warning !== null && (
+            <div className="min-w-0 flex-1 truncate">
+              <span className="whitespace-pre">{' · '}</span>
+              <span role="alert">
+                <Outside>{warning}</Outside>
+              </span>
+            </div>
+          )}
+        </div>,
+      ]
+    }),
+  )
+  return <OneCellText testId="pc-state" texts={texts} shown={pc.online} />
 }

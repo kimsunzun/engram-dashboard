@@ -12,6 +12,8 @@
 | T-382 | A neutral 1 px line, `#737373` in dark, only while the tab shows two or more content slots. | Blender: neutral line. Blender, kitty, Windows Terminal: no line with one pane | **User, with a mock** |
 | T-383 | Symbol, name, then "Starting…" right after the name, dimmed. In a narrow tree the word is cut first, then the name. | VS Code tree description, JetBrains location text | Decided; the cutting order is new |
 
+Later, 2026-12-30: for rows that come by themselves the user rejected both forms, the box and the always-there row; such rows are plain lists and may move the page (ADR-0592).
+
 ---
 
 ## 1. T-384: a page that keeps still
