@@ -2,7 +2,7 @@
 import type { GraphShowTarget } from "./GraphShowTarget";
 
 /**
- * One request for a viewer, held until that viewer takes it. The shell does not read it.
+ * One request for a viewer, held until a viewer has applied it. The shell does not read it.
  */
 export type GraphShowRequest = { target: GraphShowTarget | null, 
 /**

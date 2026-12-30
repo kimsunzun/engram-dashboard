@@ -11,7 +11,7 @@ use tauri::{AppHandle, Emitter, State, Window};
 use uuid::Uuid;
 
 use crate::layout::apply;
-use crate::layout::reference_graph::{GraphShowRequest, GraphShown, GraphViewerError};
+use crate::layout::reference_graph::{GraphShown, GraphViewerError, HeldGraphRequest};
 use crate::layout::LayoutState;
 use crate::view_commands::ViewCommandBridge;
 
@@ -54,7 +54,7 @@ pub(crate) fn tell_viewer(app: &AppHandle, shown: &GraphShown) {
     tracing::info!(%window, %slot, "reference graph request queued");
 }
 
-// The four viewer calls below take the calling window from Tauri (never an argument) and act only when the slot's
+// The five viewer calls below take the calling window from Tauri (never an argument) and act only when the slot's
 // tab is in that window now — a call still in flight from the window a tab just left is refused or ignored.
 
 #[tauri::command]
@@ -63,7 +63,7 @@ pub fn reference_graph_register(
     state: State<'_, LayoutState>,
     slot_id: Uuid,
     instance: String,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
     mgr.register_graph_viewer(slot_id, instance, window.label())
         .map_err(|e| e.to_string())
@@ -102,9 +102,25 @@ pub fn reference_graph_take(
     state: State<'_, LayoutState>,
     slot_id: Uuid,
     instance: String,
-) -> Result<Option<GraphShowRequest>, String> {
+) -> Result<Option<HeldGraphRequest>, String> {
     let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
     Ok(mgr.take_graph_request(slot_id, &instance, window.label()))
+}
+
+/// What the viewer shows now — `view` is its own text, `applied` the newest request it is done with. A report that is not kept because the
+/// viewer is not the slot's any more is no error (the module rules).
+#[tauri::command]
+pub fn reference_graph_report(
+    window: Window,
+    state: State<'_, LayoutState>,
+    slot_id: Uuid,
+    instance: String,
+    view: String,
+    applied: Option<u64>,
+) -> Result<(), String> {
+    let mut mgr = state.0.lock().map_err(|e| e.to_string())?;
+    mgr.report_graph_view(slot_id, &instance, view, applied, window.label())
+        .map_err(|e| e.to_string())
 }
 
 /// A refusal of [`apply::show_in_graph_slot`] · [`apply::show_reference_graph`]: no empty area is `CONFLICT` with `args.reason` =

@@ -225,6 +225,8 @@ struct Host {
     /// What `place_beside` answers, and what it was asked.
     beside: Mutex<Option<WindowPlace>>,
     asked_beside: Mutex<Vec<(String, bool, WindowSize, i8)>>,
+    /// For each `place_over` and `place_beside`: was a claimed prewarmed window in hand.
+    claimed_at_place: Mutex<Vec<bool>>,
     /// The places `on_a_monitor` denies.
     off_monitors: Mutex<Vec<WindowBounds>>,
 }
@@ -264,8 +266,14 @@ impl Host {
             asked_over: Mutex::new(Vec::new()),
             beside: Mutex::new(None),
             asked_beside: Mutex::new(Vec::new()),
+            claimed_at_place: Mutex::new(Vec::new()),
             off_monitors: Mutex::new(Vec::new()),
         }
+    }
+
+    fn note_claim_at_place(&self) {
+        let claimed = self.claimed.lock().unwrap().is_some();
+        self.claimed_at_place.lock().unwrap().push(claimed);
     }
 
     fn ui(&self, method: &str) -> Result<(), String> {
@@ -431,6 +439,7 @@ impl WindowHost for Host {
         size: (f64, f64),
     ) -> Option<WindowPlace> {
         self.probe.assert_outside("WindowHost::place_over");
+        self.note_claim_at_place();
         self.asked_over
             .lock()
             .unwrap()
@@ -446,6 +455,7 @@ impl WindowHost for Host {
         zoom_level: i8,
     ) -> Option<WindowPlace> {
         self.probe.assert_outside("WindowHost::place_beside");
+        self.note_claim_at_place();
         self.asked_beside
             .lock()
             .unwrap()
@@ -1874,6 +1884,7 @@ fn taken_in(w: &World, window: &str, slot: Uuid) -> Option<GraphShowRequest> {
     mgr.register_graph_viewer(slot, "page".into(), window)
         .unwrap();
     mgr.take_graph_request(slot, "page", window)
+        .map(|held| held.request)
 }
 
 /// A request with no graph slot open puts one into the empty slot of main's active tab, waits for its viewer there and says where.
@@ -1929,6 +1940,40 @@ fn a_second_open_answers_the_viewer_the_first_opened_instead_of_opening_another(
         "the second changes no layout"
     );
     assert_eq!(taken(&w, a.slot), Some(graph_request("b")));
+}
+
+/// The new window's slot is another one, yet the graph in it is the one that was moved: what it showed and a request it has not applied go along.
+#[test]
+fn a_graph_moved_out_of_its_slot_takes_its_view_and_its_request_along() {
+    let w = World::new();
+    let view = w.main_active();
+    let slot = w.empty_slot(view);
+    apply::split_slot(&w.state, &w.subs, &w.ev, view, slot, SplitDir::LeftRight).unwrap();
+    w.write_raw(view, slot, SlotContent::ReferenceGraph);
+    let held = {
+        let mut mgr = w.state.0.lock().unwrap();
+        mgr.register_graph_viewer(slot, "old".into(), MAIN_WINDOW_LABEL)
+            .unwrap();
+        mgr.report_graph_view(slot, "old", "shown".into(), None, MAIN_WINDOW_LABEL)
+            .unwrap();
+        mgr.queue_graph_request(slot, graph_request("a")).unwrap();
+        mgr.take_graph_request(slot, "old", MAIN_WINDOW_LABEL)
+    };
+    assert!(held.is_some());
+
+    let moved = apply::move_slot_to_window(
+        &w.state, &w.subs, &w.ev, &w.host, &w.labels, view, slot, None,
+    )
+    .unwrap();
+
+    let landed = w.slots(moved.tab)[0];
+    assert_ne!(landed, slot);
+    let mut mgr = w.state.0.lock().unwrap();
+    assert_eq!(
+        mgr.register_graph_viewer(landed, "new".into(), &moved.window),
+        Ok(Some("shown".into()))
+    );
+    assert_eq!(mgr.take_graph_request(landed, "new", &moved.window), held);
 }
 
 /// A request past its deadline changes nothing — the caller has already been answered `TIMEOUT`.
@@ -9070,6 +9115,29 @@ fn with_no_graph_open_a_person_gets_a_window_beside_the_asking_one_that_holds_th
     );
     assert_eq!(taken_in(&w, &label, shown.slot), Some(graph_request("a")));
     assert!(raises.calls().is_empty());
+}
+
+/// The hold of a claimed prewarmed window stands from the claim on: a hide of all windows while the place is worked out finds it and cancels it.
+// ADR-0299
+#[test]
+fn settings_and_the_graph_claim_the_prewarmed_window_before_they_ask_for_the_place() {
+    for graph in [false, true] {
+        let w = World::new();
+        let raises = Raises::new(&w.state);
+        let spare = w.prewarm();
+        let opened = if graph {
+            w.show_graph(&raises, "a", true).window
+        } else {
+            w.open_settings(&raises, None).unwrap().window.window
+        };
+        assert_eq!(opened, spare);
+        assert_eq!(
+            *w.host.claimed_at_place.lock().unwrap(),
+            [true],
+            "graph: {graph}"
+        );
+        assert!(!w.claim_outstanding());
+    }
 }
 
 #[test]

@@ -12,7 +12,7 @@ pub mod library_view;
 pub mod peer_state;
 // ADR-0525: the preset edit drafts' invokes, daemon requests and events (`crate::preset_drafts`).
 pub mod preset_drafts;
-// `referenceGraph.show`'s shell side — viewer registration, touches, pending requests, opening a viewer (ADR-0427).
+// `referenceGraph.show`'s shell side — viewer registration, touches, reported views, pending requests, opening a viewer (ADR-0427).
 pub mod reference_graph;
 pub mod settings;
 pub mod state;

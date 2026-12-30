@@ -173,7 +173,7 @@ pub fn show_reference_graph(
         }
         None => {
             let open = FirstOpen {
-                at: Some(graph_window_place(host, asker)),
+                place: || Some(graph_window_place(host, asker)),
                 activate: asker.person,
                 zoom,
             };

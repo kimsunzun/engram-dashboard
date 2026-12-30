@@ -10,6 +10,9 @@
 //   wheel touches, and takes the request the shell holds for its slot (showChannel.ts) — on the shell's event and right after
 //   registering, so a viewer still mounting gets it too. A request taken before the first graph, or naming a node the graph does
 //   not have yet, waits for the next graph (applyShow).
+// ADR-0594: ★a graph that is moved keeps what it showed★ — its tab dragged to another window or into a slot mounts a new viewer, so what must
+//   outlive the mount is in `keptText` (viewState.ts), which the shell holds between them; a request is the shell's until this viewer
+//   reports it as applied. The next viewer fits the canvas anew.
 
 import '@xyflow/react/dist/base.css'
 import './referenceGraph.css'
@@ -39,7 +42,7 @@ import {
 import { Maximize, RefreshCw, X } from 'lucide-react'
 
 import type { GraphNodeKind, LibraryReferenceGraphOk } from '../../api/busTypes'
-import type { GraphShowRequest } from '../../api/layoutTypes'
+import type { HeldGraphRequest } from '../../api/layoutTypes'
 import { agentClient } from '../../api/clientFactory'
 import { showAgentLink } from '../../commands/agentLinks'
 import type { KeyContext } from '../../commands/registry'
@@ -71,9 +74,23 @@ import { layoutGraph, lerpPositions, lerpRoutes, NODE_HEIGHT, NODE_WIDTH, type L
 import { nodeLocation, revealInLibrary, type NodeLocation } from './nodeMenu'
 import Popup from './Popup'
 import RoutedEdgeView, { type RoutedFlowEdge } from './RoutedEdge'
-import { createTouchReporter, graphShowChannel, showSteps } from './showChannel'
+import { createTouchReporter, createViewReporter, graphShowChannel, showSteps } from './showChannel'
 import { libraryTriggers } from '../libraryTriggers'
-import { deriveVisuals, edgeClass, INITIAL_VIEW, planShow, pruneHidden, searchClearPlan, viewReducer, type ViewState } from './viewState'
+import {
+  deriveVisuals,
+  edgeClass,
+  fromKept,
+  INITIAL_VIEW,
+  keptText,
+  planShow,
+  pruneHidden,
+  searchClearPlan,
+  viewReducer,
+  type ViewState,
+} from './viewState'
+
+/** The kept text of a view nobody has changed. */
+const UNTOUCHED = keptText(INITIAL_VIEW)
 
 const NODE_TYPES = { graphNode: GraphNodeView }
 const EDGE_TYPES = { routed: RoutedEdgeView }
@@ -184,7 +201,7 @@ function GraphView({ slotId }: { slotId: string }) {
    * daemon resolved a file or agent the viewer's re-fetch had not brought) — `retried` = it already missed once, so the next
    * graph that still lacks the node drops it.
    */
-  const heldShowRef = useRef<{ request: GraphShowRequest; retried: boolean } | null>(null)
+  const heldShowRef = useRef<{ show: HeldGraphRequest; retried: boolean } | null>(null)
   /** The layout being animated to — fits aim at where nodes end up, not at a frame of the move. */
   const targetLayoutRef = useRef<Layout>(layout)
 
@@ -313,6 +330,42 @@ function GraphView({ slotId }: { slotId: string }) {
     }
   }, [])
 
+  const views = useMemo(
+    () =>
+      createViewReporter(applied => {
+        graphShowChannel
+          .report(slotId, instanceRef.current, keptText(viewRef.current), applied)
+          .catch((e: unknown) => console.warn('[referenceGraph] reporting the view failed:', e))
+      }),
+    [slotId],
+  )
+  /** The last kept text that changed the view, or that the view came from. */
+  const keptRef = useRef(UNTOUCHED)
+  useEffect(() => {
+    const text = keptText(view)
+    if (text === keptRef.current) return
+    keptRef.current = text
+    views.changed()
+  }, [view, views])
+
+  /** Registered: start from the view the slot's last viewer reported, unless this one was already used — its reports did not count until now. */
+  const startFrom = (kept: string | null) => {
+    const was = viewRef.current
+    if (keptText(was) !== UNTOUCHED) {
+      views.changed()
+      return
+    }
+    if (kept === null) return
+    const next = { ...fromKept(kept), fitted: was.fitted }
+    keptRef.current = kept
+    // Now, not at the next render: the first graph may come before that, and fits this view.
+    viewRef.current = next
+    dispatch({ type: 'restore', view: next })
+    if (next.fitted) fitDefault(next, false)
+  }
+  const startFromRef = useRef(startFrom)
+  startFromRef.current = startFrom
+
   useEffect(() => {
     const instance = crypto.randomUUID()
     instanceRef.current = instance
@@ -320,25 +373,30 @@ function GraphView({ slotId }: { slotId: string }) {
     const take = () => {
       graphShowChannel
         .take(slotId, instance)
-        .then(request => {
-          if (alive && request !== null) applyShowRef.current(request)
+        .then(show => {
+          if (alive && show !== null) applyShowRef.current(show)
         })
         .catch((e: unknown) => console.warn('[referenceGraph] taking the show request failed:', e))
     }
     // The first take waits for both: registered (the shell hands a request only to the registered instance) and listening
     //   (a notice emitted before the listener is attached is lost — the same rule as viewStore's pull after listen).
     const sub = graphShowChannel.onRequest(slotId, take)
-    Promise.all([sub.ready, graphShowChannel.register(slotId, instance)])
+    const registered = graphShowChannel.register(slotId, instance).then(kept => {
+      if (alive) startFromRef.current(kept)
+    })
+    Promise.all([sub.ready, registered])
       .then(take)
       .catch((e: unknown) => console.warn('[referenceGraph] registering the viewer or listening for its requests failed:', e))
     return () => {
       alive = false
       sub.off()
+      // Before the unregister: from then on the shell takes no report of this instance.
+      views.flush()
       graphShowChannel
         .unregister(slotId, instance)
         .catch((e: unknown) => console.warn('[referenceGraph] unregistering the viewer failed:', e))
     }
-  }, [slotId])
+  }, [slotId, views])
 
   const touches = useMemo(
     () =>
@@ -500,23 +558,26 @@ function GraphView({ slotId }: { slotId: string }) {
   /**
    * A `referenceGraph.show` request (`planShow`: reveal the target, then search · select or focus · fit, the viewport move
    * computed on the state those lead to). Held when there is no graph yet, or when its node is not in this graph — applied with
-   * the next graph, and dropped with a warning if that one lacks the node too. A newer request replaces a held one.
+   * the next graph, and dropped with a warning if that one lacks the node too. A newer request replaces a held one. Applied or dropped, it
+   * is reported as done: a request the shell keeps is taken again by the slot's next viewer.
    */
-  const applyShow = (request: GraphShowRequest, retried = false) => {
+  const applyShow = (show: HeldGraphRequest, retried = false) => {
     const g = graphRef.current
     if (g === null) {
-      heldShowRef.current = { request, retried: false }
+      heldShowRef.current = { show, retried: false }
       return
     }
-    const plan = planShow(g, viewRef.current, showSteps(request), rf.getViewport())
+    const plan = planShow(g, viewRef.current, showSteps(show.request), rf.getViewport())
     if (plan === null) {
       if (retried) {
         heldShowRef.current = null
+        views.applied(show.id)
         console.warn('[referenceGraph] show: its node is still not in the graph after a re-fetch — dropped')
-      } else heldShowRef.current = { request, retried: true }
+      } else heldShowRef.current = { show, retried: true }
       return
     }
     heldShowRef.current = null
+    views.applied(show.id)
     for (const action of plan.actions) dispatch(action)
     if (plan.move?.kind === 'fit') fitIds(plan.move.ids, true)
     else if (plan.move?.kind === 'viewport') moveTo(plan.move.viewport, true)
@@ -529,7 +590,7 @@ function GraphView({ slotId }: { slotId: string }) {
     if (graph === null) return
     const held = heldShowRef.current
     if (held === null) return
-    applyShowRef.current(held.request, held.retried)
+    applyShowRef.current(held.show, held.retried)
   }, [graph])
 
   const onFocusRef = useRef(onFocus)

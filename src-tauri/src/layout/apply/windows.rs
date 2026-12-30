@@ -93,9 +93,9 @@ pub(super) fn settle_new_window(
 }
 
 /// How the window of [`open_window_with`] opens.
-pub(super) struct FirstOpen {
-    /// `None` = as any other pop-out, activated.
-    pub(super) at: Option<WindowPlace>,
+pub(super) struct FirstOpen<P> {
+    /// Asked once the label is there; `None` = as any other pop-out, activated.
+    pub(super) place: P,
     pub(super) activate: bool,
     pub(super) zoom: FirstZoom,
 }
@@ -114,7 +114,8 @@ pub(super) enum Opened<T> {
     Elsewhere(T),
 }
 
-/// Opens a pop-out for one screen in its only tab: the OS window first, then the model under one lock. In that lock `find` looks again for a place that
+/// Opens a pop-out for one screen in its only tab: the label (a claimed prewarmed window's hold stands from there on, so a hide of all windows finds it and
+/// cancels it), then the place, then the OS window, then the model under one lock. In that lock `find` looks again for a place that
 /// appeared during the build — with one, the new window goes back — and else `fill` writes into `(window, its new empty tab)`. `Err` = no window is left. The
 /// caller lets one such call run at a time and has looked itself before. `what` = the caller's name in the log.
 // ADR-0587 · ADR-0594
@@ -125,13 +126,17 @@ pub(super) fn open_window_with<T, E: From<String> + Display>(
     host: &dyn WindowHost,
     labels: &dyn LabelSource,
     what: &'static str,
-    open: FirstOpen,
+    open: FirstOpen<impl FnOnce() -> Option<WindowPlace>>,
     find: impl FnOnce(&mut ViewManager) -> Result<Option<Written<T>>, E>,
     fill: impl FnOnce(&mut ViewManager, &str, ViewId) -> Result<Written<T>, E>,
 ) -> Result<Opened<T>, E> {
-    let FirstOpen { at, activate, zoom } = open;
+    let FirstOpen {
+        place,
+        activate,
+        zoom,
+    } = open;
     let (label, claim) = new_window_label(host, labels)?;
-    match at {
+    match place() {
         Some(at) => host.open_at(&label, &at, activate, zoom.level),
         None => host.open(&label, zoom.level),
     }?;

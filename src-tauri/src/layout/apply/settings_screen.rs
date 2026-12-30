@@ -295,7 +295,7 @@ fn open_settings_popout(
     }
     // ADR-0587: the size does not grow with the default zoom; where the page's minimum does not fit it, the first report of that widens the window (`crate::pc::chrome`).
     let open = FirstOpen {
-        at: host.place_over(Some(over), normal, size),
+        place: || host.place_over(Some(over), normal, size),
         activate: true,
         zoom,
     };

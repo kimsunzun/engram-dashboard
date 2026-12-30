@@ -1,5 +1,5 @@
 //! The shell's memory for `referenceGraph.show` and a person's "Show in reference graph", which each drive one Reference Graph viewer: which
-//! viewer instance is mounted in each Reference Graph slot and one pending request per slot. Which viewer was touched last is the
+//! viewer instance is mounted in each Reference Graph slot, one pending request per slot and the view its viewer reported last. Which viewer was touched last is the
 //! shared find-and-focus record (`super::find_focus`) — this module only checks a touch before handing it there.
 //!
 //! ## Rules (invariants)
@@ -9,6 +9,11 @@
 //!   other slot, and every model change ([`ViewManager::bump_version`]) drops the entries of slots that stopped holding
 //!   one or closed — the find-and-focus entry with them, so a new graph in the same slot inherits nothing, even a late
 //!   touch (its old instance is no longer registered). That bounds every map by the number of Reference Graph slots.
+//! - **What a viewer shows outlives its mount.** A tab moved to another window or into a slot mounts its viewer anew: registering answers the
+//!   view reported last, and a taken request stays pending until a report names it as applied, so one still waiting for the graph's data goes
+//!   on to the next viewer. A slot moved into a window of its own has a new id: [`ViewManager::carry_graph`]. A report counts as a touch does,
+//!   only from the registered instance in the slot's window, and clears only the request it names. The shell does not read the view.
+//! - **Of one daemon.** All of it goes when the link stands for another one ([`ViewManager::forget_graph_viewers`], ADR-0554).
 //! - **Under the layout lock only.** Every read and write goes through the `LayoutState` mutex; the event that tells a
 //!   viewer to take its request is emitted by the caller after the lock is released.
 //! - **The latest touch wins by when it happened** (epoch ms the viewer stamped), not by arrival, so a delayed wheel
@@ -50,7 +55,7 @@ pub struct GraphShowTarget {
     pub mode: GraphShowMode,
 }
 
-/// One request for a viewer, held until that viewer takes it. The shell does not read it.
+/// One request for a viewer, held until a viewer has applied it. The shell does not read it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct GraphShowRequest {
@@ -60,6 +65,20 @@ pub struct GraphShowRequest {
     /// Fit the visible graph to the view after the rest is applied.
     pub fit: bool,
 }
+
+/// A request a viewer takes, with the number its report names once the request is applied ([`ViewManager::report_graph_view`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct HeldGraphRequest {
+    /// Higher for every later request of this app run.
+    #[ts(type = "number")]
+    pub id: u64,
+    pub request: GraphShowRequest,
+}
+
+/// The longest view text a viewer may report, in bytes. It holds two node ids, the search text and the toolbar's toggles; the search text
+/// has no limit of its own.
+pub const GRAPH_VIEW_MAX_BYTES: usize = 64 * 1024;
 
 /// Where a request went.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -77,17 +96,29 @@ pub struct GraphShown {
 pub struct GraphViewers {
     /// Slot → the instance id of the viewer mounted there now.
     registered: HashMap<Uuid, String>,
-    pending: HashMap<Uuid, GraphShowRequest>,
+    pending: HashMap<Uuid, Pending>,
+    /// Slot → what its viewer showed at its last report, as that viewer wrote it.
+    views: HashMap<Uuid, String>,
+    /// The number of the newest request.
+    last_request: u64,
+}
+
+#[derive(Debug)]
+struct Pending {
+    held: HeldGraphRequest,
+    /// The instance that took it: it is not given to that one again.
+    taken_by: Option<String>,
 }
 
 impl GraphViewers {
     fn is_empty(&self) -> bool {
-        self.registered.is_empty() && self.pending.is_empty()
+        self.registered.is_empty() && self.pending.is_empty() && self.views.is_empty()
     }
 
     fn retain(&mut self, holders: &HashSet<Uuid>) {
         self.registered.retain(|slot, _| holders.contains(slot));
         self.pending.retain(|slot, _| holders.contains(slot));
+        self.views.retain(|slot, _| holders.contains(slot));
     }
 }
 
@@ -98,6 +129,8 @@ pub enum GraphViewerError {
     NotAGraph(Uuid),
     #[error("past this call's deadline (or it is no longer waited for) — nothing was changed")]
     PastDeadline,
+    #[error("the view of the Reference Graph in slot {slot} is {bytes} bytes, more than {GRAPH_VIEW_MAX_BYTES} — the one reported before it stays")]
+    ViewTooLarge { slot: Uuid, bytes: usize },
 }
 
 /// `Err` once `deadline` has passed at `now`; `None` = no deadline (a call from inside the window).
@@ -127,23 +160,23 @@ impl ViewManager {
     }
 
     /// Records `instance` as the viewer mounted in `slot` now (a reload's new instance replaces the old one; the
-    /// last-touched value and a pending request stay). Refused unless the slot holds a Reference Graph in window
+    /// last-touched value and a pending request stay) and answers the view reported last for that slot, for it to start from. Refused unless the slot holds a Reference Graph in window
     /// `caller`: a late register from the window the tab left would overwrite the new window's viewer.
     pub fn register_graph_viewer(
         &mut self,
         slot: Uuid,
         instance: String,
         caller: &str,
-    ) -> Result<(), GraphViewerError> {
+    ) -> Result<Option<String>, GraphViewerError> {
         self.graph_slot_in(slot, caller)
             .ok_or(GraphViewerError::NotAGraph(slot))?;
         self.graph_viewers.registered.insert(slot, instance);
-        Ok(())
+        Ok(self.graph_viewers.views.get(&slot).cloned())
     }
 
     /// Forgets `instance` for `slot` — only when it is still the registered one (a newer mount is not undone by
-    /// the old one's unmount) and the call comes from the slot's window. The last-touched value and a pending request
-    /// stay: the slot still holds the graph (a tab moved to another window unmounts here and mounts there).
+    /// the old one's unmount) and the call comes from the slot's window. The last-touched value, a pending request and the
+    /// reported view stay: the slot still holds the graph (a tab moved to another window unmounts here and mounts there).
     pub fn unregister_graph_viewer(&mut self, slot: Uuid, instance: &str, caller: &str) {
         if self.is_mounted(slot, instance, caller) {
             self.graph_viewers.registered.remove(&slot);
@@ -187,22 +220,85 @@ impl ViewManager {
         let window = self
             .graph_slot_window(slot)
             .ok_or(GraphViewerError::NotAGraph(slot))?;
-        self.graph_viewers.pending.insert(slot, request);
+        self.graph_viewers.last_request += 1;
+        let held = HeldGraphRequest {
+            id: self.graph_viewers.last_request,
+            request,
+        };
+        self.graph_viewers.pending.insert(
+            slot,
+            Pending {
+                held,
+                taken_by: None,
+            },
+        );
         Ok(window)
     }
 
-    /// Hands the pending request of `slot` to its registered viewer, once — only to a call from the slot's
-    /// window (an outstanding take from the window a tab just left must not drain the new window's request).
+    /// Hands the pending request of `slot` to its registered viewer, once per instance — only to a call from the slot's
+    /// window (an outstanding take from the window a tab just left must not drain the new window's request). It stays pending until
+    /// [`Self::report_graph_view`] names it, so a viewer that goes before it applied the request leaves it to the next one.
     pub fn take_graph_request(
         &mut self,
         slot: Uuid,
         instance: &str,
         caller: &str,
-    ) -> Option<GraphShowRequest> {
+    ) -> Option<HeldGraphRequest> {
         if !self.is_mounted(slot, instance, caller) {
             return None;
         }
-        self.graph_viewers.pending.remove(&slot)
+        let pending = self.graph_viewers.pending.get_mut(&slot)?;
+        if pending.taken_by.as_deref() == Some(instance) {
+            return None;
+        }
+        pending.taken_by = Some(instance.to_owned());
+        Some(pending.held.clone())
+    }
+
+    /// Keeps `view` as what `slot` shows and drops the pending request when it is `applied`, the newest one the viewer is done with; a newer one stays.
+    /// Ignored unless `instance` is the slot's registered viewer and the call comes from the slot's window. A view longer than
+    /// [`GRAPH_VIEW_MAX_BYTES`] is refused and the one before it stays; `applied` counts all the same.
+    pub fn report_graph_view(
+        &mut self,
+        slot: Uuid,
+        instance: &str,
+        view: String,
+        applied: Option<u64>,
+        caller: &str,
+    ) -> Result<(), GraphViewerError> {
+        if !self.is_mounted(slot, instance, caller) {
+            return Ok(());
+        }
+        let viewers = &mut self.graph_viewers;
+        if viewers.pending.get(&slot).map(|p| p.held.id) == applied {
+            viewers.pending.remove(&slot);
+        }
+        if view.len() > GRAPH_VIEW_MAX_BYTES {
+            return Err(GraphViewerError::ViewTooLarge {
+                slot,
+                bytes: view.len(),
+            });
+        }
+        viewers.views.insert(slot, view);
+        Ok(())
+    }
+
+    /// Hands the view and the pending request of slot `from` to slot `to`, which holds the graph of `from` from now on.
+    pub(super) fn carry_graph(&mut self, from: Uuid, to: Uuid) {
+        let viewers = &mut self.graph_viewers;
+        if let Some(view) = viewers.views.remove(&from) {
+            viewers.views.insert(to, view);
+        }
+        if let Some(pending) = viewers.pending.remove(&from) {
+            viewers.pending.insert(to, pending);
+        }
+    }
+
+    /// Forgets every view, request and registration: the link stands for another daemon, whose graph has nothing of this one's. A viewer still mounted
+    /// is a viewer of the old daemon, so its late report counts for nothing; the page mounts a new one.
+    // ADR-0554
+    pub(crate) fn forget_graph_viewers(&mut self) {
+        self.graph_viewers.retain(&HashSet::new());
     }
 
     /// The slot a request goes to: the shared find-and-focus choice — the slot touched last while it holds
@@ -259,6 +355,29 @@ mod tests {
                 .unwrap();
         }
         Fixture { mgr, view, a, b }
+    }
+
+    /// The request the registered viewer `instance` takes, without its number.
+    fn take(
+        mgr: &mut ViewManager,
+        slot: Uuid,
+        instance: &str,
+        window: &str,
+    ) -> Option<GraphShowRequest> {
+        mgr.take_graph_request(slot, instance, window)
+            .map(|held| held.request)
+    }
+
+    fn report(
+        mgr: &mut ViewManager,
+        slot: Uuid,
+        instance: &str,
+        view: &str,
+        applied: Option<u64>,
+        window: &str,
+    ) {
+        mgr.report_graph_view(slot, instance, view.into(), applied, window)
+            .unwrap();
     }
 
     fn request(node: &str) -> GraphShowRequest {
@@ -399,7 +518,7 @@ mod tests {
         dock_to(&mut f.mgr, f.view, new_window("popup-1"));
         f.mgr.queue_graph_request(f.a, request("n")).unwrap();
         // main's viewer is still registered (its unregister is in flight); its outstanding take arrives first.
-        assert_eq!(f.mgr.take_graph_request(f.a, "old", MAIN), None);
+        assert_eq!(take(&mut f.mgr, f.a, "old", MAIN), None);
         assert!(
             !f.mgr.touch_graph_viewer(f.a, "old", 5, MAIN),
             "a touch from main too"
@@ -407,10 +526,7 @@ mod tests {
         f.mgr
             .register_graph_viewer(f.a, "new".into(), "popup-1")
             .unwrap();
-        assert_eq!(
-            f.mgr.take_graph_request(f.a, "new", "popup-1"),
-            Some(request("n"))
-        );
+        assert_eq!(take(&mut f.mgr, f.a, "new", "popup-1"), Some(request("n")));
     }
 
     #[test]
@@ -438,10 +554,7 @@ mod tests {
         // popup-1's unregister of its own instance does not touch main's either.
         f.mgr.unregister_graph_viewer(f.a, "main-2", "popup-1");
         f.mgr.queue_graph_request(f.a, request("n")).unwrap();
-        assert_eq!(
-            f.mgr.take_graph_request(f.a, "main-2", MAIN),
-            Some(request("n"))
-        );
+        assert_eq!(take(&mut f.mgr, f.a, "main-2", MAIN), Some(request("n")));
     }
 
     #[test]
@@ -476,7 +589,7 @@ mod tests {
         // The old instance is no longer registered — its late touch is ignored, and the old request is gone.
         assert!(!f.mgr.touch_graph_viewer(f.a, "a1", 20, MAIN));
         f.mgr.register_graph_viewer(f.a, "a2".into(), MAIN).unwrap();
-        assert_eq!(f.mgr.take_graph_request(f.a, "a2", MAIN), None);
+        assert_eq!(take(&mut f.mgr, f.a, "a2", MAIN), None);
     }
 
     // The showChannel.test.ts contract: an equal happened-at time goes to the later arrival, whatever the window order.
@@ -528,22 +641,183 @@ mod tests {
         assert_eq!(window, MAIN_WINDOW_LABEL);
         f.mgr.queue_graph_request(f.a, request("new")).unwrap();
         // Still mounting: nobody registered yet, so nobody takes it.
-        assert_eq!(f.mgr.take_graph_request(f.a, "a1", MAIN), None);
+        assert_eq!(take(&mut f.mgr, f.a, "a1", MAIN), None);
         f.mgr.register_graph_viewer(f.a, "a1".into(), MAIN).unwrap();
+        assert_eq!(take(&mut f.mgr, f.b, "a1", MAIN), None, "another slot");
+        assert_eq!(take(&mut f.mgr, f.a, "a1", MAIN), Some(request("new")));
+        assert_eq!(take(&mut f.mgr, f.a, "a1", MAIN), None, "taken once");
+    }
+
+    #[test]
+    fn a_new_viewer_gets_the_view_reported_last_after_a_move_to_another_window_and_into_a_slot() {
+        let mut f = two_graphs();
+        let other = f.mgr.create_tab(MAIN_WINDOW_LABEL, None).unwrap();
         assert_eq!(
-            f.mgr.take_graph_request(f.b, "a1", MAIN),
-            None,
-            "another slot"
+            f.mgr.register_graph_viewer(f.a, "a1".into(), MAIN),
+            Ok(None)
+        );
+        report(&mut f.mgr, f.a, "a1", "first", None, MAIN);
+        report(&mut f.mgr, f.a, "a1", "second", None, MAIN);
+
+        dock_to(&mut f.mgr, f.view, new_window("popup-1"));
+        // The page the tab left goes last or first: either way the view stays.
+        f.mgr.unregister_graph_viewer(f.a, "a1", MAIN);
+        assert_eq!(
+            f.mgr.register_graph_viewer(f.a, "a2".into(), "popup-1"),
+            Ok(Some("second".into()))
+        );
+        report(&mut f.mgr, f.a, "a2", "third", None, "popup-1");
+
+        let target = tree::first_slot_id(&f.mgr.views[&other].layout);
+        dock_to(
+            &mut f.mgr,
+            f.view,
+            crate::layout::manager::DockTo::Seam {
+                target: other,
+                anchor: crate::layout::dock::DockAnchor::Slot(target),
+                side: crate::layout::dock::DockSide::Left,
+                share: crate::layout::dock::DOCK_NEW_SHARE,
+            },
+        );
+        assert_eq!(f.mgr.graph_slot_window(f.a).as_deref(), Some(MAIN));
+        f.mgr.unregister_graph_viewer(f.a, "a2", "popup-1");
+        assert_eq!(
+            f.mgr.register_graph_viewer(f.a, "a3".into(), MAIN),
+            Ok(Some("third".into()))
         );
         assert_eq!(
-            f.mgr.take_graph_request(f.a, "a1", MAIN),
-            Some(request("new"))
+            f.mgr.register_graph_viewer(f.b, "b1".into(), MAIN),
+            Ok(None),
+            "each slot its own"
+        );
+    }
+
+    #[test]
+    fn a_request_taken_but_not_applied_goes_on_to_the_next_viewer_and_an_applied_one_does_not() {
+        let mut f = two_graphs();
+        f.mgr.register_graph_viewer(f.a, "a1".into(), MAIN).unwrap();
+        f.mgr.queue_graph_request(f.a, request("n")).unwrap();
+        assert_eq!(take(&mut f.mgr, f.a, "a1", MAIN), Some(request("n")));
+        // Its data is still loading: what it reports names no request.
+        report(&mut f.mgr, f.a, "a1", "loading", None, MAIN);
+
+        dock_to(&mut f.mgr, f.view, new_window("popup-1"));
+        f.mgr
+            .register_graph_viewer(f.a, "a2".into(), "popup-1")
+            .unwrap();
+        let held = f.mgr.take_graph_request(f.a, "a2", "popup-1").unwrap();
+        assert_eq!(held.request, request("n"));
+        report(&mut f.mgr, f.a, "a2", "done", Some(held.id), "popup-1");
+
+        f.mgr
+            .register_graph_viewer(f.a, "a3".into(), "popup-1")
+            .unwrap();
+        assert_eq!(take(&mut f.mgr, f.a, "a3", "popup-1"), None);
+    }
+
+    #[test]
+    fn a_late_report_does_not_clear_a_newer_request() {
+        let mut f = two_graphs();
+        f.mgr.register_graph_viewer(f.a, "a1".into(), MAIN).unwrap();
+        f.mgr.queue_graph_request(f.a, request("old")).unwrap();
+        let old = f.mgr.take_graph_request(f.a, "a1", MAIN).unwrap();
+        // The same request again is a newer one too.
+        f.mgr.queue_graph_request(f.a, request("old")).unwrap();
+        report(&mut f.mgr, f.a, "a1", "old shown", Some(old.id), MAIN);
+        let new = f.mgr.take_graph_request(f.a, "a1", MAIN).unwrap();
+        assert!(new.id > old.id);
+        report(&mut f.mgr, f.a, "a1", "old shown", Some(old.id), MAIN);
+        f.mgr.register_graph_viewer(f.a, "a2".into(), MAIN).unwrap();
+        assert_eq!(f.mgr.take_graph_request(f.a, "a2", MAIN), Some(new));
+    }
+
+    #[test]
+    fn a_report_from_an_old_instance_or_the_wrong_window_is_ignored() {
+        let mut f = two_graphs();
+        f.mgr
+            .register_graph_viewer(f.a, "old".into(), MAIN)
+            .unwrap();
+        report(&mut f.mgr, f.a, "old", "kept", None, MAIN);
+        f.mgr.queue_graph_request(f.a, request("n")).unwrap();
+        let held = f.mgr.take_graph_request(f.a, "old", MAIN).unwrap();
+
+        // The tab left main while the old viewer is still registered there.
+        dock_to(&mut f.mgr, f.view, new_window("popup-1"));
+        report(&mut f.mgr, f.a, "old", "late", Some(held.id), MAIN);
+        assert_eq!(
+            f.mgr.register_graph_viewer(f.a, "new".into(), "popup-1"),
+            Ok(Some("kept".into()))
+        );
+        report(&mut f.mgr, f.a, "old", "late", Some(held.id), "popup-1");
+        report(&mut f.mgr, f.a, "new", "late", Some(held.id), MAIN);
+        assert_eq!(
+            f.mgr.take_graph_request(f.a, "new", "popup-1"),
+            Some(held),
+            "nor did they clear the request"
         );
         assert_eq!(
-            f.mgr.take_graph_request(f.a, "a1", MAIN),
-            None,
-            "taken once"
+            f.mgr.register_graph_viewer(f.a, "newer".into(), "popup-1"),
+            Ok(Some("kept".into()))
         );
+    }
+
+    #[test]
+    fn a_view_over_the_cap_is_refused_the_one_before_stays_and_the_applied_request_still_goes() {
+        let mut f = two_graphs();
+        f.mgr.register_graph_viewer(f.a, "a1".into(), MAIN).unwrap();
+        let full = "x".repeat(GRAPH_VIEW_MAX_BYTES);
+        report(&mut f.mgr, f.a, "a1", &full, None, MAIN);
+        f.mgr.queue_graph_request(f.a, request("n")).unwrap();
+        let held = f.mgr.take_graph_request(f.a, "a1", MAIN).unwrap();
+        let over = "x".repeat(GRAPH_VIEW_MAX_BYTES + 1);
+        assert_eq!(
+            f.mgr
+                .report_graph_view(f.a, "a1", over.clone(), Some(held.id), MAIN),
+            Err(GraphViewerError::ViewTooLarge {
+                slot: f.a,
+                bytes: over.len()
+            })
+        );
+        assert_eq!(
+            f.mgr.register_graph_viewer(f.a, "a2".into(), MAIN),
+            Ok(Some(full))
+        );
+        assert_eq!(f.mgr.take_graph_request(f.a, "a2", MAIN), None);
+    }
+
+    #[test]
+    fn a_closed_graph_and_another_daemon_leave_no_view_behind() {
+        let mut f = two_graphs();
+        for (slot, instance) in [(f.a, "a1"), (f.b, "b1")] {
+            f.mgr
+                .register_graph_viewer(slot, instance.into(), MAIN)
+                .unwrap();
+            report(&mut f.mgr, slot, instance, "shown", None, MAIN);
+        }
+        for content in [SlotContent::Empty, SlotContent::ReferenceGraph] {
+            f.mgr.set_slot_content(f.view, f.a, content).unwrap();
+        }
+        assert_eq!(
+            f.mgr.register_graph_viewer(f.a, "a2".into(), MAIN),
+            Ok(None)
+        );
+
+        f.mgr.queue_graph_request(f.b, request("n")).unwrap();
+        f.mgr.forget_graph_viewers();
+        report(&mut f.mgr, f.b, "b1", "late", None, MAIN);
+        assert_eq!(
+            f.mgr.register_graph_viewer(f.b, "b2".into(), MAIN),
+            Ok(None)
+        );
+        assert_eq!(f.mgr.take_graph_request(f.b, "b2", MAIN), None);
+
+        report(&mut f.mgr, f.b, "b2", "shown", None, MAIN);
+        for slot in [f.a, f.b] {
+            f.mgr
+                .set_slot_content(f.view, slot, SlotContent::Empty)
+                .unwrap();
+        }
+        assert!(f.mgr.graph_viewers.is_empty());
     }
 
     #[test]

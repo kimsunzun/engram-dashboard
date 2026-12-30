@@ -381,7 +381,7 @@ pub struct ViewManager {
     // The level of the default zoom: that of a window that is not made from another one, and where a reset goes. Not saved; it is the setting `zoom.default`, set on the boot model (`start_default_zoom`) and changed only through `super::zoom::change_default_zoom`; `adopt_restored` keeps it.
     // ADR-0589
     default_zoom: i8,
-    // The Reference Graph viewers' registrations and pending requests (`referenceGraph.show`), not saved; pruned on every change (`bump_version`). Rules: `super::reference_graph`.
+    // The Reference Graph viewers' registrations, pending requests (`referenceGraph.show`) and last reported views, not saved; pruned on every change (`bump_version`). Rules: `super::reference_graph`.
     pub(super) graph_viewers: GraphViewers,
     // Find-and-focus: when each live slot was last focused or touched, bound to its content; not saved; pruned on every change. Rules: `super::find_focus`.
     pub(super) recency: Recency,

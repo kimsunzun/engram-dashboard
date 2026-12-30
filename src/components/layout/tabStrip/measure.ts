@@ -2,7 +2,7 @@
 // ★Heads are not measured★ — tab bounds accumulate `layout.ts` widths (ideal bounds); during a drag heads are drawn moved (stepping aside · dragged tab x), so a measured head differs from the ideal position.
 
 import type { RectCss } from '../dock/overlayTypes'
-import { TAB_STRIP_INSET, tabStripLayout } from './layout'
+import { TAB_STANDARD_W, TAB_STRIP_INSET, tabStripLayout } from './layout'
 import { idealBounds, type StripBounds } from './reorderGeometry'
 
 /**
@@ -73,9 +73,16 @@ export interface StripBoundsInput {
   widthCap?: number | null
   /** One slot fills the active tab (`tabStripLayout`). */
   activeExpanded?: boolean
+  /** Width the one head needs that is drawn as the window's title (`TabBar` `compact`): it takes that, and no more than a tab may. `null` = no such head, or not measured. */
+  // ADR-0594
+  titleWidth?: number | null
 }
 
 /** Ideal bounds of the tab bar — `layout.ts` width · hiding → `idealBounds`. */
 export function stripBounds(input: StripBoundsInput): StripBounds {
+  if (input.titleWidth != null) {
+    const w = Math.min(Math.ceil(input.titleWidth), TAB_STANDARD_W, Math.max(0, Math.floor(input.available ?? Infinity)))
+    return idealBounds({ widths: [w], visible: [w > 0] }, input.dragged)
+  }
   return idealBounds(tabStripLayout(input.available, input.count, input.active, input.widthCap, input.activeExpanded), input.dragged)
 }

@@ -77,7 +77,7 @@ interface TabBarProps {
   unsaved?: ReadonlySet<string>
   /** The keybindings whose keys the tooltips show — a test plugs in a fake here (ADR-0012); production uses the window's client. */
   keybindings?: KeybindingsClient
-  /** The one tab is drawn as the window's title: no tab shape, no buttons, no rename on a double click. It stays the drag source and the drop zone. Default `false`. */
+  /** The one tab is drawn as the window's title: as wide as its name, no tab shape, no buttons, no rename on a double click. It stays the drag source and the drop zone; right of it is the window's draggable area. Default `false`. */
   // ADR-0594
   compact?: boolean
 }
@@ -167,6 +167,8 @@ export default function TabBar({
   const rowRef = useRef<HTMLDivElement>(null)
   const addRef = useRef<HTMLButtonElement>(null)
   const available = useStripAvailable(rowRef, addRef, compact)
+  const [titleEl, setTitleEl] = useState<HTMLElement | null>(null)
+  const titleWidth = useTitleWidth(titleEl, tabs[0]?.name, available)
   const ids = useMemo(() => tabs.map(tab => tab.id), [tabs])
   // If the tab being edited leaves the model (closed · moved to another window), the edit also ends — a leftover `editingId` blocks matching the head DOM order.
   useEffect(() => {
@@ -197,6 +199,7 @@ export default function TabBar({
     canvas,
     pullFrame,
     titleRow,
+    compact,
   })
   const { snapshot } = source
   const model = { tabs: ids, active }
@@ -217,6 +220,7 @@ export default function TabBar({
     dragged: draggedAt >= 0 ? draggedAt : undefined,
     widthCap: WIDTH_CAP,
     activeExpanded: metaById.get(motion?.view ?? shown ?? '')?.expanded,
+    titleWidth: compact ? titleWidth : null,
   })
   useLayoutEffect(() => {
     source.drawn.current = { order, bounds, available }
@@ -494,7 +498,8 @@ export default function TabBar({
                 ) : (
                   <span
                     data-testid="tab-name"
-                    style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}
+                    ref={compact ? setTitleEl : undefined}
+                    style={compact ? { ...TITLE_NAME, maxWidth: titleRoom(available) } : NAME}
                   >
                     {tab.name}
                   </span>
@@ -686,6 +691,13 @@ const HEAD_CONTENT: CSSProperties = {
   whiteSpace: 'nowrap',
 }
 
+const NAME: CSSProperties = { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }
+// ADR-0594: a title is as wide as its text, whatever its head's width: the head takes its width from it (`useTitleWidth`), so it must not follow the head.
+const TITLE_NAME: CSSProperties = { ...NAME, flex: '0 0 auto' }
+const TITLE_PAD = TAB_HEAD_PAD_LEFT + TAB_HEAD_PAD_RIGHT
+/** The widest a title may be before it is cut with an ellipsis: a tab's limit, and the row's. */
+const titleRoom = (available: number | null): number => Math.max(0, Math.min(TAB_STANDARD_W, available ?? Infinity) - TITLE_PAD)
+
 // `bottom: -1` = also covers the border (1px) under the bar so it joins the content without a break.
 const ACTIVE_SURFACE: CSSProperties = {
   position: 'absolute',
@@ -806,6 +818,24 @@ function useStripAvailable(
     // `compact`: `+` comes or goes with it, and no size of the row tells that.
   }, [row, add, compact])
   return available
+}
+
+/** Width the head needs for the title `el`, its padding included, re-measured whenever that size changes; `null` = none is drawn or it has no layout (jsdom). */
+function useTitleWidth(el: HTMLElement | null, name: string | undefined, available: number | null): number | null {
+  const [width, setWidth] = useState<number | null>(null)
+  useLayoutEffect(() => {
+    if (el === null) return
+    const measure = () => {
+      const w = el.getBoundingClientRect().width
+      setWidth(w > 0 ? w + TITLE_PAD : null)
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [el, name, available])
+  return width
 }
 
 /**

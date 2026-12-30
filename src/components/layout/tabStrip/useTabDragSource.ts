@@ -96,6 +96,8 @@ export interface UseTabDragSourceOptions {
   pullFrame?: boolean
   /** The title row holding this tab bar (TRD S26-window-chrome §7-9 · R14 · D9): if present, the tab bar zone base spans this row vertically (a drop on the top margin above the tabs · `+` still counts). Horizontally always from just before the first tab to the right end of `+` — the empty draggable area · number badge · window buttons are not the zone (`measure.ts` `stripZoneArea`). Absent → the tab bar row. */
   titleRow?: RefObject<HTMLElement | null>
+  /** The one head is drawn as the window's title (`TabBar`). */
+  compact?: boolean
 }
 
 export interface TabDragSourceHandle {
@@ -309,7 +311,7 @@ function plan(
   const addW = o.add.current?.getBoundingClientRect().width ?? 0
   // `TAB_STRIP_INSET` and `addW` are page px, so the new width is taken to page px first.
   const headRoom = newWidth === null ? null : Math.max(0, newWidth / zoom - TAB_STRIP_INSET - addW)
-  const at0 = dragGrab({ pressed, head, stripLeft, headRoom, single, maximized })
+  const at0 = dragGrab({ pressed, head, stripLeft, headRoom, single, maximized, compact: o.compact })
   const grab: PointCss = { x: at0.x * zoom, y: at0.y * zoom }
 
   const drag = crypto.randomUUID()

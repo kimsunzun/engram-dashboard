@@ -402,6 +402,7 @@ macro_rules! invoke_handler {
             crate::commands::reference_graph_unregister,
             crate::commands::reference_graph_touch,
             crate::commands::reference_graph_take,
+            crate::commands::reference_graph_report,
             // ADR-0428: find-and-focus reports of Library · Agent Presets slots and the library screens' mount read.
             crate::commands::slot_focus_report,
             crate::commands::view_states,

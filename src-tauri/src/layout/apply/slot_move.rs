@@ -9,6 +9,7 @@ use super::windows::{
 use crate::layout::manager::{ViewId, ViewManager};
 use crate::layout::rows::{self, LayoutRow};
 use crate::layout::target::Target;
+use crate::layout::tree;
 use crate::layout::types::SlotContent;
 use crate::layout::LayoutState;
 
@@ -209,6 +210,9 @@ fn move_slot<T>(
             Ok(ref c) if *c == src_content
         );
         if still_ours {
+            if let Ok(moved) = mgr.snapshot(tmp_view) {
+                mgr.carry_graph(slot_id, tree::first_slot_id(&moved.layout));
+            }
             let _ = mgr.close_slot(view_id, slot_id);
         } else {
             tracing::warn!(
