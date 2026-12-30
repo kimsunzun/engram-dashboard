@@ -27,7 +27,8 @@ pub(super) async fn ask_the_pc(link: &PhoneLink, client: &DaemonClient) -> Resul
     client.connect().await.map_err(|e| e.to_string())
 }
 
-/// `show_agent_presets`: the code and words the bus gives when a slot could not be shown (`crate::bus`).
+/// `show_agent_presets`: no place for the slot is `CONFLICT` and a shown slot not brought forward `INTERNAL`, as on the bus (`crate::bus`), with the
+/// service's own words.
 pub(super) fn presets_refused(error: ShowSlotError) -> CommandError {
     match error {
         ShowSlotError::NotRaised(text) => CommandError::internal(text),
@@ -78,8 +79,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::layout::apply::TargetError;
     use crate::tab_drop::plan::{decide, Decision};
     use crate::tab_drop::wire::{EndEffect, NewWindowBy};
+
+    #[test]
+    fn a_refused_preset_slot_keeps_the_services_words() {
+        // As `apply::open_agent_presets` refuses with no empty slot in the visible tab.
+        let full = TargetError::Apply("no empty slot in this tab".into());
+        let refused = presets_refused(full.into());
+        assert_eq!(refused.code(), ErrorCode::Conflict);
+        assert_eq!(refused.message(), "no empty slot in this tab");
+
+        let refused = presets_refused(ShowSlotError::NotRaised("no window".into()));
+        assert_eq!(refused.code(), ErrorCode::Internal);
+        assert_eq!(refused.message(), "no window");
+    }
 
     // The words the page reads (`src/api/daemonControl.ts`, `spareMode.ts`, the title row).
     #[test]

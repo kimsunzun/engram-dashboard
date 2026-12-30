@@ -172,8 +172,8 @@ pub const FILTER_KINDS: [&str; 5] = ["instruction", "skill", "hook", "settings",
 pub const SORT_COLUMNS: [&str; 3] = ["kind", "name", "location"];
 /// The shell table commands the library screens send through their one invoke (`commands::library_view::library_screen_command`):
 /// the view-state writes (`agentPresets.setCollapse` — the agent preset slot's area fold — included), `libraryView.open` (the
-/// empty-slot menu's "Library n"), `libraryView.reveal` (a link to an item's place), `slot.focusLast` (a link to an agent's preset
-/// slot, the reference graph's link to the exact viewer it opened, by `slot_id` — ADR-0503 d8 — and the "N unsaved" list's row,
+/// empty-slot menu's "Library n"), `libraryView.reveal` (a link to an item's place), `slot.focusLast` (on a phone a link to an agent's preset
+/// slot and to the exact graph viewer a request went to, by `slot_id` — ADR-0503 d8; the "N unsaved" list's row,
 /// preferring an unlocked library slot — ADR-0524) and `libraryView.setLock` (the editor's lock and its guarded unlock — ADR-0524).
 /// The agent tree's "Presets…" is not among them: it has a place and a calling window to tell (`show_agent_presets`, ADR-0591).
 /// The invoke runs the table's own handler, so a click and a relayed LLM call land on the same function (ADR-0081 decision 3 · ADR-0499); a name outside this list is refused there.

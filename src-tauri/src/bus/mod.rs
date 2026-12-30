@@ -105,13 +105,15 @@ pub(crate) use window_verbs::show_all_reply;
 // Generation 48: `agentPresets.open` without an area shows the agent's preset window — its answer gains `shown` and the area's fields are
 //   optional; `window.list` gains `light_windows`; `window.close` takes one of those labels and gains the outcome `Closing`; the
 //   `agentPresets.showBlocked` summary says where its window opens (ADR-0591).
+// Generation 49: the light window kind `ReferenceGraph` joins; the `window.close` and `agentPresets.open` summaries say what a second close does
+//   and what `window` names (ADR-0591).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 48;
+    catalog_version: 49;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content) · `expanded` = one area fills the tab (slot.expand).
     struct TabRow {
@@ -214,14 +216,16 @@ declare_commands! {
         Closing,
     }
 
-    /// What a light window shows — LaunchBlocked = why an agent's launch was refused · AgentPresets = an agent's preset editor.
+    /// What a light window shows — LaunchBlocked = why an agent's launch was refused · AgentPresets = an agent's preset editor ·
+    /// ReferenceGraph = the reference graph.
     enum LightWindowKind {
         LaunchBlocked,
         AgentPresets,
+        ReferenceGraph,
     }
 
     /// One light window: a small window with one content and no tabs. window = label (only within that run; window.close takes it, the other
-    /// window commands do not) · agent = the id of the agent it is about · owner = the label of the tab window it belongs to and closes with.
+    /// window commands do not) · agent = the id of the agent it is about (null for ReferenceGraph) · owner = the label of the tab window it belongs to and closes with.
     // ADR-0591
     struct LightWindowRow {
         window: String,
@@ -453,7 +457,7 @@ declare_commands! {
     /// if tabs have come into that window or it is already closed, it is not closed (Kept — not an error). window is the same as tab.create (window_id
     /// or a label within the same run · numbers are not accepted — INVALID_ARGUMENT even with if_empty).
     /// A label of light_windows (window.list) closes that light window: Closed, or Closing when an edit in it is still on its way — it then closes by
-    /// itself, or stays open to show that the edit failed; closing it once more drops that edit and closes it at once. if_empty is not for it (INVALID_ARGUMENT).
+    /// itself, or stays open to show that the edit failed; closing it once more does not wait: an edit already sent may still apply, and its answer is lost. if_empty is not for it (INVALID_ARGUMENT).
     #[effect(Write)]
     #[since(1)]
     "window.close" => args WindowCloseArgs {
@@ -1449,8 +1453,8 @@ declare_commands! {
     /// Shows the preset window of agent (name or id), over the middle of main and without taking the foreground; one window per agent — an open
     /// one comes forward where it stands. With an area (slot_id (+ view_id) | slot_of | at (+ window)) it opens one more preset area there instead,
     /// even if one is open; to show an open area, slot.focusLast kind=AgentPresets agent=….
-    /// Answer = shown (Opened · Reused) · window (its label; window.close takes it); with an area also window_id · view_id · slot_id · pending ·
-    /// layout. Errors: NOT_FOUND / CONFLICT for an unknown or ambiguous agent name · CONFLICT if the area cannot be used or no UI is open (nothing
+    /// Answer = shown (Opened · Reused) · window (without an area the preset window's label, which window.close closes; with an area the label of the
+    /// tab window that holds the area); with an area also window_id · view_id · slot_id · pending · layout. Errors: NOT_FOUND / CONFLICT for an unknown or ambiguous agent name · CONFLICT if the area cannot be used or no UI is open (nothing
     /// changed — window.showAll opens it) · INTERNAL if the window did not open, or the area is shown but its window could not be brought forward.
     #[effect(Write)]
     #[since(32)]

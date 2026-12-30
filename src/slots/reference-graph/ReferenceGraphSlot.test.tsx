@@ -70,15 +70,15 @@ vi.mock('./showChannel', async importOriginal => ({
   graphShowChannel: channel,
 }))
 
-// ── Fake shell screen commands: "Go to location" (libraryView.reveal) and the agent link (slot.focusLast) ──
+// ── Fake shell screen commands: "Go to location" (libraryView.reveal) and the agent link (show_agent_place) ──
 const screenCmd = vi.hoisted(() => ({
   run: vi.fn(async (_name: string, _args: unknown): Promise<unknown> => ({})),
-  focusLast: vi.fn(async (_agentId: string): Promise<boolean> => false),
+  agentPlace: vi.fn(async (_agentId: string): Promise<string> => 'none'),
 }))
 vi.mock('../../api/libraryScreenCommand', () => ({
   runLibraryScreenCommand: (name: string, args: unknown) => screenCmd.run(name, args),
-  focusLast: (agentId: string) => screenCmd.focusLast(agentId),
 }))
+vi.mock('../../api/agentPlace', () => ({ showAgentPlace: (agentId: string) => screenCmd.agentPlace(agentId) }))
 
 import { isMenuKey } from '../../lib/contextMenuKey'
 import { MINIMAP_SIZE } from './anchor'
@@ -110,8 +110,8 @@ beforeEach(() => {
   for (const fn of [channel.register, channel.unregister, channel.touch, channel.onRequest, channel.take]) fn.mockClear()
   screenCmd.run.mockReset()
   screenCmd.run.mockResolvedValue({})
-  screenCmd.focusLast.mockReset()
-  screenCmd.focusLast.mockResolvedValue(false)
+  screenCmd.agentPlace.mockReset()
+  screenCmd.agentPlace.mockResolvedValue('none')
 })
 
 // ADR-0505: keys on a node are keymap rows — the window listener is installed as in the app; `userRows` = the file's rows.
@@ -151,7 +151,7 @@ const nodeEl = (id: string) =>
 describe('ReferenceGraphSlot (render smoke, fake client)', () => {
   it('the loading and empty-graph status lines carry the shared status-text class', async () => {
     graphOnce({ ...sampleReply(), nodes: [], edges: [] })
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     const loading = document.querySelector<HTMLElement>('.rg-status')
     expect(loading?.textContent).toBe('Loading…')
     expect(loading!.classList.contains('engram-status-text')).toBe(true)
@@ -161,7 +161,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
 
   it('fetches the graph and draws every node with the toolbar', async () => {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     expect(screen.getByRole('toolbar', { name: 'Reference graph tools' })).toBeTruthy()
     await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
     for (const n of sampleReply().nodes) expect(nodeEl(n.id)).not.toBeNull()
@@ -175,7 +175,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
   // A9: the fits keep exactly MINIMAP_SIZE clear (anchor.ts) — React Flow's own default box is 200×150.
   it('draws the minimap at the size the fits reserve', async () => {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(document.querySelector('.react-flow__minimap')).not.toBeNull())
     const minimap = document.querySelector<HTMLElement>('.react-flow__minimap')!
     expect(minimap.style.width).toBe(`${MINIMAP_SIZE.width}px`)
@@ -189,7 +189,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
     reply.edges.push({ from: 'lib/p2.preset.yaml', to: 'lib/gone.md', via: 'item', problem: { code: 'not-found', args: {} } })
     reply.unavailable = [{ mount: 'down', state: 'missing', why: 'gone' }]
     graphOnce(reply)
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/p2.preset.yaml')).not.toBeNull())
     expect(nodeEl('lib/p2.preset.yaml')!.querySelector('[data-problem-badge]')).not.toBeNull()
     expect(nodeEl('lib/p1.preset.yaml')!.querySelector('[data-problem-badge]')).toBeNull()
@@ -199,7 +199,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
 
   it('a click dims the nodes that are not direct neighbours', async () => {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
     fireEvent.click(nodeEl('lib/p1.preset.yaml')!)
     await waitFor(() => expect(nodeEl('lib/hooks/h1')!.dataset.dimmed).toBe('true'))
@@ -209,7 +209,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
 
   it('keyboard on a focused node: Enter selects, Space and Shift+Enter enter focus mode', async () => {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
     const wrapper = (id: string) => nodeEl(id)!.closest('.react-flow__node') as HTMLElement
     expect(wrapper('lib/p1.preset.yaml').getAttribute('role')).toBe('button')
@@ -226,7 +226,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
 
   it('Refresh sends library.refresh and nothing but the two read commands is ever sent', async () => {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(nodeEl('agent:alpha')).not.toBeNull())
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(fake.busCommand).toHaveBeenCalledWith('library.refresh', {}))
@@ -236,7 +236,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
 
   it('a rev-only update flashes the node and keeps its position', async () => {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/CLAUDE.md')).not.toBeNull())
     const wrapper = () => nodeEl('lib/CLAUDE.md')!.closest('.react-flow__node') as HTMLElement
     const before = wrapper().style.transform
@@ -253,7 +253,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
   it('keeps the last graph under an error banner when a re-fetch fails twice', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(nodeEl('agent:alpha')).not.toBeNull())
     const before = fake.busCommand.mock.calls.length
     fake.busCommand.mockRejectedValue(new Error('CONFLICT: library-unavailable'))
@@ -271,7 +271,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
       reply.edges.push({ from: 'lib/p2.preset.yaml', to: `lib/gone${i}.md`, via: 'item', problem: { code: 'not-found', args: {} } })
     }
     graphOnce(reply)
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/p2.preset.yaml')).not.toBeNull())
     fireEvent.mouseEnter(nodeEl('lib/p2.preset.yaml')!.closest('.react-flow__node')!, { clientX: 10, clientY: 10 })
     const tip = await screen.findByRole('tooltip')
@@ -281,7 +281,7 @@ describe('ReferenceGraphSlot (render smoke, fake client)', () => {
 
   it('shows a node tooltip in the document body, outside the slot', async () => {
     graphOnce(sampleReply())
-    const { container } = render(<ReferenceGraphSlot slotId="slot-1" />)
+    const { container } = render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/CLAUDE.md')).not.toBeNull())
     fireEvent.mouseEnter(nodeEl('lib/CLAUDE.md')!.closest('.react-flow__node')!, { clientX: 10, clientY: 10 })
     const tip = await screen.findByRole('tooltip')
@@ -297,7 +297,7 @@ describe('ReferenceGraphSlot — referenceGraph.show (fake show channel)', () =>
 
   it('registers its slot with a fresh instance and unregisters the same instance on unmount', async () => {
     graphOnce(sampleReply())
-    const { unmount } = render(<ReferenceGraphSlot slotId="slot-1" />)
+    const { unmount } = render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(channel.register).toHaveBeenCalledTimes(1))
     const [slot, instance] = channel.register.mock.calls[0] as unknown as [string, string]
     expect(slot).toBe('slot-1')
@@ -305,7 +305,7 @@ describe('ReferenceGraphSlot — referenceGraph.show (fake show channel)', () =>
     await waitFor(() => expect(channel.take).toHaveBeenCalledWith('slot-1', instance))
     unmount()
     expect(channel.unregister).toHaveBeenCalledWith('slot-1', instance)
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(channel.register).toHaveBeenCalledTimes(2))
     expect(instanceOf(1)).not.toBe(instance)
   })
@@ -319,7 +319,7 @@ describe('ReferenceGraphSlot — referenceGraph.show (fake show channel)', () =>
         }),
     )
     channel.state.queued.push({ target: { node: 'lib/p1.preset.yaml', mode: 'select' }, search: null, fit: false })
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(channel.state.queued).toHaveLength(0))
     await act(async () => answer(sampleReply()))
     await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')?.dataset.selected).toBe('true'))
@@ -330,7 +330,7 @@ describe('ReferenceGraphSlot — referenceGraph.show (fake show channel)', () =>
     graphOnce(sampleReply())
     let listen: () => void = () => {}
     channel.state.listening = new Promise<void>(resolve => (listen = resolve))
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(channel.register).toHaveBeenCalled())
     await act(async () => {})
     expect(channel.take).not.toHaveBeenCalled()
@@ -340,7 +340,7 @@ describe('ReferenceGraphSlot — referenceGraph.show (fake show channel)', () =>
 
   it("the shell's notice makes it take the request: focus enters focus mode on that node", async () => {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/nested.preset.yaml')).not.toBeNull())
     await waitFor(() => expect(channel.take).toHaveBeenCalled())
     channel.state.queued.push({ target: { node: 'lib/nested.preset.yaml', mode: 'focus' }, search: null, fit: false })
@@ -350,7 +350,7 @@ describe('ReferenceGraphSlot — referenceGraph.show (fake show channel)', () =>
 
   it('select on a node the focus chain hides leaves focus mode and selects it', async () => {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/hooks/h1')).not.toBeNull())
     await waitFor(() => expect(channel.take).toHaveBeenCalled())
     channel.state.queued.push({ target: { node: 'lib/hooks/h1', mode: 'focus' }, search: null, fit: false })
@@ -364,7 +364,7 @@ describe('ReferenceGraphSlot — referenceGraph.show (fake show channel)', () =>
 
   it('an unused item hidden by the Unused toggle turns the toggle back on', async () => {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/old.md')).not.toBeNull())
     fireEvent.click(document.querySelector('[data-unused-toggle]')!)
     await waitFor(() => expect(document.querySelector('[data-unused-toggle]')!.getAttribute('aria-pressed')).toBe('false'))
@@ -377,7 +377,7 @@ describe('ReferenceGraphSlot — referenceGraph.show (fake show channel)', () =>
   it("a request for a node the graph does not have yet waits for the next graph; dropped if that one lacks it too", async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
     await waitFor(() => expect(channel.take).toHaveBeenCalled())
     channel.state.queued.push({ target: { node: 'lib/new.md', mode: 'select' }, search: null, fit: false })
@@ -408,7 +408,7 @@ describe('ReferenceGraphSlot — referenceGraph.show (fake show channel)', () =>
 
   it('a search request fills the search box', async () => {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
     await waitFor(() => expect(channel.take).toHaveBeenCalled())
     channel.state.queued.push({ target: null, search: 'nested', fit: true })
@@ -418,7 +418,7 @@ describe('ReferenceGraphSlot — referenceGraph.show (fake show channel)', () =>
 
   it('reports a touch on every pointer-down inside it, with its instance and the time', async () => {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(channel.register).toHaveBeenCalled())
     const root = document.querySelector('[data-reference-graph-slot]')!
     fireEvent.pointerDown(root)
@@ -435,7 +435,7 @@ describe('ReferenceGraphSlot — node keys through the keymap', () => {
 
   async function renderGraph() {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
   }
 
@@ -521,11 +521,71 @@ describe('ReferenceGraphSlot — node keys through the keymap', () => {
     stale.remove()
   })
 
+  it('a key the user took off the nodes does nothing: the viewer answers none itself where the keymap runs', async () => {
+    userRows = { rev: 1, file: 'ok', bindings: [{ key: 'enter', area: 'referenceGraph', command: null }] }
+    await renderGraph()
+    fireEvent.keyDown(wrapper('lib/p1.preset.yaml'), { key: 'Enter' })
+    await act(async () => {})
+    expect(nodeEl('lib/p1.preset.yaml')!.dataset.selected).toBe('false')
+  })
+
   it('a user row rebinds: f on a node runs referenceGraph.focusNode', async () => {
     userRows = { rev: 1, file: 'ok', bindings: [{ key: 'f', area: 'referenceGraph', command: 'referenceGraph.focusNode' }] }
     await renderGraph()
     expect(fireEvent.keyDown(wrapper('lib/nested.preset.yaml'), { key: 'f', code: 'KeyF' })).toBe(false)
     await waitFor(() => expect(focusChip()?.textContent).toContain('nested'))
+  })
+})
+
+describe('ReferenceGraphSlot — node keys where no keymap runs (a light window, ADR-0591)', () => {
+  const wrapper = (id: string) => nodeEl(id)!.closest('.react-flow__node') as HTMLElement
+  const focusChip = () => document.querySelector('[data-focus-chip]')
+  const P1 = 'lib/p1.preset.yaml'
+
+  beforeEach(async () => {
+    disposeKeymap?.()
+    disposeKeymap = null
+    graphOnce(sampleReply())
+    render(<ReferenceGraphSlot viewerId="window-viewer" />)
+    await waitFor(() => expect(nodeEl(P1)).not.toBeNull())
+  })
+
+  it.each([
+    ['enter', { key: 'Enter' }],
+    ['ctrl+enter', { key: 'Enter', ctrlKey: true }],
+  ])('%s selects the node once and is consumed', async (_key, init) => {
+    expect(fireEvent.keyDown(wrapper(P1), init)).toBe(false)
+    // A second click on the node would clear the selection.
+    await waitFor(() => expect(nodeEl(P1)!.dataset.selected).toBe('true'))
+    expect(focusChip()).toBeNull()
+  })
+
+  it.each([
+    ['shift+enter', { key: 'Enter', shiftKey: true }],
+    ['space', { key: ' ' }],
+    ['shift+space', { key: ' ', shiftKey: true }],
+    ['ctrl+space', { key: ' ', ctrlKey: true }],
+  ])('%s enters focus mode on the node and is consumed', async (_key, init) => {
+    expect(fireEvent.keyDown(wrapper('lib/nested.preset.yaml'), init)).toBe(false)
+    await waitFor(() => expect(focusChip()?.textContent).toContain('nested'))
+  })
+
+  it.each([
+    ['alt+enter', { key: 'Enter', altKey: true }],
+    ['ctrl+shift+enter', { key: 'Enter', ctrlKey: true, shiftKey: true }],
+    ['a composing enter', { key: 'Enter', isComposing: true }],
+    ['a letter', { key: 'f', code: 'KeyF' }],
+  ])('%s is left alone', async (_key, init) => {
+    expect(fireEvent.keyDown(wrapper(P1), init)).toBe(true)
+    await act(async () => {})
+    expect(nodeEl(P1)!.dataset.selected).toBe('false')
+    expect(focusChip()).toBeNull()
+  })
+
+  it('a key on the focus chip is the chip’s own', async () => {
+    fireEvent.keyDown(wrapper('lib/nested.preset.yaml'), { key: ' ' })
+    await waitFor(() => expect(focusChip()).not.toBeNull())
+    expect(fireEvent.keyDown(focusChip()!, { key: 'Enter' })).toBe(true)
   })
 })
 
@@ -540,7 +600,7 @@ describe('ReferenceGraphSlot — a node\'s "Go to location" (OD6 · Q8)', () => 
     render(
       // Inside a slot which, like `LayoutLeaf`, has its own context menu.
       <div onContextMenu={slotMenu}>
-        <ReferenceGraphSlot slotId="slot-1" />
+        <ReferenceGraphSlot viewerId="slot-1" />
       </div>,
     )
     return slotMenu
@@ -598,22 +658,22 @@ describe('ReferenceGraphSlot — a node\'s "Go to location" (OD6 · Q8)', () => 
     expect(document.activeElement).toBe(document.querySelector('.rg-canvas'))
   })
 
-  it("an agent node shows its open preset slot; with none (and no tree-row command) the note line says so", async () => {
+  it("an agent node shows its open preset window or slot; with none (and no tree-row command) the note line says so", async () => {
     graphOnce(sampleReply())
     inSlot()
     await waitFor(() => expect(nodeEl('agent:alpha')).not.toBeNull())
     fireEvent.contextMenu(wrapper('agent:alpha'))
     fireEvent.click(goTo()!)
-    await waitFor(() => expect(screenCmd.focusLast).toHaveBeenCalledWith('alpha'))
+    await waitFor(() => expect(screenCmd.agentPlace).toHaveBeenCalledWith('alpha'))
     expect((await screen.findByRole('status')).textContent).toContain('No preset slot is open for this agent.')
     expect(screenCmd.run).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByRole('status')).toBeNull()
 
-    screenCmd.focusLast.mockResolvedValue(true)
+    screenCmd.agentPlace.mockResolvedValue('window')
     fireEvent.contextMenu(wrapper('agent:beta'))
     fireEvent.click(goTo()!)
-    await waitFor(() => expect(screenCmd.focusLast).toHaveBeenCalledWith('beta'))
+    await waitFor(() => expect(screenCmd.agentPlace).toHaveBeenCalledWith('beta'))
     expect(screen.queryByRole('status')).toBeNull()
   })
 
@@ -703,7 +763,7 @@ describe('ReferenceGraphSlot — keys typed elsewhere in the window', () => {
     render(
       <>
         <input data-testid="outside" />
-        <ReferenceGraphSlot slotId="slot-1" />
+        <ReferenceGraphSlot viewerId="slot-1" />
       </>,
     )
     await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
@@ -722,7 +782,7 @@ describe('ReferenceGraphSlot — React Flow screen-reader texts', () => {
 
   it('the node text names the keys that act on a node here, the edge text is React Flow\'s own; both follow a switch to Korean', async () => {
     graphOnce(sampleReply())
-    render(<ReferenceGraphSlot slotId="slot-1" />)
+    render(<ReferenceGraphSlot viewerId="slot-1" />)
     await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
     // T-284: the default `referenceGraph` key rows — nothing here moves or deletes a node.
     expect(desc('node')).toBe(

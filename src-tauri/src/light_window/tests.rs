@@ -635,3 +635,43 @@ fn a_huge_but_finite_anchor_is_clamped_into_the_nearest_monitor() {
         Some((0, 0))
     );
 }
+
+// ── A kind that stores something for its page between the label and the build ──
+
+#[test]
+fn a_reserved_window_exists_only_once_it_is_built() {
+    let w = world();
+    run(async {
+        let turn = w.windows.turn(key("a")).await;
+        drop(turn.reserve("name", &person_in("main")));
+        assert!(turn.label().is_none());
+        assert!(w.windows.list().is_empty() && w.opened().is_empty());
+        let reserved = turn.reserve("name", &person_in("main"));
+        let label = reserved.label().to_owned();
+        assert_eq!(turn.build(reserved), Ok(label.clone()));
+        assert_eq!(turn.label(), Some(label.clone()));
+        assert_eq!(w.last_label(), label);
+    });
+}
+
+#[test]
+fn keeping_a_window_open_ends_its_close_and_shows_nothing() {
+    let w = world();
+    w.show("a", &person_in("main")).unwrap();
+    let label = w.last_label();
+    w.windows.request_close(&label);
+    let shows = sync::lock(&w.host.shows).len();
+    run(async {
+        let turn = w.windows.turn(key("a")).await;
+        assert_eq!(turn.keep_open(), Some(label.clone()));
+        assert_eq!(w.closing(&label), None);
+        assert_eq!(sync::lock(&w.host.shows).len(), shows);
+        assert!(!turn.raise("light-00000000-9", true).await, "not open");
+        assert_eq!(sync::lock(&w.host.shows).len(), shows);
+        assert_eq!(
+            w.windows.turn(key("b")).await.keep_open(),
+            None,
+            "its key has no window"
+        );
+    });
+}

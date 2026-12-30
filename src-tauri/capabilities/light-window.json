@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "light-window",
-  "description": "Permissions of the light windows (light-*, built at runtime by the shell — src-tauri/src/light_window.rs, whose LIGHT_LABEL_PREFIX matches this glob). Core permissions only: the app's own commands their pages invoke are not gated by capabilities (the shell checks the calling window where it must — e.g. library_screen_command, ADR-0499). core:default for invoke and output Channels; core:event:default to listen to light-window:close, launch-blocked:updated, the daemon link's events, agent-presets:collapse and the theme · language pushes; core:window:allow-start-dragging to move the window by its title row. No window-close permission: × and Esc go through the shell invoke close_light_window, as the pop-outs' window buttons do.",
+  "description": "Permissions of the light windows (light-*, built at runtime by the shell — src-tauri/src/light_window.rs, whose LIGHT_LABEL_PREFIX matches this glob). Core permissions only: the app's own commands their pages invoke are not gated by capabilities (the shell checks the calling window where it must — e.g. library_screen_command, ADR-0499). core:default for invoke and output Channels; core:event:default to listen to light-window:close, launch-blocked:updated, reference-graph:request, the daemon link's events, agent-presets:collapse and the theme · language pushes; core:window:allow-start-dragging to move the window by its title row. No window-close permission: × and Esc go through the shell invoke close_light_window, as the pop-outs' window buttons do.",
   "platforms": ["linux", "macOS", "windows"],
   "windows": [
     "light-*"

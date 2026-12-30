@@ -17,6 +17,7 @@ function read(path: string): string {
 
 /** What a phone's shell does not have. */
 const PC_ONLY: Record<string, string> = {
+  agent_row_shown: 'no light window is there to ask for a row',
   close_light_window: 'no light window is ever opened',
   launch_blocked_view: 'the window of refused starts is never opened',
   light_window_view: 'no light window is ever opened',
@@ -27,8 +28,10 @@ const PC_ONLY: Record<string, string> = {
   os_pick_folder: 'never called: a phone asks in the page (`FolderPickerDialog.tsx`)',
   os_reveal: 'no caller',
   read_daemon_info: 'called only for a daemon on this machine',
+  reference_graph_window_viewer: 'no light window is ever opened',
   report_max_button_rect: 'no window buttons are drawn',
   settle_light_window_close: 'no light window is ever opened',
+  show_agent_place: 'the page shows the preset slot itself (`agentLinks.ts`)',
 }
 
 /** What only a phone's shell has. */
@@ -47,6 +50,8 @@ const PHONE_ONLY = [
 const DIFFERS: Record<string, string[]> = {
   // It asks the PC instead of starting a daemon. The page uses no answer of either and takes both forms of a refusal (`daemonControl.ts`).
   daemon_start: ['PC only: timeout_ms: Option<u64>', 'PC only: console: Option<bool>', 'answer: DaemonInfoDto | ()', 'refusal: StartFailure | String'],
+  // A phone's graph stands in a slot, for a person too.
+  reference_graph_show: ['PC only: human: bool', 'PC only: viewer: Option<GraphPlaceWord>'],
   // The system sizes the window.
   report_window_min_width: ['PC only: width: u32', 'PC only: height: u32', 'PC only: seq: u32', 'PC only: epoch: u64'],
   // A phone shows them in a slot, not in a window beside the row.
@@ -211,7 +216,7 @@ it('the page calls no invoke a phone does not have, but for the ones dealt with'
   expect(found.flatMap(f => f.unread)).toEqual([])
   const called = new Set(found.flatMap(f => f.names))
   // One of each way a name is written: outright, one of two, a constant, a constant whose name another file has too, through a function of the file.
-  const ways = ['switch_tab', 'phone_link_set_pc', 'daemon_connect', 'daemon_ensure', 'tab_drop', 'settings_get', 'keybindings_get', 'reference_graph_open']
+  const ways = ['switch_tab', 'phone_link_set_pc', 'daemon_connect', 'daemon_ensure', 'tab_drop', 'settings_get', 'keybindings_get', 'reference_graph_show']
   for (const name of ways) expect([...called]).toContain(name)
   // A command of a plugin: the phone's shell registers that plugin.
   const plugins = read('src-tauri/src/mobile/run.rs')

@@ -9,7 +9,7 @@ use super::windows::NewWindow;
 use crate::layout::find_focus::{Candidate, Identity, Wanted};
 use crate::layout::library_view::{self, ViewNews, ViewRefused, ViewStateEvents};
 use crate::layout::manager::{ViewId, ViewManager, MAIN_WINDOW_LABEL};
-use crate::layout::reference_graph::{self as graph_viewers, GraphViewerOpened};
+use crate::layout::reference_graph::{self as graph_viewers, GraphShowRequest, GraphShown};
 use crate::layout::rows::{self, LayoutRow};
 use crate::layout::target::{self, Target};
 use crate::layout::tree;
@@ -17,7 +17,7 @@ use crate::layout::types::{SlotContent, ViewSnapshot};
 use crate::layout::window_ctl::{WindowAction, WindowControl};
 use crate::layout::LayoutState;
 
-/// Why [`open_reference_graph`] opened nothing — the text is the line the LLM reads either way.
+/// Why [`show_in_graph_slot`] sent nothing — the text is the line the LLM reads either way.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum OpenGraphError {
     /// Main's visible tab has no empty area. No automatic split or overwrite: the caller clears or splits an area, or puts
@@ -36,57 +36,57 @@ pub enum OpenGraphError {
 // ADR-0503 d7 · ADR-0059
 pub const NO_EMPTY_SLOT_REASON: &str = "no-empty-slot";
 
-/// Opens a Reference Graph viewer in an empty slot of main's active tab (`referenceGraph.show` when no viewer is open) —
-/// the slot `resolve_spawn_slot` picks with no slot given. Refused, with nothing changed, once `deadline` has passed
-/// (the bridge's instant for that request id; `None` = a call from inside the window) or when that tab has no empty
-/// slot ([`OpenGraphError::NoEmptySlot`]). When a Reference Graph is open by the time the lock is taken (another first
-/// call opened one), that viewer ([`ViewManager::chosen_graph_slot`]) is answered with `opened: false` and nothing
-/// changes — two concurrent first calls never open two viewers.
-// ADR-0427
-pub fn open_reference_graph(
+/// Hands `request` to a graph slot — where there is no graph window to open (a phone): the graph slot there is
+/// ([`ViewManager::chosen_graph_slot`]), else a new one in an empty slot of main's active tab, the slot `resolve_spawn_slot` picks with no slot
+/// given. The caller tells the viewer. Refused, with nothing changed, once `deadline` has passed (the bridge's instant for that request id;
+/// `None` = a call from inside the window) or when that tab has no empty slot ([`OpenGraphError::NoEmptySlot`]). Chosen and stored under one
+/// lock, so two concurrent first calls never open two viewers.
+// ADR-0427 · ADR-0591
+pub fn show_in_graph_slot(
     state: &LayoutState,
     subs: &dyn SubscriptionSync,
     events: &dyn LayoutEvents,
+    request: GraphShowRequest,
     deadline: Option<std::time::Instant>,
-) -> Result<GraphViewerOpened, OpenGraphError> {
+) -> Result<GraphShown, OpenGraphError> {
     let refused = |e: &dyn Display| OpenGraphError::Refused(e.to_string());
-    let (opened, layout, tabs) = {
+    let (shown, notices) = {
         let mut mgr = state.0.lock().map_err(|e| refused(&e))?;
         graph_viewers::within(deadline, std::time::Instant::now()).map_err(|e| refused(&e))?;
-        if let Some((window, slot)) = mgr.chosen_graph_slot() {
-            return Ok(GraphViewerOpened {
-                window,
-                slot,
-                opened: false,
-            });
-        }
-        let view = mgr
-            .list_tabs(MAIN_WINDOW_LABEL)
-            .map_err(|e| refused(&e))?
-            .active;
-        let slot = mgr.resolve_spawn_slot(view, None).map_err(|e| match e {
-            crate::layout::manager::SpawnSlotError::NoEmptySlot => OpenGraphError::NoEmptySlot(format!(
-                "{e} — or put the viewer into an occupied area with layout.setSlotContent <area> --content ReferenceGraph"
-            )),
-            other => refused(&other),
-        })?;
-        mgr.set_slot_content(view, slot, SlotContent::ReferenceGraph)
+        let (slot, notices) = match mgr.chosen_graph_slot() {
+            Some((_, slot)) => (slot, None),
+            None => {
+                let view = mgr
+                    .list_tabs(MAIN_WINDOW_LABEL)
+                    .map_err(|e| refused(&e))?
+                    .active;
+                let slot = mgr.resolve_spawn_slot(view, None).map_err(|e| match e {
+                    crate::layout::manager::SpawnSlotError::NoEmptySlot => OpenGraphError::NoEmptySlot(format!(
+                        "{e} — or put the viewer into an occupied area with layout.setSlotContent <area> --content ReferenceGraph"
+                    )),
+                    other => refused(&other),
+                })?;
+                mgr.set_slot_content(view, slot, SlotContent::ReferenceGraph)
+                    .map_err(|e| refused(&e))?;
+                let notices = (mgr.snapshot(view).ok(), owner_tabs(&mgr, view));
+                subs.resync(&mgr);
+                (slot, Some(notices))
+            }
+        };
+        let window = mgr
+            .queue_graph_request(slot, request)
             .map_err(|e| refused(&e))?;
-        let layout = mgr.snapshot(view).ok();
-        let tabs = owner_tabs(&mgr, view);
-        subs.resync(&mgr);
-        (
-            GraphViewerOpened {
-                window: MAIN_WINDOW_LABEL.to_string(),
-                slot,
-                opened: true,
-            },
-            layout,
-            tabs,
-        )
+        let shown = GraphShown {
+            window,
+            slot: Some(slot),
+            opened: notices.is_some(),
+        };
+        (shown, notices)
     };
-    notify(events, layout, tabs);
-    Ok(opened)
+    if let Some((layout, tabs)) = notices {
+        notify(events, layout, tabs);
+    }
+    Ok(shown)
 }
 
 // ── Unique slots (ADR-0428) and find-and-focus (ADR-0493) ─────────────────────────────
@@ -132,7 +132,7 @@ struct Revealed {
 }
 
 /// Where a slot opened with no target goes: the first empty area of main's visible tab (`resolve_spawn_slot`, as
-/// `open_reference_graph`).
+/// `show_in_graph_slot`).
 fn default_place(mgr: &ViewManager, what: &str) -> Result<(ViewId, Uuid), TargetError> {
     let view = mgr.list_tabs(MAIN_WINDOW_LABEL).map_err(applied)?.active;
     let slot = mgr.resolve_spawn_slot(view, None).map_err(|e| {

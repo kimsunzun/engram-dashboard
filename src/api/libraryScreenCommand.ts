@@ -45,7 +45,7 @@ export interface LibraryScreenCommands {
   'libraryView.reveal': { args: { number?: number; path: string; preset?: true }; ok: { number: number } }
   /**
    * `agent` = an agent id — the shell takes no agent name on this path (no daemon resolves it). `ReferenceGraph` = bring the graph
-   * viewer forward (`showInReferenceGraph`), `slot_id` given = exactly that viewer (ADR-0503 d8). Answer `slot_id` = the area shown,
+   * slot forward (`showInReferenceGraph` on a phone), `slot_id` given = exactly that viewer (ADR-0503 d8). Answer `slot_id` = the area shown,
    * null when none was found.
    */
   'slot.focusLast': {
@@ -61,7 +61,7 @@ export interface LibraryScreenCommands {
 
 /**
  * Shows the agent preset slot of `agentId` (an agent id, not a name) focused or touched last, in any window — the agent links of
- * the library screens. Resolves whether one was open (`false` = none; nothing changed).
+ * a phone (`commands/agentLinks.ts`). Resolves whether one was open (`false` = none; nothing changed).
  */
 export async function focusLast(agentId: string): Promise<boolean> {
   return (await runLibraryScreenCommand('slot.focusLast', { kind: 'AgentPresets', agent: agentId })).found

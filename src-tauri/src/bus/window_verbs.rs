@@ -140,6 +140,7 @@ fn light_window_row(open: ListedLightWindow) -> LightWindowRow {
     let (kind, agent) = match open.key {
         LightWindowKey::LaunchBlocked(agent) => (LightWindowKind::LaunchBlocked, Some(agent)),
         LightWindowKey::AgentPresets(agent) => (LightWindowKind::AgentPresets, Some(agent)),
+        LightWindowKey::ReferenceGraph => (LightWindowKind::ReferenceGraph, None),
     };
     LightWindowRow {
         window: open.window,

@@ -38,6 +38,7 @@ use engram_dashboard_lib::layout::dock::{DockAnchor, DockSide, DOCK_NEW_SHARE};
 use engram_dashboard_lib::layout::geometry::{Insets, PxRect};
 use engram_dashboard_lib::layout::labels::{popup_label, PopupCounter};
 use engram_dashboard_lib::layout::manager::{DockError, DockMove, DockTo, FocusPolicy};
+use engram_dashboard_lib::layout::reference_graph::GraphShowRequest;
 use engram_dashboard_lib::layout::rows::{rows_of_views, LayoutRow, RowFilter, SlotKind};
 use engram_dashboard_lib::layout::settings_window::SETTINGS_WINDOW_SIZE;
 use engram_dashboard_lib::layout::target::{
@@ -1829,19 +1830,37 @@ fn set_slot_content_replaces_content() {
     assert_eq!(w.layout_events(), 1);
 }
 
-/// `referenceGraph.show` with no viewer open puts one into the empty slot of main's active tab and says where.
+fn graph_request(search: &str) -> GraphShowRequest {
+    GraphShowRequest {
+        target: None,
+        search: Some(search.to_owned()),
+        fit: false,
+    }
+}
+
+/// What the viewer mounted in main's `slot` takes.
+fn taken(w: &World, slot: Uuid) -> Option<GraphShowRequest> {
+    let mut mgr = w.state.0.lock().unwrap();
+    mgr.register_graph_viewer(slot, "page".into(), MAIN_WINDOW_LABEL)
+        .unwrap();
+    mgr.take_graph_request(slot, "page", MAIN_WINDOW_LABEL)
+}
+
+/// A request with no graph slot open puts one into the empty slot of main's active tab, waits for its viewer there and says where.
 #[test]
-fn open_reference_graph_fills_an_empty_slot_of_mains_active_tab() {
+fn show_in_graph_slot_fills_an_empty_slot_of_mains_active_tab() {
     let w = World::new();
     let view = w.main_active();
     let slot = w.empty_slot(view);
 
-    let opened = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap();
+    let opened =
+        apply::show_in_graph_slot(&w.state, &w.subs, &w.ev, graph_request("a"), None).unwrap();
 
     assert_eq!(
         (opened.window.as_str(), opened.slot, opened.opened),
-        (MAIN_WINDOW_LABEL, slot, true)
+        (MAIN_WINDOW_LABEL, Some(slot), true)
     );
+    assert_eq!(taken(&w, slot), Some(graph_request("a")));
     assert_eq!(
         tree::find_slot(&w.snapshot(view).layout, slot),
         Some(&SlotContent::ReferenceGraph)
@@ -1849,8 +1868,8 @@ fn open_reference_graph_fills_an_empty_slot_of_mains_active_tab() {
     assert_eq!(w.layout_events(), 1);
 }
 
-/// Two first `show` calls that both saw no viewer: the second open finds the first one's viewer under the lock and
-/// answers it (`opened: false`) instead of opening another in main's second empty slot.
+/// Two first `show` calls: the second finds the first one's viewer under the lock and hands its request to it (`opened: false`) instead
+/// of opening another in main's second empty slot.
 #[test]
 fn a_second_open_answers_the_viewer_the_first_opened_instead_of_opening_another() {
     let w = World::new();
@@ -1860,8 +1879,8 @@ fn a_second_open_answers_the_viewer_the_first_opened_instead_of_opening_another(
         apply::split_slot(&w.state, &w.subs, &w.ev, view, first, SplitDir::LeftRight).unwrap();
     let events = w.layout_events();
 
-    let a = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap();
-    let b = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap();
+    let a = apply::show_in_graph_slot(&w.state, &w.subs, &w.ev, graph_request("a"), None).unwrap();
+    let b = apply::show_in_graph_slot(&w.state, &w.subs, &w.ev, graph_request("b"), None).unwrap();
 
     assert!(a.opened);
     assert_eq!(
@@ -1877,20 +1896,26 @@ fn a_second_open_answers_the_viewer_the_first_opened_instead_of_opening_another(
     assert_eq!(
         w.layout_events(),
         events + 1,
-        "the second open changes nothing"
+        "the second changes no layout"
     );
+    assert_eq!(taken(&w, a.slot.unwrap()), Some(graph_request("b")));
 }
 
-/// An open past the request's deadline changes nothing — the caller has already been answered `TIMEOUT`.
+/// A request past its deadline changes nothing — the caller has already been answered `TIMEOUT`.
 #[test]
-fn open_reference_graph_past_its_deadline_changes_nothing() {
+fn show_in_graph_slot_past_its_deadline_changes_nothing() {
     let w = World::new();
     let view = w.main_active();
     let slot = w.empty_slot(view);
 
-    let err =
-        apply::open_reference_graph(&w.state, &w.subs, &w.ev, Some(std::time::Instant::now()))
-            .unwrap_err();
+    let err = apply::show_in_graph_slot(
+        &w.state,
+        &w.subs,
+        &w.ev,
+        graph_request("a"),
+        Some(std::time::Instant::now()),
+    )
+    .unwrap_err();
 
     assert_eq!(open_refusal(err.clone()).code(), ErrorCode::Internal);
     let err = err.to_string();
@@ -1905,11 +1930,12 @@ fn open_reference_graph_past_its_deadline_changes_nothing() {
 /// No empty slot in main's active tab: a typed refusal (ADR-0503 d7) with the way out (`layout.setSlotContent` into an occupied
 /// area); the Tauri adapter answers it as CONFLICT with the reason the screen words, the text unchanged.
 #[test]
-fn open_reference_graph_without_an_empty_slot_names_layout_set_slot_content() {
+fn show_in_graph_slot_without_an_empty_slot_names_layout_set_slot_content() {
     let w = World::new();
     let (_view, _slot, _content) = w.view_with_filled_slot();
 
-    let refused = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap_err();
+    let refused =
+        apply::show_in_graph_slot(&w.state, &w.subs, &w.ev, graph_request("a"), None).unwrap_err();
 
     assert!(
         matches!(refused, apply::OpenGraphError::NoEmptySlot(_)),

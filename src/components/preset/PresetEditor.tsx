@@ -1,5 +1,5 @@
-// The preset editor (PRD R21 · R59 / B15 — one shared component: the library right pane, the agent preset slot and the block
-//   window). Its target is a preset or an agent (`EditorTarget`); an agent target is `AgentTargetEditor`, everything below is the
+// The preset editor (PRD R21 · R59 / B15 — one shared component: the library right pane, the agent preset slot, the
+//   preset window and the launch-blocked window). Its target is a preset or an agent (`EditorTarget`); an agent target is `AgentTargetEditor`, everything below is the
 //   preset target. Top to bottom: the head (the lock in a library slot · name · ● · "Used by N agents" · Graph · [↶] [↷] [Revert]
 //   [Save]), the problem list, then the six sections (presets · instructions · skills · hooks · settings · folders) drawn from the draft.
 //   The lock (ADR-0524) is the library slot's: locked, the slot keeps this editor while its list selection changes; a locked preset that

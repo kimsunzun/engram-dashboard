@@ -177,8 +177,8 @@ where
     run(name, args)?.await
 }
 
-/// What the agent preset editor of a light window sends (ADR-0499): a row's double-click (`libraryView.reveal`, find-and-focus),
-/// the graph brought forward after "Show in reference graph" (`slot.focusLast`) and an area fold (`agentPresets.setCollapse`).
+/// What a light window may send (ADR-0499 · ADR-0591): a link to an item's place in the library (`libraryView.reveal`, find-and-focus) and an
+/// area fold (`agentPresets.setCollapse`). `slot.focusLast` has no sender there now: the graph window and an agent's place are the shell's steps.
 const LIGHT_WINDOW_COMMANDS: [&str; 3] = [
     "libraryView.reveal",
     "slot.focusLast",

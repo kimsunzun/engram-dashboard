@@ -17,7 +17,7 @@ use crate::light_window::{
 use crate::output_channel::WindowChannelRegistry;
 use crate::pc::windows::window_ctl::{TauriOps, TauriWindowControl};
 use crate::pc::windows::{first_paint, placement};
-use crate::ui_text::Lang;
+use crate::ui_text::{tab_word, Lang, TabWord};
 
 pub(crate) struct TauriLightWindows {
     app: AppHandle,
@@ -54,6 +54,9 @@ fn os_title(lang: Lang, key: &LightWindowKey, name: &str) -> String {
         LightWindowKey::LaunchBlocked(_) => crate::pc::ui_text::launch_blocked_title(lang, name),
         // The words of its slot's tab, and the app name last as in the other titles (PRD SD42).
         LightWindowKey::AgentPresets(_) => format!("{} - Engram", presets_label(lang, Some(name))),
+        LightWindowKey::ReferenceGraph => {
+            format!("{} - Engram", tab_word(lang, TabWord::ReferenceGraph))
+        }
     }
 }
 
@@ -175,7 +178,7 @@ impl LightWindowHost for TauriLightWindows {
         Ok(())
     }
 
-    // Awaits the main thread: `LightTurn::show` is its only caller, and no caller of that runs on the main thread or blocks it.
+    // Awaits the main thread: `LightTurn::raise` is its only caller, and no caller of that runs on the main thread or blocks it.
     fn raise<'a>(&'a self, label: &'a str, focus: bool, held: LedgerStep) -> PortFuture<'a, bool> {
         Box::pin(async move {
             let (done, raised) = tokio::sync::oneshot::channel();
@@ -245,14 +248,16 @@ pub(crate) fn request_close(app: &AppHandle, label: &str) {
     }
 }
 
-/// The `Destroyed` arm's part (`pc::run`): a gone light window leaves the ledger, so the next show of its key opens anew, and its output
-/// Channel is withdrawn (its page's daemon link registers one — `subscribe_output`; only the pop-outs' cleanup withdraws theirs).
+/// The `Destroyed` arm's part (`pc::run`): a gone light window leaves the ledger, so the next show of its key opens anew, the graph window
+/// leaves the graph viewers, and its output Channel is withdrawn (its page's daemon link registers one — `subscribe_output`; only the pop-outs'
+/// cleanup withdraws theirs).
 pub(crate) fn on_window_destroyed(app: &AppHandle, label: &str) {
     forget_light_window(
         label,
         app.try_state::<Arc<LightWindows>>()
             .as_deref()
             .map(Arc::as_ref),
+        app.try_state::<LayoutState>().as_deref(),
         app.try_state::<WindowChannelRegistry>().as_deref(),
     );
 }
@@ -261,6 +266,7 @@ pub(crate) fn on_window_destroyed(app: &AppHandle, label: &str) {
 fn forget_light_window(
     label: &str,
     windows: Option<&LightWindows>,
+    layout: Option<&LayoutState>,
     channels: Option<&WindowChannelRegistry>,
 ) {
     if !is_light_label(label) {
@@ -268,6 +274,9 @@ fn forget_light_window(
     }
     if let Some(windows) = windows {
         windows.forget(label);
+    }
+    if let Some(layout) = layout {
+        crate::reference_graph_window::forget(layout, label);
     }
     if let Some(channels) = channels {
         crate::output_channel::unregister_window(channels, label);
@@ -304,7 +313,7 @@ mod tests {
     #[test]
     fn a_destroyed_light_window_withdraws_its_output_channel_and_only_its_own() {
         let registry = registry_with(&["light-1", "light-2", "main"]);
-        forget_light_window("light-1", None, Some(&registry));
+        forget_light_window("light-1", None, None, Some(&registry));
         assert_eq!(registered(&registry), ["light-2", "main"]);
     }
 
@@ -312,7 +321,7 @@ mod tests {
     fn another_window_destroyed_leaves_the_channels_to_its_own_cleanup() {
         let registry = registry_with(&["main", "slot-popup-3"]);
         for label in ["main", "slot-popup-3"] {
-            forget_light_window(label, None, Some(&registry));
+            forget_light_window(label, None, None, Some(&registry));
         }
         assert_eq!(registered(&registry), ["main", "slot-popup-3"]);
     }
@@ -336,5 +345,9 @@ mod tests {
             "a name the shell does not know"
         );
         assert_ne!(presets(Lang::Ko, "reviewer"), presets(Lang::En, "reviewer"));
+        assert_eq!(
+            os_title(Lang::En, &LightWindowKey::ReferenceGraph, ""),
+            "Reference graph - Engram"
+        );
     }
 }

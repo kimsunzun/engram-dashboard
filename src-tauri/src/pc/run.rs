@@ -139,6 +139,7 @@ pub(crate) fn run() {
     )));
     // The OS title version last applied per window — must exist before any tab notice arrives (titles arriving while it is absent are passed over unapplied). (TRD S26-window-chrome §4-4)
     builder = builder.manage(crate::pc::chrome::ChromeState::default());
+    builder = builder.manage(crate::agent_place::RowAsks::default());
     // ADR-0443 · ADR-0460: whether the UI exists, its build entry and Close windows — managed before any window; setup hands it the build inputs.
     let ui_host = std::sync::Arc::new(crate::pc::windows::ui_host::UiHost::default());
     let setup_ui_host = ui_host.clone();
@@ -443,6 +444,12 @@ pub(crate) fn run() {
             crate::pc::commands::launch_block::launch_blocked_view,
             // The preset window: the agent tree's "Presets…" (the same function as the bus `agentPresets.open` without an area).
             crate::pc::commands::agent_presets::show_agent_presets,
+            // The reference graph: a request to one viewer, the graph window's own viewer id.
+            crate::pc::commands::reference_graph::reference_graph_show,
+            crate::pc::commands::reference_graph::reference_graph_window_viewer,
+            // An agent's "Go to location", and a tab window's answer about its tree.
+            crate::pc::commands::agent_place::show_agent_place,
+            crate::pc::commands::agent_place::agent_row_shown,
             // Every light window's page: what it is, and its close (ADR-0591).
             crate::pc::commands::light_window::light_window_view,
             crate::pc::commands::light_window::close_light_window,

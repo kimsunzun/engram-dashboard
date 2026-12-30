@@ -6,9 +6,11 @@
 // `bus/mod.rs` declares its commands in one macro call, whose expansion recurses once per item.
 #![recursion_limit = "256"]
 
-// The declarations and thin bodies of every command the shell owns; it stands above the modules it calls (ADR-0155 decision 1).
+// "Go to location" on an agent: its open preset window, its preset slot, its tree row (ADR-0591).
+pub mod agent_place;
 // The window with one agent's preset editor (ADR-0591).
 pub mod agent_presets_window;
+// The declarations and thin bodies of every command the shell owns; it stands above the modules it calls (ADR-0155 decision 1).
 pub mod bus;
 pub mod commands;
 pub mod daemon_client;
@@ -38,6 +40,8 @@ pub mod output_router;
 pub mod pc;
 // ADR-0525: the preset edit drafts — one per preset, shared by every library view; the shell saves them and keeps them on disk.
 pub mod preset_drafts;
+// The window with one reference graph, and which viewer a request goes to (ADR-0591).
+pub mod reference_graph_window;
 pub mod settings;
 // The start-up a PC and a phone share, as phases (ADR-0551).
 mod shell;

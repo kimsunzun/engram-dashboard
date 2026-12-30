@@ -161,7 +161,6 @@ beforeEach(() => {
     }
     if (cmd === 'library_screen_command') {
       const { name, args: given } = args as { name: string; args: { area: string; collapsed: boolean } }
-      if (name === 'slot.focusLast') return { found: true, slot_id: 'graph-slot' }
       if (name === 'libraryView.reveal') return { number: 1 }
       if (name !== 'agentPresets.setCollapse') throw new Error(`unexpected ${name}`)
       // The shell answers, then tells every window showing an agent preset slot.
@@ -604,10 +603,8 @@ describe('AgentPresetsSlot — the Graph button and the re-fetch causes', () => 
     fireEvent.click(screen.getByRole('button', { name: /Graph/ }))
     await advance()
     expect(graphShow.mock.calls).toEqual([[{ agent: AGENT }]])
-    // The person's press also brings the viewer forward (`showInReferenceGraph`), and nothing went wrong.
-    expect(shellCalls('library_screen_command')).toEqual([
-      ['library_screen_command', { name: 'slot.focusLast', args: { kind: 'ReferenceGraph' } }],
-    ])
+    // The shell brings the graph window forward by itself.
+    expect(shellCalls('library_screen_command')).toEqual([])
     expect(screen.queryByText(/could not be shown in the reference graph/)).toBeNull()
   })
 

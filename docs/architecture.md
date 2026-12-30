@@ -86,7 +86,7 @@ A path after "daemon" or "the agent crate" is under `crates/engram-dashboard-dae
 | Windows, tabs, slots | `src-tauri/src/layout/` · `src-tauri/src/commands/` · `src-tauri/src/pc/windows/` · `src-tauri/src/pc/commands/` · tray = `src-tauri/src/pc/tray/` |
 | Saving the screen · settings | `src-tauri/src/state/` · `src-tauri/src/settings/` |
 | Page side of the shell and daemon | `src/api/` (clients) · `src/store/` (mirrors of shell and daemon state) |
-| Screens | main window = `src/components/layout/AppLayout.tsx` · `src/pages/` (pop-out windows and the light windows: launch-blocked, an agent's presets) · `src/components/layout/` (window frame, tabs, docking) · `src/components/slot/` (terminal, chat, usage) · `src/slots/` (library, graph, settings, presets) |
+| Screens | main window = `src/components/layout/AppLayout.tsx` · `src/pages/` (pop-out windows and the light windows: launch-blocked, an agent's presets, the reference graph) · `src/components/layout/` (window frame, tabs, docking) · `src/components/slot/` (terminal, chat, usage) · `src/slots/` (library, graph, settings, presets) |
 | Popups, menus, dialogs | `src/components/ui/` · rules = `conventions/ui-rules.md` |
 | Commands and shortcuts of the page | `src/commands/` · `src/keymap/` |
 

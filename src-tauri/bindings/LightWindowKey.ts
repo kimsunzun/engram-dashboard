@@ -4,4 +4,4 @@
  * What a light window is one of: its kind and, where there is one per agent, the agent's id. A new kind is a variant here with its first
  * size, its OS title (`pc::windows::light_window`) and its content (`LightWindowPage.tsx`).
  */
-export type LightWindowKey = { "kind": "launch-blocked", "agent": string } | { "kind": "agent-presets", "agent": string };
+export type LightWindowKey = { "kind": "launch-blocked", "agent": string } | { "kind": "agent-presets", "agent": string } | { "kind": "reference-graph" };

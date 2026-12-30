@@ -214,6 +214,7 @@ pub(crate) fn run() {
             super::invokes::zoom_window,
             super::invokes::show_launch_blocked,
             super::invokes::show_agent_presets,
+            super::invokes::reference_graph_show,
             super::background::app_to_background,
             super::link::invokes::phone_link_state,
             super::link::invokes::phone_link_set_pc,

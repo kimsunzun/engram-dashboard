@@ -70,7 +70,7 @@ pub use queries::{
 };
 pub use settings_screen::{open_settings, OpenSettingsError, SettingsOpened};
 pub use show::{
-    focus_last, open_agent_presets, open_reference_graph, open_unique, reveal_in_library,
+    focus_last, open_agent_presets, open_unique, reveal_in_library, show_in_graph_slot,
     OpenGraphError, ShowSlotError, SlotShown, NO_EMPTY_SLOT_REASON,
 };
 pub use slot_move::{move_slot_to_window, move_slot_to_window_at, SlotMove};

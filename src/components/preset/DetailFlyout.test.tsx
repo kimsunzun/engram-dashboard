@@ -15,12 +15,12 @@ vi.mock('../../api/clientFactory', () => ({
 }))
 const shell = vi.hoisted(() => ({
   run: vi.fn(async (_name: string, _args: unknown): Promise<unknown> => ({})),
-  focusLast: vi.fn(async (_agentId: string): Promise<boolean> => true),
+  agentPlace: vi.fn(async (_agentId: string): Promise<string> => 'slot'),
 }))
 vi.mock('../../api/libraryScreenCommand', () => ({
   runLibraryScreenCommand: (name: string, args: unknown) => shell.run(name, args),
-  focusLast: (agentId: string) => shell.focusLast(agentId),
 }))
+vi.mock('../../api/agentPlace', () => ({ showAgentPlace: (agentId: string) => shell.agentPlace(agentId) }))
 
 import { BusCommandError } from '../../api/agentClient'
 import type { LibraryReadOk, PresetGetOk, PresetPreviewFolderOk } from '../../api/busTypes'
@@ -142,8 +142,8 @@ beforeEach(() => {
   resetLibraryViewStoreForTest()
   shell.run.mockReset()
   shell.run.mockImplementation(async () => ({}))
-  shell.focusLast.mockReset()
-  shell.focusLast.mockImplementation(async () => true)
+  shell.agentPlace.mockReset()
+  shell.agentPlace.mockImplementation(async () => 'slot')
   daemon.answers.clear()
   daemon.answers.set(`preset.get ${ROOT}`, ROOT_VIEW)
   daemon.answers.set('preset.get team/inner.yaml', preset('team/inner.yaml', { instructions: [{ path: 'team/x.md', line: 2 }] }))
@@ -488,12 +488,12 @@ describe('DetailFlyout — the row menu and the double-click', () => {
     expect(screen.getByText(/^s\.yaml could not be shown in the library: /)).toBeTruthy()
   })
 
-  it("the card's agent link follows the agent-link rule: no open preset slot → the agent tree row (agentTree.select)", async () => {
+  it("the card's agent link follows the agent-link rule: no open preset window or slot → the agent tree row (agentTree.select)", async () => {
     const answer = daemon.busCommand.getMockImplementation()!
     daemon.busCommand.mockImplementation(async (name, args) =>
       name === 'library.read' ? { ...readOk('team/rules.md'), agents_direct: [{ id: 'a-7', name: 'reviewer' }] } : answer(name, args),
     )
-    shell.focusLast.mockImplementation(async () => false)
+    shell.agentPlace.mockImplementation(async () => 'none')
     const select = vi.fn(async (_args: unknown) => ({ selected: true }))
     register({ id: 'agentTree.select', title: () => 'select', category: 'agent', run: args => select(args) })
     await mount({}, editor => <div data-library-slot="2">{editor}</div>)
@@ -511,7 +511,7 @@ describe('DetailFlyout — the row menu and the double-click', () => {
     })
     fireEvent.click(within(card()!).getByRole('button', { name: 'reviewer' }))
     await advance()
-    expect(shell.focusLast.mock.calls).toEqual([['a-7']])
+    expect(shell.agentPlace.mock.calls).toEqual([['a-7']])
     expect(select.mock.calls).toEqual([[{ agent: 'a-7' }]])
     expect(within(card()!).queryByText(/no open preset slot/i)).toBeNull()
   })

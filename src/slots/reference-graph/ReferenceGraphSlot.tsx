@@ -1,4 +1,5 @@
-// Reference graph slot (ADR-0428) — draws the asset library's reference graph and keeps it current.
+// Reference graph (ADR-0428) — draws the asset library's reference graph and keeps it current, in a slot and in the graph window
+//   (`src/pages/ReferenceGraphPage.tsx`, ADR-0591).
 // ★Read-only★: the only daemon commands it sends are `library.referenceGraph` (the graph) and `library.refresh` (the Refresh
 //   button, whose scan then raises the changed signal); it never calls a write command. A node's right-click "Go to location" moves
 //   another screen only — the shell's `libraryView.reveal` or the agent-link rule (`nodeMenu.ts`); what it could not do shows in
@@ -6,8 +7,8 @@
 // ADR-0427: every fact (problems, unused, mount state) comes from the daemon; this folder computes only screen state —
 //   coordinates (layout.ts), selection / focus / search / filters (viewState.ts), the anchor rule (anchor.ts) and what changed (diff.ts).
 // Wiring: graphSource.ts re-fetches on the triggers of `../libraryTriggers.ts` and hands every reply to `applyReply` below.
-// LLM path (`referenceGraph.show`): each mounted viewer registers a random instance id for its slot, reports pointer-down and
-//   wheel touches, and takes the request the shell holds for its slot (showChannel.ts) — on the shell's event and right after
+// LLM path (`referenceGraph.show`): each mounted viewer registers a random instance id for its viewer id, reports pointer-down and
+//   wheel touches, and takes the request the shell holds for it (showChannel.ts) — on the shell's event and right after
 //   registering, so a viewer still mounting gets it too. A request taken before the first graph, or naming a node the graph does
 //   not have yet, waits for the next graph (applyShow).
 
@@ -42,6 +43,8 @@ import type { GraphNodeKind, LibraryReferenceGraphOk } from '../../api/busTypes'
 import type { GraphShowRequest } from '../../api/layoutTypes'
 import { agentClient } from '../../api/clientFactory'
 import { showAgentLink } from '../../commands/agentLinks'
+import { isKeymapInstalled } from '../../commands/keybindings'
+import { GRAPH_NODE_KEYS } from '../../commands/referenceGraphCommands'
 import type { KeyContext } from '../../commands/registry'
 import { Button, IconButton } from '../../components/ui/Button'
 import { Chip } from '../../components/ui/Chip'
@@ -49,6 +52,7 @@ import ContextMenu, { type ContextMenuPlace } from '../../components/ui/ContextM
 import { SearchField } from '../../components/ui/Field'
 import { t, type StringKey } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
+import { classifyKeydown } from '../../keymap/keyEvent'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import { isMenuKey } from '../../lib/contextMenuKey'
 import { escapeControls } from '../../lib/launchText'
@@ -138,20 +142,30 @@ interface NodeMenu {
   location: NodeLocation
 }
 
+/** What a key does to a focused node where no keymap runs (a light window); keys the user changed do not apply there. `null` = not ours. */
+// ADR-0591 · ADR-0505
+function nodeKey(e: KeyboardEvent): 'activate' | 'focus' | null {
+  const verdict = classifyKeydown(e, { open: false })
+  const isOneOf = (keys: string[]) => verdict.kind === 'key' && verdict.candidates.some(key => keys.includes(key))
+  if (isOneOf(GRAPH_NODE_KEYS.activate)) return 'activate'
+  return isOneOf(GRAPH_NODE_KEYS.focus) ? 'focus' : null
+}
+
 function stopContextMenu(e: ReactMouseEvent) {
   e.preventDefault()
   e.stopPropagation()
 }
 
-export default function ReferenceGraphSlot({ slotId }: { slotId: string }) {
+/** `viewerId` = the slot's id, or the graph window's viewer id (`showChannel.ts`). */
+export default function ReferenceGraphSlot({ viewerId }: { viewerId: string }) {
   return (
     <ReactFlowProvider>
-      <GraphView slotId={slotId} />
+      <GraphView viewerId={viewerId} />
     </ReactFlowProvider>
   )
 }
 
-function GraphView({ slotId }: { slotId: string }) {
+function GraphView({ viewerId }: { viewerId: string }) {
   const lang = useLanguage()
   const rf = useReactFlow<GraphFlowNode>()
   const rootRef = useRef<HTMLDivElement>(null)
@@ -319,7 +333,7 @@ function GraphView({ slotId }: { slotId: string }) {
     let alive = true
     const take = () => {
       graphShowChannel
-        .take(slotId, instance)
+        .take(viewerId, instance)
         .then(request => {
           if (alive && request !== null) applyShowRef.current(request)
         })
@@ -327,27 +341,27 @@ function GraphView({ slotId }: { slotId: string }) {
     }
     // The first take waits for both: registered (the shell hands a request only to the registered instance) and listening
     //   (a notice emitted before the listener is attached is lost — the same rule as viewStore's pull after listen).
-    const sub = graphShowChannel.onRequest(slotId, take)
-    Promise.all([sub.ready, graphShowChannel.register(slotId, instance)])
+    const sub = graphShowChannel.onRequest(viewerId, take)
+    Promise.all([sub.ready, graphShowChannel.register(viewerId, instance)])
       .then(take)
       .catch((e: unknown) => console.warn('[referenceGraph] registering the viewer or listening for its requests failed:', e))
     return () => {
       alive = false
       sub.off()
       graphShowChannel
-        .unregister(slotId, instance)
+        .unregister(viewerId, instance)
         .catch((e: unknown) => console.warn('[referenceGraph] unregistering the viewer failed:', e))
     }
-  }, [slotId])
+  }, [viewerId])
 
   const touches = useMemo(
     () =>
       createTouchReporter(atMs => {
         graphShowChannel
-          .touch(slotId, instanceRef.current, atMs)
+          .touch(viewerId, instanceRef.current, atMs)
           .catch((e: unknown) => console.warn('[referenceGraph] reporting a touch failed:', e))
       }),
-    [slotId],
+    [viewerId],
   )
   useEffect(() => () => touches.dispose(), [touches])
 
@@ -563,12 +577,20 @@ function GraphView({ slotId }: { slotId: string }) {
     }
   }, [])
 
-  /** The Menu key or Shift+F10 on a focused node opens its menu; its other keys are keymap rows (above). */
+  /** The Menu key or Shift+F10 on a focused node opens its menu; its other keys are keymap rows (above), or with no keymap answered here. */
   const onCanvasKeyDown = (event: ReactKeyboardEvent) => {
-    if (!isMenuKey(event.key, event.shiftKey)) return
     const el = (event.target as HTMLElement).closest<HTMLElement>('.react-flow__node')
     const id = el?.dataset.id
     if (el == null || id === undefined) return
+    if (!isMenuKey(event.key, event.shiftKey)) {
+      const act = isKeymapInstalled() ? null : nodeKey(event.nativeEvent)
+      if (act === null || graphRef.current?.nodes.has(id) !== true) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (act === 'activate') dispatch({ type: 'click', id })
+      else onFocus(id)
+      return
+    }
     // The node's rectangle, not a point: a point with no room below flips to just above itself, over the node.
     const box = el.getBoundingClientRect()
     if (openNodeMenu(id, { rect: { left: box.left, top: box.top, right: box.right, bottom: box.bottom } }, el)) {

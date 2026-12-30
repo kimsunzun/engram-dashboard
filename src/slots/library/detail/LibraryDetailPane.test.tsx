@@ -9,8 +9,8 @@ vi.mock('../../../api/clientFactory', () => ({
 }))
 const os = vi.hoisted(() => ({ openPath: vi.fn(async (_file: unknown): Promise<unknown> => ({ outcome: 'opened' })) }))
 vi.mock('../../../api/localOs', () => ({ openPath: (file: unknown) => os.openPath(file) }))
-const shell = vi.hoisted(() => ({ focusLast: vi.fn(async (_agentId: string): Promise<boolean> => true) }))
-vi.mock('../../../api/libraryScreenCommand', () => ({ focusLast: (agentId: string) => shell.focusLast(agentId) }))
+const shell = vi.hoisted(() => ({ agentPlace: vi.fn(async (_agentId: string): Promise<string> => 'window') }))
+vi.mock('../../../api/agentPlace', () => ({ showAgentPlace: (agentId: string) => shell.agentPlace(agentId) }))
 const graph = vi.hoisted(() => ({ show: vi.fn(async (_target: unknown): Promise<void> => {}) }))
 vi.mock('../../../commands/referenceGraphCommands', async importOriginal => ({
   ...(await importOriginal<typeof import('../../../commands/referenceGraphCommands')>()),
@@ -153,8 +153,8 @@ beforeEach(() => {
   daemon.busCommand.mockImplementation(async () => ({}))
   os.openPath.mockReset()
   os.openPath.mockImplementation(async () => ({ outcome: 'opened' }))
-  shell.focusLast.mockReset()
-  shell.focusLast.mockImplementation(async () => true)
+  shell.agentPlace.mockReset()
+  shell.agentPlace.mockImplementation(async () => 'window')
   graph.show.mockReset()
   graph.show.mockImplementation(async () => {})
 })
@@ -432,21 +432,21 @@ describe('LibraryDetailPane — the reference links (PRD R15 · SD17)', () => {
     expect(actions.reveal).toHaveBeenNthCalledWith(2, 'team/outer.yaml')
   })
 
-  it("an agent name shows that agent's open preset slot by its id (slot.focusLast); none open changes nothing here", async () => {
+  it("an agent name shows that agent's open preset window or slot by its id (show_agent_place); none open changes nothing here", async () => {
     readsFrom({
       'team/a.md': readOk('team/a.md', {
         agents_direct: [{ id: 'id-7', name: 'reviewer' }],
         agents_indirect: [{ id: 'id-9', name: 'writer' }],
       }),
     })
-    shell.focusLast.mockImplementation(async () => false)
+    shell.agentPlace.mockImplementation(async () => 'none')
     const { actions } = renderPane(view(['team/a.md'], ['instruction']))
     await openToggles(['detail.agents'])
     await advance(READ_SETTLE_MS)
     fireEvent.click(screen.getByRole('button', { name: 'reviewer' }))
     fireEvent.click(screen.getByRole('button', { name: 'writer (indirect)' }))
     await advance(0)
-    expect(shell.focusLast.mock.calls).toEqual([['id-7'], ['id-9']])
+    expect(shell.agentPlace.mock.calls).toEqual([['id-7'], ['id-9']])
     expect(actions.reveal).not.toHaveBeenCalled()
     expect(actions.select).not.toHaveBeenCalled()
     expect(actions.navigate).not.toHaveBeenCalled()
@@ -463,7 +463,7 @@ describe('LibraryDetailPane — the status line for refused or empty actions', (
 
   it('an agent with no open preset slot says so', async () => {
     withRefs()
-    shell.focusLast.mockImplementation(async () => false)
+    shell.agentPlace.mockImplementation(async () => 'none')
     renderPane(view(['team/a.md'], ['instruction']))
     await openToggles(['detail.agents'])
     await advance(READ_SETTLE_MS)
@@ -472,9 +472,9 @@ describe('LibraryDetailPane — the status line for refused or empty actions', (
     expect(screen.getByRole('status').textContent).toBe('No preset slot is open for this agent.')
   })
 
-  it("a refused reveal, focusLast or toggle write shows its reason", async () => {
+  it("a refused reveal, agent link or toggle write shows its reason", async () => {
     withRefs()
-    shell.focusLast.mockImplementation(async () => {
+    shell.agentPlace.mockImplementation(async () => {
       throw refusal('not-found')
     })
     const { actions } = renderPane(view(['team/a.md'], ['instruction']))
@@ -909,9 +909,9 @@ describe('LibraryDetailPane — round 1: graph NOT_FOUND and the agent-link rule
     expect(screen.getByRole('status').textContent).toBe('Not in the reference graph')
   })
 
-  it('an agent with no open preset slot selects its agent tree row (agentTree.select); selected: false says so', async () => {
+  it('an agent with no open preset window or slot selects its agent tree row (agentTree.select); selected: false says so', async () => {
     readsFrom({ 'team/a.md': readOk('team/a.md', { agents_direct: [{ id: 'id-7', name: 'reviewer' }] }) })
-    shell.focusLast.mockImplementation(async () => false)
+    shell.agentPlace.mockImplementation(async () => 'none')
     let answer = { selected: true }
     const select = vi.fn(async () => answer)
     register({ id: 'agentTree.select', title: () => 'select', run: select })
@@ -920,7 +920,7 @@ describe('LibraryDetailPane — round 1: graph NOT_FOUND and the agent-link rule
     await advance(READ_SETTLE_MS)
     fireEvent.click(screen.getByRole('button', { name: 'reviewer' }))
     await advance(0)
-    expect(shell.focusLast).toHaveBeenCalledWith('id-7')
+    expect(shell.agentPlace).toHaveBeenCalledWith('id-7')
     expect(select).toHaveBeenCalledWith({ agent: 'id-7' }, { human: true })
     expect(screen.queryByRole('status')).toBeNull()
 

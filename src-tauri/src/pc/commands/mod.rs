@@ -2,6 +2,8 @@
 //! A changed name, argument or answer of such an invoke changes in `crate::mobile::invokes` too: a PC build does not compile that file, `src/device/phoneInvokes.test.ts` compares the two.
 // ADR-0551
 
+// The place that shows an agent, for a press on its name (`crate::agent_place`).
+pub mod agent_place;
 // The person's way to an agent's preset window (`crate::agent_presets_window`).
 pub mod agent_presets;
 pub mod autostart;
@@ -17,6 +19,8 @@ pub mod local_os;
 pub mod main_ui;
 // ADR-0525: the quit held for unwritten preset edit drafts.
 pub mod quit_drafts;
+// A request to a graph viewer, and the graph window's own (`crate::reference_graph_window`).
+pub mod reference_graph;
 // Invoke `toggle_slot_expand` (ADR-0574).
 pub mod slot_expand;
 // Snap layout overlay invoke `report_max_button_rect` (TRD S26-window-chrome §8-4) — behind the shell feature `snap-overlay` (default off ·

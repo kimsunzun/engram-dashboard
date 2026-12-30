@@ -23,6 +23,7 @@ import { reportFirstPaint } from '../theme/firstPaint'
 import { installUiSettings } from '../theme/uiSettings'
 import AgentPresetsPage from './AgentPresetsPage'
 import LaunchBlockedPage from './LaunchBlockedPage'
+import ReferenceGraphPage from './ReferenceGraphPage'
 
 /** The hash route the shell opens a light window on (`LIGHT_WINDOW_URL`). */
 export const LIGHT_WINDOW_ROUTE = '#/light-window'
@@ -40,6 +41,8 @@ function kindOf({ key, name }: LightWindowView, props: LightWindowKindProps) {
       return <LaunchBlockedPage {...props} />
     case 'agent-presets':
       return <AgentPresetsPage {...props} agentId={key.agent} name={name} />
+    case 'reference-graph':
+      return <ReferenceGraphPage {...props} />
   }
 }
 
