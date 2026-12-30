@@ -56,5 +56,5 @@ The user (2026-12-28): all by convention, all agreed keys registered. Source: `.
 The whole window zooms, not one slot; a zoom per slot is not wanted (「구지 각각하면 복잡해지니 할 필요가 없음」). Pictures shown: `zoom-indicator-mocks.html`.
 
 - After a zoom key the percentage alone shows for a moment and goes by itself: 「저절로 떳다가 사라지는게 맞지」. 1.5 s, and each further press starts the 1.5 s again (Chrome, `zoom_bubble_view.cc` `kBubbleCloseDelayDefault`, `zoom_bubble_view.h` `Refresh`).
-- No magnifier icon (「돋보기 아이콘 빼고」) and no -, + and Reset in it. This departs from Chrome, whose bubble has the three buttons and whose icon stays while the zoom is not the default.
+- No magnifier icon (「돋보기 아이콘 빼고」); Chrome keeps one while the zoom is not the default. The buttons -, + and Reset were left out at first and are decided since 2026-12-31, with Ctrl+wheel: 「어쨋든 크롬하고 동일하게 하면 될듯.」 (ADR-0595).
 - The zoom by hand is a setting: 「비율 수동조절? 은 옵션에 있는게 맞아보이고.」 As proposed to the user and agreed: a default zoom for all windows, to which Ctrl+0 goes back; the keys still change only the window they are pressed in (VS Code `window.zoomLevel`, "the default zoom level for all windows", and `window.zoomPerWindow`; Chrome's settings have "Page zoom"). To settle in its design: what a changed default does to a window that was zoomed by key.
