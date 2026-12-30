@@ -32,10 +32,10 @@ Lines marked (check) were concluded, not seen in the code or on the screen: the 
 | Kind | Title in the row | First size | How many |
 |---|---|---|---|
 | Presets | Presets - <agent> | 420 x 520 | one per agent |
-| Reference graph | Reference graph | 960 x 640 | one |
+| Reference graph | Reference graph | 970 x 750 (D16) | one |
 | Launch blocked | Launch blocked - <agent> | 420 x 520 | one per agent |
 
-The OS title adds " - Engram" (PRD S25 SD42). Sizes = the mocks the user chose from.
+The OS title adds " - Engram" (PRD S25 SD42). Sizes = D16.
 
 **D4. Place** (user: right of what was pressed, else left, else the middle of the window that asked). One pure function in `light_window.rs`, replacing `place_block_window`:
 - What is kept free = the row for Presets and Launch blocked, the whole asking window for the graph. Top edges level, gap 4 px (today's value).
@@ -90,14 +90,14 @@ Who is served:
 
 | Name (proposal) | Size | Used by | Basis (`docs/research/window-size-steps-2026-12-30.md`) |
 |---|---|---|---|
-| `tooltip` | at most 320 wide, wraps | names, short reasons | Windows and Material use 320, most web systems 240 to 288 |
+| `tooltip` | at most 320 wide, wraps | names, short reasons | Windows (WinUI `ToolTipMaxWidth` 320). Others differ: Material 200 for a plain and 320 for a rich one, Chrome on a PC 800, most web systems 240 to 288 |
 | `card` | 360 wide, as high as its content | an item's summary | today's detail card; no outside source |
 | `dialog` | 400 wide, as high as its content | questions | today's default; inside Windows 320 to 548 and Material 280 to 560 |
 | `narrow` | 420 x 520 | Presets, Launch blocked | the mocks the user chose from |
 | `normal` | 720 x 500 | windows with tabs | today's pop-out |
-| `large` | 970 x 750 | settings; the reference graph if the user agrees (open, the chosen mock is 960 x 640) | ADR-0587 on the S100 branch |
+| `large` | 970 x 750 | settings, the reference graph | the user's choice for settings (ADR-0587 on the S100 branch); for the graph it replaces the 960 x 640 of the mock |
 
-S102 makes the table for windows and uses `narrow` and `large`. `tooltip` and `card` come with T-391. Existing dialogs keep their widths.
+S102 makes the table for windows and uses `narrow` and `large`. `tooltip` and `card` come with T-391. Existing dialogs keep their widths. The user fixed the table on 2026-12-30, to be changed after seeing the real windows: 「그냥 이대로 픽스하고 나중에 보고 이상하면 수정하던가」.
 
 ## S100
 
