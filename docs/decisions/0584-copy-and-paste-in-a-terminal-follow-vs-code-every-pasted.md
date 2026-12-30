@@ -1,7 +1,7 @@
 # ADR-0584: Copy and paste in a terminal follow VS Code, every pasted text is cleaned, and paste stays the person's
 
-- Status: Accepted (2026-12-29, basis: the settled list of the user's shortcuts, quoted below; the rest its TRD, passed in review; decision 4 is Claude's, decision pending)
-- Related: ADR-0568 (the keys and their bar) · ADR-0505 and ADR-0526 (keymap) · ADR-0513 (hidden confirmations) · ADR-0528 (human-only rows) · ADR-0567 (what the ring keeps) · ADR-0055 (LLM control) · `docs/process/S90-shell-refactor/trd-terminal-copy-paste.md`
+- Status: Accepted (2026-12-29, basis: the settled list of the user's shortcuts, quoted below; the rest its TRD, passed in review; decision 4 is Claude's, decision pending) · partly replaced by ADR-0597 (decision 7 and the entries of the menu: copy and paste are keys only)
+- Related: ADR-0568 (the keys and their bar) · ADR-0505 and ADR-0526 (keymap) · ADR-0513 (hidden confirmations) · ADR-0528 (human-only rows) · ADR-0567 (what the ring keeps) · ADR-0055 (LLM control) · `docs/process/S90-shell-refactor/trd-terminal-copy-paste.md` · Amended by ADR-0597 (decision 7 and the entries of the menu: copy and paste are keys only)
 
 ## Context
 Ctrl+C always interrupted, also with text selected, so nothing could be copied from a terminal, and Ctrl+V sent 0x16, which only PowerShell answers. The user wants the keys finished by convention 「관례 벗어나지 말고」 (2026-12-29). A paste into a shell can run commands, and the clipboard is the person's: it may hold a password.
