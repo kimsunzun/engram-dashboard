@@ -51,19 +51,19 @@ The user (2026-12-28): all by convention, all agreed keys registered. Source: `.
 - Likely missing as commands (from a list of ids, not traced): previous tab, tab N, next slot, zoom, full screen, terminal copy / paste. Whether WebView2 takes Ctrl+T, W, N, F, F5 and zoom keys first was not checked.
 - No settings screen for keys in this item; changing a key stays with `keybindings.set` (ADR-0505).
 
-## Feedback on the two test result pages - decided by the user on 2026-12-31, not built
+## Feedback on the two test result pages - decided by the user on 2026-12-31, built (ADR-0595 to 0598; result page `test-result-zoom-terminal-settings.html`)
 
 The answers to `test-result-zoom-percentage.html` and what was said about `test-result-terminal-copy-paste.html`. One batch, on `v0.5.0/feat/zoom-buttons`.
 
 ★A terminal is there for those who want a terminal: it reproduces the original, conveniences go into the chat (JSON)★ (「터미널은 기능을 좋게하고자 하는게 아니라 그냥 터미널 쓰고싶은 사람 쓰라고 하는거라서 재현이 중요함. 편의는 json에 다 때려박으면 되고.」). The original on Windows = Windows Terminal.
 
-1. The zoom box as Chrome's: "120%", [-], [+], [Reset] / [초기화]; held under the pointer (ADR-0595). 「어쨋든 크롬하고 동일하게 하면 될듯.」 Begun.
-2. Ctrl+wheel zooms the window; over the reference graph the graph (ADR-0595). 「난 컨트롤 휠로 확대 축소하는데」 Begun.
-3. The zoom steps are Chrome's 17: 25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500 %, in the drop-down of the default zoom too. 「크롬 단계로 하면 될듯.」 Amends ADR-0578 decision 2 (1.2^level, 58 to 299 %) and ADR-0589 decision 3 (ten steps).
-4. The line under "Default zoom" is VS Code's: "Adjust the default zoom level for all windows" / 「모든 창의 기본 확대/축소 수준을 조정합니다」; no key is named there. Begun.
+1. The zoom box as Chrome's: "120%", [-], [+], [Reset] / [초기화]; held under the pointer (ADR-0595). 「어쨋든 크롬하고 동일하게 하면 될듯.」
+2. Ctrl+wheel zooms the window; over the reference graph the graph (ADR-0595). 「난 컨트롤 휠로 확대 축소하는데」
+3. The zoom steps are Chrome's 17: 25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500 %, in the drop-down of the default zoom too. 「크롬 단계로 하면 될듯.」 ADR-0596.
+4. The line under "Default zoom" is VS Code's: "Adjust the default zoom level for all windows" / 「모든 창의 기본 확대/축소 수준을 조정합니다」; no key is named there.
 5. The number in the box is the window's zoom at that moment, also when an agent changes it: 「동기화 되는게 맞지 않나?」 As Chrome (`zoom_view_controller.cc` `RefreshIfShowing`): the number changes and the 1.5 s start again; a box that is not shown stays away. T-388 (2).
-6. A setting that could not be saved: no red line under its row. The notice band at the top of that window says it once and goes by itself after 15 s (VS Code), the old value comes back as today. For every row of the settings that applies at once; a value typed wrongly (a port) keeps its line under the field. The other bands stay until their ✕. 「옵션에서 뭐 넣었는데 에러문구 고정박는건 아무리 생각해봐도 이상함.」 `../../research/setting-save-failure-2026-12-31.md`. Amends ADR-0548 and settings-ui-conventions 5.
-7. Copy and Paste leave the menu of a terminal slot; the right press goes on opening Engram's menu, with Engram's own entries only. 「engram 필수기능만 넣으면 될것같은데.」 Copy and paste are keys only. Amends ADR-0584 and R51; what only the menu needed goes too (the clipboard plugin with its capability, if nothing else uses it).
+6. A setting that could not be saved: no red line under its row. The notice band at the top of that window says it once and goes by itself after 15 s (VS Code), the old value comes back as today. For every row of the settings that applies at once; a value typed wrongly (a port) keeps its line under the field. The other bands stay until their ✕. 「옵션에서 뭐 넣었는데 에러문구 고정박는건 아무리 생각해봐도 이상함.」 `../../research/setting-save-failure-2026-12-31.md`. ADR-0598; what a typed value does whose save failed is open (tracking T-400).
+7. Copy and Paste leave the menu of a terminal slot; the right press goes on opening Engram's menu, with Engram's own entries only. 「engram 필수기능만 넣으면 될것같은데.」 Copy and paste are keys only. ADR-0597; the clipboard plugin went with it.
 8. Ctrl+V while a syllable is still being composed puts the syllable once and the text after it (T-387 (1)).
 
 Kept as they are: the look of the confirm dialog without a title bar (「유지.」); the question before several lines are pasted, which Windows Terminal and VS Code have; a window zoomed by hand keeps its zoom when the default changes (answer 「확인」 to item 15: ADR-0589 decision 4 is no longer pending); values cut off in a narrow settings window at a large zoom (「그냥 잘리면 되는거잔항」: T-388 (1) goes); blanks doubled while the page is frozen (T-387 (2), xterm's).
