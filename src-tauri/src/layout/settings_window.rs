@@ -10,7 +10,7 @@ use super::manager::{
 use super::types::{LayoutNode, SlotContent, View};
 
 /// The size (logical inner) of a settings window until a person resizes one: the settings page grows no wider than that.
-pub const SETTINGS_WINDOW_SIZE: (f64, f64) = (970.0, 750.0);
+pub const SETTINGS_WINDOW_SIZE: (f64, f64) = crate::window_size::WindowSize::Large.logical();
 
 /// The page's own minimum for a settings window at zoom level 0 (`SETTINGS_WINDOW_MIN` in `src/components/layout/titleRow/metrics.ts` — change both). The page reports the one that is applied; this copy keeps a new window from opening smaller and being widened right after, at level 0 only: a default zoom (ADR-0589) can still widen it.
 pub const SETTINGS_WINDOW_MIN: (f64, f64) = (580.0, 480.0);

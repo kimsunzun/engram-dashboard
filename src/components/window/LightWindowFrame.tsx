@@ -55,7 +55,16 @@ export default function LightWindowFrame({ title, contentRef, className, childre
 
   return (
     <div data-light-window="" style={FRAME}>
-      <div {...dragProps()} data-window-active="true" data-testid="light-title-row" style={TITLE_ROW}>
+      <div
+        {...dragProps()}
+        data-window-active="true"
+        data-testid="light-title-row"
+        // A held Enter presses the focused × again with every repeat (as a held Esc above).
+        onKeyDown={e => {
+          if (e.repeat && e.key === 'Enter') e.preventDefault()
+        }}
+        style={TITLE_ROW}
+      >
         <h1 {...dragProps()} {...MODAL_LIVE} title={title} style={TITLE}>
           {title}
         </h1>
@@ -63,7 +72,7 @@ export default function LightWindowFrame({ title, contentRef, className, childre
           testId="light-window-close"
           name={t('window.captionClose')}
           closesWindow
-          // The second click of a double click would be a second request (as a held Esc below).
+          // The second click of a double click would be a second request (as a held Esc above).
           onPress={e => {
             if (e.detail < 2) close()
           }}

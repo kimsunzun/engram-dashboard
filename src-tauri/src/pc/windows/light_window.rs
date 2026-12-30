@@ -10,13 +10,12 @@ use crate::layout::window_ctl::{self, OsWindowState, WindowAction, WindowControl
 use crate::layout::LayoutState;
 use crate::light_window::{
     is_light_label, place_light_window, ClientFrame, CloseAsk, CloseRequest, LedgerStep,
-    LightPlace, LightWindowHost, LightWindowKey, LightWindows, OpenLightWindow, PortFuture, Screen,
+    LightPlace, LightWindowHost, LightWindowKey, LightWindows, OpenLightWindow, PortFuture,
     EVT_LIGHT_CLOSE, LIGHT_WINDOW_MIN, LIGHT_WINDOW_URL,
 };
 use crate::output_channel::WindowChannelRegistry;
 use crate::pc::windows::window_ctl::{TauriOps, TauriWindowControl};
 use crate::pc::windows::{first_paint, placement};
-use crate::state::landing::MonitorArea;
 use crate::ui_text::Lang;
 
 pub(crate) struct TauriLightWindows {
@@ -52,26 +51,6 @@ impl TauriLightWindows {
 fn os_title(lang: Lang, key: &LightWindowKey, name: &str) -> String {
     match key {
         LightWindowKey::LaunchBlocked(_) => crate::pc::ui_text::launch_blocked_title(lang, name),
-    }
-}
-
-fn screen_of(monitor: &tauri::Monitor) -> Screen {
-    let area = |x, y, w, h| MonitorArea {
-        x,
-        y,
-        w,
-        h,
-        scale: monitor.scale_factor(),
-    };
-    let (at, size, work) = (monitor.position(), monitor.size(), monitor.work_area());
-    Screen {
-        monitor: area(at.x, at.y, size.width, size.height),
-        work: area(
-            work.position.x,
-            work.position.y,
-            work.size.width,
-            work.size.height,
-        ),
     }
 }
 
@@ -132,23 +111,11 @@ impl LightWindowHost for TauriLightWindows {
                     .map(|frame| (Some(*anchor), Some(frame)))
             })
             .unwrap_or_else(|| (None, self.frame_of(&request.owner)));
-        let screens: Vec<Screen> = self
-            .app
-            .available_monitors()
-            .inspect_err(
-                |e| tracing::warn!(error = %e, "light window: could not read the monitor list"),
-            )
-            .unwrap_or_default()
-            .iter()
-            .map(screen_of)
-            .collect();
-        let primary = self.app.primary_monitor().ok().flatten();
         let size = request.key.first_size();
         let place = place_light_window(
             anchor,
             frame,
-            &screens,
-            primary.as_ref().map(screen_of),
+            &placement::desk(&self.app),
             size,
             request.zoom_level,
         );

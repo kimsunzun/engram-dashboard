@@ -98,6 +98,13 @@ describe('LightWindowFrame', () => {
     expect(close).toHaveBeenCalledTimes(1)
   })
 
+  // The browser presses a focused button at every Enter keydown that is not prevented; jsdom does not, so the prevention is what is read.
+  it('takes an Enter held on × once', () => {
+    render(<Window />)
+    expect(fireEvent.keyDown(x(), { key: 'Enter' }), 'the first press goes through').toBe(true)
+    expect(fireEvent.keyDown(x(), { key: 'Enter', repeat: true })).toBe(false)
+  })
+
   it('a press elsewhere or a lost focus closes nothing', () => {
     render(<Window />)
     fireEvent.mouseDown(document.body)

@@ -16,11 +16,11 @@ pub struct MonitorArea {
 }
 
 impl MonitorArea {
-    fn usable(self) -> bool {
+    pub(crate) fn usable(self) -> bool {
         self.scale.is_finite() && self.scale > 0.0
     }
 
-    fn rect(self) -> PhysicalRect {
+    pub(crate) fn rect(self) -> PhysicalRect {
         PhysicalRect {
             x: f64::from(self.x),
             y: f64::from(self.y),
@@ -37,7 +37,7 @@ pub struct Display {
     pub work: MonitorArea,
 }
 
-/// What placing a settings window needs to know of the screens — read outside every lock.
+/// What placing a settings window or a light window (`crate::light_window`) needs to know of the screens — read outside every lock.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Desk {
     pub displays: Vec<Display>,
@@ -67,7 +67,8 @@ impl Desk {
         self.displays.iter().map(|d| d.monitor).collect()
     }
 
-    fn primary(&self) -> Option<Display> {
+    /// The primary display, else the first usable one.
+    pub(crate) fn primary(&self) -> Option<Display> {
         let usable = |d: &&Display| d.work.usable();
         self.displays
             .get(self.primary)
@@ -95,6 +96,17 @@ pub(crate) struct PhysicalRect {
     pub(crate) y: f64,
     pub(crate) w: f64,
     pub(crate) h: f64,
+}
+
+/// The share of the free height that stands above a window centred over another (ui-conventions C61).
+const ABOVE_MIDDLE: f64 = 0.45;
+
+/// The top left of a window of physical size `w` × `h` over the middle of `over`; it can lie off the work area.
+pub(crate) fn over_middle(over: PhysicalRect, (w, h): (f64, f64)) -> (f64, f64) {
+    (
+        over.x + (over.w - w) / 2.0,
+        over.y + (over.h - h) * ABOVE_MIDDLE,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -311,7 +323,7 @@ pub(crate) enum Asking {
     Nowhere,
 }
 
-/// The place of a settings window of logical size `size` that opens over `asking`: centred on it with 45 % of the free height above, whole in the work area of the monitor `asking` lies on most, cut to it if larger. An `asking` on no monitor counts as the primary work area. `None` = no monitor is known.
+/// The place of a settings window of logical size `size` that opens over `asking`: centred on it ([`over_middle`]), whole in the work area of the monitor `asking` lies on most, cut to it if larger. An `asking` on no monitor counts as the primary work area. `None` = no monitor is known.
 pub(crate) fn place_settings_window(
     asking: Asking,
     size: (f64, f64),
@@ -346,8 +358,7 @@ pub(crate) fn place_settings_window(
     let (max_w, max_h) = room(work, frame);
     let w = size.0.max(SETTINGS_WINDOW_MIN.0).min(max_w);
     let h = size.1.max(SETTINGS_WINDOW_MIN.1).min(max_h);
-    let x = over.x + (over.w - (w * work.scale + frame.0)) / 2.0;
-    let y = over.y + (over.h - (h * work.scale + frame.1)) * 0.45;
+    let (x, y) = over_middle(over, (w * work.scale + frame.0, h * work.scale + frame.1));
     WindowBounds::new(x.round(), y.round(), w, h).map(|bounds| whole_in(bounds, work, frame))
 }
 

@@ -47,6 +47,7 @@ globalThis.IntersectionObserver = class {
 import type { AgentPresetsOk, PresetGetOk } from '../api/busTypes'
 import { __resetRegistryForTest } from '../commands/registry'
 import { PROBLEM_LIST_MAX_HEIGHT } from '../components/preset/ProblemList'
+import { SEARCH_DELAY_MS } from '../components/preset/SearchList'
 import { resetAgentPresetsCollapseForTest } from '../slots/agent-presets/agentPresetsCollapse'
 import { clearLibraryQueriesForTest } from '../slots/library/libraryQueries'
 import LightWindowPage from './LightWindowPage'
@@ -116,9 +117,9 @@ const editor = () => document.querySelector<HTMLElement>('[data-agent-target]')
 const shellReasons = () =>
   [...document.querySelectorAll('[data-launch-blocked-reasons] li')].map(li => li.textContent)
 
-async function advance() {
+async function advance(ms = 0) {
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(ms)
   })
 }
 
@@ -584,6 +585,98 @@ describe('LaunchBlockedPage — closing', () => {
       if (done) await change.resolve({})
       else await change.reject(new Error('no such folder'))
       expect(settled()).toEqual([{ ask: 1, close: done }])
+    })
+
+    function sendFolder() {
+      const field = screen.getByDisplayValue(/D:.work/)
+      fireEvent.change(field, { target: { value: 'D:/other' } })
+      fireEvent.keyDown(field, { key: 'Enter' })
+    }
+    const sendDetach = () => fireEvent.click(within(row('review.yaml')).getByRole('button', { name: 'Remove review.yaml' }))
+
+    // The failed edit is over before the older one, so nothing of it is on its way when the wait ends.
+    it('an edit sent during the wait that fails before the older one is done keeps the window open: a folder change during a preset edit', async () => {
+      await mount()
+      const detach = holdBack('agent.detachPreset')
+      const change = holdBack('agent.setWorkspace')
+      sendDetach()
+      await advance()
+      ask(1)
+      await advance()
+      sendFolder()
+      await advance()
+      await change.reject(new Error('no such folder'))
+      expect(settled()).toEqual([])
+      await detach.resolve({ ...agentView(AGENT, 'reviewer'), presets: [] })
+      expect(settled()).toEqual([{ ask: 1, close: false }])
+      expect(document.body.textContent).toContain('no such folder')
+    })
+
+    it('the same, a preset edit during a folder change', async () => {
+      await mount()
+      const detach = holdBack('agent.detachPreset')
+      const change = holdBack('agent.setWorkspace')
+      sendFolder()
+      await advance()
+      ask(1)
+      await advance()
+      sendDetach()
+      await advance()
+      await detach.reject(new Error('disk full'))
+      expect(settled()).toEqual([])
+      await change.resolve({})
+      expect(settled()).toEqual([{ ask: 1, close: false }])
+      expect(document.body.textContent).toContain('disk full')
+    })
+
+    describe('a relink', () => {
+      const clean = { fixed: [{ from: 'team/gone.yaml', to: 'team/new.yaml' }], more: 0, written: [], skipped: [], stopped: null }
+
+      it.each<[string, { answer?: object; refused?: string; drafts?: string }, boolean, string]>([
+        ['clean', {}, true, 'Relinked'],
+        ['with a file it could not rewrite', { answer: { skipped: [{ path: 'other', code: 'library-unavailable', args: {} }] } }, false, '1 file could not be rewritten'],
+        [
+          'stopped before the end',
+          { answer: { stopped: { path: 'team/q.yaml', code: 'write-failed', args: {}, message: 'disk full' } } },
+          false,
+          'Stopped before the end',
+        ],
+        ['whose drafts did not follow', { drafts: 'map refused' }, false, 'Unsaved drafts still name the old paths: map refused'],
+        ['refused', { refused: 'link down' }, false, 'Not relinked: link down'],
+      ])('%s: closes only with nothing to read', async (_case, { answer, refused, drafts }, closed, line) => {
+        const missing = { kind: 'missing', item: 'team/gone.yaml', via: [], code: 'not-found', args: {} } as const
+        daemon.answers.set(`agent.presets ${AGENT}`, { ...agentView(AGENT, 'reviewer'), presets: ['team/gone.yaml'], problems: [missing] })
+        daemon.answers.set('library.refresh', { errors: [] })
+        daemon.answers.set('library.list', {
+          rows: [{ path: 'team/new.yaml', kind: 'Preset', name: 'new.yaml', references: 0, description: '' }],
+          folders: [],
+          unavailable: [],
+        })
+        const shellAnswer = shell.invoke.getMockImplementation()!
+        shell.invoke.mockImplementation(async (cmd, args) => {
+          if (cmd !== 'draft_apply_map') return shellAnswer(cmd, args)
+          if (drafts !== undefined) throw new Error(drafts)
+          return { map: {} }
+        })
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        // The result list draws only the rows that fit.
+        vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600)
+        await mount()
+        const relink = holdBack('library.relink')
+        fireEvent.click(within(row('gone.yaml')).getByRole('button', { name: 'Relink gone.yaml' }))
+        const popover = screen.getByRole('dialog')
+        await advance(SEARCH_DELAY_MS)
+        await advance()
+        fireEvent.click(within(popover).getAllByRole('option')[0])
+        await advance()
+        ask(1)
+        await advance()
+        expect(settled()).toEqual([])
+        if (refused !== undefined) await relink.reject(new Error(refused))
+        else await relink.resolve({ ...clean, ...answer })
+        expect(screen.getByRole('status').textContent).toContain(line)
+        expect(settled()).toEqual([{ ask: 1, close: closed }])
+      })
     })
 
     it('a folder typed and not sent holds nothing, and Esc in the field gives the typing up first', async () => {

@@ -8,7 +8,7 @@ pub enum WindowSize {
     Narrow,
     /// A window with tabs.
     Normal,
-    /// A page with a list at its side, a graph.
+    /// A page with a list at its side (the settings), a graph.
     Large,
 }
 

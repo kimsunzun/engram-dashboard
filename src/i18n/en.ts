@@ -796,11 +796,11 @@ export const en = {
     codexWorkingFolderUnsafe: 'codex terminal mode cannot start in this working folder',
     blockUnknown: 'refused ({code})',
   },
-  // The launch-block window (`src/pages/LaunchBlockedPage.tsx`) — its reasons are `launch.*` lines.
   // The small windows with one content (`pages/LightWindowPage.tsx`).
   lightWindow: {
     readFailed: 'Could not read what this window shows.',
   },
+  // The launch-block window (`src/pages/LaunchBlockedPage.tsx`) — its reasons are `launch.*` lines.
   launchBlocked: {
     title: 'Launch blocked',
     windowTitle: 'Launch blocked - {agent}',

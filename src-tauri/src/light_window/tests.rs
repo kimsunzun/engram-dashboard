@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 
 use super::testing::FakeHost;
 use super::*;
+use crate::state::landing::MonitorArea;
 
 // ── The ledger ──
 
@@ -303,16 +304,24 @@ fn area(x: i32, y: i32, w: u32, h: u32, scale: f64) -> MonitorArea {
 }
 
 /// A monitor without a taskbar.
-fn bare(x: i32, y: i32, w: u32, h: u32, scale: f64) -> Screen {
+fn bare(x: i32, y: i32, w: u32, h: u32, scale: f64) -> Display {
     let monitor = area(x, y, w, h, scale);
-    Screen {
+    Display {
         monitor,
         work: monitor,
     }
 }
 
-fn screen() -> Screen {
+fn screen() -> Display {
     bare(0, 0, 1920, 1080, 1.0)
+}
+
+/// The first display is the primary one.
+fn desk(displays: impl Into<Vec<Display>>) -> Desk {
+    Desk {
+        displays: displays.into(),
+        ..Desk::default()
+    }
 }
 
 const FRAME: ClientFrame = ClientFrame {
@@ -331,10 +340,9 @@ fn row_at(x: f64, y: f64, w: f64) -> BlockAnchor {
 fn place(
     anchor: Option<BlockAnchor>,
     frame: Option<ClientFrame>,
-    screens: &[Screen],
-    primary: Option<Screen>,
+    desk: &Desk,
 ) -> Option<(i32, i32)> {
-    place_light_window(anchor, frame, screens, primary, SIZE, 0).map(|at| (at.x, at.y))
+    place_light_window(anchor, frame, desk, SIZE, 0).map(|at| (at.x, at.y))
 }
 
 #[test]
@@ -342,8 +350,7 @@ fn an_anchored_window_sits_right_of_the_row_top_aligned() {
     let at = place(
         Some(row_at(0.0, 200.0, 250.0)),
         Some(FRAME),
-        &[screen()],
-        None,
+        &desk([screen()]),
     );
     assert_eq!(at, Some((100 + 250 + 4, 50 + 200)));
 }
@@ -358,8 +365,7 @@ fn an_anchored_window_with_no_room_on_the_right_goes_left_of_the_row() {
     let at = place(
         Some(row_at(500.0, 0.0, 200.0)),
         Some(frame),
-        &[screen()],
-        None,
+        &desk([screen()]),
     );
     assert_eq!(at, Some((1000 + 500 - 4 - 420, 50)));
 }
@@ -377,8 +383,7 @@ fn a_row_ending_at_the_monitors_right_edge_flips_the_window_left_on_that_monitor
     let at = place(
         Some(row_at(1700.0, 300.0, 218.0)),
         Some(frame),
-        &[screen()],
-        None,
+        &desk([screen()]),
     );
     assert_eq!(at, Some((1700 - 4 - 420, 300)));
 }
@@ -397,8 +402,7 @@ fn with_room_on_neither_side_the_window_goes_over_the_middle_of_the_window_that_
     let at = place(
         Some(row_at(200.0, 40.0, 400.0)),
         Some(frame),
-        &[narrow],
-        None,
+        &desk([narrow]),
     );
     assert_eq!(at, Some((100 + (700 - 420) / 2, 100 + 126)), "45 % of 280");
 }
@@ -406,7 +410,7 @@ fn with_room_on_neither_side_the_window_goes_over_the_middle_of_the_window_that_
 #[test]
 fn the_taskbar_is_left_out_of_the_room_and_of_the_middle() {
     // A taskbar 48 high at the bottom, then one 60 wide at the right.
-    let bottom = Screen {
+    let bottom = Display {
         work: area(0, 0, 1920, 1032, 1.0),
         ..screen()
     };
@@ -418,17 +422,16 @@ fn the_taskbar_is_left_out_of_the_room_and_of_the_middle() {
     let at = place(
         Some(row_at(0.0, 900.0, 250.0)),
         Some(frame),
-        &[bottom],
-        None,
+        &desk([bottom]),
     );
     assert_eq!(at, Some((354, 1032 - 520)));
     assert_eq!(
-        place(None, None, &[bottom], Some(bottom)),
+        place(None, None, &desk([bottom])),
         Some(((1920 - 420) / 2, 230)),
         "45 % of 512"
     );
 
-    let right = Screen {
+    let right = Display {
         work: area(0, 0, 1860, 1080, 1.0),
         ..screen()
     };
@@ -436,15 +439,14 @@ fn the_taskbar_is_left_out_of_the_room_and_of_the_middle() {
     let at = place(
         Some(row_at(1200.0, 100.0, 172.0)),
         Some(FRAME),
-        &[right],
-        None,
+        &desk([right]),
     );
     assert_eq!(at, Some((1300 - 4 - 420, 150)));
 }
 
 #[test]
 fn without_an_anchor_the_window_goes_over_the_middle_of_the_frame() {
-    let at = place(None, Some(FRAME), &[screen()], None);
+    let at = place(None, Some(FRAME), &desk([screen()]));
     assert_eq!(at, Some((100 + 600 - 210, 50 + 126)), "45 % of 280");
 }
 
@@ -456,8 +458,7 @@ fn the_size_grows_with_the_zoom_and_decides_the_side_with_it() {
         place_light_window(
             row,
             Some(FRAME),
-            &[bare(0, 0, 1300, 1080, 1.0)],
-            None,
+            &desk([bare(0, 0, 1300, 1080, 1.0)]),
             SIZE,
             zoom,
         )
@@ -472,7 +473,7 @@ fn the_size_grows_with_the_zoom_and_decides_the_side_with_it() {
 
 #[test]
 fn a_window_larger_than_the_work_area_is_cut_to_it() {
-    let small = Screen {
+    let small = Display {
         monitor: area(0, 0, 800, 600, 2.0),
         work: area(0, 0, 800, 560, 2.0),
     };
@@ -486,8 +487,7 @@ fn a_window_larger_than_the_work_area_is_cut_to_it() {
     let at = place_light_window(
         Some(row_at(0.0, 100.0, 100.0)),
         Some(frame),
-        &[small],
-        None,
+        &desk([small]),
         SIZE,
         0,
     )
@@ -503,7 +503,7 @@ fn the_anchor_uses_the_frames_scale_and_the_size_the_landing_monitors() {
         ..FRAME
     };
     let screens = [bare(0, 0, 1920, 1080, 1.5), bare(1920, 0, 1920, 1080, 1.0)];
-    let at = place(Some(row_at(0.0, 100.0, 200.0)), Some(frame), &screens, None);
+    let at = place(Some(row_at(0.0, 100.0, 200.0)), Some(frame), &desk(screens));
     assert_eq!(at, Some((100 + 306, 50 + 150)));
 
     let frame = ClientFrame {
@@ -513,8 +513,7 @@ fn the_anchor_uses_the_frames_scale_and_the_size_the_landing_monitors() {
     let (_, y) = place(
         Some(row_at(0.0, 950.0, 200.0)),
         Some(frame),
-        &[bare(0, 0, 3840, 2160, 2.0)],
-        None,
+        &desk([bare(0, 0, 3840, 2160, 2.0)]),
     )
     .unwrap();
     assert_eq!(y, 2160 - 1040);
@@ -524,7 +523,10 @@ fn the_anchor_uses_the_frames_scale_and_the_size_the_landing_monitors() {
 #[test]
 fn a_minimized_or_unheld_frame_puts_the_window_in_the_middle_of_the_primary_monitor() {
     let primary = bare(1920, 0, 2560, 1440, 1.0);
-    let screens = [screen(), primary];
+    let screens = Desk {
+        primary: 1,
+        ..desk([screen(), primary])
+    };
     let middle = Some((1920 + (2560 - 420) / 2, 414));
     let minimized = ClientFrame {
         x: -32000,
@@ -534,23 +536,20 @@ fn a_minimized_or_unheld_frame_puts_the_window_in_the_middle_of_the_primary_moni
         scale: 1.0,
     };
     let anchor = Some(row_at(10.0, 10.0, 100.0));
-    assert_eq!(
-        place(anchor, Some(minimized), &screens, Some(primary)),
-        middle
-    );
+    assert_eq!(place(anchor, Some(minimized), &screens), middle);
     let unheld = ClientFrame {
         x: -32000,
         y: -32000,
         ..FRAME
     };
-    assert_eq!(place(None, Some(unheld), &screens, Some(primary)), middle);
-    assert_eq!(place(None, None, &screens, Some(primary)), middle);
-    // No primary known: the first usable monitor.
+    assert_eq!(place(None, Some(unheld), &screens), middle);
+    assert_eq!(place(None, None, &screens), middle);
+    // No primary known reads as the first one (`placement::desk`).
     assert_eq!(
-        place(None, None, &screens, None),
+        place(None, None, &desk([screen(), primary])),
         Some(((1920 - 420) / 2, 252))
     );
-    assert_eq!(place(None, None, &[], None), None);
+    assert_eq!(place(None, None, &Desk::default()), None);
 }
 
 #[test]
@@ -558,8 +557,7 @@ fn a_huge_but_finite_anchor_is_clamped_into_the_nearest_monitor() {
     let at = place(
         Some(row_at(1.0e7, 1.0e7, 10.0)),
         Some(FRAME),
-        &[screen()],
-        None,
+        &desk([screen()]),
     );
     assert_eq!(at, Some((1920 - 420, 1080 - 520)));
     let frame = ClientFrame {
@@ -570,7 +568,7 @@ fn a_huge_but_finite_anchor_is_clamped_into_the_nearest_monitor() {
         scale: 1.0,
     };
     assert_eq!(
-        place(None, Some(frame), &[bare(0, 0, 1000, 1000, 1.0)], None),
+        place(None, Some(frame), &desk([bare(0, 0, 1000, 1000, 1.0)])),
         Some((0, 0))
     );
 }

@@ -8,7 +8,7 @@
 //!   step. Events go out after the lock is released, as every layout notice (ADR-0006).
 //! - **Who hears what:** a number's state goes to the windows showing that number (`library-view:updated`), the shared toggles to
 //!   the windows showing any library slot (`library-views:collapse`), the agent preset headers to the windows showing an agent
-//!   preset slot and to every launch-block window — its agent editor has the same heads (`agent-presets:collapse`), and the selection summary to every window (`library-views:selection`) whenever it
+//!   preset slot and to every light window — one can show an agent's editor, which has the same heads (`agent-presets:collapse`), and the selection summary to every window (`library-views:selection`) whenever it
 //!   differs from the one told last — after a view-state write, a shell show, and every model change (the layout notice adapter
 //!   calls [`publish_selection`], since opening, closing or moving a library slot changes the rows). Focus does not change it.
 //! - **One shell-wide selection sequence** orders the summary (ADR-0524 d4): a write that changes a number's selection paths
@@ -145,8 +145,8 @@ pub struct LibraryCollapseNotice {
     pub collapse: BTreeMap<String, bool>,
 }
 
-/// `agent-presets:collapse` — the agent preset headers, sent to the windows showing an agent preset slot and to every launch-block
-/// window (its agent's editor holds the same heads — `commands::library_view`).
+/// `agent-presets:collapse` — the agent preset headers, sent to the windows showing an agent preset slot and to every light window
+/// (one can show an agent's editor, which has the same heads — `commands::library_view`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, TS)]
 #[ts(export)]
 pub struct AgentPresetsNotice {

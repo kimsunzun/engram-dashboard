@@ -21,7 +21,7 @@ use crate::layout::labels::run_marker;
 use crate::layout::window_ctl::OsWindowState;
 use crate::layout::zoom::zoom_factor;
 use crate::layout::MAIN_WINDOW_LABEL;
-use crate::state::landing::MonitorArea;
+use crate::state::landing::{over_middle, Desk, Display, PhysicalRect};
 use crate::window_size::WindowSize;
 
 /// The label prefix of every light window; `capabilities/light-window.json` grants their IPC by the same glob (change them together).
@@ -450,16 +450,6 @@ impl LightTurn<'_> {
 /// The logical px between what was pressed and the window.
 const ANCHOR_GAP: f64 = 4.0;
 
-/// The share of the free height that stands above a centred window (ui-conventions C61).
-const ABOVE_MIDDLE: f64 = 0.45;
-
-/// One monitor: all of it, and the part the taskbar leaves free. Physical px.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Screen {
-    pub monitor: MonitorArea,
-    pub work: MonitorArea,
-}
-
 /// A window's client area in physical px and its scale factor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClientFrame {
@@ -479,37 +469,22 @@ pub struct LightPlace {
     pub h: f64,
 }
 
-fn usable(m: &MonitorArea) -> bool {
-    m.scale.is_finite() && m.scale > 0.0 && m.w > 0 && m.h > 0
+fn holds(area: PhysicalRect, (x, y): (f64, f64)) -> bool {
+    x >= area.x && x < area.x + area.w && y >= area.y && y < area.y + area.h
 }
 
-fn holds(m: &MonitorArea, (x, y): (f64, f64)) -> bool {
-    x >= f64::from(m.x)
-        && x < f64::from(m.x) + f64::from(m.w)
-        && y >= f64::from(m.y)
-        && y < f64::from(m.y) + f64::from(m.h)
-}
-
-fn usable_screen(s: &&Screen) -> bool {
-    usable(&s.monitor) && usable(&s.work)
-}
-
-/// The usable screen whose monitor holds `point`, else the one nearest to it.
-fn nearest(screens: &[Screen], point: (f64, f64)) -> Option<Screen> {
-    let distance = |s: &Screen| {
-        let m = s.monitor;
-        let dx = (f64::from(m.x) - point.0)
-            .max(point.0 - (f64::from(m.x) + f64::from(m.w)))
-            .max(0.0);
-        let dy = (f64::from(m.y) - point.1)
-            .max(point.1 - (f64::from(m.y) + f64::from(m.h)))
-            .max(0.0);
+/// The usable display whose monitor holds `point`, else the one nearest to it.
+fn nearest(displays: &[Display], point: (f64, f64)) -> Option<Display> {
+    let distance = |d: &Display| {
+        let m = d.monitor.rect();
+        let dx = (m.x - point.0).max(point.0 - (m.x + m.w)).max(0.0);
+        let dy = (m.y - point.1).max(point.1 - (m.y + m.h)).max(0.0);
         dx * dx + dy * dy
     };
-    let usable = screens.iter().filter(usable_screen);
+    let usable = displays.iter().filter(|d| d.work.usable());
     usable
         .clone()
-        .find(|s| holds(&s.monitor, point))
+        .find(|d| holds(d.monitor.rect(), point))
         .or_else(|| usable.min_by(|a, b| distance(a).total_cmp(&distance(b))))
         .copied()
 }
@@ -521,14 +496,13 @@ fn nearest(screens: &[Screen], point: (f64, f64)) -> Option<Screen> {
 ///   not fit on the right; with room on neither side over the middle of `frame`. The height never decides the side.
 /// - Without an anchor: over the middle of `frame`.
 /// - With no usable `frame` — not given, minimized (Windows reads about (-32000, -32000) and 0×0 then) or held by no monitor: in the middle of
-///   `primary` (else the first usable screen), and the anchor is dropped.
+///   the primary one ([`Desk::primary`]), and the anchor is dropped.
 /// The anchor unfolds with the frame's scale, the window with its monitor's.
 // ADR-0591 decision 3
 pub fn place_light_window(
     anchor: Option<BlockAnchor>,
     frame: Option<ClientFrame>,
-    screens: &[Screen],
-    primary: Option<Screen>,
+    desk: &Desk,
     size: WindowSize,
     zoom_level: i8,
 ) -> Option<LightPlace> {
@@ -537,9 +511,10 @@ pub fn place_light_window(
             && f.h > 0
             && f.scale.is_finite()
             && f.scale > 0.0
-            && screens
+            && desk
+                .displays
                 .iter()
-                .any(|s| usable_screen(&s) && holds(&s.monitor, centre(f)))
+                .any(|d| d.work.usable() && holds(d.monitor.rect(), centre(f)))
     });
     let pressed = frame.and_then(|f| {
         anchor.map(|a| Pressed {
@@ -550,15 +525,17 @@ pub fn place_light_window(
             gap: ANCHOR_GAP * f.scale,
         })
     });
-    let screen = match (&pressed, &frame) {
-        (Some(p), _) => nearest(screens, ((p.left + p.right) / 2.0, p.top + p.height / 2.0)),
-        (None, Some(f)) => nearest(screens, centre(f)),
-        (None, None) => primary
-            .filter(|s| usable_screen(&s))
-            .or_else(|| screens.iter().find(usable_screen).copied()),
-    }?;
-    let work = Px::of(&screen.work);
-    let scale = screen.work.scale;
+    let area = match (&pressed, &frame) {
+        (Some(p), _) => nearest(
+            &desk.displays,
+            ((p.left + p.right) / 2.0, p.top + p.height / 2.0),
+        ),
+        (None, Some(f)) => nearest(&desk.displays, centre(f)),
+        (None, None) => desk.primary(),
+    }?
+    .work;
+    let work = area.rect();
+    let scale = area.scale;
     let zoom = zoom_factor(zoom_level);
     let (first_w, first_h) = size.logical();
     let w = (first_w * zoom * scale).min(work.w);
@@ -573,16 +550,13 @@ pub fn place_light_window(
         }
     });
     let (x, y) = beside.unwrap_or_else(|| {
-        let over = frame.map_or(work, |f| Px {
+        let over = frame.map_or(work, |f| PhysicalRect {
             x: f64::from(f.x),
             y: f64::from(f.y),
             w: f64::from(f.w),
             h: f64::from(f.h),
         });
-        (
-            over.x + (over.w - w) / 2.0,
-            over.y + (over.h - h) * ABOVE_MIDDLE,
-        )
+        over_middle(over, (w, h))
     });
     Some(LightPlace {
         x: x.min(work.x + work.w - w).max(work.x).round() as i32,
@@ -599,25 +573,6 @@ struct Pressed {
     top: f64,
     height: f64,
     gap: f64,
-}
-
-#[derive(Clone, Copy)]
-struct Px {
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-}
-
-impl Px {
-    fn of(area: &MonitorArea) -> Self {
-        Px {
-            x: f64::from(area.x),
-            y: f64::from(area.y),
-            w: f64::from(area.w),
-            h: f64::from(area.h),
-        }
-    }
 }
 
 fn centre(f: &ClientFrame) -> (f64, f64) {

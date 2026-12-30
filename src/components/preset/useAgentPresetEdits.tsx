@@ -24,7 +24,7 @@ import { invalidateLibrary, putAgentPresetsView, refreshAgentPresets } from '../
 import { installLibraryViewStore, refreshLibraryViewStates } from '../../slots/library/libraryViewStore'
 import { useConfirm } from '../ui/ConfirmDialog'
 import { useCloseHold } from '../window/lightWindow'
-import { sendRelink, usePresetAdding, type AgentAttach, type PresetAdding, type PresetAddingInput, type RelinkSent } from './AddItemsPopover'
+import { relinkWarns, sendRelink, usePresetAdding, type AgentAttach, type PresetAdding, type PresetAddingInput, type RelinkSent } from './AddItemsPopover'
 import { BUILT_IN_DEFAULT } from './agentTarget'
 import type { AgentTargetEdits } from './AgentTargetEditor'
 import type { SectionActions } from './EditorSection'
@@ -439,7 +439,7 @@ export function useAgentPresetEdits({
           }
           return sent
         })
-        hold(relinked.then(() => true, () => false))
+        hold(relinked.then(sent => !relinkWarns(sent), () => false))
         return relinked
       },
     },
