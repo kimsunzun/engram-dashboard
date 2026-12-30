@@ -13,8 +13,8 @@ S100 (PC connection page, settings window) is merged into master (dc60b6e12). Th
 ## After the bundle
 S100 came out of the user's network test with two PCs at home (a new ID key locked everything). The user says that test is mostly done (2026-12-30 「일단 집에서 네트워크 테스트는 어느정도 됐음」). Told them what is still worth a look by hand, in this order: (1) with a new build on both PCs (app and daemon together: PROTOCOL_VERSION 18, peer catalog version 7) a new ID key with the link on, and a removed PC showing under PCs nearby again; (2) two PCs on different networks: they connect over the relay and come back after a change of network; (3) a real phone. The other `home` rows of `docs/unverified-tests.md` are details; which of them the user has already seen is not known: ask before crossing any off.
 
-## Repo state (measured 2026-12-31 01:02)
-- I:/Engram/apps/engram-dashboard on v0.5.0/fix/pc-connection-feedback, cut from master dc60b6e12; 8 commits ahead of origin/master, 0 behind; pushed (this handoff's commit comes on top).
+## Repo state (measured 2026-12-31 01:04)
+- I:/Engram/apps/engram-dashboard on v0.5.0/fix/pc-connection-feedback, cut from master dc60b6e12; 10 commits ahead of origin/master, 0 behind; pushed (this handoff's commit comes on top).
 - Commits: 59038ff3e Edit… while off (review pending) · 913103e8a T-393 · 8246e561c, 855f9bbc6 ADR-0592 · 89bfe4bb5 **unfinished, 게이트 미통과** · 4b6913fe4 the work list.
 - Untracked: .claude/explain/ (captures of 12-29, a PC name on some; do not commit).
 - I:/Engram (another repository, master): local commits of mine on skills/engram-implement/feedback.md and insights/decisions.md, not pushed.
@@ -43,8 +43,9 @@ User decided:
 - (묻지 않음) 다른 PC의 에이전트를 이 PC에서 보는 기능(T-385)의 범위 · 상황: 지금 두 PC는 메일과 에이전트 목록만 주고받음, 큰 주제라 PRD가 필요함 · 선택지 없음 · 고른 것 「네트워크 화면전송은 입력까지 되야되긴함.」 · 추천과 — · 근거: 「우리 여러 에이전트 모니터링 및 컨트롤 되게 하는걸로 했잖아.」 · 조건: 「큰 주제면 나중에 나랑 작업하면 될듯.」
 - 설정 창의 크기 · 상황: 720 × 500으로 메인 창과 떨어져 열렸음, 크기별 그림을 봄 · 선택지 970 × 750 ★ / 900 × 700 / 1100 × 850 · 고른 것 「970 × 750 가 좋아보이고」 · 추천과 같음 · 근거(Claude): 설정 내용이 더 넓어지지 않는 폭
 - 설정 창을 닫았다 다시 열 때의 자리 · 상황: 제품마다 갈림, 메인 창을 자주 옮김 · 선택지 다시 가운데 ★ / 옮겨 둔 자리 · 고른 것 「ㅇㅇ 다시 가운데로 열고」 · 추천과 같음 · 근거(Claude): 옮겨 둔 자리를 기억하면 메인 창과 동떨어진 곳에 뜸
+- 선택한 칸의 테두리 색 · 상황: 파란색을 싫어해 Claude가 회색으로 바꿔 둠, 다른 제품은 색 있는 선이 가장 많고 회색 계열은 Blender뿐 · 선택지 회색 ★ / 색 있는 선 / 나머지 칸을 어둡게 · 고른 것 「회색으로하고」 · 추천과 같음 · 근거(Claude): 어둡게 하면 지켜보는 에이전트의 글자가 읽기 어려움
 Claude decided, shown to the user, defaults stand (T-390): a window snapped to half the screen counts as the size a person gave it · "Not this run" keeps silencing its kind after a yes · the accept question with three PCs scrolls · [Add PC] grey without a reason on an empty list.
-Open, does not block the bundle: **the colour of the focus frame** (item 6 of the result page, ADR-0588). Grey was Claude's choice, not the user's; the user only disliked the blue (「저 사각박스 파란색인거 맘에 안드네」) and on 2026-12-31 asked how others do it (「칸 테두리 회식으로 한다고 했었나? 이거 다른곳은 어떻게 하고 있나 확인해봐.」). Told them, sources opened again that day: a coloured line is the most common (Windows Terminal 2 px accent colour, kitty and tmux green), a neutral one only in Blender, dimming the others in Ghostty (0.7) and WezTerm (0.8), VS Code marks the tab on top in blue, Zed nothing by default; recommended to keep the grey. No answer yet when this was saved: the built grey stands; if they choose something else, take it into the bundle.
+Open: none.
 Item 5 (copy button) was not commented on: a plain bug fix.
 
 ## Stop conditions
