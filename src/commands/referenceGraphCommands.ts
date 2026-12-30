@@ -2,8 +2,8 @@
 //   target through the daemon, hand the request to the shell and answer where it went — nothing waits on the viewer (it takes the request
 //   from the shell; `src/slots/reference-graph/showChannel.ts`).
 // ★Order is the contract★: (1) resolve first — `CONFLICT` / `NOT_FOUND` are answered before any viewer opens; (2) one call to the shell, which
-//   chooses the viewer and stores the request under one lock. On a PC a person gets the graph window and an LLM the viewer touched last, else
-//   the first graph slot, else the window (`src-tauri/src/reference_graph_window.rs`); on a phone a graph slot (ADR-0591).
+//   chooses the viewer and stores the request under one lock: the graph slot touched last in any window, else the first one, else a new one — on a PC
+//   alone in a window of its own (`show_reference_graph` in `src-tauri/src/layout/apply/show.rs`, ADR-0594), on a phone in an empty slot.
 // ★Exactly one viewer changes★ — the others keep their view state (user 2026-11-27).
 // ★The deadline★: an envelope's request id goes with the call so the shell refuses it once the
 //   bridge has answered `TIMEOUT`; an in-window call has no request id and no deadline (`RunContext` in `registry.ts`).
@@ -15,6 +15,7 @@ import { BusCommandError } from '../api/agentClient'
 import { agentClient } from '../api/clientFactory'
 import { runLibraryScreenCommand } from '../api/libraryScreenCommand'
 import type { GraphShown, GraphShowRequest } from '../api/layoutTypes'
+import { isPhone } from '../device/phone'
 import { t } from '../i18n'
 import { AREA } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
@@ -35,8 +36,6 @@ export interface ShowArgs {
   /** `''` clears the search box; `null` leaves it. */
   search: string | null
   fit: boolean
-  /** `'window'` = the graph window, whatever was touched last. */
-  viewer: 'window' | null
 }
 
 function word(args: CommandArgs | undefined, name: string): string | null {
@@ -75,14 +74,8 @@ export function parseShowArgs(args?: CommandArgs): ShowArgs {
   }
   const fit = rawFit === true
 
-  const rawViewer = word(args, 'viewer')
-  if (rawViewer !== null && rawViewer.toLowerCase() !== 'window') {
-    throw new Error(`[${ID}] viewer must be window (got: ${quoteArg(rawViewer)})`)
-  }
-  const viewer = rawViewer === null ? null : 'window'
-
   if (target === null && search === null && !fit) throw new Error(`[${ID}] give agent, item, search or fit`)
-  return { target, mode, search, fit, viewer }
+  return { target, mode, search, fit }
 }
 
 /**
@@ -128,8 +121,7 @@ async function resolveNode(target: ShowTargetWord): Promise<string> {
 export interface ShowReply {
   /** The window label the request was sent to. */
   window: string
-  /** null = the graph window. */
-  slot: string | null
+  slot: string
   /** A viewer was opened for this call. */
   opened: boolean
   /** The resolved node id, null without agent or item. */
@@ -150,7 +142,6 @@ export async function runShowCommand(args: CommandArgs | undefined, context: Run
     requestId: context?.requestId ?? null,
     request,
     human: context?.human === true,
-    viewer: parsed.viewer,
   })
   return { window, slot, opened, node }
 }
@@ -161,7 +152,7 @@ register({
   category: 'referenceGraph',
   help: {
     summary:
-      "Shows a node in the Reference Graph viewer the user touched last (an area or the graph window; else the first graph area; none = the graph window, which opens over the middle of main without taking the foreground — one already open is not brought forward): select or focus an agent's or a library item's node, search, fit. Other viewers do not change. Reply = window · slot (null = the graph window; window.close closes it) · opened · node — where it was sent, not the viewer's state.",
+      "Shows a node in the Reference Graph area the user touched last (in any window; else the first one; none = one opens alone in a new window, over the middle of main and without taking the foreground): select or focus an agent's or a library item's node, search, fit. An area that is open is not brought forward — slot.focusLast kind=ReferenceGraph does that. Other viewers do not change. Reply = window · slot · opened · node — where it was sent, not the viewer's state.",
     effect: 'write',
     args: {
       agent: { type: 'string', description: "An agent (name or id) — that agent's node. Not with item." },
@@ -176,7 +167,6 @@ register({
       },
       search: { type: 'string', description: "Text for the viewer's search box (empty clears it)." },
       fit: { type: 'boolean', description: 'true = fit the visible graph to the view.' },
-      viewer: { type: 'string', enum: ['window'], description: 'window = the graph window, whatever was touched last.' },
     },
   },
   run: (args, context) => runShowCommand(args, context),
@@ -187,21 +177,20 @@ register({
 //   the app's everywhere (ADR-0574, `slotExpandCommands.ts`).
 registerWidgetCommand({ id: 'referenceGraph.activateNode', title: () => t('referenceGraph.activateNodeCommand') })
 registerWidgetCommand({ id: 'referenceGraph.focusNode', title: () => t('referenceGraph.focusNodeCommand') })
-/** The default keys of the two — where no keymap runs, the viewer answers these itself (`ReferenceGraphSlot.tsx`, ADR-0591). */
-export const GRAPH_NODE_KEYS = {
-  activate: ['enter', 'ctrl+enter'],
-  focus: ['shift+enter', 'space', 'shift+space', 'ctrl+space'],
-}
 registerDefaultKeybindings([
-  ...GRAPH_NODE_KEYS.activate.map(key => ({ key, area: AREA.referenceGraph, command: 'referenceGraph.activateNode' })),
-  ...GRAPH_NODE_KEYS.focus.map(key => ({ key, area: AREA.referenceGraph, command: 'referenceGraph.focusNode' })),
+  ...['enter', 'ctrl+enter'].map(key => ({ key, area: AREA.referenceGraph, command: 'referenceGraph.activateNode' })),
+  ...['shift+enter', 'space', 'shift+space', 'ctrl+space'].map(key => ({
+    key,
+    area: AREA.referenceGraph,
+    command: 'referenceGraph.focusNode',
+  })),
 ])
 
 /**
  * Every screen's "Show in reference graph" (PRD OD6): the library detail pane's Graph button, the library list and tree menus, the
  * preset editors' Graph button and the agent tree row menu. It runs the command the LLM calls (`referenceGraph.show {agent}` / `{item}`) on the
- * human path (`runAsHuman`), which makes the shell bring the graph window forward with the focus (ADR-0591).
- * A phone answers a slot; the find-and-focus then brings exactly that one forward (`slot.focusLast {kind: ReferenceGraph, slot_id}`, ADR-0493).
+ * human path (`runAsHuman`), which makes the PC's shell bring the graph it chose forward with the focus (ADR-0594).
+ * A phone's does not: there the find-and-focus brings exactly that slot forward (`slot.focusLast {kind: ReferenceGraph, slot_id}`, ADR-0493).
  * ★Neither moves the focus on the LLM path★ (the registry's `run`, ADR-0302).
  * Rejects with the failing step's error (`CONFLICT` / `NOT_FOUND` as `CommandFailure`), or `NOT_FOUND` reason `viewer-closed` when a phone's slot
  * is gone before it comes forward (the request was queued but nothing came forward — the person who pressed waits for a line, failure-reporting
@@ -209,11 +198,11 @@ registerDefaultKeybindings([
  */
 export async function showInReferenceGraph(target: ShowTargetWord): Promise<void> {
   const reply = (await runAsHuman(ID, 'agent' in target ? { agent: target.agent } : { item: target.item })) as Partial<ShowReply> | undefined
-  if (reply?.slot == null) return
+  if (!isPhone()) return
   // ADR-0503 d8: the viewer the request went to, not a recency pick that could rank another viewer first.
-  const shown = await runLibraryScreenCommand('slot.focusLast', { kind: 'ReferenceGraph', slot_id: reply.slot })
+  const shown = await runLibraryScreenCommand('slot.focusLast', { kind: 'ReferenceGraph', slot_id: reply?.slot })
   if (!shown.found) {
-    console.warn(`[${ID}] the viewer sent to (${reply.slot}) could not be brought forward — it is no longer open`)
+    console.warn(`[${ID}] the viewer sent to (${String(reply?.slot)}) could not be brought forward — it is no longer open`)
     throw new CommandFailure('NOT_FOUND', `[${ID}] the viewer sent to is no longer open`, { reason: VIEWER_CLOSED })
   }
 }

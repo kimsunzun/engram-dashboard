@@ -1228,6 +1228,67 @@ describe('WindowLayout — title row', () => {
     )
   })
 
+  // ADR-0594: the graph keeps its selection, so no change of the row may mount it again.
+  it('a pop-out with the reference graph alone has the compact row; a second tab or a split brings the full one, and back', async () => {
+    const label = 'slot-popup-4'
+    currentWindow.label = label
+    const graph = { type: 'slot', id: 's-v1', content: { type: 'reference_graph' } } as const
+    invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'list_tabs') {
+        return { label, window_id: 'wid-4', number: 2, tabs: [{ id: 'v1', name: 'Reference graph', named: false, expanded: false }], active: 'v1', version: 1 }
+      }
+      if (cmd === 'get_view') {
+        const { viewId } = args as { viewId: string }
+        return viewId === 'v1' ? { ...slotSnap('v1', 1), layout: graph } : slotSnap(viewId, 1)
+      }
+      if (cmd === 'window_frame') return FRAME
+      return undefined
+    })
+    render(<WindowLayout label={label} />)
+    const compact = () => screen.queryByTestId('tab-add') === null && screen.queryByTestId('tab-settings') === null && screen.queryByTestId('caption-maximize') === null
+    await waitFor(() => expect(screen.getByTestId('view-renderer')).toBeTruthy())
+    expect(compact()).toBe(true)
+    expect(screen.getByTestId('tab-name').textContent).toBe('Reference graph')
+    expect(screen.getByTestId('caption-close')).toBeTruthy()
+
+    const tabs = (ids: string[], version: number) =>
+      emit('window:tabs-updated', {
+        label,
+        window_id: 'wid-4',
+        number: 2,
+        tabs: ids.map(id => ({ id, name: id, named: true, expanded: false })),
+        active: 'v1',
+        version,
+      })
+    act(() => tabs(['v1', 'v2'], 2))
+    expect(compact()).toBe(false)
+    expect(screen.getAllByTestId('tab-close').length).toBeGreaterThan(0)
+    await waitFor(() => expect(mountCounts.get('v2')).toBe(1))
+    act(() => tabs(['v1'], 3))
+    expect(compact()).toBe(true)
+
+    const layout = (tree: ViewSnapshot['layout'], version: number) =>
+      act(() => useViewStore.getState().applyLayoutUpdated({ ...slotSnap('v1', version), layout: tree }))
+    layout({ type: 'split', id: 'p', dir: 'left_right', ratio: 0.5, a: graph, b: { type: 'slot', id: 's2', content: { type: 'empty' } } } as unknown as ViewSnapshot['layout'], 4)
+    expect(compact()).toBe(false)
+    layout(graph, 5)
+    expect(compact()).toBe(true)
+    layout({ ...graph, content: { type: 'empty' } }, 6)
+    expect(compact()).toBe(false)
+    expect(mountCounts.get('v1')).toBe(1)
+  })
+
+  it('main with the reference graph alone keeps the full row', async () => {
+    tabsWithNumber('main', 1)
+    render(<WindowLayout label="main" />)
+    await waitFor(() => expect(screen.getByTestId('view-renderer')).toBeTruthy())
+    act(() =>
+      useViewStore.getState().applyLayoutUpdated({ ...slotSnap('v1', 2), layout: { type: 'slot', id: 's-v1', content: { type: 'reference_graph' } } }),
+    )
+    expect(screen.getByTestId('tab-add')).toBeTruthy()
+    expect(screen.getByTestId('caption-maximize')).toBeTruthy()
+  })
+
   it('the title row follows the focused · maximized of the window fact (window:frame)', async () => {
     tabsWithNumber('main', 1)
     render(<WindowLayout label="main" />)

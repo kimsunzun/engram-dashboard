@@ -98,7 +98,7 @@ pub(crate) async fn show_agent_presets(
 // ── The reference graph ──────────────────────────────────────────────────────────────────────
 
 /// The PC's `reference_graph_show` without a window of its own, for a person too: the graph slot there is, else a new one in the first empty area of the
-/// visible tab. The PC's `human` and `viewer` are not read.
+/// visible tab. The PC's `human` is not read.
 // ADR-0591
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -125,9 +125,7 @@ pub(crate) fn reference_graph_show(
         deadline,
     )
     .map_err(open_refusal)?;
-    if let Some(viewer) = shown.slot {
-        tell_viewer(&app, &shown.window, viewer);
-    }
+    tell_viewer(&app, &shown);
     Ok(shown)
 }
 

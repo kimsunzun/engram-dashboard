@@ -375,6 +375,19 @@ pub(crate) fn port_place(bounds: WindowBounds) -> WindowPlace {
     }
 }
 
+/// What the window port is given for a window whose visible part is to stand at physical `(x, y)` with logical inner size `size`: the port places the outer corner, which lies outside of it by the invisible border.
+// ADR-0594
+pub(crate) fn port_place_seen(desk: &Desk, (x, y): (i32, i32), size: (f64, f64)) -> WindowPlace {
+    let on = desk.under(f64::from(x), f64::from(y), |scale| {
+        (size.0 * scale, size.1 * scale)
+    });
+    let (side, top) = on.map_or((0.0, 0.0), |d| borders(desk.frame_at(d.work.scale)));
+    WindowPlace {
+        pos: Some((to_px(f64::from(x) - side), to_px(f64::from(y) - top))),
+        size: Some(size),
+    }
+}
+
 /// The settings windows of a model whose pop-outs are about to be opened again, and what placing one anew takes.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct SettingsWindows {
@@ -899,6 +912,23 @@ pub(crate) mod tests {
                 "{case}"
             );
         }
+    }
+
+    // The border is 8 at the side and 1 at the top, times the scale of the monitor the window goes to.
+    #[test]
+    fn a_window_placed_by_what_is_seen_of_it_gets_its_outer_corner() {
+        let at = |x, y| port_place_seen(&desk(), (x, y), NEW);
+        let place = |x, y| WindowPlace {
+            pos: Some((x, y)),
+            size: Some(NEW),
+        };
+        assert_eq!(at(0, 0), place(-8, -1));
+        assert_eq!(at(1920, 100), place(1908, 99));
+        let no_border = Desk {
+            frame: (0.0, 0.0),
+            ..desk()
+        };
+        assert_eq!(port_place_seen(&no_border, (5, 6), NEW), place(5, 6));
     }
 
     #[test]

@@ -17,29 +17,36 @@ interface CaptionButtonsProps {
   maximized: boolean
   /** Is it a build where the shell turned on the snap layout overlay (window fact `caption.snap_overlay`) — the maximize button rectangle is reported only when true. Default `false`. */
   snapOverlay?: boolean
+  /** Draws the third button only. Default `false`. */
+  // ADR-0594
+  closeOnly?: boolean
   /** Only tests swap it in — the Tauri contact point for overlay reporting · hover listening. */
   snapIpc?: SnapOverlayIpc
 }
 
-export default function CaptionButtons({ label, main, maximized, snapOverlay = false, snapIpc }: CaptionButtonsProps) {
+export default function CaptionButtons({ label, main, maximized, snapOverlay = false, closeOnly = false, snapIpc }: CaptionButtonsProps) {
   const target = { window: label }
   const maxRef = useRef<HTMLButtonElement>(null)
-  const snapHover = useSnapOverlay(snapOverlay, maxRef, snapIpc)
+  const snapHover = useSnapOverlay(snapOverlay && !closeOnly, maxRef, snapIpc)
   return (
     <div data-testid="caption-buttons" style={{ display: 'flex', flex: '0 0 auto', alignSelf: 'stretch', borderBottom: '1px solid var(--tab-bar-edge)' }}>
-      <CaptionButton testId="caption-minimize" name={t('window.captionMinimize')} onPress={() => fireAndForget('window.minimize', target)}>
-        <Minus aria-hidden size={GLYPH} strokeWidth={GLYPH_STROKE} />
-      </CaptionButton>
-      {/* Maximize · restore is one element — the button the overlay measures stays the same even when the state changes. */}
-      <CaptionButton
-        ref={maxRef}
-        testId="caption-maximize"
-        name={maximized ? t('window.captionRestore') : t('window.captionMaximize')}
-        snapHover={snapHover}
-        onPress={() => fireAndForget(maximized ? 'window.unmaximize' : 'window.maximize', target)}
-      >
-        {maximized ? <Copy aria-hidden size={GLYPH_BOX} strokeWidth={GLYPH_STROKE} /> : <Square aria-hidden size={GLYPH_BOX} strokeWidth={GLYPH_STROKE} />}
-      </CaptionButton>
+      {!closeOnly && (
+        <>
+          <CaptionButton testId="caption-minimize" name={t('window.captionMinimize')} onPress={() => fireAndForget('window.minimize', target)}>
+            <Minus aria-hidden size={GLYPH} strokeWidth={GLYPH_STROKE} />
+          </CaptionButton>
+          {/* Maximize · restore is one element — the button the overlay measures stays the same even when the state changes. */}
+          <CaptionButton
+            ref={maxRef}
+            testId="caption-maximize"
+            name={maximized ? t('window.captionRestore') : t('window.captionMaximize')}
+            snapHover={snapHover}
+            onPress={() => fireAndForget(maximized ? 'window.unmaximize' : 'window.maximize', target)}
+          >
+            {maximized ? <Copy aria-hidden size={GLYPH_BOX} strokeWidth={GLYPH_STROKE} /> : <Square aria-hidden size={GLYPH_BOX} strokeWidth={GLYPH_STROKE} />}
+          </CaptionButton>
+        </>
+      )}
       {main ? (
         <CaptionButton testId="caption-close" name={t('window.captionHideAll')} onPress={() => fireAndForget('window.close', target)}>
           <EyeOff aria-hidden size={GLYPH} strokeWidth={GLYPH_STROKE} />

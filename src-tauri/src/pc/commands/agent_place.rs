@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::agent_place::{self, AgentPlace, AgentPlacePort, RowAsk, RowAsks, EVT_SHOW_ROW};
 use crate::daemon_client::DaemonClient;
 use crate::layout::window_ctl::{WindowAction, WindowControl};
+use crate::layout::LayoutState;
 use crate::light_window::{LightWindows, PortFuture};
 
 struct TauriPlaces<'a> {
@@ -47,6 +48,7 @@ pub async fn show_agent_place(
     app: AppHandle,
     window: WebviewWindow,
     windows: State<'_, Arc<LightWindows>>,
+    layout: State<'_, LayoutState>,
     asks: State<'_, RowAsks>,
     client: State<'_, Arc<DaemonClient>>,
     control: State<'_, Arc<dyn WindowControl>>,
@@ -57,7 +59,7 @@ pub async fn show_agent_place(
         client: &client,
         control: control.as_ref(),
     };
-    agent_place::show(&windows, &asks, &places, window.label(), agent).await
+    agent_place::show(&windows, &layout, &asks, &places, window.label(), agent).await
 }
 
 /// The calling tab window's answer to question `ask` of [`EVT_SHOW_ROW`]: whether it showed the row.

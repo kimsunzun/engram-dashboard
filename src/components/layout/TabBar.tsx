@@ -77,6 +77,9 @@ interface TabBarProps {
   unsaved?: ReadonlySet<string>
   /** The keybindings whose keys the tooltips show — a test plugs in a fake here (ADR-0012); production uses the window's client. */
   keybindings?: KeybindingsClient
+  /** The one tab is drawn as the window's title: no tab shape, no buttons, no rename on a double click. It stays the drag source and the drop zone. Default `false`. */
+  // ADR-0594
+  compact?: boolean
 }
 
 /** One head to draw — `x` = CSS px from the left of the tab bar row. */
@@ -105,6 +108,7 @@ export default function TabBar({
   titleRow,
   keybindings,
   unsaved,
+  compact = false,
 }: TabBarProps) {
   // R12: the close and new-tab tooltips show the key that runs their command in the tab bar (`tabbar → global`), live.
   const barRef = useRef<HTMLDivElement>(null)
@@ -162,7 +166,7 @@ export default function TabBar({
   const maximized = useSyncExternalStore(windowFrame.subscribe, () => windowFrame.current()?.maximized ?? false)
   const rowRef = useRef<HTMLDivElement>(null)
   const addRef = useRef<HTMLButtonElement>(null)
-  const available = useStripAvailable(rowRef, addRef)
+  const available = useStripAvailable(rowRef, addRef, compact)
   const ids = useMemo(() => tabs.map(tab => tab.id), [tabs])
   // If the tab being edited leaves the model (closed · moved to another window), the edit also ends — a leftover `editingId` blocks matching the head DOM order.
   useEffect(() => {
@@ -410,7 +414,7 @@ export default function TabBar({
               onDragEnd={e => source.onDragEnd(e, id)}
               // Anywhere on the head (including a narrow active head whose name field width is 0) — over the close button only when it is a click that button does not close.
               onDoubleClick={e => {
-                if (editing) return
+                if (editing || compact) return
                 if (e.target instanceof Element && e.target.closest('button') !== null && activatedBy.current !== id) return
                 beginEdit(tab)
               }}
@@ -426,14 +430,14 @@ export default function TabBar({
                 transition: head.transition,
                 zIndex: editing ? 2 : id === topId ? 1 : undefined,
                 boxSizing: 'border-box',
-                cursor: 'pointer',
+                cursor: compact ? 'default' : 'pointer',
                 color: fg,
               }}
             >
               {maximized && <span aria-hidden data-testid="tab-press-above" style={PRESS_ABOVE} />}
               {/* The surface · flare · separator only draw (`pointer-events: none`) — the head box (press · grab decision) is unchanged, and a press on a flare sticking out over a neighbor belongs to the neighbor.
                   ★Do not bring back the accent underline★ — the 2px blue line stood out most in the frame and was the main culprit of the "high contrast" (compared with Orca). */}
-              {isActive ? (
+              {compact ? null : isActive ? (
                 <>
                   <span aria-hidden data-testid="tab-surface" style={ACTIVE_SURFACE} />
                   <span aria-hidden data-testid="tab-flare-left" style={FLARE_LEFT} />
@@ -450,7 +454,7 @@ export default function TabBar({
                   <span style={SEPARATOR_LINE} />
                 </span>
               )}
-              {id === trailingId && (
+              {id === trailingId && !compact && (
                 <span
                   aria-hidden
                   data-testid="tab-separator-trailing"
@@ -526,7 +530,7 @@ export default function TabBar({
                   </IconButton>
                 )}
                 {/* Like Chrome, an inactive head narrower than the active minimum width hides the close button (`layout.ts` `TAB_MIN_ACTIVE_W`). */}
-                {(isActive || head.w >= TAB_MIN_ACTIVE_W) && (
+                {!compact && (isActive || head.w >= TAB_MIN_ACTIVE_W) && (
                   <button
                     type="button"
                     aria-label={t('tab.close', { name: tab.name })}
@@ -552,20 +556,22 @@ export default function TabBar({
             </div>
           )
         })}
-        <button
-          ref={addRef}
-          type="button"
-          aria-label={t('tab.create')}
-          title={withKey(t('tab.create'), labels('tab.create', chain, windowTarget))}
-          data-testid="tab-add"
-          onClick={onCreate}
-          className="group/add"
-          style={{ ...ADD_STYLE, transform: `translateX(${end}px)`, transition: slide }}
-        >
-          <span aria-hidden data-testid="tab-add-circle" className={ADD_HOVER} style={ADD_CIRCLE}>
-            <Plus size={ADD_ICON} strokeWidth={2} />
-          </span>
-        </button>
+        {!compact && (
+          <button
+            ref={addRef}
+            type="button"
+            aria-label={t('tab.create')}
+            title={withKey(t('tab.create'), labels('tab.create', chain, windowTarget))}
+            data-testid="tab-add"
+            onClick={onCreate}
+            className="group/add"
+            style={{ ...ADD_STYLE, transform: `translateX(${end}px)`, transition: slide }}
+          >
+            <span aria-hidden data-testid="tab-add-circle" className={ADD_HOVER} style={ADD_CIRCLE}>
+              <Plus size={ADD_ICON} strokeWidth={2} />
+            </span>
+          </button>
+        )}
         {marker !== null && (
           <span
             aria-hidden
@@ -782,6 +788,7 @@ const separatorStyle = (shown: boolean, fadesIn: boolean): CSSProperties => ({
 function useStripAvailable(
   row: RefObject<HTMLElement | null>,
   add: RefObject<HTMLElement | null>,
+  compact: boolean,
 ): number | null {
   const [available, setAvailable] = useState<number | null>(null)
   useLayoutEffect(() => {
@@ -796,7 +803,8 @@ function useStripAvailable(
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [row, add])
+    // `compact`: `+` comes or goes with it, and no size of the row tells that.
+  }, [row, add, compact])
   return available
 }
 

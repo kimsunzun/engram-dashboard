@@ -10,14 +10,14 @@ use crate::layout::tab_name::presets_label;
 use crate::layout::window_ctl::{self, OsWindowState, WindowAction, WindowControl, WindowOps};
 use crate::layout::LayoutState;
 use crate::light_window::{
-    is_light_label, place_light_window, ClientFrame, CloseAsk, CloseRequest, LedgerStep,
-    LightPlace, LightWindowHost, LightWindowKey, LightWindows, OpenLightWindow, PortFuture,
-    TitleStep, EVT_LIGHT_CLOSE, LIGHT_WINDOW_MIN, LIGHT_WINDOW_URL,
+    is_light_label, place_light_window, CloseAsk, CloseRequest, LedgerStep, LightPlace,
+    LightWindowHost, LightWindowKey, LightWindows, OpenLightWindow, PortFuture, TitleStep,
+    EVT_LIGHT_CLOSE, LIGHT_WINDOW_MIN, LIGHT_WINDOW_URL,
 };
 use crate::output_channel::WindowChannelRegistry;
 use crate::pc::windows::window_ctl::{TauriOps, TauriWindowControl};
 use crate::pc::windows::{first_paint, placement};
-use crate::ui_text::{tab_word, Lang, TabWord};
+use crate::ui_text::Lang;
 
 pub(crate) struct TauriLightWindows {
     app: AppHandle,
@@ -31,22 +31,6 @@ impl TauriLightWindows {
             app,
         }
     }
-
-    /// The client frame of window `label` — `None` when it cannot be read or is minimized.
-    fn frame_of(&self, label: &str) -> Option<ClientFrame> {
-        let window = self.app.get_webview_window(label)?;
-        if window.is_minimized().unwrap_or(true) {
-            return None;
-        }
-        let (pos, size) = (window.inner_position().ok()?, window.inner_size().ok()?);
-        Some(ClientFrame {
-            x: pos.x,
-            y: pos.y,
-            w: size.width,
-            h: size.height,
-            scale: window.scale_factor().ok()?,
-        })
-    }
 }
 
 fn os_title(lang: Lang, key: &LightWindowKey, name: &str) -> String {
@@ -54,9 +38,6 @@ fn os_title(lang: Lang, key: &LightWindowKey, name: &str) -> String {
         LightWindowKey::LaunchBlocked(_) => crate::pc::ui_text::launch_blocked_title(lang, name),
         // The words of its slot's tab, and the app name last as in the other titles (PRD SD42).
         LightWindowKey::AgentPresets(_) => format!("{} - Engram", presets_label(lang, Some(name))),
-        LightWindowKey::ReferenceGraph => {
-            format!("{} - Engram", tab_word(lang, TabWord::ReferenceGraph))
-        }
     }
 }
 
@@ -118,10 +99,9 @@ impl LightWindowHost for TauriLightWindows {
             .anchor
             .as_ref()
             .and_then(|(label, anchor)| {
-                self.frame_of(label)
-                    .map(|frame| (Some(*anchor), Some(frame)))
+                placement::client_frame(&self.app, label).map(|frame| (Some(*anchor), Some(frame)))
             })
-            .unwrap_or_else(|| (None, self.frame_of(&request.owner)));
+            .unwrap_or_else(|| (None, placement::client_frame(&self.app, &request.owner)));
         let size = request.key.first_size();
         let place = place_light_window(
             anchor,
@@ -280,8 +260,7 @@ pub(crate) fn request_close(app: &AppHandle, label: &str) {
     }
 }
 
-/// The `Destroyed` arm's part (`pc::run`): a gone light window leaves the ledger, so the next show of its key opens anew, the graph window
-/// leaves the graph viewers, and its output Channel is withdrawn (its page's daemon link registers one — `subscribe_output`; only the pop-outs'
+/// The `Destroyed` arm's part (`pc::run`): a gone light window leaves the ledger, so the next show of its key opens anew, and its output Channel is withdrawn (its page's daemon link registers one — `subscribe_output`; only the pop-outs'
 /// cleanup withdraws theirs).
 pub(crate) fn on_window_destroyed(app: &AppHandle, label: &str) {
     forget_light_window(
@@ -289,7 +268,6 @@ pub(crate) fn on_window_destroyed(app: &AppHandle, label: &str) {
         app.try_state::<Arc<LightWindows>>()
             .as_deref()
             .map(Arc::as_ref),
-        app.try_state::<LayoutState>().as_deref(),
         app.try_state::<WindowChannelRegistry>().as_deref(),
     );
 }
@@ -298,7 +276,6 @@ pub(crate) fn on_window_destroyed(app: &AppHandle, label: &str) {
 fn forget_light_window(
     label: &str,
     windows: Option<&LightWindows>,
-    layout: Option<&LayoutState>,
     channels: Option<&WindowChannelRegistry>,
 ) {
     if !is_light_label(label) {
@@ -306,9 +283,6 @@ fn forget_light_window(
     }
     if let Some(windows) = windows {
         windows.forget(label);
-    }
-    if let Some(layout) = layout {
-        crate::reference_graph_window::forget(layout, label);
     }
     if let Some(channels) = channels {
         crate::output_channel::unregister_window(channels, label);
@@ -345,7 +319,7 @@ mod tests {
     #[test]
     fn a_destroyed_light_window_withdraws_its_output_channel_and_only_its_own() {
         let registry = registry_with(&["light-1", "light-2", "main"]);
-        forget_light_window("light-1", None, None, Some(&registry));
+        forget_light_window("light-1", None, Some(&registry));
         assert_eq!(registered(&registry), ["light-2", "main"]);
     }
 
@@ -353,7 +327,7 @@ mod tests {
     fn another_window_destroyed_leaves_the_channels_to_its_own_cleanup() {
         let registry = registry_with(&["main", "slot-popup-3"]);
         for label in ["main", "slot-popup-3"] {
-            forget_light_window(label, None, None, Some(&registry));
+            forget_light_window(label, None, Some(&registry));
         }
         assert_eq!(registered(&registry), ["main", "slot-popup-3"]);
     }
@@ -377,9 +351,5 @@ mod tests {
             "a name the shell does not know"
         );
         assert_ne!(presets(Lang::Ko, "reviewer"), presets(Lang::En, "reviewer"));
-        assert_eq!(
-            os_title(Lang::En, &LightWindowKey::ReferenceGraph, ""),
-            "Reference graph - Engram"
-        );
     }
 }

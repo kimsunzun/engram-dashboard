@@ -18,6 +18,7 @@ use crate::layout::{
     LayoutState, MoveFailed, MoveStep, WindowAttrs, WindowBounds, WindowPlace, WindowPlacement,
     MAIN_WINDOW_LABEL,
 };
+use crate::light_window::ClientFrame;
 use crate::pc::windows::popout::POPOUT_DEFAULT_SIZE;
 use crate::state::landing::{
     land, land_popout, resolve_place, saved_bounds, usable_size, Asking, Desk, Display, Fallback,
@@ -1131,6 +1132,22 @@ fn frame_of(window: &Window) -> Option<(f64, f64)> {
             border(outer.width, inner.width),
             border(outer.height, inner.height),
         )
+    })
+}
+
+/// The client frame of window `label` — `None` when it cannot be read or is minimized. Call it holding no lock.
+pub(crate) fn client_frame(app: &AppHandle, label: &str) -> Option<ClientFrame> {
+    let window = app.get_webview_window(label)?;
+    if window.is_minimized().unwrap_or(true) {
+        return None;
+    }
+    let (pos, size) = (window.inner_position().ok()?, window.inner_size().ok()?);
+    Some(ClientFrame {
+        x: pos.x,
+        y: pos.y,
+        w: size.width,
+        h: size.height,
+        scale: window.scale_factor().ok()?,
     })
 }
 

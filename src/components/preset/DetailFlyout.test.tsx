@@ -488,14 +488,12 @@ describe('DetailFlyout — the row menu and the double-click', () => {
     expect(screen.getByText(/^s\.yaml could not be shown in the library: /)).toBeTruthy()
   })
 
-  it("the card's agent link follows the agent-link rule: no open preset window or slot → the agent tree row (agentTree.select)", async () => {
+  it("the card's agent link follows the agent-link rule: the shell looks for the agent's place, and a place it found needs no line", async () => {
     const answer = daemon.busCommand.getMockImplementation()!
     daemon.busCommand.mockImplementation(async (name, args) =>
       name === 'library.read' ? { ...readOk('team/rules.md'), agents_direct: [{ id: 'a-7', name: 'reviewer' }] } : answer(name, args),
     )
-    shell.agentPlace.mockImplementation(async () => 'none')
-    const select = vi.fn(async (_args: unknown) => ({ selected: true }))
-    register({ id: 'agentTree.select', title: () => 'select', category: 'agent', run: args => select(args) })
+    shell.agentPlace.mockImplementation(async () => 'row')
     await mount({}, editor => <div data-library-slot="2">{editor}</div>)
     fireEvent.click(row('rules.md'))
     await advance(READ_SETTLE_MS)
@@ -512,8 +510,7 @@ describe('DetailFlyout — the row menu and the double-click', () => {
     fireEvent.click(within(card()!).getByRole('button', { name: 'reviewer' }))
     await advance()
     expect(shell.agentPlace.mock.calls).toEqual([['a-7']])
-    expect(select.mock.calls).toEqual([[{ agent: 'a-7' }]])
-    expect(within(card()!).queryByText(/no open preset slot/i)).toBeNull()
+    expect(within(card()!).queryByText('No open place found for this agent.')).toBeNull()
   })
 
   it("the card's toggle writes the shared collapse; its preset link goes to that preset in the library slot around the editor", async () => {

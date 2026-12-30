@@ -70,8 +70,7 @@ use engram_dashboard_lib::layout::{
     WindowHost, WindowPlace, WindowTabsPayload, MAIN_WINDOW_LABEL,
 };
 use engram_dashboard_lib::light_window::{
-    Asker, CloseAsk, LedgerStep, LightWindowHost, LightWindowKey, LightWindows, OpenLightWindow,
-    PortFuture, TitleStep,
+    CloseAsk, LedgerStep, LightWindowHost, LightWindows, OpenLightWindow, PortFuture, TitleStep,
 };
 use engram_dashboard_lib::settings::{
     SettingItem, SettingsEvents, SettingsService, SettingsSnapshot, THEME_DEFAULT, ZOOM_DEFAULT,
@@ -806,7 +805,6 @@ struct World {
     /// The launch-block ports (both sides) and the reasons store the table's `LaunchBlocks` holds.
     blocks: Arc<BlockPorts>,
     launch_reasons: Arc<LaunchBlockedReasons>,
-    light_windows: Arc<LightWindows>,
 }
 
 impl World {
@@ -862,7 +860,7 @@ impl World {
                 Arc::clone(&light_windows),
                 Arc::clone(&blocks) as Arc<dyn BlockViewPush>,
             )),
-            light_windows: Arc::clone(&light_windows),
+            light_windows,
         };
         (
             World {
@@ -883,7 +881,6 @@ impl World {
                 view_events,
                 blocks,
                 launch_reasons,
-                light_windows,
             },
             ports,
         )
@@ -1141,7 +1138,8 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 48: `agentPresets.open` without an area = the preset window, its answer's `shown` · `light_windows` in `window.list` · `Closing` in
     //   `window.close` (ADR-0591).
     // 49: the light window kind `ReferenceGraph` (ADR-0591).
-    assert_eq!(CATALOG_VERSION, 49);
+    // 50: that kind is gone (ADR-0594).
+    assert_eq!(CATALOG_VERSION, 50);
     assert_eq!(COMMAND_SPECS.len(), 59);
     // ADR-0580
     assert_eq!(WindowEnterFullScreenArgs::SPEC.since, 46);
@@ -10651,20 +10649,6 @@ async fn a_light_window_is_listed_and_closed_by_its_label() {
     );
     let listed = ok_of(&receiver, &queue, "window.list", json!({})).await;
     assert_eq!(listed["light_windows"], json!([]));
-
-    let graph = world
-        .light_windows
-        .turn(LightWindowKey::ReferenceGraph)
-        .await
-        .show("", &Asker::default())
-        .await
-        .unwrap()
-        .window;
-    let listed = ok_of(&receiver, &queue, "window.list", json!({})).await;
-    assert_eq!(
-        listed["light_windows"],
-        json!([{ "window": graph, "kind": "ReferenceGraph", "agent": null, "owner": MAIN_WINDOW_LABEL }])
-    );
 
     for gone in [label.as_str(), "light-00000000-1"] {
         let error = refused(&receiver, &queue, "window.close", close(gone)).await;

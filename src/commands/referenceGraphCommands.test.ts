@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // ── Fake shell (invoke) and fake daemon (busCommand) ──
 const shell = vi.hoisted(() => ({
@@ -22,7 +22,7 @@ import {
 import { CommandFailure, getCommand, register, run } from './registry'
 
 /** The shell's answer to `reference_graph_show`; `fails` = what the invoke rejects with instead. */
-function shellAnswers(shown: { window: string; slot: string | null; opened: boolean }, fails?: unknown) {
+function shellAnswers(shown: { window: string; slot: string; opened: boolean }, fails?: unknown) {
   shell.invoke.mockImplementation(async (cmd: string) => {
     if (cmd === 'library_screen_command') return focusAnswer
     if (cmd !== 'reference_graph_show') throw new Error(`unexpected invoke ${cmd}`)
@@ -30,7 +30,7 @@ function shellAnswers(shown: { window: string; slot: string | null; opened: bool
     return shown
   })
 }
-const IN_WINDOW = { window: 'light-1', slot: null, opened: true }
+const NEW_WINDOW = { window: 'slot-popup-1-1', slot: 'g1', opened: true }
 const IN_SLOT = { window: 'main', slot: 'm1', opened: false }
 
 /** The shell's `slot.focusLast` answer on the screen path. */
@@ -50,15 +50,14 @@ beforeEach(() => {
 
 describe('parseShowArgs', () => {
   it('takes one target word, a mode, a search and a fit', () => {
-    expect(parseShowArgs({ agent: ' alpha ' })).toEqual({ target: { agent: 'alpha' }, mode: 'select', search: null, fit: false, viewer: null })
+    expect(parseShowArgs({ agent: ' alpha ' })).toEqual({ target: { agent: 'alpha' }, mode: 'select', search: null, fit: false })
     expect(parseShowArgs({ item: 'lib/a.md', mode: 'FOCUS', fit: true })).toEqual({
       target: { item: 'lib/a.md' },
       mode: 'focus',
       search: null,
       fit: true,
-      viewer: null,
     })
-    expect(parseShowArgs({ search: '', viewer: 'Window' })).toEqual({ target: null, mode: 'select', search: '', fit: false, viewer: 'window' })
+    expect(parseShowArgs({ search: '' })).toEqual({ target: null, mode: 'select', search: '', fit: false })
   })
 
   it('refuses a wrong shape before anything is asked', () => {
@@ -71,8 +70,6 @@ describe('parseShowArgs', () => {
       { agent: 'a', mode: 'zoom' },
       { search: 1 },
       { fit: 'yes' },
-      { agent: 'a', viewer: 'slot' },
-      { viewer: 'window' },
     ]) {
       expect(() => parseShowArgs(args), JSON.stringify(args)).toThrow(/referenceGraph\.show/)
     }
@@ -81,7 +78,7 @@ describe('parseShowArgs', () => {
 
 describe('runShowCommand', () => {
   it('resolves the target first: CONFLICT reaches the caller typed, with its candidates, and nothing is read or opened', async () => {
-    shellAnswers(IN_WINDOW)
+    shellAnswers(NEW_WINDOW)
     const args = { name: 'x.md', candidates: ['a/x.md', 'b/x.md'] }
     shell.busCommand.mockRejectedValue(new BusCommandError({ code: 'CONFLICT', message: 'item-ambiguous', args }))
     const err = await runShowCommand({ item: 'x.md' }, { requestId: 'r1' }).catch((e: unknown) => e)
@@ -93,7 +90,7 @@ describe('runShowCommand', () => {
   })
 
   it('NOT_FOUND for an agent reaches the caller typed and no viewer opens', async () => {
-    shellAnswers(IN_WINDOW)
+    shellAnswers(NEW_WINDOW)
     shell.busCommand.mockRejectedValue(new BusCommandError({ code: 'NOT_FOUND', message: 'no such agent' }))
     const err = await runShowCommand({ agent: 'ghost', mode: 'focus' }, { requestId: 'r1' }).catch((e: unknown) => e)
     expect((err as CommandFailure).code).toBe('NOT_FOUND')
@@ -102,32 +99,32 @@ describe('runShowCommand', () => {
   })
 
   it('another daemon refusal stays a plain error (INTERNAL at the bridge)', async () => {
-    shellAnswers(IN_WINDOW)
+    shellAnswers(NEW_WINDOW)
     shell.busCommand.mockRejectedValue(new BusCommandError({ code: 'INVALID_ARGUMENT', message: 'item-path-invalid' }))
     const err = await runShowCommand({ item: 'a//b' }, undefined).catch((e: unknown) => e)
     expect(err).not.toBeInstanceOf(CommandFailure)
     expect(err).toBeInstanceOf(Error)
   })
 
-  it('hands the request to the shell in one call, with the request id and the place asked for, and answers where it went', async () => {
+  it('hands the request to the shell in one call, with the request id, and answers where it went', async () => {
     shellAnswers(IN_SLOT)
     graphNamed('agent:alpha-id')
     const reply = await runShowCommand({ agent: 'alpha', mode: 'focus' }, { requestId: 'r1' })
     expect(reply).toEqual({ window: 'main', slot: 'm1', opened: false, node: 'agent:alpha-id' })
     const request = { target: { node: 'agent:alpha-id', mode: 'focus' }, search: null, fit: false }
-    expect(shell.invoke.mock.calls).toEqual([['reference_graph_show', { requestId: 'r1', request, human: false, viewer: null }]])
+    expect(shell.invoke.mock.calls).toEqual([['reference_graph_show', { requestId: 'r1', request, human: false }]])
 
-    shellAnswers(IN_WINDOW)
-    const inWindow = await runShowCommand({ fit: true, viewer: 'window' }, { requestId: 'r2' })
-    expect(inWindow).toEqual({ ...IN_WINDOW, node: null })
+    shellAnswers(NEW_WINDOW)
+    const inWindow = await runShowCommand({ fit: true }, { requestId: 'r2' })
+    expect(inWindow).toEqual({ ...NEW_WINDOW, node: null })
     expect(shell.invoke.mock.calls[1]).toEqual([
       'reference_graph_show',
-      { requestId: 'r2', request: { target: null, search: null, fit: true }, human: false, viewer: 'window' },
+      { requestId: 'r2', request: { target: null, search: null, fit: true }, human: false },
     ])
   })
 
   it('a call with no request id is no person for that: only the human mark is', async () => {
-    shellAnswers(IN_WINDOW)
+    shellAnswers(NEW_WINDOW)
     await runShowCommand({ search: 'x' }, undefined)
     await runShowCommand({ search: 'x' }, { human: true })
     expect(calls('reference_graph_show').map(([, args]) => args)).toMatchObject([
@@ -148,7 +145,7 @@ describe('runShowCommand', () => {
 
   it('any other shell refusal stays a plain error carrying its text (INTERNAL at the bridge)', async () => {
     for (const fails of [{ code: 'INTERNAL', message: "past this call's deadline", retry: 'never' }, "past this call's deadline"]) {
-      shellAnswers(IN_WINDOW, fails)
+      shellAnswers(NEW_WINDOW, fails)
       const err = await runShowCommand({ fit: true }, { requestId: 'r1' }).catch((e: unknown) => e)
       expect(err).not.toBeInstanceOf(CommandFailure)
       expect(String(err)).toContain("[referenceGraph.show] past this call's deadline")
@@ -158,28 +155,33 @@ describe('runShowCommand', () => {
   it('is offered on the bus with help', () => {
     const cmd = getCommand('referenceGraph.show')
     expect(cmd?.help?.effect).toBe('write')
-    expect(Object.keys(cmd?.help?.args ?? {}).sort()).toEqual(['agent', 'fit', 'item', 'mode', 'search', 'viewer'])
+    expect(Object.keys(cmd?.help?.args ?? {}).sort()).toEqual(['agent', 'fit', 'item', 'mode', 'search'])
   })
 })
 
 describe('showInReferenceGraph — the screens\' one entry (OD6)', () => {
+  afterEach(() => {
+    delete document.documentElement.dataset.device
+  })
+
   it.each([
     [{ item: 'lib/a.md' }, { item: 'lib/a.md' }, 'lib/a.md'],
     [{ agent: 'alpha-id' }, { target: 'alpha-id' }, 'agent:alpha-id'],
-  ])('%o goes to the graph window as a person’s request, and nothing else is brought forward', async (target, asked, node) => {
-    shellAnswers(IN_WINDOW)
+  ])('%o goes to the shell as a person’s request; it brings the graph forward itself, so nothing more is asked', async (target, asked, node) => {
+    shellAnswers(NEW_WINDOW)
     graphNamed(node)
     await expect(showInReferenceGraph(target)).resolves.toBeUndefined()
     expect(shell.busCommand).toHaveBeenCalledWith('library.referenceGraph', asked)
     expect(shell.invoke.mock.calls).toEqual([
       [
         'reference_graph_show',
-        { requestId: null, request: { target: { node, mode: 'select' }, search: null, fit: false }, human: true, viewer: null },
+        { requestId: null, request: { target: { node, mode: 'select' }, search: null, fit: false }, human: true },
       ],
     ])
   })
 
-  it('a phone answers a slot: exactly that viewer is brought forward after the request (slot.focusLast ReferenceGraph slot_id)', async () => {
+  it('a phone: exactly that viewer is brought forward after the request (slot.focusLast ReferenceGraph slot_id)', async () => {
+    document.documentElement.dataset.device = 'phone'
     shellAnswers(IN_SLOT)
     graphNamed('lib/a.md')
     await showInReferenceGraph({ item: 'lib/a.md' })
@@ -192,7 +194,7 @@ describe('showInReferenceGraph — the screens\' one entry (OD6)', () => {
     const handler = vi.fn(async () => ({ window: 'main', slot: 'm1', opened: false, node: 'lib/a.md' }))
     register({ ...original, run: handler })
     try {
-      shellAnswers(IN_WINDOW)
+      shellAnswers(NEW_WINDOW)
       await showInReferenceGraph({ item: 'lib/a.md' })
       expect(handler).toHaveBeenCalledWith({ item: 'lib/a.md' }, { human: true })
     } finally {
@@ -208,7 +210,8 @@ describe('showInReferenceGraph — the screens\' one entry (OD6)', () => {
     expect(calls('library_screen_command')).toEqual([])
   })
 
-  it('a viewer the shell cannot find to bring forward rejects as viewer-closed (failure-reporting rule a) and is logged', async () => {
+  it('a phone: a viewer the shell cannot find to bring forward rejects as viewer-closed (failure-reporting rule a) and is logged', async () => {
+    document.documentElement.dataset.device = 'phone'
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     shellAnswers(IN_SLOT)
     focusAnswer = { found: false, slot_id: null }
@@ -221,7 +224,7 @@ describe('showInReferenceGraph — the screens\' one entry (OD6)', () => {
   })
 
   it("rejects with the command's failure for the caller's status line, and brings nothing forward", async () => {
-    shellAnswers(IN_WINDOW)
+    shellAnswers(NEW_WINDOW)
     shell.busCommand.mockRejectedValue(new BusCommandError({ code: 'NOT_FOUND', message: 'gone' }))
     const err = await showInReferenceGraph({ item: 'lib/gone.md' }).catch((e: unknown) => e)
     expect((err as CommandFailure).code).toBe('NOT_FOUND')

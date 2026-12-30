@@ -442,7 +442,7 @@ function filledSlot(
       // The value is read only from the usageStore mirror — the shell computes query demand from this slot's content (show_*) (TRD §1-7).
       return <UsageSlot content={content} viewId={at.viewId} slotId={at.slotId} />
     case 'reference_graph':
-      return <ReferenceGraphSlot key={at.daemon} viewerId={at.slotId} />
+      return <ReferenceGraphSlot key={at.daemon} slotId={at.slotId} />
     case 'settings':
       // ADR-0462: the tab it holds may be one this version does not know — the slot then shows its first openable tab.
       return <SettingsSlot viewId={at.viewId} slotId={at.slotId} tab={content.tab} />

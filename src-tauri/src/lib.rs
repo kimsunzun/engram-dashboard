@@ -40,8 +40,6 @@ pub mod output_router;
 pub mod pc;
 // ADR-0525: the preset edit drafts — one per preset, shared by every library view; the shell saves them and keeps them on disk.
 pub mod preset_drafts;
-// The window with one reference graph, and which viewer a request goes to (ADR-0591).
-pub mod reference_graph_window;
 pub mod settings;
 // The start-up a PC and a phone share, as phases (ADR-0551).
 mod shell;

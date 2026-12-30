@@ -1,7 +1,9 @@
-use super::notices::{announce, tabs_payload};
+use std::fmt::Display;
+
+use super::notices::{announce, notify, tabs_payload};
 use super::ports::{
-    LabelSource, LayoutEvents, SpareClaim, SubscriptionSync, WindowHost, WindowTabsPayload,
-    ONE_WINDOW,
+    LabelSource, LayoutEvents, SpareClaim, SubscriptionSync, WindowHost, WindowPlace,
+    WindowTabsPayload, ONE_WINDOW,
 };
 use crate::layout::manager::{ViewId, ViewManager, WindowLabel};
 use crate::layout::types::ViewSnapshot;
@@ -9,7 +11,7 @@ use crate::layout::LayoutState;
 
 // ── The handover part of the four new-window places ─────────────
 //
-// The four places that open a window with a new label (`create_window` · `move_slot_to_window` · docking new window · `open_settings_popout`) take the label here before they change the model, so a host that opens no window refuses them with nothing changed (ADR-0558). They ask the window port for a prewarm window first, and if one was handed over carry that claim ticket to the end, either confirm (`committed`) or take back (`release_spare`) exactly once. If the window's open is `Err`, neither is called (the window port already reaped it — `SpareClaim` docs).
+// The four places that open a window with a new label (`create_window` · `move_slot_to_window` · docking new window · `open_window_with`) take the label here before they change the model, so a host that opens no window refuses them with nothing changed (ADR-0558). They ask the window port for a prewarm window first, and if one was handed over carry that claim ticket to the end, either confirm (`committed`) or take back (`release_spare`) exactly once. If the window's open is `Err`, neither is called (the window port already reaped it — `SpareClaim` docs).
 // ADR-0299
 
 // The new window's label: the handed-over prewarm window's if any, otherwise a new one from the issuer (TRD S21-slot-docking §3-9). `Err` = this host opens no window.
@@ -53,7 +55,10 @@ impl FirstZoom {
 
     // ADR-0578: a window made from a tab or slot of another starts with that window's zoom.
     pub(super) fn of_window_with(mgr: &ViewManager, view: ViewId) -> Self {
-        let level = mgr.zoom_level_of(view);
+        Self::of_level(mgr, mgr.zoom_level_of(view))
+    }
+
+    pub(super) fn of_level(mgr: &ViewManager, level: i8) -> Self {
         Self {
             level,
             at_default: level == mgr.default_zoom(),
@@ -85,6 +90,83 @@ pub(super) fn settle_new_window(
         host.apply_zoom(label);
     }
     host.record_placement(label);
+}
+
+/// How the window of [`open_window_with`] opens.
+pub(super) struct FirstOpen {
+    /// `None` = as any other pop-out, activated.
+    pub(super) at: Option<WindowPlace>,
+    pub(super) activate: bool,
+    pub(super) zoom: FirstZoom,
+}
+
+/// What a write under the layout lock did, and the notices to send once that lock is released.
+pub(super) struct Written<T> {
+    pub(super) answer: T,
+    pub(super) layout: Option<ViewSnapshot>,
+    pub(super) tabs: Option<WindowTabsPayload>,
+}
+
+/// How [`open_window_with`] ended.
+pub(super) enum Opened<T> {
+    New(T),
+    /// What was wanted appeared elsewhere during the build; the new window went back.
+    Elsewhere(T),
+}
+
+/// Opens a pop-out for one screen in its only tab: the OS window first, then the model under one lock. In that lock `find` looks again for a place that
+/// appeared during the build — with one, the new window goes back — and else `fill` writes into `(window, its new empty tab)`. `Err` = no window is left. The
+/// caller lets one such call run at a time and has looked itself before. `what` = the caller's name in the log.
+// ADR-0587 · ADR-0594
+#[allow(clippy::too_many_arguments)]
+pub(super) fn open_window_with<T, E: From<String> + Display>(
+    state: &LayoutState,
+    events: &dyn LayoutEvents,
+    host: &dyn WindowHost,
+    labels: &dyn LabelSource,
+    what: &'static str,
+    open: FirstOpen,
+    find: impl FnOnce(&mut ViewManager) -> Result<Option<Written<T>>, E>,
+    fill: impl FnOnce(&mut ViewManager, &str, ViewId) -> Result<Written<T>, E>,
+) -> Result<Opened<T>, E> {
+    let FirstOpen { at, activate, zoom } = open;
+    let (label, claim) = new_window_label(host, labels)?;
+    match at {
+        Some(at) => host.open_at(&label, &at, activate, zoom.level),
+        None => host.open(&label, zoom.level),
+    }?;
+    let inserted = state
+        .0
+        .lock()
+        .map_err(|e| E::from(e.to_string()))
+        .and_then(|mut mgr| {
+            if let Some(elsewhere) = find(&mut mgr)? {
+                return Ok((elsewhere, None));
+            }
+            let view = mgr
+                .create_window(&label)
+                .map_err(|e| E::from(e.to_string()))?;
+            let rezoom = zoom.enter(&mut mgr, &label);
+            Ok((fill(&mut mgr, &label, view)?, Some(rezoom)))
+        });
+    match inserted {
+        Err(e) => {
+            withdraw_new_window(host, &label, claim.as_ref());
+            tracing::warn!(label = %label, "{what}: could not put the opened window into the model; reaping it — {e}");
+            Err(e)
+        }
+        Ok((written, None)) => {
+            withdraw_new_window(host, &label, claim.as_ref());
+            notify(events, written.layout, written.tabs);
+            Ok(Opened::Elsewhere(written.answer))
+        }
+        Ok((written, Some(rezoom))) => {
+            notify(events, written.layout, written.tabs);
+            settle_new_window(host, &label, claim.as_ref(), rezoom);
+            tracing::info!(label = %label, "opened in a new window ({what})");
+            Ok(Opened::New(written.answer))
+        }
+    }
 }
 
 /// One newly opened window (or a window that received a tab) — the answer of invoke `create_window`, and the bus `window.create` · `slot.popout` and the docking

@@ -19,7 +19,7 @@ pub mod local_os;
 pub mod main_ui;
 // ADR-0525: the quit held for unwritten preset edit drafts.
 pub mod quit_drafts;
-// A request to a graph viewer, and the graph window's own (`crate::reference_graph_window`).
+// A request to a graph viewer (`crate::layout::apply::show_reference_graph`).
 pub mod reference_graph;
 // Invoke `toggle_slot_expand` (ADR-0574).
 pub mod slot_expand;

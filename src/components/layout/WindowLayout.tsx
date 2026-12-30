@@ -178,13 +178,17 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
   // The notice comes after the title row's minimum window size report (`titleRow/minSizeReport.ts`) finishes, so the window is widened before the shell shows it (TRD S26-window-chrome §7-7). The wait has an upper bound; if deps change while waiting, that notice is discarded — an old adoption number going out after the new one is sent once more.
   // ADR-0299
   const activeLaidOut = useViewStore(s => active === null || selectView(s, active) !== null)
+  // What a pop-out shows that has one tab with one slot; `null` = any other window.
+  const onlyContent = useViewStore(s => {
+    if (label === MAIN_WINDOW_LABEL || tabIds?.length !== 1) return null
+    const layout = selectView(s, tabIds[0])?.layout
+    return layout?.type === 'slot' ? layout.content.type : null
+  })
   // The shell's own test for the same thing = `ViewManager::is_settings_window` (`src-tauri/src/layout/settings_window.rs`).
   // ADR-0587
-  const settingsWindow = useViewStore(s => {
-    if (label === MAIN_WINDOW_LABEL || tabIds?.length !== 1) return false
-    const layout = selectView(s, tabIds[0])?.layout
-    return layout?.type === 'slot' && layout.content.type === 'settings'
-  })
+  const settingsWindow = onlyContent === 'settings'
+  // ADR-0594
+  const compact = onlyContent === 'reference_graph'
   const tabsShown = !framed && tabs !== undefined && activeLaidOut
   const firstScreen = bootFailed || tabsShown
   useEffect(() => {
@@ -306,7 +310,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%' }}>
-      <TitleRow ref={titleRowRef} label={label} number={framed ? null : (win?.number ?? null)} standby={framed} settingsWindow={settingsWindow}>
+      <TitleRow ref={titleRowRef} label={label} number={framed ? null : (win?.number ?? null)} standby={framed} settingsWindow={settingsWindow} compact={compact}>
         {tabs ? (
           <TabBar
             label={label}
@@ -331,6 +335,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
             onCollapse={viewId => void collapseSlot(viewId).catch(e => reportClickFailure('slot.toggleExpand', e))}
             canvas={canvasOf}
             unsaved={unsavedTabs}
+            compact={compact}
             // Do not pull while the mode is unknown either — for a waiting window the shell does not know that window and the call fails.
             pullFrame={normal}
           />

@@ -129,6 +129,11 @@ fn a_window_is_owned_by_the_tab_window_it_was_asked_in_and_a_light_window_passes
         owners,
         expected.map(|(owner, zoom)| (owner.to_owned(), zoom))
     );
+    let zoom_of = |window: &str| w.windows.zoom_level(window);
+    assert_eq!(
+        [zoom_of(&light), zoom_of("slot-popup-3"), zoom_of("main")],
+        [-2, -2, 1]
+    );
 }
 
 #[test]
@@ -638,7 +643,7 @@ fn a_row_in_sight_places_the_window_beside_it_though_the_middle_of_its_window_is
     assert_eq!(at, Some((3000 + 250 + 4, 50 + 100)));
 }
 
-// The graph window: what is kept free is the whole window that asked.
+// The reference graph's window: what is kept free is the whole window that asked.
 #[test]
 fn a_whole_window_that_hangs_off_the_screen_counts_by_the_part_in_sight() {
     let whole = |frame: ClientFrame| BlockAnchor {
@@ -721,7 +726,6 @@ fn a_retitle_reaches_every_kind_and_the_new_name_stays_in_the_entry() {
         LightWindowKey::LaunchBlocked("a".into()),
         LightWindowKey::AgentPresets("a".into()),
         LightWindowKey::AgentPresets("b".into()),
-        LightWindowKey::ReferenceGraph,
     ];
     let labels = kinds.clone().map(|kind| {
         run(async {
@@ -735,8 +739,8 @@ fn a_retitle_reaches_every_kind_and_the_new_name_stays_in_the_entry() {
     w.windows.retitle_all();
     let mut set = titles(&w);
     set.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    // The name ledger does not know "b": its window keeps the name it has. The graph is no agent's.
-    let names = ["new", "new", "old", "old"];
+    // The name ledger does not know "b": its window keeps the name it has.
+    let names = ["new", "new", "old"];
     let expected: Vec<_> = labels
         .iter()
         .cloned()
@@ -781,24 +785,6 @@ fn a_window_that_went_gets_no_title() {
     w.windows.forget(&w.last_label());
     w.windows.retitle_all();
     assert_eq!(titles(&w), []);
-}
-
-// ── A kind that stores something for its page between the label and the build ──
-
-#[test]
-fn a_reserved_window_exists_only_once_it_is_built() {
-    let w = world();
-    run(async {
-        let turn = w.windows.turn(key("a")).await;
-        drop(turn.reserve("name", &person_in("main")));
-        assert!(turn.label().is_none());
-        assert!(w.windows.list().is_empty() && w.opened().is_empty());
-        let reserved = turn.reserve("name", &person_in("main"));
-        let label = reserved.label().to_owned();
-        assert_eq!(turn.build(reserved), Ok(label.clone()));
-        assert_eq!(turn.label(), Some(label.clone()));
-        assert_eq!(w.last_label(), label);
-    });
 }
 
 #[test]

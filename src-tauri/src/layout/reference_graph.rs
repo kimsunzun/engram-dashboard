@@ -1,28 +1,23 @@
 //! The shell's memory for `referenceGraph.show` and a person's "Show in reference graph", which each drive one Reference Graph viewer: which
-//! viewer instance is mounted in each graph slot and in the graph window, and one pending request per viewer. Which **slot** was touched last is
-//! the shared find-and-focus record (`super::find_focus`) — this module only checks a touch before handing it there; the window's last touch is
-//! kept here and compared with it.
+//! viewer instance is mounted in each Reference Graph slot and one pending request per slot. Which viewer was touched last is the
+//! shared find-and-focus record (`super::find_focus`) — this module only checks a touch before handing it there.
 //!
 //! ## Rules (invariants)
-//! - **A viewer id** names a viewer: a slot's is its slot id, the graph window's is one made here for that window.
 //! - **Memory only, never persisted.** The fields live in [`ViewManager`] beside `agent_names` / `closing` and are left
 //!   out of every save; an app restart starts empty, a webview reload leaves them as they are.
-//! - **Entries exist only for slots that hold a Reference Graph, and for the graph window.** A registration and a request are refused for any
+//! - **Entries exist only for slots that hold a Reference Graph.** A registration and a request are refused for any
 //!   other slot, and every model change ([`ViewManager::bump_version`]) drops the entries of slots that stopped holding
 //!   one or closed — the find-and-focus entry with them, so a new graph in the same slot inherits nothing, even a late
-//!   touch (its old instance is no longer registered). That bounds every map by the number of viewers.
-//! - **The graph window is not in the layout model** (`crate::reference_graph_window`): it has one entry — id, label, last touch — which goes in
-//!   before the window is built and which no model change touches. It leaves by its label, so a late `Destroyed` of an earlier window
-//!   takes nothing from a new one. An entry whose window the light-window ledger no longer holds counts as not open.
+//!   touch (its old instance is no longer registered). That bounds every map by the number of Reference Graph slots.
 //! - **Under the layout lock only.** Every read and write goes through the `LayoutState` mutex; the event that tells a
 //!   viewer to take its request is emitted by the caller after the lock is released.
 //! - **The latest touch wins by when it happened** (epoch ms the viewer stamped), not by arrival, so a delayed wheel
-//!   report cannot overwrite a later click; a touch from an instance that is not the viewer's registered one is ignored.
-//!   An equal time goes to the later arrival. The find-and-focus record keeps one graph slot, so when the slot touched last closes the
-//!   choice among the slots falls back to window order (`super::find_focus` rules).
+//!   report cannot overwrite a later click; a touch from an instance that is not the slot's registered one is ignored.
+//!   An equal time goes to the later arrival, and the record keeps one graph entry, so when the graph touched last closes the
+//!   choice falls back to window order (`super::find_focus` rules).
 //! - **Deadline.** The change a bus call makes takes the bridge's monotonic deadline for that request id and is refused once it has passed.
 //!   A call made inside the window has no bridge seat and passes `None`.
-// ADR-0427 · ADR-0591
+// ADR-0427 · ADR-0594
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -31,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use super::find_focus::{Candidate, FocusKind, Wanted};
+use super::find_focus::{FocusKind, Wanted};
 use super::manager::{ViewManager, WindowLabel};
 use super::target::{tabs_of, windows_in_order};
 use super::tree;
@@ -72,39 +67,17 @@ pub struct GraphShowRequest {
 pub struct GraphShown {
     /// The label of the window the viewer is in.
     pub window: String,
-    /// `None` = the graph window.
-    pub slot: Option<Uuid>,
+    pub slot: Uuid,
     /// A viewer was opened for this request.
     pub opened: bool,
-}
-
-/// The viewer a request goes to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GraphViewer {
-    Slot {
-        window: WindowLabel,
-        slot: Uuid,
-    },
-    /// The graph window, open or not.
-    Window,
-}
-
-/// The graph window's entry.
-#[derive(Debug)]
-struct GraphWindow {
-    viewer: Uuid,
-    label: String,
-    /// (time, arrival) of its last touch — compared with `Candidate::rank`.
-    touched: Option<(u64, u64)>,
 }
 
 /// The state (module header). Kept in [`ViewManager`]; reached through its methods below.
 #[derive(Debug, Default)]
 pub struct GraphViewers {
-    /// Viewer → the instance id of the viewer mounted there now.
+    /// Slot → the instance id of the viewer mounted there now.
     registered: HashMap<Uuid, String>,
     pending: HashMap<Uuid, GraphShowRequest>,
-    window: Option<GraphWindow>,
 }
 
 impl GraphViewers {
@@ -112,26 +85,16 @@ impl GraphViewers {
         self.registered.is_empty() && self.pending.is_empty()
     }
 
-    /// Keeps only the entries of slots in `holders` and those of the graph window.
     fn retain(&mut self, holders: &HashSet<Uuid>) {
-        let window = self.window.as_ref().map(|w| w.viewer);
-        let stays = |viewer: &Uuid| holders.contains(viewer) || Some(*viewer) == window;
-        self.registered.retain(|viewer, _| stays(viewer));
-        self.pending.retain(|viewer, _| stays(viewer));
-    }
-
-    fn drop_window(&mut self) {
-        if let Some(gone) = self.window.take() {
-            self.registered.remove(&gone.viewer);
-            self.pending.remove(&gone.viewer);
-        }
+        self.registered.retain(|slot, _| holders.contains(slot));
+        self.pending.retain(|slot, _| holders.contains(slot));
     }
 }
 
 /// Why a viewer call was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GraphViewerError {
-    #[error("{0} is no Reference Graph viewer of the calling window (its slot changed, closed or moved) — call again")]
+    #[error("slot {0} does not hold a Reference Graph in the calling window (it changed, closed or moved) — call again")]
     NotAGraph(Uuid),
     #[error("past this call's deadline (or it is no longer waited for) — nothing was changed")]
     PastDeadline,
@@ -157,72 +120,55 @@ impl ViewManager {
         })
     }
 
-    /// The window viewer `viewer` is in.
-    fn graph_viewer_window(&self, viewer: Uuid) -> Option<WindowLabel> {
-        match &self.graph_viewers.window {
-            Some(window) if window.viewer == viewer => Some(window.label.clone()),
-            _ => self.graph_slot_window(viewer),
-        }
-    }
-
-    /// The viewer's window when it is `caller` — a viewer's call from a window the slot's tab has left (a tab moved
+    /// The slot's window when it is `caller` — a viewer's call from a window the slot's tab has left (a tab moved
     /// while the call was in flight) must not act on the viewer that window no longer holds.
-    fn graph_viewer_in(&self, viewer: Uuid, caller: &str) -> Option<WindowLabel> {
-        self.graph_viewer_window(viewer).filter(|w| w == caller)
+    fn graph_slot_in(&self, slot: Uuid, caller: &str) -> Option<WindowLabel> {
+        self.graph_slot_window(slot).filter(|w| w == caller)
     }
 
-    /// Records `instance` as the viewer mounted as `viewer` now (a reload's new instance replaces the old one; the
-    /// last-touched value and a pending request stay). Refused unless `viewer` is the graph window `caller` or a slot holding a Reference
-    /// Graph in window `caller`: a late register from the window the tab left would overwrite the new window's viewer.
+    /// Records `instance` as the viewer mounted in `slot` now (a reload's new instance replaces the old one; the
+    /// last-touched value and a pending request stay). Refused unless the slot holds a Reference Graph in window
+    /// `caller`: a late register from the window the tab left would overwrite the new window's viewer.
     pub fn register_graph_viewer(
         &mut self,
-        viewer: Uuid,
+        slot: Uuid,
         instance: String,
         caller: &str,
     ) -> Result<(), GraphViewerError> {
-        self.graph_viewer_in(viewer, caller)
-            .ok_or(GraphViewerError::NotAGraph(viewer))?;
-        self.graph_viewers.registered.insert(viewer, instance);
+        self.graph_slot_in(slot, caller)
+            .ok_or(GraphViewerError::NotAGraph(slot))?;
+        self.graph_viewers.registered.insert(slot, instance);
         Ok(())
     }
 
-    /// Forgets `instance` for `viewer` — only when it is still the registered one (a newer mount is not undone by
-    /// the old one's unmount) and the call comes from the viewer's window. The last-touched value and a pending request
+    /// Forgets `instance` for `slot` — only when it is still the registered one (a newer mount is not undone by
+    /// the old one's unmount) and the call comes from the slot's window. The last-touched value and a pending request
     /// stay: the slot still holds the graph (a tab moved to another window unmounts here and mounts there).
-    pub fn unregister_graph_viewer(&mut self, viewer: Uuid, instance: &str, caller: &str) {
-        if self.is_mounted(viewer, instance, caller) {
-            self.graph_viewers.registered.remove(&viewer);
+    pub fn unregister_graph_viewer(&mut self, slot: Uuid, instance: &str, caller: &str) {
+        if self.is_mounted(slot, instance, caller) {
+            self.graph_viewers.registered.remove(&slot);
         }
     }
 
-    fn is_mounted(&self, viewer: Uuid, instance: &str, caller: &str) -> bool {
-        self.graph_viewer_in(viewer, caller).is_some()
-            && self
-                .graph_viewers
-                .registered
-                .get(&viewer)
-                .map(String::as_str)
-                == Some(instance)
+    fn is_mounted(&self, slot: Uuid, instance: &str, caller: &str) -> bool {
+        self.graph_slot_in(slot, caller).is_some()
+            && self.graph_viewers.registered.get(&slot).map(String::as_str) == Some(instance)
     }
 
-    /// A pointer-down or wheel inside the viewer: recorded as the Reference Graph touched last when `instance` is the registered viewer, the
-    /// call comes from the viewer's window, and `at_ms` is not earlier than the touch held now — for a slot in the find-and-focus record, for
-    /// the graph window here. Answers whether it was kept.
+    /// A pointer-down or wheel inside the viewer: recorded as the Reference Graph touched last (the shared find-and-focus
+    /// record) when `instance` is the slot's registered viewer, the call comes from the slot's window, and `at_ms` is not
+    /// earlier than the touch held now. Answers whether it was kept.
     pub fn touch_graph_viewer(
         &mut self,
-        viewer: Uuid,
+        slot: Uuid,
         instance: &str,
         at_ms: u64,
         caller: &str,
     ) -> bool {
-        if !self.is_mounted(viewer, instance, caller) {
+        if !self.is_mounted(slot, instance, caller) {
             return false;
         }
-        if self.graph_window_viewer(caller) == Some(viewer) {
-            self.touch_graph_window(at_ms)
-        } else {
-            self.touch_slot(viewer, at_ms)
-        }
+        self.touch_slot(slot, at_ms)
     }
 
     /// The Reference Graph slot touched last; every model change drops a slot's touch when it stops holding a Reference Graph.
@@ -231,106 +177,40 @@ impl ViewManager {
         self.last_touched(FocusKind::ReferenceGraph)
     }
 
-    /// Holds `request` for `viewer` (a newer one replaces it) and answers that viewer's window — the
+    /// Holds `request` for the viewer of `slot` (a newer one replaces it) and answers the slot's window — the
     /// caller tells that window's viewer after releasing the lock.
     pub fn queue_graph_request(
         &mut self,
-        viewer: Uuid,
+        slot: Uuid,
         request: GraphShowRequest,
     ) -> Result<WindowLabel, GraphViewerError> {
         let window = self
-            .graph_viewer_window(viewer)
-            .ok_or(GraphViewerError::NotAGraph(viewer))?;
-        self.graph_viewers.pending.insert(viewer, request);
+            .graph_slot_window(slot)
+            .ok_or(GraphViewerError::NotAGraph(slot))?;
+        self.graph_viewers.pending.insert(slot, request);
         Ok(window)
     }
 
-    /// Hands the pending request of `viewer` to its registered instance, once — only to a call from the
-    /// viewer's window (an outstanding take from the window a tab just left must not drain the new window's request).
+    /// Hands the pending request of `slot` to its registered viewer, once — only to a call from the slot's
+    /// window (an outstanding take from the window a tab just left must not drain the new window's request).
     pub fn take_graph_request(
         &mut self,
-        viewer: Uuid,
+        slot: Uuid,
         instance: &str,
         caller: &str,
     ) -> Option<GraphShowRequest> {
-        if !self.is_mounted(viewer, instance, caller) {
+        if !self.is_mounted(slot, instance, caller) {
             return None;
         }
-        self.graph_viewers.pending.remove(&viewer)
+        self.graph_viewers.pending.remove(&slot)
     }
 
-    /// The slot a request goes to where only slots count: the shared find-and-focus choice — the slot touched last while it holds
+    /// The slot a request goes to: the shared find-and-focus choice — the slot touched last while it holds
     /// a Reference Graph, else the first Reference Graph slot in window-number order → tab row → tree preorder; `None` when no window
     /// holds one.
     pub fn chosen_graph_slot(&self) -> Option<(WindowLabel, Uuid)> {
-        self.graph_slot_choice().map(|c| (c.window, c.slot))
-    }
-
-    fn graph_slot_choice(&self) -> Option<Candidate> {
         self.choose_slot(&Wanted::kind(FocusKind::ReferenceGraph), None)
-    }
-
-    /// The viewer an LLM's `referenceGraph.show` drives: the one touched last, slot or window, else the first graph slot
-    /// ([`Self::chosen_graph_slot`]), else the graph window. `open` = the label of the graph window the light-window ledger holds.
-    pub fn choose_graph_viewer(&self, open: Option<&str>) -> GraphViewer {
-        let window = self
-            .graph_viewers
-            .window
-            .as_ref()
-            .filter(|w| open == Some(w.label.as_str()))
-            .and_then(|w| w.touched);
-        match self.graph_slot_choice() {
-            Some(slot) if slot.rank() >= window => GraphViewer::Slot {
-                window: slot.window,
-                slot: slot.slot,
-            },
-            _ => GraphViewer::Window,
-        }
-    }
-
-    // ── The graph window ──
-
-    /// Enters a graph window about to be built, with the request its page takes once it registers, and answers its viewer id. The entry of
-    /// an earlier window goes.
-    pub fn enter_graph_window(&mut self, label: &str, request: GraphShowRequest) -> Uuid {
-        self.graph_viewers.drop_window();
-        let viewer = Uuid::new_v4();
-        self.graph_viewers.window = Some(GraphWindow {
-            viewer,
-            label: label.to_owned(),
-            touched: None,
-        });
-        self.graph_viewers.pending.insert(viewer, request);
-        viewer
-    }
-
-    /// The viewer id of graph window `label`; `None` = that window is not the one entered.
-    pub fn graph_window_viewer(&self, label: &str) -> Option<Uuid> {
-        self.graph_viewers
-            .window
-            .as_ref()
-            .filter(|w| w.label == label)
-            .map(|w| w.viewer)
-    }
-
-    /// Counts the graph window as touched at `at_ms` unless a later touch of it is held. Answers whether it was kept.
-    pub fn touch_graph_window(&mut self, at_ms: u64) -> bool {
-        let arrival = self.next_arrival();
-        let Some(window) = &mut self.graph_viewers.window else {
-            return false;
-        };
-        let kept = window.touched.is_none_or(|(held, _)| held <= at_ms);
-        if kept {
-            window.touched = Some((at_ms, arrival));
-        }
-        kept
-    }
-
-    /// Drops the entry of graph window `label` with its request: the window is gone or could not be built.
-    pub fn forget_graph_window(&mut self, label: &str) {
-        if self.graph_window_viewer(label).is_some() {
-            self.graph_viewers.drop_window();
-        }
+            .map(|c| (c.window, c.slot))
     }
 
     /// Drops the entries of slots that no longer hold a Reference Graph — called on every model change.
@@ -683,117 +563,6 @@ mod tests {
         assert_eq!(
             f.mgr.queue_graph_request(f.a, request("n")),
             Err(GraphViewerError::NotAGraph(f.a))
-        );
-    }
-
-    // ── The graph window (ADR-0591) ──
-
-    const WINDOW: &str = "light-00000001-1";
-
-    #[test]
-    fn a_page_that_registers_before_its_window_is_built_takes_the_request_once() {
-        let mut f = two_graphs();
-        let viewer = f.mgr.enter_graph_window(WINDOW, request("n"));
-        assert_eq!(f.mgr.graph_window_viewer(WINDOW), Some(viewer));
-        assert_eq!(
-            f.mgr.register_graph_viewer(viewer, "w".into(), MAIN),
-            Err(GraphViewerError::NotAGraph(viewer)),
-            "another window is not that viewer"
-        );
-        f.mgr
-            .register_graph_viewer(viewer, "w".into(), WINDOW)
-            .unwrap();
-        assert_eq!(f.mgr.take_graph_request(viewer, "w", MAIN), None);
-        assert_eq!(
-            f.mgr.take_graph_request(viewer, "w", WINDOW),
-            Some(request("n"))
-        );
-        assert_eq!(f.mgr.take_graph_request(viewer, "w", WINDOW), None);
-    }
-
-    #[test]
-    fn a_layout_change_leaves_the_graph_window_alone() {
-        let mut f = two_graphs();
-        let viewer = f.mgr.enter_graph_window(WINDOW, request("n"));
-        f.mgr
-            .register_graph_viewer(viewer, "w".into(), WINDOW)
-            .unwrap();
-        f.mgr.close_slot(f.view, f.b).unwrap();
-        assert_eq!(
-            f.mgr.take_graph_request(viewer, "w", WINDOW),
-            Some(request("n"))
-        );
-        assert!(f.mgr.touch_graph_viewer(viewer, "w", 5, WINDOW));
-    }
-
-    #[test]
-    fn the_viewer_touched_last_is_chosen_whether_slot_or_window() {
-        let mut f = two_graphs();
-        let slot = |slot| GraphViewer::Slot {
-            window: MAIN.to_string(),
-            slot,
-        };
-        let viewer = f.mgr.enter_graph_window(WINDOW, request("n"));
-        f.mgr
-            .register_graph_viewer(viewer, "w".into(), WINDOW)
-            .unwrap();
-        f.mgr.register_graph_viewer(f.b, "b1".into(), MAIN).unwrap();
-        assert_eq!(
-            f.mgr.choose_graph_viewer(Some(WINDOW)),
-            slot(f.a),
-            "none touched"
-        );
-        assert!(f.mgr.touch_graph_viewer(viewer, "w", 10, WINDOW));
-        assert_eq!(f.mgr.choose_graph_viewer(Some(WINDOW)), GraphViewer::Window);
-        f.mgr.touch_graph_viewer(f.b, "b1", 20, MAIN);
-        assert_eq!(f.mgr.choose_graph_viewer(Some(WINDOW)), slot(f.b));
-        // A trailing wheel report that happened before b's click changes nothing.
-        f.mgr.touch_graph_viewer(viewer, "w", 15, WINDOW);
-        assert_eq!(f.mgr.choose_graph_viewer(Some(WINDOW)), slot(f.b));
-        // An equal time goes to the later arrival.
-        f.mgr.touch_graph_viewer(viewer, "w", 20, WINDOW);
-        assert_eq!(f.mgr.choose_graph_viewer(Some(WINDOW)), GraphViewer::Window);
-        assert!(
-            !f.mgr.touch_graph_viewer(viewer, "w", 19, WINDOW),
-            "earlier than the one held"
-        );
-        // The ledger holds no window, or another one: this entry's window is gone.
-        assert_eq!(f.mgr.choose_graph_viewer(None), slot(f.b));
-        assert_eq!(
-            f.mgr.choose_graph_viewer(Some("light-00000001-2")),
-            slot(f.b)
-        );
-    }
-
-    #[test]
-    fn without_a_graph_slot_the_window_is_chosen() {
-        let mgr = ViewManager::new();
-        assert_eq!(mgr.choose_graph_viewer(None), GraphViewer::Window);
-    }
-
-    #[test]
-    fn a_window_leaves_by_its_label_so_a_late_destroyed_takes_nothing_from_a_new_one() {
-        let mut f = two_graphs();
-        let old = f.mgr.enter_graph_window(WINDOW, request("old"));
-        let new = f.mgr.enter_graph_window("light-00000001-2", request("new"));
-        assert_ne!(old, new);
-        assert_eq!(
-            f.mgr.register_graph_viewer(old, "w".into(), WINDOW),
-            Err(GraphViewerError::NotAGraph(old))
-        );
-        f.mgr.forget_graph_window(WINDOW);
-        f.mgr
-            .register_graph_viewer(new, "w".into(), "light-00000001-2")
-            .unwrap();
-        assert_eq!(
-            f.mgr.take_graph_request(new, "w", "light-00000001-2"),
-            Some(request("new"))
-        );
-        f.mgr.forget_graph_window("light-00000001-2");
-        assert_eq!(f.mgr.graph_window_viewer("light-00000001-2"), None);
-        assert!(
-            f.mgr.graph_viewers.is_empty(),
-            "its request and instance too"
         );
     }
 }

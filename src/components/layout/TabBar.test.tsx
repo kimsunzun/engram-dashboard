@@ -1088,6 +1088,31 @@ describe('TabBar — tab drag (OS drag source)', () => {
     expect(localDrag.readStripGeometry()!.zoneViewport).toEqual({ x0: 88, y0: 25, x1: 140, y1: 83 })
   })
 
+  // ADR-0594
+  it('compact — the tab is a title: no shape, no button, no rename on a double click; it is dragged as a tab, and the zone ends at its right edge', async () => {
+    const bar = await mount('a', [ABCD[0]], 'slot-popup-1')
+    const drawn = () =>
+      ['tab-surface', 'tab-flare-left', 'tab-flare-right', 'tab-separator-trailing', 'tab-close', 'tab-add'].filter(id => screen.queryByTestId(id) !== null)
+    expect(drawn()).toHaveLength(6)
+    expect(localDrag.readStripGeometry()!.zoneViewport).toEqual({ x0: 88, y0: 25, x1: 300, y1: 83 })
+    const title = head('a')
+
+    bar.rerender({ compact: true })
+    expect(head('a')).toBe(title)
+    expect(drawn()).toEqual([])
+    expect(nameOf('a').textContent).toBe(ABCD[0].name)
+    expect(title.draggable).toBe(true)
+    expect(localDrag.readStripGeometry()).toMatchObject({ left: 100, available: 700, zoneViewport: { x0: 88, y0: 25, x1: 260, y1: 83 } })
+    fireEvent.pointerEnter(title)
+    expect(screen.queryByTestId('tab-hover')).toBeNull()
+    fireEvent.doubleClick(nameOf('a'))
+    expect(screen.queryByTestId('tab-rename-input')).toBeNull()
+
+    bar.rerender({ compact: false })
+    expect(drawn()).toHaveLength(6)
+    expect(localDrag.readStripGeometry()).toMatchObject({ available: 660 })
+  })
+
   // ADR-0580: hidden, the row measures as nothing at the window's top left; a tab dropped there goes beside the top slot.
   it('in full screen there is no tab bar zone', async () => {
     await mount('a')

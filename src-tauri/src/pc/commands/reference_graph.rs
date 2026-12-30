@@ -1,22 +1,27 @@
-//! `reference_graph_show` on a PC, and what the graph window's page asks for itself (`crate::reference_graph_window`).
-// ADR-0591 · ADR-0427
+//! `reference_graph_show` on a PC (`apply::show_reference_graph`).
+// ADR-0594 · ADR-0427
 
 use std::sync::Arc;
 
 use engram_dashboard_command::CommandError;
 use tauri::{AppHandle, State, WebviewWindow};
-use uuid::Uuid;
 
-use crate::commands::reference_graph::{deadline_for, tell_viewer};
+use crate::commands::layout::{RouterSubs, TauriEvents};
+use crate::commands::library_view::TauriViewEvents;
+use crate::commands::reference_graph::{deadline_for, open_refusal, tell_viewer};
+use crate::daemon_client::DaemonClient;
+use crate::layout::apply::{self, GraphAsker, OpenGraphError};
+use crate::layout::labels::PopupCounter;
 use crate::layout::reference_graph::{GraphShowRequest, GraphShown};
-use crate::layout::LayoutState;
-use crate::light_window::{Asker, BlockAnchor, LightWindows};
-use crate::reference_graph_window::{self, GraphAsk};
+use crate::layout::window_ctl::WindowControl;
+use crate::layout::{LayoutState, WindowHost, MAIN_WINDOW_LABEL};
+use crate::light_window::LightWindows;
+use crate::output_router::OutputRouter;
 use crate::view_commands::ViewCommandBridge;
 
-/// Hands `request` to one graph viewer and answers where it went. `human` = a person asked in the calling window: always the graph window, beside
-/// the calling window, with the focus. Else an LLM: `viewer` = `"window"` asks for the graph window. `request_id` = the bus call it runs
-/// for.
+/// Hands `request` to one graph viewer and answers where it went. `human` = a person asked in the calling window, a tab window or a light one: that
+/// graph comes forward. Else an LLM, whose window is main. `request_id` = the bus call it runs for. On the blocking pool: it may build a window, waits for an
+/// earlier call's and for the raise job (as `open_settings`).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn reference_graph_show(
@@ -24,62 +29,54 @@ pub async fn reference_graph_show(
     window: WebviewWindow,
     windows: State<'_, Arc<LightWindows>>,
     layout: State<'_, LayoutState>,
+    router: State<'_, Arc<OutputRouter>>,
+    client: State<'_, Arc<DaemonClient>>,
+    counter: State<'_, Arc<PopupCounter>>,
+    host: State<'_, Arc<dyn WindowHost>>,
+    control: State<'_, Arc<dyn WindowControl>>,
     bridge: State<'_, Arc<ViewCommandBridge>>,
     request_id: Option<String>,
     request: GraphShowRequest,
     human: bool,
-    viewer: Option<GraphPlaceWord>,
 ) -> Result<GraphShown, CommandError> {
-    let asker = if human {
-        Asker {
-            window: Some(window.label().to_owned()),
-            anchor: client_area(&window),
-            focus: true,
+    let (windows, layout) = (windows.inner().clone(), layout.inner().clone());
+    let (router, client) = (router.inner().clone(), client.inner().clone());
+    let (counter, host) = (counter.inner().clone(), host.inner().clone());
+    let (control, bridge) = (control.inner().clone(), bridge.inner().clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let from = if human {
+            window.label()
+        } else {
+            MAIN_WINDOW_LABEL
+        };
+        let asker = GraphAsker {
+            window: from,
+            zoom_level: windows.zoom_level(from),
+            person: human,
+        };
+        let shown = apply::show_reference_graph(
+            &layout,
+            &RouterSubs {
+                router: &router,
+                client: &client,
+            },
+            &TauriEvents { app: &app },
+            &TauriViewEvents::new(app.clone()),
+            &*host,
+            &*counter,
+            &*control,
+            &request,
+            asker,
+            || deadline_for(&bridge, window.label(), request_id.as_deref()),
+            u64::try_from(engram_dashboard_base::time::now_epoch_ms()).unwrap_or(0),
+        );
+        if let Ok(shown) | Err(OpenGraphError::NotRaised { shown, .. }) = &shown {
+            tell_viewer(&app, shown);
         }
-    } else {
-        Asker::default()
-    };
-    let ask = GraphAsk {
-        request,
-        asker,
-        in_window: matches!(viewer, Some(GraphPlaceWord::Window)),
-    };
-    let sent = reference_graph_window::show(&windows, &layout, ask, || {
-        deadline_for(&bridge, window.label(), request_id.as_deref())
+        shown.map_err(open_refusal)
     })
-    .await?;
-    tell_viewer(&app, &sent.shown.window, sent.viewer);
-    Ok(sent.shown)
-}
-
-/// A viewer an LLM asks for by name.
-#[derive(Debug, Clone, Copy, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum GraphPlaceWord {
-    Window,
-}
-
-/// The whole client area of `window` in its own px; `None` = it cannot be read, and the graph window goes over the middle of its owner.
-fn client_area(window: &WebviewWindow) -> Option<BlockAnchor> {
-    let size = window
-        .inner_size()
-        .ok()?
-        .to_logical::<f64>(window.scale_factor().ok()?);
-    Some(BlockAnchor {
-        x: 0.0,
-        y: 0.0,
-        w: size.width,
-        h: size.height,
-    })
-}
-
-/// The viewer id the calling graph window registers with.
-#[tauri::command]
-pub fn reference_graph_window_viewer(
-    window: WebviewWindow,
-    layout: State<'_, LayoutState>,
-) -> Result<Uuid, String> {
-    let mgr = layout.0.lock().map_err(|e| e.to_string())?;
-    mgr.graph_window_viewer(window.label())
-        .ok_or_else(|| format!("{} is not the graph window", window.label()))
+    .await
+    .map_err(|e| {
+        CommandError::internal(format!("showing the reference graph did not finish: {e}"))
+    })?
 }

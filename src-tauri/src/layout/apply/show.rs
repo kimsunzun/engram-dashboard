@@ -1,23 +1,32 @@
 use std::fmt::Display;
+use std::sync::Mutex;
+use std::time::Instant;
 
+use engram_dashboard_base::sync;
 use uuid::Uuid;
 
 use super::notices::{notify, owner_tabs, tabs_payload};
-use super::ports::{LayoutEvents, SubscriptionSync, WindowHost, WindowTabsPayload};
+use super::ports::{
+    LabelSource, LayoutEvents, SubscriptionSync, WindowHost, WindowPlace, WindowTabsPayload,
+};
 use super::target_write::{applied, locate_slot, lock_for, TargetError};
-use super::windows::NewWindow;
+use super::windows::{open_window_with, FirstOpen, FirstZoom, NewWindow, Opened, Written};
 use crate::layout::find_focus::{Candidate, Identity, Wanted};
 use crate::layout::library_view::{self, ViewNews, ViewRefused, ViewStateEvents};
 use crate::layout::manager::{ViewId, ViewManager, MAIN_WINDOW_LABEL};
-use crate::layout::reference_graph::{self as graph_viewers, GraphShowRequest, GraphShown};
+use crate::layout::reference_graph::{
+    self as graph_viewers, GraphShowRequest, GraphShown, GraphViewerError,
+};
 use crate::layout::rows::{self, LayoutRow};
 use crate::layout::target::{self, Target};
 use crate::layout::tree;
 use crate::layout::types::{SlotContent, ViewSnapshot};
 use crate::layout::window_ctl::{WindowAction, WindowControl};
+use crate::layout::zoom::zoom_factor;
 use crate::layout::LayoutState;
+use crate::window_size::WindowSize;
 
-/// Why [`show_in_graph_slot`] sent nothing — the text is the line the LLM reads either way.
+/// Why [`show_in_graph_slot`] · [`show_reference_graph`] refused — the text is the line the LLM reads either way.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum OpenGraphError {
     /// Main's visible tab has no empty area. No automatic split or overwrite: the caller clears or splits an area, or puts
@@ -26,9 +35,28 @@ pub enum OpenGraphError {
     // ADR-0503 d7 · ADR-0059
     #[error("{0}")]
     NoEmptySlot(String),
-    /// Past the deadline, a poisoned lock or a write the model refused.
+    /// Past the deadline, a poisoned lock, a write the model refused or a window that could not be built.
     #[error("{0}")]
     Refused(String),
+    /// No window can be shown.
+    // ADR-0447
+    #[error("{0}")]
+    NoUi(String),
+    /// The request is stored and its area shown, but the window could not be brought forward: the viewer is still to be told.
+    #[error("slot {} shows it in window {}, but that window could not be brought forward: {why}", .shown.slot, .shown.window)]
+    NotRaised { shown: GraphShown, why: String },
+}
+
+impl From<String> for OpenGraphError {
+    fn from(why: String) -> Self {
+        OpenGraphError::Refused(why)
+    }
+}
+
+impl From<GraphViewerError> for OpenGraphError {
+    fn from(why: GraphViewerError) -> Self {
+        OpenGraphError::Refused(why.to_string())
+    }
 }
 
 /// The `reason` of the `CONFLICT` an [`OpenGraphError::NoEmptySlot`] becomes — the screen words it from this value
@@ -41,7 +69,7 @@ pub const NO_EMPTY_SLOT_REASON: &str = "no-empty-slot";
 /// given. The caller tells the viewer. Refused, with nothing changed, once `deadline` has passed (the bridge's instant for that request id;
 /// `None` = a call from inside the window) or when that tab has no empty slot ([`OpenGraphError::NoEmptySlot`]). Chosen and stored under one
 /// lock, so two concurrent first calls never open two viewers.
-// ADR-0427 · ADR-0591
+// ADR-0427 · ADR-0591 decision 9
 pub fn show_in_graph_slot(
     state: &LayoutState,
     subs: &dyn SubscriptionSync,
@@ -78,7 +106,7 @@ pub fn show_in_graph_slot(
             .map_err(|e| refused(&e))?;
         let shown = GraphShown {
             window,
-            slot: Some(slot),
+            slot,
             opened: notices.is_some(),
         };
         (shown, notices)
@@ -87,6 +115,199 @@ pub fn show_in_graph_slot(
         notify(events, layout, tabs);
     }
     Ok(shown)
+}
+
+/// Who asks for a graph, and from where.
+#[derive(Debug, Clone, Copy)]
+pub struct GraphAsker<'a> {
+    /// The window it was asked in; an LLM's is main.
+    pub window: &'a str,
+    /// The zoom level of `window`, which a new graph window gets. The caller reads it: a light window is not in the model.
+    pub zoom_level: i8,
+    /// `false` = an LLM.
+    pub person: bool,
+}
+
+/// Hands `request` to a graph area where there are windows (a PC): the one there is ([`ViewManager::chosen_graph_slot`]), else a new pop-out with one tab that holds
+/// only the graph. The caller tells the viewer, also after [`OpenGraphError::NotRaised`]. Never on the main thread: calls wait for each other's window build.
+/// - **A person's**: the area comes forward (its tab visible, the focus on it, its window raised), or the window opens beside `asker.window` with the focus.
+/// - **An LLM's** changes nothing that is open but the graph's content: no tab switch, no raise, no focus, no end of an expanded area. A new window opens over the
+///   middle of `asker.window` without taking the foreground.
+/// - `deadline` is read once, after the wait for an earlier call. The check under the first lock is the commit point: past it a window is built, and then, in the lock
+///   that puts it into the model, a graph that appeared meanwhile gets the request and the new window goes back. A failed build stores nothing.
+// ADR-0594 · ADR-0427
+#[allow(clippy::too_many_arguments)]
+pub fn show_reference_graph(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    view_events: &dyn ViewStateEvents,
+    host: &dyn WindowHost,
+    labels: &dyn LabelSource,
+    control: &dyn WindowControl,
+    request: &GraphShowRequest,
+    asker: GraphAsker<'_>,
+    deadline: impl FnOnce() -> Result<Option<Instant>, GraphViewerError>,
+    now_ms: u64,
+) -> Result<GraphShown, OpenGraphError> {
+    // One at a time, from the look for a graph to the insert of a new one, as `open_settings`: not the layout lock, and never taken on the main thread — the window build waits for that one.
+    static OPENING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = sync::lock(&OPENING);
+    host.require_ui().map_err(OpenGraphError::NoUi)?;
+    let deadline = deadline()?;
+    let (sent, zoom) = {
+        let mut mgr = state
+            .0
+            .lock()
+            .map_err(|e| OpenGraphError::Refused(e.to_string()))?;
+        graph_viewers::within(deadline, Instant::now())?;
+        (
+            send_to_open_graph(&mut mgr, subs, request, asker.person, now_ms)?,
+            FirstZoom::of_level(&mgr, asker.zoom_level),
+        )
+    };
+    let sent = match sent {
+        Some(sent) => {
+            notify(events, sent.layout, sent.tabs);
+            sent.answer
+        }
+        None => {
+            let open = FirstOpen {
+                at: Some(graph_window_place(host, asker)),
+                activate: asker.person,
+                zoom,
+            };
+            let opened = open_window_with(
+                state,
+                events,
+                host,
+                labels,
+                "show_reference_graph",
+                open,
+                |mgr| send_to_open_graph(mgr, subs, request, asker.person, now_ms),
+                |mgr, label, view| {
+                    fill_graph_window(mgr, subs, label, view, request, asker.person, now_ms)
+                },
+            )?;
+            match opened {
+                Opened::New(sent) | Opened::Elsewhere(sent) => sent,
+            }
+        }
+    };
+    library_view::tell(view_events, &sent.news);
+    if sent.raise {
+        if let Err(why) = control.apply(&sent.shown.window, WindowAction::Raise) {
+            return Err(OpenGraphError::NotRaised {
+                shown: sent.shown,
+                why,
+            });
+        }
+    }
+    Ok(sent.shown)
+}
+
+// Where a request went, and what is left to do once the lock is released.
+struct GraphSent {
+    shown: GraphShown,
+    news: ViewNews,
+    raise: bool,
+}
+
+fn graph_window_place(host: &dyn WindowHost, asker: GraphAsker<'_>) -> WindowPlace {
+    let size = WindowSize::Large;
+    host.place_beside(asker.window, asker.person, size, asker.zoom_level)
+        .unwrap_or_else(|| {
+            let zoom = zoom_factor(asker.zoom_level);
+            let (w, h) = size.logical();
+            WindowPlace {
+                pos: None,
+                size: Some((w * zoom, h * zoom)),
+            }
+        })
+}
+
+// Under the lock: stores the request with the graph area there is, and for a person shows that area as `slot.focusLast` does. `None` = there is none.
+fn send_to_open_graph(
+    mgr: &mut ViewManager,
+    subs: &dyn SubscriptionSync,
+    request: &GraphShowRequest,
+    person: bool,
+    now_ms: u64,
+) -> Result<Option<Written<GraphSent>>, OpenGraphError> {
+    let Some((_, slot)) = mgr.chosen_graph_slot() else {
+        return Ok(None);
+    };
+    let revealed = match mgr.slot_place(slot).filter(|_| person) {
+        Some((_, view)) => Some(
+            reveal_slot(mgr, subs, view, slot, true, now_ms)
+                .map_err(|e| OpenGraphError::Refused(e.to_string()))?,
+        ),
+        None => None,
+    };
+    let window = mgr.queue_graph_request(slot, request.clone())?;
+    let shown = GraphShown {
+        window,
+        slot,
+        opened: false,
+    };
+    Ok(Some(match revealed {
+        Some(Revealed {
+            layout, tabs, news, ..
+        }) => Written {
+            answer: GraphSent {
+                shown,
+                news,
+                raise: true,
+            },
+            layout,
+            tabs,
+        },
+        // ADR-0502 decision 10: an LLM's request brings nothing open forward.
+        None => Written {
+            answer: GraphSent {
+                shown,
+                news: ViewNews::default(),
+                raise: false,
+            },
+            layout: None,
+            tabs: None,
+        },
+    }))
+}
+
+// Under the lock: puts the graph and its request into `view`, the new and empty tab of the new window `label`.
+fn fill_graph_window(
+    mgr: &mut ViewManager,
+    subs: &dyn SubscriptionSync,
+    label: &str,
+    view: ViewId,
+    request: &GraphShowRequest,
+    person: bool,
+    now_ms: u64,
+) -> Result<Written<GraphSent>, OpenGraphError> {
+    let refused = |e: &dyn Display| OpenGraphError::Refused(e.to_string());
+    let slot = tree::first_slot_id(&mgr.snapshot(view).map_err(|e| refused(&e))?.layout);
+    mgr.set_slot_content(view, slot, SlotContent::ReferenceGraph)
+        .map_err(|e| refused(&e))?;
+    let window = mgr.queue_graph_request(slot, request.clone())?;
+    // ADR-0493: a slot the shell shows a person counts as touched.
+    if person {
+        mgr.touch_slot(slot, now_ms);
+    }
+    subs.resync(mgr);
+    Ok(Written {
+        answer: GraphSent {
+            shown: GraphShown {
+                window,
+                slot,
+                opened: true,
+            },
+            news: ViewNews::default(),
+            raise: false,
+        },
+        layout: mgr.snapshot(view).ok(),
+        tabs: tabs_payload(mgr, label),
+    })
 }
 
 // ── Unique slots (ADR-0428) and find-and-focus (ADR-0493) ─────────────────────────────

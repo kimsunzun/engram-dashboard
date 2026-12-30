@@ -1,9 +1,9 @@
 // The agent-link rule (PRD SD17) every agent-name link follows — the library detail pane's agent lines, the preset editor's card and the reference
 //   graph's agent nodes: that agent's preset window if open, its open preset slot, its agent tree row (`agentTree.select`, fixed contact point
 //   CP5 — registered by the agent tree), else nothing changes and the caller says so at the spot. Nothing new is opened.
-// The first two are the shell's step (`api/agentPlace.ts`). The row is looked for in this window; a light window has no tree, so there the shell
-//   asks the tab windows for it, which answer below (`installAgentRowAnswers`).
-// ADR-0591
+// All of it is the shell's step (`api/agentPlace.ts`): for the row it asks the tab windows, this one first, which answer below
+//   (`installAgentRowAnswers`). A phone does it here.
+// ADR-0591 · ADR-0594
 
 import { showAgentPlace, type AgentPlace } from '../api/agentPlace'
 import { focusLast } from '../api/libraryScreenCommand'
@@ -27,13 +27,13 @@ async function selectRow(agentId: string): Promise<boolean> {
 
 /** The agent-link rule for `agentId` (an agent id): what came forward, `none` = nothing changed — say so. Rejects with the refusal of the step that ran. */
 export async function showAgentLink(agentId: string): Promise<AgentPlace> {
-  // A phone opens no preset window.
-  const place = isPhone() ? ((await focusLast(agentId)) ? 'slot' : 'none') : await showAgentPlace(agentId)
-  if (place !== 'none') return place
+  if (!isPhone()) return showAgentPlace(agentId)
+  // It opens no preset window and has no other window with a tree.
+  if (await focusLast(agentId)) return 'slot'
   return (await selectRow(agentId)) ? 'row' : 'none'
 }
 
-/** A tab window's answers to the shell's question for an agent's row, asked for a light window. Returns the disposer. */
+/** A tab window's answers to the shell's question for an agent's row. Returns the disposer. */
 export function installAgentRowAnswers(): () => void {
   return listenThen(
     {
@@ -50,7 +50,7 @@ export function installAgentRowAnswers(): () => void {
           .then(shown => windowIpc.invoke<void>('agent_row_shown', { ask, shown }))
           .catch((e: unknown) => console.warn('[agentLinks] agent_row_shown failed:', e))
       },
-      deaf: "a light window's agent link does not find this window's agent tree",
+      deaf: "an agent link does not find this window's agent tree",
     },
     () => {},
   )

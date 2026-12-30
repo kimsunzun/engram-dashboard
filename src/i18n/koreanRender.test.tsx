@@ -438,7 +438,7 @@ describe('Korean render shows no English table text', () => {
       reply.edges.push({ from: 'lib/p2.preset.yaml', to: `lib/gone${i}.md`, via: 'item', problem: { code: 'not-found', args: {} } })
     }
     client.busCommand.mockImplementation(async (name: string) => (name === 'library.referenceGraph' ? reply : undefined))
-    render(<ReferenceGraphSlot viewerId="s1" />)
+    render(<ReferenceGraphSlot slotId="s1" />)
     const nodeEl = (id: string) =>
       [...document.querySelectorAll<HTMLElement>('[data-graph-node]')].find(el => el.dataset.graphNode === id) ?? null
     await waitFor(() => expect(nodeEl('lib/p2.preset.yaml')).not.toBeNull())

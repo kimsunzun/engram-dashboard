@@ -42,7 +42,7 @@ const tree = (answer: unknown) => {
 }
 
 describe('showAgentLink — the agent-link rule (SD17 · CP5)', () => {
-  it.each(['window', 'slot', 'row'])('what the shell brought forward (%s) wins, and the tree of this window is not touched', async place => {
+  it.each(['window', 'slot', 'row', 'none'])('what the shell brought forward (%s) is the answer, and this window looks nowhere itself', async place => {
     const select = tree({ selected: true })
     shell.place.mockResolvedValue(place)
     await expect(showAgentLink('id-7')).resolves.toBe(place)
@@ -51,21 +51,29 @@ describe('showAgentLink — the agent-link rule (SD17 · CP5)', () => {
     expect(shell.focusLast).not.toHaveBeenCalled()
   })
 
-  it('a phone has no preset window: its open preset slot, then the row', async () => {
+  it('a refusal of the shell rejects with it', async () => {
+    shell.place.mockRejectedValue(new Error('gone'))
+    await expect(showAgentLink('id-7')).rejects.toThrow('gone')
+  })
+})
+
+describe('showAgentLink on a phone: its open preset slot, then the row, all from the page', () => {
+  beforeEach(() => {
     document.documentElement.dataset.device = 'phone'
-    try {
-      const select = tree({ selected: true })
-      shell.focusLast.mockResolvedValueOnce(true)
-      await expect(showAgentLink('id-7')).resolves.toBe('slot')
-      expect(select).not.toHaveBeenCalled()
-      await expect(showAgentLink('id-7')).resolves.toBe('row')
-      expect(shell.place).not.toHaveBeenCalled()
-    } finally {
-      delete document.documentElement.dataset.device
-    }
+  })
+  afterEach(() => {
+    delete document.documentElement.dataset.device
+    expect(shell.place).not.toHaveBeenCalled()
   })
 
-  it('nothing brought forward: agentTree.select {agent: id} on the human path; selected = the row was shown', async () => {
+  it('an open slot wins, and the tree is not touched', async () => {
+    const select = tree({ selected: true })
+    shell.focusLast.mockResolvedValueOnce(true)
+    await expect(showAgentLink('id-7')).resolves.toBe('slot')
+    expect(select).not.toHaveBeenCalled()
+  })
+
+  it('none open: agentTree.select {agent: id} on the human path; selected = the row was shown', async () => {
     const select = tree({ selected: true })
     await expect(showAgentLink('id-7')).resolves.toBe('row')
     expect(select).toHaveBeenCalledWith({ agent: 'id-7' }, { human: true })
@@ -83,16 +91,13 @@ describe('showAgentLink — the agent-link rule (SD17 · CP5)', () => {
     await expect(showAgentLink('id-7')).resolves.toBe('none')
   })
 
-  it('a refusal rejects with it', async () => {
-    shell.place.mockRejectedValue(new Error('gone'))
-    await expect(showAgentLink('id-7')).rejects.toThrow('gone')
-    shell.place.mockResolvedValue('none')
+  it('a refusal of the tree rejects with it', async () => {
     register({ id: AGENT_ROW_COMMAND, title: () => 'select', run: async () => Promise.reject(new Error('tree refused')) })
     await expect(showAgentLink('id-7')).rejects.toThrow('tree refused')
   })
 })
 
-describe('installAgentRowAnswers — a light window asks this one for the row (ADR-0591)', () => {
+describe('installAgentRowAnswers — the shell asks this window for the row (ADR-0591)', () => {
   const answers = () => shell.invoke.mock.calls.filter(([cmd]) => cmd === 'agent_row_shown').map(([, args]) => args)
   const ask = (ask: number) => shell.listeners[0].handler({ payload: { agent: 'id-7', ask } })
 

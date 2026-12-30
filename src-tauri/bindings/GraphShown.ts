@@ -7,11 +7,7 @@ export type GraphShown = {
 /**
  * The label of the window the viewer is in.
  */
-window: string, 
-/**
- * `None` = the graph window.
- */
-slot: string | null, 
+window: string, slot: string, 
 /**
  * A viewer was opened for this request.
  */

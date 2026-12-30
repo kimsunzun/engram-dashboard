@@ -178,7 +178,7 @@ where
 }
 
 /// What a light window may send (ADR-0499 · ADR-0591): a link to an item's place in the library (`libraryView.reveal`, find-and-focus) and an
-/// area fold (`agentPresets.setCollapse`). `slot.focusLast` has no sender there now: the graph window and an agent's place are the shell's steps.
+/// area fold (`agentPresets.setCollapse`). `slot.focusLast` has no sender there now: the reference graph and an agent's place are the shell's steps.
 const LIGHT_WINDOW_COMMANDS: [&str; 3] = [
     "libraryView.reveal",
     "slot.focusLast",

@@ -1,6 +1,5 @@
 // The viewer's side of `referenceGraph.show` (ADR-0427): register this mounted viewer with the shell, report touches, and take
-//   the request the shell holds for it. A viewer id is a slot's id, or the graph window's own (`reference_graph_window_viewer`).
-//   The shell keeps the state (`src-tauri/src/layout/reference_graph.rs`); this
+//   the request the shell holds for this slot. The shell keeps the state (`src-tauri/src/layout/reference_graph.rs`); this
 //   file only talks to it, plus two pure pieces the slot uses — the touch throttle and the order a request is applied in.
 // ★Calls invoke/listen directly★: shell-owned state, like `commands/viewCommandBridge.ts`.
 // ★The request event is targeted★: listen with this window's label, or every window's viewer would wake for every request
@@ -19,30 +18,30 @@ const EVT_GRAPH_REQUEST = 'reference-graph:request'
 export const WHEEL_BURST_MS = 1000
 
 export interface GraphShowChannel {
-  register(viewer: string, instance: string): Promise<void>
-  unregister(viewer: string, instance: string): Promise<void>
+  register(slot: string, instance: string): Promise<void>
+  unregister(slot: string, instance: string): Promise<void>
   /** `atMs` = when the touch happened (epoch ms) — the shell keeps the latest by this time, not by arrival. */
-  touch(viewer: string, instance: string, atMs: number): Promise<void>
-  take(viewer: string, instance: string): Promise<GraphShowRequest | null>
+  touch(slot: string, instance: string, atMs: number): Promise<void>
+  take(slot: string, instance: string): Promise<GraphShowRequest | null>
   /**
-   * Calls `cb` when the shell says this viewer has a request. `ready` settles once the listener is attached (`listen` is async —
+   * Calls `cb` when the shell says this slot has a request. `ready` settles once the listener is attached (`listen` is async —
    * a notice emitted before that is lost, so the first take waits for it); `off` detaches.
    */
-  onRequest(viewer: string, cb: () => void): { ready: Promise<void>; off: () => void }
+  onRequest(slot: string, cb: () => void): { ready: Promise<void>; off: () => void }
 }
 
 export const graphShowChannel: GraphShowChannel = {
-  register: (viewer, instance) => invoke('reference_graph_register', { viewer, instance }),
-  unregister: (viewer, instance) => invoke('reference_graph_unregister', { viewer, instance }),
-  touch: (viewer, instance, atMs) => invoke('reference_graph_touch', { viewer, instance, atMs }),
-  take: (viewer, instance) => invoke<GraphShowRequest | null>('reference_graph_take', { viewer, instance }),
-  onRequest: (viewer, cb) => {
+  register: (slot, instance) => invoke('reference_graph_register', { slotId: slot, instance }),
+  unregister: (slot, instance) => invoke('reference_graph_unregister', { slotId: slot, instance }),
+  touch: (slot, instance, atMs) => invoke('reference_graph_touch', { slotId: slot, instance, atMs }),
+  take: (slot, instance) => invoke<GraphShowRequest | null>('reference_graph_take', { slotId: slot, instance }),
+  onRequest: (slot, cb) => {
     let disposed = false
     let unlisten: (() => void) | undefined
-    const ready = listen<{ viewer: string }>(
+    const ready = listen<{ slot: string }>(
       EVT_GRAPH_REQUEST,
       e => {
-        if (!disposed && e.payload.viewer === viewer) cb()
+        if (!disposed && e.payload.slot === slot) cb()
       },
       { target: getCurrentWindow().label },
     ).then(off => {

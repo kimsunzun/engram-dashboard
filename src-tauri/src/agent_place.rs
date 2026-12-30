@@ -1,9 +1,8 @@
 //! "Go to location" on an agent: brings forward the place that shows it, and opens nothing (PRD S25 SD17). In this order: its preset window if open, its
-//! preset slot, and for a light window, which has no agent tree, its row in the tree of the tab window that owns it, then of main. A tab window
-//! looks for the row in its own tree after the answer (`src/commands/agentLinks.ts`).
-//! - The row is asked of the page: [`EVT_SHOW_ROW`] with a number, answered through [`RowAsks::answer`] by the same window. No answer in
+//! preset slot, its row in an agent tree: that of the calling window, of main, of the other tab windows by number.
+//! - The row is asked of the page (`src/commands/agentLinks.ts`): [`EVT_SHOW_ROW`] with a number, answered through [`RowAsks::answer`] by the same window. No answer in
 //!   [`ROW_WAIT`] counts as "not here".
-// ADR-0591
+// ADR-0591 decision 9 · ADR-0594
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -13,8 +12,9 @@ use engram_dashboard_base::sync;
 use engram_dashboard_command::CommandError;
 use uuid::Uuid;
 
-use crate::layout::MAIN_WINDOW_LABEL;
-use crate::light_window::{is_light_label, LightWindowKey, LightWindows, PortFuture};
+use crate::layout::target::windows_in_order;
+use crate::layout::LayoutState;
+use crate::light_window::{LightWindowKey, LightWindows, PortFuture};
 
 /// Shell → one tab window: select this agent's row, as a person's own press would.
 pub const EVT_SHOW_ROW: &str = "agent-tree:show-row";
@@ -102,6 +102,7 @@ impl RowAsks {
 /// Module head. `caller` = the window it was pressed in. Never on the main thread ([`crate::light_window::LightTurn::show`]).
 pub async fn show(
     windows: &LightWindows,
+    layout: &LayoutState,
     asks: &RowAsks,
     port: &dyn AgentPlacePort,
     caller: &str,
@@ -120,21 +121,28 @@ pub async fn show(
     if port.focus_slot(agent).await? {
         return Ok(AgentPlace::Slot);
     }
-    let mut trees = Vec::new();
-    if is_light_label(caller) {
-        trees.extend(windows.owner_of(caller));
-        if !trees.iter().any(|label| label == MAIN_WINDOW_LABEL) {
-            trees.push(MAIN_WINDOW_LABEL.to_owned());
-        }
-    }
-    for window in trees {
+    for window in tab_windows(layout, caller) {
         if asks.ask(port, &window, agent).await {
-            port.bring_forward(&window)
-                .map_err(CommandError::internal)?;
+            if window != caller {
+                port.bring_forward(&window)
+                    .map_err(CommandError::internal)?;
+            }
             return Ok(AgentPlace::Row);
         }
     }
     Ok(AgentPlace::None)
+}
+
+// Every tab window by number, so main first, with `caller` before it. A light window has no agent tree and is not among them.
+fn tab_windows(layout: &LayoutState, caller: &str) -> Vec<String> {
+    let mgr = sync::lock(&layout.0);
+    let mut labels: Vec<String> = windows_in_order(&mgr)
+        .into_iter()
+        .map(|(label, _)| label.clone())
+        .collect();
+    // Stable: the others keep their order.
+    labels.sort_by_key(|label| label != caller);
+    labels
 }
 
 #[cfg(test)]
@@ -142,6 +150,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::layout::MAIN_WINDOW_LABEL;
     use crate::light_window::testing::FakeHost;
     use crate::light_window::{Asker, LightWindowHost};
 
@@ -179,36 +188,46 @@ mod tests {
     struct World {
         host: Arc<FakeHost>,
         windows: LightWindows,
-        /// The label of a graph window that `slot-popup-1` owns.
-        graph: String,
+        layout: LayoutState,
+        /// The label of an open light window.
+        light: String,
     }
 
+    /// Main and two pop-outs, `slot-popup-2` with the lower number.
     async fn world() -> World {
         let host = Arc::new(FakeHost::default());
         let windows = LightWindows::new(Arc::clone(&host) as Arc<dyn LightWindowHost>);
-        let asker = Asker {
-            window: Some("slot-popup-1".into()),
-            ..Asker::default()
-        };
-        let graph = windows
-            .turn(LightWindowKey::ReferenceGraph)
+        let light = windows
+            .turn(LightWindowKey::LaunchBlocked("blocked".into()))
             .await
-            .show("", &asker)
+            .show("", &Asker::default())
             .await
             .unwrap()
             .window;
+        let layout = LayoutState::new();
+        for label in ["slot-popup-2", "slot-popup-1"] {
+            sync::lock(&layout.0).create_window(label).unwrap();
+        }
         World {
             host,
             windows,
-            graph,
+            layout,
+            light,
         }
     }
 
     impl World {
         async fn go(&self, pages: &Pages, caller: &str, agent: Uuid) -> (AgentPlace, Vec<String>) {
-            let place = show(&self.windows, &pages.asks, pages, caller, agent)
-                .await
-                .unwrap();
+            let place = show(
+                &self.windows,
+                &self.layout,
+                &pages.asks,
+                pages,
+                caller,
+                agent,
+            )
+            .await
+            .unwrap();
             assert!(
                 sync::lock(&pages.asks.0).asked.is_empty(),
                 "no question is left"
@@ -226,7 +245,7 @@ mod tests {
             ..Pages::default()
         };
         assert_eq!(w.go(&pages, "main", agent).await.0, AgentPlace::Slot);
-        assert_eq!(w.host.opened.lock().unwrap().len(), 1, "only the graph");
+        assert_eq!(w.host.opened.lock().unwrap().len(), 1, "none is opened");
         let presets = w
             .windows
             .turn(LightWindowKey::AgentPresets(agent.to_string()))
@@ -235,7 +254,7 @@ mod tests {
             .await
             .unwrap()
             .window;
-        for caller in ["main", w.graph.as_str()] {
+        for caller in ["main", w.light.as_str()] {
             assert_eq!(
                 w.go(&pages, caller, agent).await,
                 (AgentPlace::Window, vec![])
@@ -248,42 +267,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_light_window_asks_its_owner_for_the_row_then_main() {
+    async fn the_calling_window_is_asked_for_the_row_first_then_main_then_the_others_by_number() {
         let w = world().await;
-        let agent = Uuid::new_v4();
-        let both = Pages {
-            rows_in: vec!["slot-popup-1", "main"],
+        let none = Pages::default();
+        let steps = |asked: [&str; 3]| -> Vec<String> {
+            std::iter::once("slot".to_owned())
+                .chain(asked.map(|window| format!("ask {window}")))
+                .collect()
+        };
+        for (caller, asked) in [
+            (MAIN_WINDOW_LABEL, ["main", "slot-popup-2", "slot-popup-1"]),
+            ("slot-popup-1", ["slot-popup-1", "main", "slot-popup-2"]),
+            // It has no agent tree.
+            (&w.light, ["main", "slot-popup-2", "slot-popup-1"]),
+        ] {
+            assert_eq!(
+                w.go(&none, caller, Uuid::new_v4()).await,
+                (AgentPlace::None, steps(asked)),
+                "{caller}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_first_window_with_the_row_ends_the_search_and_comes_forward_unless_it_is_the_caller(
+    ) {
+        let w = world().await;
+        let pages = Pages {
+            rows_in: vec!["slot-popup-1", "slot-popup-2"],
             ..Pages::default()
         };
+        let steps =
+            |steps: &[&str]| -> Vec<String> { steps.iter().map(|s| (*s).to_owned()).collect() };
         assert_eq!(
-            w.go(&both, &w.graph, agent).await,
+            w.go(&pages, "main", Uuid::new_v4()).await,
             (
                 AgentPlace::Row,
-                vec![
-                    "slot".into(),
-                    "ask slot-popup-1".into(),
-                    "raise slot-popup-1".into()
-                ]
+                steps(&["slot", "ask main", "ask slot-popup-2", "raise slot-popup-2"])
             )
         );
-        let main_only = Pages {
-            rows_in: vec!["main"],
-            ..Pages::default()
-        };
         assert_eq!(
-            w.go(&main_only, &w.graph, agent).await,
-            (
-                AgentPlace::Row,
-                vec![
-                    "slot".into(),
-                    "ask slot-popup-1".into(),
-                    "ask main".into(),
-                    "raise main".into()
-                ]
-            )
+            w.go(&pages, "slot-popup-1", Uuid::new_v4()).await,
+            (AgentPlace::Row, steps(&["slot", "ask slot-popup-1"]))
         );
-        let (place, _) = w.go(&Pages::default(), &w.graph, agent).await;
-        assert_eq!(place, AgentPlace::None);
     }
 
     #[tokio::test(start_paused = true)]
@@ -295,22 +321,9 @@ mod tests {
             ..Pages::default()
         };
         let before = tokio::time::Instant::now();
-        let (place, _) = w.go(&pages, &w.graph, Uuid::new_v4()).await;
+        let (place, _) = w.go(&pages, "slot-popup-1", Uuid::new_v4()).await;
         assert_eq!(place, AgentPlace::Row);
         assert_eq!(before.elapsed(), ROW_WAIT);
         pages.asks.answer("slot-popup-1", 1, true);
-    }
-
-    #[tokio::test]
-    async fn a_tab_window_looks_for_the_row_itself() {
-        let w = world().await;
-        let pages = Pages {
-            rows_in: vec!["main"],
-            ..Pages::default()
-        };
-        assert_eq!(
-            w.go(&pages, "main", Uuid::new_v4()).await,
-            (AgentPlace::None, vec!["slot".into()])
-        );
     }
 }

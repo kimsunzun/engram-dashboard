@@ -603,7 +603,7 @@ describe('AgentPresetsSlot — the Graph button and the re-fetch causes', () => 
     fireEvent.click(screen.getByRole('button', { name: /Graph/ }))
     await advance()
     expect(graphShow.mock.calls).toEqual([[{ agent: AGENT }]])
-    // The shell brings the graph window forward by itself.
+    // The shell brings the graph forward by itself.
     expect(shellCalls('library_screen_command')).toEqual([])
     expect(screen.queryByText(/could not be shown in the reference graph/)).toBeNull()
   })

@@ -17,7 +17,7 @@ function read(path: string): string {
 
 /** What a phone's shell does not have. */
 const PC_ONLY: Record<string, string> = {
-  agent_row_shown: 'no light window is there to ask for a row',
+  agent_row_shown: 'the page looks in its own tree (`agentLinks.ts`)',
   close_light_window: 'no light window is ever opened',
   launch_blocked_view: 'the window of refused starts is never opened',
   light_window_view: 'no light window is ever opened',
@@ -28,10 +28,9 @@ const PC_ONLY: Record<string, string> = {
   os_pick_folder: 'never called: a phone asks in the page (`FolderPickerDialog.tsx`)',
   os_reveal: 'no caller',
   read_daemon_info: 'called only for a daemon on this machine',
-  reference_graph_window_viewer: 'no light window is ever opened',
   report_max_button_rect: 'no window buttons are drawn',
   settle_light_window_close: 'no light window is ever opened',
-  show_agent_place: 'the page shows the preset slot itself (`agentLinks.ts`)',
+  show_agent_place: 'the page shows the preset slot or the row itself (`agentLinks.ts`)',
 }
 
 /** What only a phone's shell has. */
@@ -51,7 +50,7 @@ const DIFFERS: Record<string, string[]> = {
   // It asks the PC instead of starting a daemon. The page uses no answer of either and takes both forms of a refusal (`daemonControl.ts`).
   daemon_start: ['PC only: timeout_ms: Option<u64>', 'PC only: console: Option<bool>', 'answer: DaemonInfoDto | ()', 'refusal: StartFailure | String'],
   // A phone's graph stands in a slot, for a person too.
-  reference_graph_show: ['PC only: human: bool', 'PC only: viewer: Option<GraphPlaceWord>'],
+  reference_graph_show: ['PC only: human: bool'],
   // The system sizes the window.
   report_window_min_width: ['PC only: width: u32', 'PC only: height: u32', 'PC only: seq: u32', 'PC only: epoch: u64'],
   // A phone shows them in a slot, not in a window beside the row.

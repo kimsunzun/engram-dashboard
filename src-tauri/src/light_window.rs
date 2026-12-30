@@ -1,6 +1,6 @@
 //! The light windows: small windows of the app's own with a title, a close button and one content, no tabs — the ledger of the open
 //! ones ([`LightWindows`]), the port to the OS windows ([`LightWindowHost`]) and where one is placed ([`place_light_window`]). What a window
-//! shows is its kind's own part (`crate::launch_block` · `crate::agent_presets_window` · `crate::reference_graph_window`).
+//! shows is its kind's own part (`crate::launch_block` · `crate::agent_presets_window`).
 //!
 //! - **One per key**: the shows of one key run one at a time ([`LightWindows::turn`]), so a second show finds the first one's window and
 //!   brings it forward. The entry goes in before the build and leaves when the build fails, when a show finds the window gone, when the
@@ -61,7 +61,6 @@ fn light_label(n: u64) -> String {
 pub enum LightWindowKey {
     LaunchBlocked(String),
     AgentPresets(String),
-    ReferenceGraph,
 }
 
 impl LightWindowKey {
@@ -70,16 +69,12 @@ impl LightWindowKey {
             LightWindowKey::LaunchBlocked(_) | LightWindowKey::AgentPresets(_) => {
                 WindowSize::Narrow
             }
-            LightWindowKey::ReferenceGraph => WindowSize::Large,
         }
     }
 
-    fn agent(&self) -> Option<&str> {
+    fn agent(&self) -> &str {
         match self {
-            LightWindowKey::LaunchBlocked(agent) | LightWindowKey::AgentPresets(agent) => {
-                Some(agent)
-            }
-            LightWindowKey::ReferenceGraph => None,
+            LightWindowKey::LaunchBlocked(agent) | LightWindowKey::AgentPresets(agent) => agent,
         }
     }
 }
@@ -96,6 +91,16 @@ pub struct BlockAnchor {
 }
 
 impl BlockAnchor {
+    /// The whole client area of a window.
+    pub(crate) fn whole(frame: ClientFrame) -> Self {
+        BlockAnchor {
+            x: 0.0,
+            y: 0.0,
+            w: f64::from(frame.w) / frame.scale,
+            h: f64::from(frame.h) / frame.scale,
+        }
+    }
+
     /// Outside input (the webview): four finite numbers, the size not negative.
     pub fn checked(self) -> Result<Self, String> {
         let finite = [self.x, self.y, self.w, self.h]
@@ -326,9 +331,14 @@ impl LightWindows {
     }
 
     /// The tab window that owns light window `label`; `None` = not an open light window.
-    pub fn owner_of(&self, label: &str) -> Option<String> {
+    fn owner_of(&self, label: &str) -> Option<String> {
         let ledger = sync::lock(&self.ledger);
         ledger.by_label(label).map(|(_, entry)| entry.owner.clone())
+    }
+
+    /// The zoom level of `window`, a tab window or a light one. It reads the layout: never call it under the layout lock.
+    pub fn zoom_level(&self, window: &str) -> i8 {
+        self.owner_and_zoom(Some(window)).1
     }
 
     /// The open windows in the order they were opened.
@@ -428,7 +438,7 @@ impl LightWindows {
             label,
             Box::new(move || {
                 let key = sync::lock(&ledger).by_label(&own)?.0.clone();
-                let known = key.agent().and_then(|agent| host.agent_name(agent));
+                let known = host.agent_name(key.agent());
                 let mut ledger = sync::lock(&ledger);
                 let entry = ledger.by_label_mut(&own)?;
                 if let Some(name) = known {
@@ -491,15 +501,6 @@ fn out_of_sight(state: OsWindowState) -> bool {
     state.minimized || !(state.visible || state.awaiting_first_paint)
 }
 
-/// A window about to be built ([`LightTurn::reserve`]): only its label is taken, so one that is dropped leaves nothing behind.
-pub struct ReservedWindow(OpenLightWindow);
-
-impl ReservedWindow {
-    pub fn label(&self) -> &str {
-        &self.0.label
-    }
-}
-
 /// The show turn of one key ([`LightWindows::turn`]).
 pub struct LightTurn<'a> {
     windows: &'a LightWindows,
@@ -530,15 +531,13 @@ impl LightTurn<'_> {
                 });
             }
         }
-        self.build(self.reserve(name, asker))
-            .map(|window| LightShow {
-                shown: LightShown::Opened,
-                window,
-            })
+        self.open(name, asker).map(|window| LightShow {
+            shown: LightShown::Opened,
+            window,
+        })
     }
 
-    /// Ends a close the page has not settled yet and answers the window's label; `None` = not open. It raises nothing and takes only the
-    /// ledger's lock, so it can be called under the layout lock.
+    /// Ends a close the page has not settled yet and answers the window's label; `None` = not open. It raises nothing.
     pub fn keep_open(&self) -> Option<String> {
         sync::lock(&self.windows.ledger)
             .entries
@@ -567,48 +566,43 @@ impl LightTurn<'_> {
         raised
     }
 
-    /// Takes the label of a window for `asker`, so that a kind can write down what the page will ask for before [`Self::build`]. It reads the
-    /// owner's zoom from the layout: never call it under the layout lock.
-    pub fn reserve(&self, name: &str, asker: &Asker) -> ReservedWindow {
-        let (owner, zoom_level) = self.windows.owner_and_zoom(asker.window.as_deref());
+    // Builds the key's window, which must not be open, and answers its label. `Err` = nothing is left open. The entry goes in before the build: the page reads its view as soon as it loads, which may be before `open` returns.
+    fn open(&self, name: &str, asker: &Asker) -> Result<String, String> {
+        let windows = self.windows;
+        let (owner, zoom_level) = windows.owner_and_zoom(asker.window.as_deref());
+        windows.bring_owner(&owner);
         let label = {
-            let mut ledger = sync::lock(&self.windows.ledger);
+            let mut ledger = sync::lock(&windows.ledger);
             ledger.labels += 1;
-            light_label(ledger.labels)
+            let label = light_label(ledger.labels);
+            ledger.entries.insert(
+                self.key.clone(),
+                Entry {
+                    label: label.clone(),
+                    name: name.to_owned(),
+                    owner: owner.clone(),
+                    zoom_level,
+                    closing: None,
+                },
+            );
+            label
         };
-        ReservedWindow(OpenLightWindow {
-            label,
+        let request = OpenLightWindow {
+            label: label.clone(),
             key: self.key.clone(),
             name: name.to_owned(),
             owner,
             anchor: asker.window.clone().zip(asker.anchor),
             zoom_level,
             focus: asker.focus,
-        })
-    }
-
-    /// Builds the key's window, which must not be open, and answers its label. `Err` = nothing is left open.
-    // The entry goes in before the build: the page reads its view as soon as it loads, which may be before `open` returns.
-    pub fn build(&self, ReservedWindow(request): ReservedWindow) -> Result<String, String> {
-        let windows = self.windows;
-        windows.bring_owner(&request.owner);
-        sync::lock(&windows.ledger).entries.insert(
-            self.key.clone(),
-            Entry {
-                label: request.label.clone(),
-                name: request.name.clone(),
-                owner: request.owner.clone(),
-                zoom_level: request.zoom_level,
-                closing: None,
-            },
-        );
+        };
         windows
             .host
             .open(&request)
-            .inspect_err(|_| windows.forget(&request.label))?;
+            .inspect_err(|_| windows.forget(&label))?;
         // A name or language that changed since the caller read it found no window to retitle.
-        windows.retitle(&request.label);
-        Ok(request.label)
+        windows.retitle(&label);
+        Ok(label)
     }
 
     /// Asks the key's window to close, if it is open ([`LightWindows::request_close`]).
@@ -649,7 +643,7 @@ fn display_under(desk: &Desk, rect: PhysicalRect) -> Option<Display> {
         .filter(|d| d.work.usable())
 }
 
-/// Where a light window of first size `size` goes, always whole in a work area; `None` = no usable monitor known, and the
+/// Where a light window, or an ordinary one that opens beside another (`WindowHost::place_beside`), of first size `size` goes, always whole in a work area; `None` = no usable monitor known, and the
 /// builder's own place stands. `frame` = the window `anchor` is measured in, or the owner without one.
 /// - The size grows with the zoom and is cut to the work area.
 /// - It lands on the monitor that shows most of the anchor, else of `frame`: either can hang off the screens.

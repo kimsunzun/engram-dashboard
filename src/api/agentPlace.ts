@@ -1,6 +1,6 @@
-// "Go to location" on an agent, the shell's part (`show_agent_place`, `src-tauri/src/agent_place.rs`): its open preset window, else its preset slot; for a
-//   light window also its row in a tab window's agent tree. A PC only.
-// ADR-0591
+// "Go to location" on an agent, the shell's part (`show_agent_place`, `src-tauri/src/agent_place.rs`): its open preset window, else its preset slot, else its
+//   row in a tab window's agent tree. A PC only.
+// ADR-0591 · ADR-0594
 
 import { invoke } from '@tauri-apps/api/core'
 

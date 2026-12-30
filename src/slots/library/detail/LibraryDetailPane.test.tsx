@@ -18,7 +18,7 @@ vi.mock('../../../commands/referenceGraphCommands', async importOriginal => ({
 }))
 
 import { BusCommandError } from '../../../api/agentClient'
-import { __resetRegistryForTest, CommandFailure, register } from '../../../commands/registry'
+import { __resetRegistryForTest, CommandFailure } from '../../../commands/registry'
 import type { FileTextRow, LibraryReadOk, LibraryStatusOk } from '../../../api/busTypes'
 import type { ViewStates } from '../../../../src-tauri/bindings/ViewStates'
 import type { LibraryActions } from '../libraryActions'
@@ -909,22 +909,18 @@ describe('LibraryDetailPane — round 1: graph NOT_FOUND and the agent-link rule
     expect(screen.getByRole('status').textContent).toBe('Not in the reference graph')
   })
 
-  it('an agent with no open preset window or slot selects its agent tree row (agentTree.select); selected: false says so', async () => {
+  it("an agent link asks the shell for the agent's place; none found says so", async () => {
     readsFrom({ 'team/a.md': readOk('team/a.md', { agents_direct: [{ id: 'id-7', name: 'reviewer' }] }) })
-    shell.agentPlace.mockImplementation(async () => 'none')
-    let answer = { selected: true }
-    const select = vi.fn(async () => answer)
-    register({ id: 'agentTree.select', title: () => 'select', run: select })
+    shell.agentPlace.mockImplementation(async () => 'row')
     renderPane(view(['team/a.md'], ['instruction']))
     await openToggles(['detail.agents'])
     await advance(READ_SETTLE_MS)
     fireEvent.click(screen.getByRole('button', { name: 'reviewer' }))
     await advance(0)
     expect(shell.agentPlace).toHaveBeenCalledWith('id-7')
-    expect(select).toHaveBeenCalledWith({ agent: 'id-7' }, { human: true })
     expect(screen.queryByRole('status')).toBeNull()
 
-    answer = { selected: false }
+    shell.agentPlace.mockImplementation(async () => 'none')
     fireEvent.click(screen.getByRole('button', { name: 'reviewer' }))
     await advance(0)
     expect(screen.getByRole('status').textContent).toBe('No open place found for this agent.')

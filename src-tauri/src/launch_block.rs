@@ -538,7 +538,7 @@ impl LaunchBlocks {
             LightWindowKey::LaunchBlocked(agent) => {
                 sync::lock(&self.views).by_agent.get(&agent).cloned()
             }
-            LightWindowKey::AgentPresets(_) | LightWindowKey::ReferenceGraph => None,
+            LightWindowKey::AgentPresets(_) => None,
         }
     }
 }

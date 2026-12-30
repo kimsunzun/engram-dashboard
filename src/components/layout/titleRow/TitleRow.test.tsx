@@ -493,6 +493,36 @@ describe('TitleRow — minimum window size report', () => {
     ])
   })
 
+  // ADR-0594: a tab that joins must find a window wide enough for the full row.
+  it('the compact row draws the title and ✕ only, and its minimum is that of the full row, the number of digits counted', async () => {
+    measureMarkerByDigits()
+    const f = fakeFrame()
+    const row = (compact: boolean) => (
+      <TitleRow label="slot-popup-1" number={100} compact={compact} frame={f.source}>
+        <div data-testid="tab-bar" />
+      </TitleRow>
+    )
+    const view = render(row(true))
+    await settle()
+    expect(minReports()).toEqual([{ width: 334, height: 70 }])
+    const tabBar = screen.getByTestId('tab-bar')
+    const drawn = () =>
+      ['tab-settings', 'window-number', 'caption-minimize', 'caption-maximize', 'caption-close'].filter(id => {
+        const el = screen.queryByTestId(id)
+        return el !== null && el.style.visibility !== 'hidden'
+      })
+    expect(drawn()).toEqual(['caption-close'])
+    expect(screen.getByTestId('title-grab-gap').hasAttribute('data-tauri-drag-region')).toBe(true)
+    expect(screen.getByTestId('title-row').style.height).toBe('40px')
+
+    view.rerender(row(false))
+    await settle()
+    expect(drawn()).toHaveLength(5)
+    expect(screen.getByTestId('tab-bar')).toBe(tabBar)
+    expect(screen.getByTestId('title-row').style.height).toBe('40px')
+    expect(minReports()).toEqual([{ width: 334, height: 70 }])
+  })
+
   it('if the number of digits changes it re-measures the marker width and sends (one · two · three digits)', async () => {
     measureMarkerByDigits()
     const view = render(rowWith(9))

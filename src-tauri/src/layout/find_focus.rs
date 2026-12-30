@@ -13,8 +13,7 @@
 //!   to the later arrival).
 //! - **The Reference Graph keeps one entry for its kind** — a graph touch replaces the other graph slots' entries and is refused
 //!   when another graph slot holds a later time, so when the graph touched last closes the choice falls back to window order,
-//!   never to the graph slot touched before it (ADR-0493). The graph window is no slot: its last touch is kept in `reference_graph.rs`
-//!   and compared with this record there (ADR-0591).
+//!   never to the graph touched before it (ADR-0493).
 //! - **Content generations** are kept for every slot of every view (`ViewManager::content_generations`) and pruned on every model
 //!   change by the slots that still exist — a slot that moves between views (seam docking, a tab moved whole) keeps its generation.
 //! - **Choosing** filters the live slots by kind, key and an excluded slot and takes the most recent; when none of them was ever
@@ -151,20 +150,7 @@ pub enum ReportDropped {
     Earlier,
 }
 
-impl Candidate {
-    /// (time, arrival) of its last touch; `None` = never touched.
-    pub(super) fn rank(&self) -> Option<(u64, u64)> {
-        self.rank
-    }
-}
-
 impl ViewManager {
-    /// The next arrival number — one sequence for the slots' touches and the graph window's.
-    pub(super) fn next_arrival(&mut self) -> u64 {
-        self.recency.arrivals += 1;
-        self.recency.arrivals
-    }
-
     /// The live slots matching `wanted`, `exclude` left out, in window-number order → tab row → tree preorder.
     pub fn candidates(&self, wanted: &Wanted, exclude: Option<Uuid>) -> Vec<Candidate> {
         let mut found = Vec::new();
@@ -263,7 +249,8 @@ impl ViewManager {
                 .touched
                 .retain(|_, held| held.identity.kind() != FocusKind::ReferenceGraph);
         }
-        let arrival = self.next_arrival();
+        self.recency.arrivals += 1;
+        let arrival = self.recency.arrivals;
         self.recency.touched.insert(
             slot,
             Touched {
