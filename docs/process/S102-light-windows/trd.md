@@ -1,6 +1,6 @@
 # TRD — "Presets…" and the reference graph in light windows (S102)
 
-Status: Implemented · 2026-12-30 · canonical ADRs: to be written after the review (changes ADR-0503 d7, ADR-0502 d9 and d10, ADR-0497 d4, ADR-0499 d1, PRD S25 R30; amends ADR-0493 for the graph window, which is chosen outside the shared chooser; keeps ADR-0447, the rest of ADR-0497, ADR-0302 with d9)
+Status: units 1 and 2 Implemented 2026-12-30; unit 3 replaced by unit 4 (D17), Re-review needed · 2026-12-31 · canonical ADRs: to be written after the review (changes ADR-0503 d7, ADR-0502 d9 and d10, ADR-0497 d4, ADR-0499 d1, PRD S25 R30; amends ADR-0493 for the graph window, which is chosen outside the shared chooser; keeps ADR-0447, the rest of ADR-0497, ADR-0302 with d9)
 
 ## What to read (and what not)
 
@@ -86,6 +86,19 @@ Who is served:
 
 **D15. The person's way to ask.** "Presets…" today goes through `library_screen_command`, which hands on neither the calling window nor a rectangle. New invoke `show_agent_presets {agent, anchor}`, built like `show_launch_blocked`: the calling window comes from Tauri, the rectangle is checked, the focus is a person's. `agentPresets.open` leaves the screen's command list; on the bus it stays the LLM's way to the same function.
 
+**D17. The graph window docks** (user 2026-12-31, on the QA page: 「탭이 끌어지고 도킹이 되면 될듯」; before it 「참조그래프는 메인 기능이잖아」, 「그냥 툴팁인데 도킹되게 할까」, 「구지 탭 지저분하게 없어도 될것같아서」; Presets stay as built: 「프리셋 팝업은 탭이 있는게 이상함. 애초에 그냥 잠깐 보는거니깐」). Replaces D8 and D9's window part and the graph rows of D3 to D6. Basis: `docs/research/graph-window-dockable-or-light-2026-12-31.md`: most tools read let their graph view dock.
+- The graph opens in an ordinary pop-out with one tab that holds only the graph, made as the settings window is (ADR-0587, `layout/apply/settings_screen.rs`): opening, one at a time and withdrawal are generalised from there, not copied. Size `Large`. No owner: like any pop-out it can go behind another window, and it comes back after a restart.
+- **Place** = D4, beside the asking window, else its middle: `place_light_window` with the whole window as what is kept free, handed to `WindowHost::open_at` through one new port method. The outer frame of a pop-out is allowed for.
+- **Look: a compact title row** while a pop-out holds one tab and that tab holds only the graph: the tab's title at the left, × at the right, nothing else (no tab shape, no tab ×, `+`, gear, window number, minimize, maximize). A mode of `TitleRow` / `TabBar`, so the title stays the tab's drag source; not `LightWindowFrame`. The row keeps the usual height, so nothing jumps when it changes. A second tab or a split brings the usual row back; back to one tab with only the graph = compact again.
+- Dragging the title docks it elsewhere, as a tab or beside a slot; the emptied window closes itself (as today). Dragging the empty part moves the window, a double press maximizes and restores. A tab dropped on the compact row joins it: the drop zone is the whole row. A right click on empty canvas opens the slot menu (split, pop out). A double click on the title does not rename while the row is compact.
+- **Menu, for a person:** a graph that is open anywhere, in a slot or a window, comes forward with the new node (touched last, else the first); none open = the window. This drops "always the window" of D9, which was main's own.
+- **LLM:** the same choice, without the focus; none open = the window opens without the foreground. `viewer=window` and the null `slot` go: every viewer is a slot again.
+- **Goes:** `reference_graph_window.rs`, `ReferenceGraphPage.tsx`, the light kind `ReferenceGraph`, the window entry of `GraphViewers`, `reference_graph_window_viewer`, the graph's own key handling of D13. **Stays:** the choice in the shell and its order (deadline, choose, store under one lock, then the OS window), `show_agent_place` (D14), whose first page asked is the window that asks and then main, the phone (D12).
+- Changes ADR-0591 decisions 1, 3, 4, 6, 8, 9 for the graph; ADR-0303 (the user's "every window's tab row looks the same") and ADR-0300 decision 5 (the number always shows) get this one exception; ADR-0493's exception goes.
+- The settings window keeps its row: not asked for.
+
+**The rule for the next screen** (to `ui-rules.md` R60): looked at for a moment and closed = a light window; a main feature one may keep beside other things = an ordinary window that docks, compact while it is alone. A default, not an order.
+
 **D16. Sizes are picked by name** (user 2026-12-30: 「팝업이나 기타 이런저런 창을 매번 크기를 선택하는게 번거로워 보여서. 기본은 잡혀있는게 좋겠다」, 「툴팁 띄울때 해당 enum? 값 같은걸로 넣으면 통일되잖아」). A caller names a kind of size, never numbers. The numbers stand in one table per side: windows in the shell, what is drawn in the page in `src/components/ui/`. A default, not an order. Added after the review; it moves no boundary.
 
 | Name (proposal) | Size | Used by | Basis (`docs/research/window-size-steps-2026-12-30.md`) |
@@ -108,6 +121,8 @@ S102 makes the table for windows and uses `narrow` and `large`. `tooltip` and `c
 1. **Shared part + launch-blocked** — D1 to D7. Seen: the launch-blocked window has a title row, moves, stands clear of the taskbar.
 2. **Preset window** — `agentPresets.open`, D15 with `AgentList.tsx` `openPresets`, D11, `window.list` and `window.close`. No detail card (`noCard`); all four edits on. Ends T-371 on a PC.
 3. **Graph window** — D8, D9, D13, D14 and every caller of `showInReferenceGraph`.
+
+4. **The graph docks** — D17: the opener shared with the settings window, the compact row, removal of the light graph kind, commands and help (new generation), R60. Tests: the choice and its races move to slots; compact row on and off (second tab, split, back); the drop zone of a compact row; place through the port; a graph docked in main is brought forward.
 
 The guidance (`ui-rules.md`), new convention rows and help texts go with the unit that makes them true. Comments to correct: heads of `launch_block.rs`, `LaunchBlockedPage.tsx`, `reference_graph.rs`, `isKeymapInstalled`.
 
