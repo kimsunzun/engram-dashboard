@@ -52,7 +52,10 @@ const page = (over: Partial<PeerState> = {}): PeerState => {
     ...s,
     network: { ...s.network!, relay: 'https://relay.example.com', lan_name: 'desk' },
     pcs: [pc('offline')],
-    knocks: [{ id: 'c'.repeat(64), name: null, count: 1, last_at_ms: NOW }],
+    knocks: [
+      { id: 'c'.repeat(64), name: null, count: 1, last_at_ms: NOW },
+      { id: 'e'.repeat(64), name: null, kind: 'phone', count: 1, last_at_ms: NOW },
+    ],
     nearby: [{ id: 'd'.repeat(64), name: 'near', addresses: [], last_seen_ms: NOW }],
     phones: [{ id: PHONE, name: 'pixel', connected: false, last_connected_ms: null }],
     ...over,
@@ -200,7 +203,7 @@ describe('the line', () => {
 })
 
 describe('what is off meanwhile', () => {
-  const REFUSED = ['pc-switch', 'pc-name', 'pc-knock-add', 'pc-knock-ignore', 'pc-add', 'phone-access', 'phone-more', 'pc-method-lan', 'pc-method-relay', 'pc-relay-value', 'pc-method-direct', 'pc-port-value', 'pc-method-lookup', 'pc-lookup-value']
+  const REFUSED = ['pc-switch', 'pc-name', 'pc-knock-add', 'pc-knock-ignore', 'phone-knock-add', 'phone-knock-ignore', 'pc-add', 'phone-access', 'phone-more', 'pc-method-lan', 'pc-method-relay', 'pc-relay-value', 'pc-method-direct', 'pc-port-value', 'pc-method-lookup', 'pc-lookup-value']
 
   it('everything the daemon refuses, its values readable and without a reason there; the ID, its [Copy], Copy ID and a new key stay', async () => {
     await mount(changed())

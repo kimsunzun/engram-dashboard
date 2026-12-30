@@ -67,7 +67,7 @@ describe('saving', () => {
     expect(screen.getByTestId('pc-edit-address-help').textContent).toBe(t('pcLink.addressHelp'))
   })
 
-  // ADR-0586 decision 9: the row has one line for both.
+  // ui-rules R56: in the row the warning has what is left of one line.
   it('says the state of the PC and the whole warning about it', async () => {
     await edit(state({ pcs: [pc('refused')] }))
     expect(screen.getByTestId('pc-edit-state').textContent).toBe(t('pcLink.stateRequested', { name: 'office' }))

@@ -230,13 +230,19 @@ describe('a method whose typed value has not landed', () => {
 describe('a warning about a PC', () => {
   const doubled = { pcs: [pc('online', { warning: 'two copies' })] }
   const said = () => text('pc-state')
-  it('stands after its state, and not while the switch is off or the page is blocked', async () => {
+  const dot = () => el('pc-state').querySelector<HTMLElement>('.ui-state-dot')!.style.color
+  // The daemon keeps the warning while it runs, and links nothing while the state blocks.
+  it.each<[string, PeerState]>([
+    ['the switch is off', page(doubled)],
+    ['the page is blocked', on({ ...doubled, state: 'list_changed_outside', endpoint: 'off' })],
+    ['every connection method is off', on({ ...doubled, endpoint: 'off' }, { lan: false, relay_on: false, direct: false, lookup_on: false })],
+  ])('stands after its state in its colour, and neither while %s', async (_name, unlinked) => {
     await mount(on(doubled))
     expect(said()).toBe(`${en.pcLink.stateConnected} · two copies`)
-    push(page(doubled))
+    expect(dot()).toBe('var(--status-blocked)')
+    push(unlinked)
     expect(said()).toBe(en.pcLink.stateConnected)
-    push(on({ ...doubled, state: 'list_changed_outside' }))
-    expect(said()).toBe(en.pcLink.stateConnected)
+    expect(dot()).toBe('var(--status-running)')
   })
 })
 
@@ -248,8 +254,13 @@ describe('a nearby PC that goes with the focus on its [Add]', () => {
   ])('%s', async (_name, next, heir) => {
     await mount(on())
     act(() => el('pc-nearby-add').focus())
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
     push(next)
+    const { calls } = focus.mock
+    focus.mockRestore()
     expect(document.activeElement).toBe(heir())
+    // It went by itself, so the page does not scroll to where the focus is now.
+    expect(calls).toEqual([[{ preventScroll: true }]])
   })
 })
 

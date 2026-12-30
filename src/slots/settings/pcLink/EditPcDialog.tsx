@@ -1,8 +1,8 @@
 // ADR-0463: the edit dialog of one listed PC (PRD R6a) — its name, its direct address, its ID and, while it is linked, how the link runs (both
 //   read-only); [Cancel] and [Save] at the right. Removing a PC is its row's Remove… (`PcConnectionTab.tsx`), never this dialog's — one
 //   dialog at a time (ADR-0518 d2).
-// ★It says the PC's state and the daemon's warning about it whole★: the row has one line for both, and no warning while the switch is off or the page
-//   is blocked (ADR-0586 decision 9).
+// ★It says the PC's state and the daemon's warning about it whole★: in the row the warning has what is left of one line, and none while no PC can link
+//   (ui-rules R56).
 // ★The address field is always there★ (ui-rules R37): unavailable, with the reason, while External direct is off. The address the link runs on
 //   shows under it, said to be found automatically unless it is the one typed in. ★The route is what the daemon says now★ (R36): a link can start
 //   over the relay and turn direct while the dialog is open; nothing said = nothing shown.

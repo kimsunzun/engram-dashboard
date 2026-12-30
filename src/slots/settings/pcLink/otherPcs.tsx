@@ -21,7 +21,7 @@ import { EmptyRow, PcState, StateDot, useLostFocus } from './rowParts'
  * The listed PCs, each row with its ⋮ menu: Edit…, Copy ID, Remove… (ui-rules R34). Remove… opens one confirm from the page
  * (`RemoveConfirm`, ADR-0518 d2); the Remove itself runs on the PC's guard (`RemoveGuards`), so it outlives the confirm and the row. A
  * Remove's outcome the confirm does not show goes to the section's line, below the rows, since the row goes with any removal.
- * On the PC's page (ADR-0586 decisions 5 and 9): while the switch is off the list is grey, but Copy ID and Remove work; why nothing connects stands in a
+ * On the PC's page (ADR-0586 decision 5, ADR-0592): while the switch is off the list is grey, but its rows' menus work; why nothing connects stands in a
  * line of its own under the list, whose place stays, and there a failed Copy ID is said for a moment, since the menu it was chosen in has closed.
  */
 export function OtherPcsSection({
@@ -43,7 +43,8 @@ export function OtherPcsSection({
   const copied = useCopyResult('pcLink')
   const blocked = useBlocked()
   const here = readFrom === undefined
-  const why = blocked ? null : switchOff ? 'off' : notLinking(state) === 'noMethod' ? 'noMethod' : null
+  const unlinked = notLinking(state)
+  const why = blocked ? null : switchOff ? 'off' : unlinked === 'noMethod' ? 'noMethod' : null
   const copyFailed = copied.result === 'failed' && <CopyFailed />
   return (
     <SettingsGroup
@@ -80,7 +81,7 @@ export function OtherPcsSection({
             pc={pc}
             relayOff={!here && state.network?.relay_on === false}
             still={here}
-            switchOff={switchOff}
+            links={unlinked === null}
             onEdit={() => openDialog({ kind: 'edit', id: pc.id })}
             removal={removal}
             blocked={blocked}
@@ -96,7 +97,7 @@ function PcRow({
   pc,
   relayOff,
   still,
-  switchOff,
+  links,
   onEdit,
   removal,
   blocked,
@@ -107,7 +108,8 @@ function PcRow({
   relayOff: boolean
   /** The state keeps the row's height whatever it says, and the daemon's warning stands after it, cut; the Edit dialog has both whole. */
   still: boolean
-  switchOff: boolean
+  /** PCs can link now. */
+  links: boolean
   onEdit: () => void
   removal: RowRemoval
   /** The page is blocked: the daemon refuses every change. */
@@ -115,8 +117,8 @@ function PcRow({
   onCopyId: () => void
 }) {
   const inRow = useLostFocus(removal.onFocusLost)
-  // It stays while the daemon runs, so it says nothing about a PC that does not link now.
-  const warning = still && !switchOff && !blocked ? pc.warning : null
+  // It stays while the daemon runs, so it says nothing about a PC that cannot link now.
+  const warning = still && links ? pc.warning : null
   return (
     <SettingsRow
       data-pc={pc.id}

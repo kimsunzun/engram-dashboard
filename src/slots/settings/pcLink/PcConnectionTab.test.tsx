@@ -249,7 +249,8 @@ describe('layout', () => {
     await mount(state({ pcs: [pc('online', { name: HOSTILE })], nearby: [{ id: NEAR_ID, name: HOSTILE, addresses: [], last_seen_ms: 0 }] }))
     expect(document.querySelector('img')).toBeNull()
     const hostile = Array.from(document.querySelectorAll('bdi[data-outside]')).filter(el => el.textContent === HOSTILE)
-    expect(hostile).toHaveLength(2)
+    // The two names, and the one in a state the row's cell hides.
+    expect(hostile).toHaveLength(3)
   })
 
   it('every PC connection string has its Korean twin', () => {
@@ -1410,6 +1411,7 @@ describe('other PCs', () => {
     // After the state, cut where its line ends: the Edit dialog says both whole.
     expect(within(row).getByText(t('peers.onlineDuplicateIdentity'))).toBeTruthy()
     expect(within(row).getByRole('alert').closest('.truncate')).not.toBeNull()
+    expect(within(row).getByText(t('peers.onlineDuplicateIdentity')).closest('.truncate')).toBeNull()
   })
 
   // ui-rules R56
@@ -1577,6 +1579,25 @@ describe('PCs nearby and PCs asking to connect', () => {
     expect(rowEl.textContent).toBe(`study-pc${t('pcLink.nearbyLine', { end: '4e0a4e0a' })} · 192.168.0.31:47120${t('pcLink.add')}`)
     await click(within(rowEl).getByTestId('pc-nearby-add'))
     expect(lastDialog()).toEqual({ kind: 'add', prefill: { id: NEAR_ID, name: 'study-pc' } })
+  })
+
+  it('PCs nearby is one row that says why it is empty, or a row for each PC', async () => {
+    const s = state()
+    const rows = () => screen.getByTestId('pc-nearby').querySelectorAll('.ui-settings-card > .ui-settings-row')
+    await mount(s)
+    for (const [next, line] of [
+      [s, t('pcLink.nearbyNone')],
+      [{ ...s, network: { ...s.network!, lan: false } }, t('pcLink.nearbyOff')],
+      [{ ...s, network: { ...s.network!, enabled: false } }, t('pcLink.nearbySwitchOff')],
+      [state({ state: 'list_changed_outside' }), t('pcLink.nearbyBlocked')],
+    ] as const) {
+      push(next)
+      expect(rows()).toHaveLength(1)
+      expect(visibleText(rows()[0])).toBe(line)
+    }
+    const ids = ['0', '1', '2', '3', '4'].map(c => c.repeat(64))
+    push(state({ nearby: ids.map(id => ({ id, name: null, addresses: [], last_seen_ms: 0 })) }))
+    expect([...rows()].map(row => row.getAttribute('data-nearby'))).toEqual(ids)
   })
 
   it('a PC asking to connect without a name has the ID end as its title, once, and when it asked; [Add] opens the add dialog prefilled', async () => {

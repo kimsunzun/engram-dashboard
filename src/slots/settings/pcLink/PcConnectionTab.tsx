@@ -1,7 +1,7 @@
 // ADR-0463 · ADR-0506 · ADR-0548: the PC connection tab of the settings slot, on the shared settings parts (ui-rules R26) — in the order of R31:
 //   the switch "Connect with other PCs", PCs and phones asking to connect (each only while something waits, or it holds a line or the focus), This PC
 //   (what blocks the page, Name, ID, the new-ID-key action), Other PCs, PCs nearby, Phones and Connection methods.
-// ★A text that changes by itself leaves the page as long as it is★ (ADR-0586 decision 9, ui-rules R56): a place whose words change with a link, the daemon,
+// ★A text that changes by itself leaves the page as long as it is★ (ADR-0592, ui-rules R56): a place whose words change with a link, the daemon,
 //   another PC or a phone has them all in one cell (`OneCellText`), and a text that only a state brings may not stand in a line of its own — but for the
 //   line that says a block. What a person's press came to may, and an entry that comes or goes (a PC or phone that asks, a PC nearby) makes the page
 //   longer or shorter. `docs/process/S100-pc-connection-page/capture-harness` measures it.
@@ -750,7 +750,7 @@ function NearbySection({
 }) {
   const blocked = useBlocked()
   // A row that went with the focus in it (ui-rules R44): to its own row in the list of the other PCs when it was added, else to [Add PC], else — that is
-  //   off with the whole group — to the last ⋮ of that list or this PC's ID, which stay usable.
+  //   off with the whole group — to the last ⋮ of that list or this PC's ID, which stay usable. No press did it, so the page does not scroll there.
   const lost = useRef<string | null>(null)
   useLayoutEffect(() => {
     const id = lost.current
@@ -759,7 +759,7 @@ function NearbySection({
     const more = [...(page.current?.querySelectorAll<HTMLElement>(`[${PC_REMOVAL.row}] [data-testid="${PC_REMOVAL.more}"]`) ?? [])]
     const own = more.find(el => el.closest(`[${PC_REMOVAL.row}]`)?.getAttribute(PC_REMOVAL.row) === id)
     const add = sectionOf(page, PC_REMOVAL.heir)
-    ;(own ?? (add?.getAttribute('aria-disabled') === 'true' ? (more[more.length - 1] ?? sectionOf(page, ID_COPY)) : add))?.focus()
+    ;(own ?? (add?.getAttribute('aria-disabled') === 'true' ? (more[more.length - 1] ?? sectionOf(page, ID_COPY)) : add))?.focus({ preventScroll: true })
   })
   const none = blocked ? 'blocked' : switchOff ? 'switchOff' : state.network?.lan !== true ? 'lanOff' : state.nearby.length === 0 ? 'none' : null
   return (
