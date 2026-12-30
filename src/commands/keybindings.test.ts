@@ -7,7 +7,7 @@ import { fakeKeybindingsClient } from '../api/testing/fakeKeybindingsClient'
 import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
 import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../keymap/rows'
 import { __resetRegistryForTest, register, type RunContext } from './registry'
-import { commandOfKey, handleKeydown, heldKeyIsUnbound, installKeybindings, pauseKeybindings } from './keybindings'
+import { commandOfKey, handleKeydown, heldKeyIsUnbound, installKeybindings, pauseKeybindings, takesWhileComposing } from './keybindings'
 import { useThemeStore } from '../store/themeStore'
 
 let dispose: (() => void) | null = null
@@ -580,6 +580,23 @@ describe('a command that runs while an IME composes (whileComposing)', () => {
     expect([paste, next].map(run => run.mock.calls.length)).toEqual([0, 0])
     expect(fire(document.body, V).defaultPrevented).toBe(true)
     expect(paste).toHaveBeenCalledTimes(1)
+  })
+
+  // The browser pastes on such a key by itself, and asks who may have it.
+  it('its key is noted when it is unbound, and runs nothing; an unbound key of another command stays the IME\'s', () => {
+    const paste = vi.fn()
+    register({ id: 'paste', title: () => 'paste', whileComposing: true, run: paste })
+    register({ id: 'tab.next', title: () => 'next', run: () => {} })
+    install(fakeKeybindingsClient({ rev: 1, file: 'ok', bindings: [{ key: 'ctrl+v', command: null }, { key: 'ctrl+tab', command: null }] }).client)
+    const press = (init: KeyboardEventInit) => {
+      let taken = false
+      document.body.addEventListener('keydown', e => (taken = takesWhileComposing(e)), { once: true })
+      return [fire(document.body, init).defaultPrevented, taken, heldKeyIsUnbound()]
+    }
+    expect(press(V)).toEqual([false, true, true])
+    expect(press({ key: 'Tab', code: 'Tab', keyCode: 9, ctrlKey: true, isComposing: true })).toEqual([false, false, false])
+    expect(press({ ...V, key: 'Process', keyCode: 229 })).toEqual([false, false, false])
+    expect(paste).not.toHaveBeenCalled()
   })
 
   it('a row above it that takes the key for a command without the word leaves the key to the IME as well', () => {

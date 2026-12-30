@@ -8,6 +8,7 @@ import { OctagonAlert, TriangleAlert, X } from 'lucide-react'
 import { useRef, type ReactNode } from 'react'
 
 import { Button, IconButton } from '../ui/Button'
+import { useModalOpen } from '../ui/modalStack'
 import { useSelfHide } from '../ui/useSelfHide'
 
 interface Props {
@@ -19,7 +20,7 @@ interface Props {
   dismissLabel: string
   /** On ✕, and once `hideAfter` is over. */
   onDismiss: () => void
-  /** It goes by itself after this many ms, held as `useSelfHide` says. A band without it stays. */
+  /** It goes by itself after this many ms, held as `useSelfHide` says and under an open dialog. A band without it stays. */
   // ADR-0598
   hideAfter?: number
   children: ReactNode
@@ -42,7 +43,7 @@ const SEVERITY = {
 
 export default function NoticeBand({ severity, role, action, dismissLabel, onDismiss, hideAfter, children, ...data }: Props) {
   const root = useRef<HTMLDivElement>(null)
-  const holds = useSelfHide(root, { after: hideAfter, hide: onDismiss })
+  const holds = useSelfHide(root, { after: hideAfter, held: useModalOpen(), hide: onDismiss })
   const { Icon, band, icon } = SEVERITY[severity]
   return (
     <div

@@ -7,7 +7,7 @@ import type { CSSProperties } from 'react'
 /** Its width for every number and language, and its height with 4 px under it. No window can be made smaller (`titleRow/minSizeReport.ts`), so the box is never cut off. */
 export const ZOOM_BOX = { width: 176, height: 42 }
 
-/** From the window's right edge and from the title row (Chrome without its tool bar, for the side). */
+/** From the window's right edge and from the title row, or the notices under it (Chrome without its tool bar, for the side). */
 export const ZOOM_BOX_EDGE = 20
 
 /**

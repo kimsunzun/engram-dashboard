@@ -17,7 +17,7 @@ The box after a zoom key showed the number alone, because 「비율 수동조절
 
 ## Rejected alternatives
 - **The number alone** (ADR-0589) — the user decided for Chrome's box.
-- **A field to type a percentage** — Chrome has one in its PDF viewer only; a window's zoom is one of ten steps (ADR-0578).
+- **A field to type a percentage** — Chrome has one in its PDF viewer only; a window's zoom is a step (ADR-0578, ADR-0596).
 - **No Ctrl+wheel, as in VS Code** (ADR-0578 decision 1, products split) — the user uses it and named Chrome as the measure.
 - **The shared popup hook** (`usePopup`, ui-rules R23) — it takes the focus and Esc from the terminal, and the box comes unasked.
 

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const invoke = vi.hoisted(() => vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => ({ percent: 110, default_percent: 100, changed: true })))
 vi.mock('@tauri-apps/api/core', () => ({ invoke, Channel: class {} }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }))
+vi.mock('../../api/clientFactory', () => ({ agentClient: {} }))
 
 // jsdom drops a length with `clamp()`, so the place is read where it is made.
 vi.mock('./zoomBoxPlace', async importOriginal => {
@@ -21,6 +22,7 @@ import { setLanguage } from '../../i18n'
 import { useZoomPercentStore } from '../../store/zoomPercentStore'
 import { TITLE_ROW_HEIGHT_VAR } from '../ui/modalStack'
 import { windowFrame, type WindowFrame } from './dock/windowFrame'
+import NoticeOverlay from './NoticeOverlay'
 import { zoomBoxPlace } from './zoomBoxPlace'
 import { ZoomPercent } from './ZoomPercent'
 
@@ -273,6 +275,31 @@ describe('its place', () => {
       expect(frame.style.width).toBe('176px')
       expect(Number(frame.style.zoom) * (step / 100)).toBeCloseTo(1)
     }
+  })
+
+  // The box takes presses, and would keep a band's ✕ under it for as long as the pointer is there.
+  it('is 20 px under the notices while there are any, and stays there when they change', () => {
+    document.documentElement.style.setProperty(TITLE_ROW_HEIGHT_VAR, '40px')
+    render(
+      <>
+        <NoticeOverlay>{null}</NoticeOverlay>
+        <ZoomPercent />
+      </>,
+    )
+    const bands = vi.spyOn(screen.getByTestId('notice-overlay'), 'getBoundingClientRect')
+    const endAt = (bottom: number) => bands.mockReturnValue({ bottom } as DOMRect)
+    const box = () => {
+      show()
+      return standsAt().top
+    }
+    // Two bands under the title row.
+    endAt(110)
+    zoomTo(150)
+    expect(box()).toBe('clamp(0px, 185px, 100vh - 42px)')
+    endAt(40)
+    expect(box()).toBe('clamp(0px, 185px, 100vh - 42px)')
+    act(() => useZoomPercentStore.getState().hide())
+    expect(box()).toBe('clamp(0px, 80px, 100vh - 42px)')
   })
 
   /** The shell moves the window there; the page gets no event for it. */

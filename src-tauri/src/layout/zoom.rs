@@ -90,7 +90,7 @@ pub struct WindowZoom {
     pub changed: bool,
 }
 
-/// One press of a zoom key.
+/// One step of a window's zoom: a zoom key, a notch of Ctrl+wheel or a button of the zoom box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]

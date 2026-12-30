@@ -10,9 +10,10 @@ import { keybindingsClient, type KeybindingsClient, type KeybindingsSnapshot } f
 import { areaChain, isTypingTarget } from '../keymap/areas'
 import { classifyComposingKeydown, classifyKeydown, isBareModifier, noteKeydown, trackComposition, type CompositionFlag } from '../keymap/keyEvent'
 import { resolveKey, type Decision, type FocusedSlot } from '../keymap/resolver'
-import { keymapIndex, userRowsOf } from '../keymap/rows'
+import { keymapIndex, userRowsOf, type KeyRow } from '../keymap/rows'
 import { currentViewId, useViewStore } from '../store/viewStore'
 import { runFromKey } from './dispatch'
+import { getCommand } from './registry'
 
 /** The holds that keep shortcuts from firing — one per open modal; shortcuts fire only while none is held. */
 const pauses = new Set<symbol>()
@@ -78,16 +79,26 @@ function notePress(e: KeyboardEvent): void {
   press = { key: keyOf(e), target: e.target, command: null, spent: pauses.size > 0 && !isEscape(e), unbound: false }
 }
 
-/** `null` = the key is the IME's or has no name in the grammar. While an IME composes it is the IME's but for a `whileComposing` command. */
+/**
+ * `null` = the key is the IME's or has no name in the grammar. While an IME composes it is the IME's but for a `whileComposing` command, and for an unbind
+ * row on the key of one: the browser answers that key all the same ([`heldKeyIsUnbound`]).
+ */
 function decide(e: KeyboardEvent, target: Element | null): Decision | null {
   const verdict = e.isComposing ? classifyComposingKeydown(e) : classifyKeydown(e, composition)
   if (verdict.kind !== 'key') return null
-  const decision = resolveKey(
-    { chain: areaChain(target), candidates: verdict.candidates, target, repeat: e.repeat },
-    keymapIndex(userRowsOf(client.snapshot()).rows),
-    focusedSlot,
-  )
-  return e.isComposing && !(decision.kind === 'run' && decision.command.whileComposing) ? null : decision
+  const chain = areaChain(target)
+  const index = keymapIndex(userRowsOf(client.snapshot()).rows)
+  const decision = resolveKey({ chain, candidates: verdict.candidates, target, repeat: e.repeat }, index, focusedSlot)
+  if (!e.isComposing) return decision
+  if (decision.kind === 'run') return decision.command.whileComposing ? decision : null
+  const { candidates } = verdict
+  const takenFrom = (row: KeyRow): boolean => row.command !== null && getCommand(row.command)?.whileComposing === true
+  return decision.kind === 'unbound' && chain.some(({ area }) => candidates.some(key => index.rowsFor(area, key).some(takenFrom))) ? decision : null
+}
+
+/** Whether a key pressed while an IME composes is the keymap's all the same ([`handleKeydown`]): the key of a `whileComposing` command, unbound or not. */
+export function takesWhileComposing(e: KeyboardEvent): boolean {
+  return decide(e, e.target instanceof Element ? e.target : null) !== null
 }
 
 /** The command the key of `e` stands for where it was pressed, for one who only watches keys: it runs nothing. */
@@ -170,7 +181,7 @@ function warnProblems(snap: KeybindingsSnapshot): void {
 export function installKeybindings(source: KeybindingsClient = keybindingsClient): () => void {
   client = source
   const onKeyDown = (e: KeyboardEvent): void => {
-    // Here for every key: the terminal's hook keeps a composing one to itself.
+    // Here for every key: the terminal's hook hands on no composing one but a paste key.
     notePress(e)
     // ADR-0505: keys aimed at a terminal are resolved by its pre-key hook (`TerminalSlot.tsx`) through `handleKeydown` — skipped here
     //   so one keydown is resolved once.

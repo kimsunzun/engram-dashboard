@@ -157,6 +157,7 @@ export interface Command {
   keepsDefault?: true
   /**
    * Its key also runs it while an IME composes, when every other key is the IME's (`classifyKeydown`); a key the IME takes itself (229) stays the IME's.
+   * Unbound, the key is noted then as well (`heldKeyIsUnbound`).
    * ★Only for a command that leaves the composition alone and puts what it does after it★ (`components/slot/terminal/useTerminalPaste.tsx`).
    */
   whileComposing?: true

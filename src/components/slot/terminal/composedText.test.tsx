@@ -60,7 +60,7 @@ vi.mock('../../../api/confirmHidden', async importOriginal => ({
 }))
 
 import type { AgentInfo, AgentProfile } from '../../../api/types'
-import { fakeKeybindingsClient } from '../../../api/testing/fakeKeybindingsClient'
+import { fakeKeybindingsClient, keybindingsSnapshot } from '../../../api/testing/fakeKeybindingsClient'
 import { installKeybindings } from '../../../commands/keybindings'
 import { __resetKeyFailuresForTest, keyFailures } from '../../../keymap/keyFailures'
 import { registerDefaultKeybindings, __resetDefaultKeybindingsForTest } from '../../../keymap/rows'
@@ -478,6 +478,28 @@ describe('a paste key while the syllable is still composed', () => {
     ime('compositionend', '')
     await timers()
     expect(state.sent.filter(text => /pasted|\x16/.test(text))).toEqual([])
+  })
+
+  // xterm would send the syllable at the key and again when the IME ends it, and the browser pastes on these keys though no row has them.
+  it.each([
+    ['Ctrl+Shift+V', 'ctrl+shift+v'],
+    ['Shift+Insert', 'shift+insert'],
+  ])('%s that the person unbound pastes nothing, and the syllable goes once', async (name, unbound) => {
+    off()
+    off = installKeybindings(fakeKeybindingsClient(keybindingsSnapshot(1, [{ key: unbound, area: 'terminal', command: null }])).client)
+    begin(HAN)
+    await timers()
+    pressComposing(name, 'pasted')
+    await timers()
+    expect(field().value).toBe(HAN)
+    expect(state.sent).toEqual([])
+    ime('compositionend', HAN)
+    await timers()
+    expect(state.sent).toEqual([HAN])
+    // The next paste is not of that key.
+    field().dispatchEvent(new KeyboardEvent('keyup', { ...PASTE_KEYS[name], bubbles: true }))
+    paste('from elsewhere')
+    expect(state.sent).toEqual([HAN, 'from elsewhere'])
   })
 
   it('a key the IME takes itself stays the IME\'s', async () => {

@@ -40,6 +40,7 @@ import { contentRoot, focusOnBody, SLOT_ROOT_ATTR } from '../ui/returnFocus'
 import { tabbables } from '../ui/tabbable'
 import { slotIds } from './dock/dockedTree'
 import { windowFrame } from './dock/windowFrame'
+import { NOTICE_LAYER } from './noticeLayer'
 import { drawn, FAILED_START, focusContent, giveFocus, terminalInput, textSelectedIn } from './terminalFocus'
 
 /** What had the focus last in each tab and in each slot of this window, by the id of either. Written down the tree: a tree's row stops its focus event on the way up. */
@@ -155,9 +156,6 @@ function dropRequestElsewhere(target: Element): void {
   if (request !== null && target.closest(SLOT_FRAME_SELECTOR)?.getAttribute('data-slot-id') !== request.slotId) drop(request)
 }
 
-/** The layer of `NoticeOverlay.tsx`, over the top of the canvas. */
-const NOTICES = '[data-testid="notice-overlay"]'
-
 /** `shown` = the tab whose canvas the window shows; `bar` = the title row, which holds the tab bar. */
 export default function ShownTabFocus({ shown, bar }: { shown: string | null; bar: RefObject<HTMLElement | null> }): null {
   const view = useViewStore(s => selectView(s, shown))
@@ -180,7 +178,7 @@ export default function ShownTabFocus({ shown, bar }: { shown: string | null; ba
   useEffect(() => {
     const row = bar.current
     /** The title row or the notice layer around `el`. */
-    const placeOf = (el: Element): Element | null => (row?.contains(el) ? row : el.closest(NOTICES))
+    const placeOf = (el: Element): Element | null => (row?.contains(el) ? row : el.closest(NOTICE_LAYER))
     /** What has the focus in one of them, or in the panel of a failed start, or a stand-in root. */
     let holder: Element | null = null
     let pressedIn: Element | null = null

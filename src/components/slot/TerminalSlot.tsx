@@ -4,7 +4,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { WebglAddon } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
 import { agentClient } from '../../api/clientFactory'
-import { commandOfKey, handleKeydown } from '../../commands/keybindings'
+import { handleKeydown, takesWhileComposing } from '../../commands/keybindings'
 import type { ViewPhase } from '../../api/agentClient'
 import { isPhone } from '../../device/phone'
 import { keepLongPress } from '../../device/terminalLongPress'
@@ -146,10 +146,11 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
     //   keypress go to xterm as they are. A composing keydown goes to xterm too, but for the paste keys (`Command.whileComposing`): xterm sends the
     //   syllable at any other key than 229 and again when the IME ends it, so it would stand twice around the pasted text. A consumed key returns false,
     //   which stops xterm's encoder, and has its default prevented (but for a `keepsDefault` command), which stops the keypress and the textarea's
-    //   `input` event, so it never reaches the PTY.
+    //   `input` event, so it never reaches the PTY. An unbound paste key with Shift is kept from xterm for the same reason while a syllable is composed:
+    //   xterm makes nothing of it but that second syllable. The browser's paste on it is dropped (`heldKeyIsUnbound`).
     term.attachCustomKeyEventHandler(e => {
-      if (e.type !== 'keydown' || (e.isComposing && commandOfKey(e) === null)) return true
-      return !handleKeydown(e)
+      if (e.type !== 'keydown' || (e.isComposing && !takesWhileComposing(e))) return true
+      return !handleKeydown(e) && !(e.isComposing && e.shiftKey)
     })
     // ADR-0056: the WebGL renderer is not attached at mount — it moved to the visibility-linked effect (keep-alive hidden tabs keep their Terminal instance, but WebGL seats (browser hard cap 16) go only to visible slots).
     // ADR-0564: the one exception to `changeSize`. Nothing is drawn yet, so no line can be lost; without facts from an older daemon this is what sizes the terminal its replay is drawn in.

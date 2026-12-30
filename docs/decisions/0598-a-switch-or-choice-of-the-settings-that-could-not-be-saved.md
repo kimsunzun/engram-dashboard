@@ -10,7 +10,7 @@ A setting that applies at once and could not be saved left a red line under its 
 1. **A switch, a choice from a list or [Reset] in the settings that could not be saved, or got no answer, is said once in the notice band at the top of its window**, with the name of the setting. The control goes back to the old value, as before. The band goes by itself after 15 s, or by its ✕.
 2. **What stays at its control:** every failure of a typed value, whether the value is wrong or its save failed, because the typed text stays in the field and must not look saved; turning a method on together with its field counts as typed.
 3. Also as before, because they are no failed save: a line that names another field to correct first, a setting that could not be read, and "off, but not saved" of the phone switch, where the new value is in force.
-4. **The time stands still while the pointer or the focus is on the band or the window is in the background**, and starts again in full after it. The other bands have no time and stay until their ✕.
+4. **The time stands still while the pointer or the focus is on the band or the window is in the background, and under an open dialog, as for the launch notice (ADR-0503 decision 3)**, and starts again in full after it. The other bands have no time and stay until their ✕.
 5. A second failure of the same setting replaces its band and starts the time; other settings stack. The band goes early when the setting gets saved, when a newer value is on its way, or when a block of the page takes over (ADR-0586 decision 1). It stays when the settings slot closes. A failure the leave prompt says is not said again.
 
 ## Rejected alternatives

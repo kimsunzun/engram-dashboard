@@ -1,4 +1,4 @@
-// The box after a person's zoom, "120%" [-] [+] [Reset], for a moment at the window's top right. Once per window (`App`).
+// The box after a person's zoom, "120%" [-] [+] [Reset], for a moment at the window's top right, under the notices. Once per window (`App`).
 // - ★It is in nobody's way★: it takes no focus, not from a press on it either, and is no popup of the keymap, so a terminal goes on getting the keys, Esc
 //   too. A press beside it and typing close it and go where they were meant for.
 // - ★It has one size in window px at every zoom, and [+] is under the pointer for the next press★: it scales itself against the page, stays where it came up
@@ -21,9 +21,9 @@ import { isBareModifier } from '../../keymap/keyEvent'
 import { useZoomPercentStore } from '../../store/zoomPercentStore'
 import { Button, IconButton } from '../ui/Button'
 import { LAYER } from '../ui/layers'
-import { belowTitleRow } from '../ui/modalStack'
 import { PopupFrame } from '../ui/PopupSurface'
 import { windowFrame, windowZoom } from './dock/windowFrame'
+import { belowNotices } from './noticeLayer'
 import { ZOOM_BOX, ZOOM_BOX_EDGE, zoomBoxPlace } from './zoomBoxPlace'
 
 /** Chrome `zoom_bubble_view.cc`, `kBubbleCloseDelayDefault` and, once one of its buttons was pressed, `kBubbleCloseDelayLong`. */
@@ -48,7 +48,8 @@ function Box({ shown }: { shown: object }) {
   const box = useRef<HTMLDivElement>(null)
   const zoom = useSyncExternalStore(windowFrame.subscribe, windowZoom)
   const defaultZoom = useSyncExternalStore(settingsClient.subscribe, () => settingsClient.get('zoom.default') ?? '100')
-  const [top] = useState(() => belowTitleRow().top * windowZoom() + ZOOM_BOX_EDGE)
+  // Clear of the ✕ of every band shown now. One that comes later leaves the box where it is: it must not move under the pointer.
+  const [top] = useState(() => belowNotices() * windowZoom() + ZOOM_BOX_EDGE)
   // Its place on the screen, in window px; `null` until the pointer comes onto the box. A larger zoom raises the window's minimum size (`minSizeReport.ts`): the shell
   //   widens the window, and at an edge of the screen moves it too, a settings window also upwards (`fit_min_width`, `fit_settings_min` of `landing.rs`).
   const [held, setHeld] = useState<{ x: number; y: number } | null>(null)

@@ -8,6 +8,7 @@ vi.mock('../../api/clientFactory', () => ({ agentClient: {} }))
 
 import { BusCommandError, CommandDeadlineError } from '../../api/agentClient'
 import { FailureNotices } from '../../components/layout/FailureNotices'
+import { Modal } from '../../components/ui/Modal'
 import { setLanguage } from '../../i18n'
 import { en } from '../../i18n/en'
 import { ko } from '../../i18n/ko'
@@ -181,6 +182,21 @@ describe('how long it shows', () => {
     await wait(3_600_000)
     expect(bands()).toHaveLength(1)
     await release()
+    await goesAfter(15_000)
+  })
+
+  it('while it is under an open dialog its time stands still, and then starts again in full', async () => {
+    render(page({ id: 'a', saved: OFF }))
+    await fail('a')
+    await wait(14_000)
+    const dialog = render(
+      <Modal testId="dialog" labelledBy="x" onBack="must-answer">
+        <button />
+      </Modal>,
+    )
+    await wait(3_600_000)
+    expect(bands()).toHaveLength(1)
+    dialog.unmount()
     await goesAfter(15_000)
   })
 
