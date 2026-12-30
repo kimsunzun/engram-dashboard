@@ -2,6 +2,7 @@
 
 Of the items resolved or closed in tracking.md, only those that other docs or code point to by number are kept here, one line each. Full text = git history (before the simplification = `git show 8671e5c:docs/tracking.md`).
 
+- **T-28** A letter to a claude terminal that still starts was not submitted — resolved 2026-12-30 by S101 (ADR-0590): it waits until claude's window title says that it takes input; what is left = T-389 · ADR-0142, ADR-0190, ADR-0205, ADR-0590 and the S21, S94, S96 and S101 docs point to this number
 - **T-355** Chat: the "Wait … Ns" row stayed on after claude wrote on its own — resolved 2026-12-29 by S94 (ADR-0575) · ADR-0565, ADR-0575, the S89 README, `map.rs` and `acp/tests.rs` point to this number
 - **T-356** The DOM-drawn terminal broke long lines and doubled a redrawn prompt — resolved 2026-12-29 by S94: it reads an xterm buffer; what is left = T-373 (1) · the S89 README and `DomSlot.test.tsx` point to this number
 - **T-362** Flaky `an_endpoint_on_its_way_out_lets_nobody_in` — resolved 2026-12-29 by S94: the test counter came after the sign it was read by · the S94 README points to this number

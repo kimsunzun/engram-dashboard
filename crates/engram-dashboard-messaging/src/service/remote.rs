@@ -515,7 +515,7 @@ fn notice_phrase(settlement: &RemoteSettlement, pc: &str) -> String {
     match settlement {
         RemoteSettlement::Delivered { .. } => "delivered".to_string(),
         RemoteSettlement::Held { .. } => {
-            format!("held on {pc} (recipient asleep or busy)")
+            format!("held on {pc} (recipient asleep, starting or busy)")
         }
         RemoteSettlement::Failed { code, .. } => format!("failed ({code})"),
         RemoteSettlement::Unconfirmed => {

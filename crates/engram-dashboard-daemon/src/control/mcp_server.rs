@@ -22,6 +22,7 @@ use engram_dashboard_agent::commands::SHELL_ONLY;
 use engram_dashboard_agent::manager::AgentManager;
 use http::{Method, Request, StatusCode};
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, ServerCapabilities, ServerInfo};
 use rmcp::service::RequestContext;
@@ -325,6 +326,23 @@ impl EngramMcpHandler {
         }
     }
 
+    /// Tells the manager that the calling agent's program takes input: the model calls a tool only in a running turn. ★Only from `tools/call`★ —
+    ///   `initialize` and a listing need no turn, and a hook at the session's start can call `/control/*`. Known gap: a hook of the person's
+    ///   own that calls one of our tools at the session's start ends the wait early.
+    /// A missing slot or identity is reported by the tool itself. Non-blocking, so it may run on a tokio worker.
+    // ADR-0590
+    fn note_tool_call(&self, ctx: &RequestContext<RoleServer>) {
+        let identity = ctx
+            .extensions
+            .get::<http::request::Parts>()
+            .and_then(|parts| parts.extensions.get::<BoundIdentity>().copied());
+        if let (Some(BoundIdentity { agent_id, epoch }), Some(manager)) =
+            (identity, self.manager.get())
+        {
+            manager.input_ready(agent_id, epoch);
+        }
+    }
+
     /// Calling this tool proves the session binding works end to end (acceptance observation point).
     #[tool(description = "Diagnostic ping — returns pong and the caller's bound agent identity")]
     async fn engram_ping(
@@ -553,6 +571,19 @@ pub struct MessagesArgs {
 // rebuilt per handler (the factory calls new() per session, so building the router once into a field is more efficient).
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for EngramMcpHandler {
+    /// The macro's own body, after [`EngramMcpHandler::note_tool_call`] — here, not in each tool, so a new tool cannot miss it.
+    // ADR-0590
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.note_tool_call(&context);
+        self.tool_router
+            .call(ToolCallContext::new(self, request, context))
+            .await
+    }
+
     fn get_info(&self) -> ServerInfo {
         // ServerInfo (= InitializeResult) is #[non_exhaustive], so a struct literal is impossible → use the ctor chain.
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(

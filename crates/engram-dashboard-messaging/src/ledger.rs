@@ -77,7 +77,7 @@ pub enum DeliveryStatus {
     ///   flush and deletion cleanup act on `Pending` only.
     // ADR-0393
     RemotePending,
-    /// ★Parked on the other PC★ (its recipient asleep or busy) — terminal on this side: no later receipt comes (ADR-0393 decision 8).
+    /// ★Parked on the other PC★ (its recipient asleep, starting or busy) — terminal on this side: no later receipt comes (ADR-0393 decision 8).
     ///   ★Not `Pending`★ for the same reason as `RemotePending`.
     // ADR-0393
     RemoteHeld,

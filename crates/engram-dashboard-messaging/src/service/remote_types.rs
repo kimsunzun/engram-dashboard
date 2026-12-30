@@ -109,7 +109,7 @@ pub enum RemoteOutcome {
     Delivered {
         recipient_id: PeerId,
     },
-    /// Parked on that PC (recipient asleep or busy).
+    /// Parked on that PC (recipient asleep, starting or busy).
     Held {
         recipient_id: PeerId,
     },

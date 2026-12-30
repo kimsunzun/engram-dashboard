@@ -1,11 +1,14 @@
-//! Whether the program in a terminal works, by what it prints: the OSC sequences of its output, each read by the one
-//!   [`WorkingRule`] a harness's manifest picks with the vendor's values. [`WorkingWatch`] keeps the last answer in a flag.
+//! What the program in a terminal says of itself, by what it prints: the OSC sequences of its output, each read by the rules a
+//!   harness's manifest picks with the vendor's values — [`WorkingRule`], whether it works, and [`InputReadyRule`], whether it takes
+//!   input. [`ReportWatch`] keeps the last answer of the first in a flag and reports the first hit of the second.
 //!
 //! ★The output pump runs this, the only reader of the PTY★ (ADR-0216 decisions 2 - 4): it never panics, blocks, takes a lock or
 //!   logs what a sequence says, and it only looks at the bytes the viewers get.
-//! **Advice only**: the answer decides whether a person's stop asks first. A sequence that is no report changes nothing.
+//! "Works" is advice: it decides whether a person's stop asks first. ★"Takes input" holds mail★: until its first hit no letter is written
+//!   to the terminal. A sequence that is no report changes nothing.
 // ADR-0004
 // ADR-0579
+// ADR-0590
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -46,17 +49,7 @@ impl WorkingRule {
     /// `title-sign`: the program works while its title (OSC 0 or 2) starts with a character of `signs` and a space. `Err` = no
     ///   range, or one whose ends are the wrong way round.
     pub fn title_sign(signs: Vec<(char, char)>) -> Result<Self, String> {
-        if signs.is_empty() {
-            return Err("title-sign names no sign".to_owned());
-        }
-        if let Some((from, to)) = signs.iter().find(|(from, to)| from > to) {
-            return Err(format!(
-                "title-sign range U+{:04X} - U+{:04X} is the wrong way round",
-                u32::from(*from),
-                u32::from(*to)
-            ));
-        }
-        Ok(Self(Rule::TitleSign(signs)))
+        Ok(Self(Rule::TitleSign(checked_signs(signs)?)))
     }
 
     /// Whether the program works by this sequence's body; `None` = the sequence is no report.
@@ -66,6 +59,37 @@ impl WorkingRule {
             Rule::TitleSign(signs) => title_sign(body, signs),
         }
     }
+}
+
+/// Which title says that the program takes input: one that starts with a character of these inclusive ranges and a space.
+/// ★Only the first hit of an incarnation counts★ ([`ReportWatch`]): such a title can also stand later, while a question waits for the person.
+// ADR-0590
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputReadyRule(Vec<(char, char)>);
+
+impl InputReadyRule {
+    /// `title-sign`, checked as [`WorkingRule::title_sign`].
+    pub fn title_sign(signs: Vec<(char, char)>) -> Result<Self, String> {
+        Ok(Self(checked_signs(signs)?))
+    }
+
+    fn takes_input(&self, body: &[u8]) -> bool {
+        title_sign(body, &self.0) == Some(true)
+    }
+}
+
+fn checked_signs(signs: Vec<(char, char)>) -> Result<Vec<(char, char)>, String> {
+    if signs.is_empty() {
+        return Err("title-sign names no sign".to_owned());
+    }
+    if let Some((from, to)) = signs.iter().find(|(from, to)| from > to) {
+        return Err(format!(
+            "title-sign range U+{:04X} - U+{:04X} is the wrong way round",
+            u32::from(*from),
+            u32::from(*to)
+        ));
+    }
+    Ok(signs)
 }
 
 /// By the protocol whitespace around a key or a value is removed, a malformed pair is skipped, the last of a repeated key wins, and a report
@@ -110,30 +134,49 @@ fn title_sign(body: &[u8], signs: &[(char, char)]) -> Option<bool> {
     Some(listed && chars.next() == Some(' '))
 }
 
-/// Reads one terminal's output by one rule into `working`.
-pub(crate) struct WorkingWatch {
+/// Reads one terminal's output, once, by the rules its harness has.
+pub(crate) struct ReportWatch {
     osc: OscReader,
-    rule: WorkingRule,
+    works: Option<WorkingRule>,
     working: Arc<AtomicBool>,
+    /// `None` = the harness names no sign, or the first hit was reported.
+    input_ready: Option<InputReadyRule>,
 }
 
-impl WorkingWatch {
-    pub(crate) fn new(rule: WorkingRule, working: Arc<AtomicBool>) -> Self {
-        Self {
+impl ReportWatch {
+    /// `None` = no rule, so nothing reads the output. What `works` answers goes into `working`.
+    pub(crate) fn new(
+        works: Option<WorkingRule>,
+        input_ready: Option<InputReadyRule>,
+        working: Arc<AtomicBool>,
+    ) -> Option<Self> {
+        (works.is_some() || input_ready.is_some()).then(|| Self {
             osc: OscReader::new(),
-            rule,
+            works,
             working,
-        }
+            input_ready,
+        })
     }
 
-    /// The next bytes of the output, cut anywhere.
-    pub(crate) fn look(&mut self, bytes: &[u8]) {
-        let (rule, working) = (&self.rule, &self.working);
+    /// The next bytes of the output, cut anywhere. `true` = they hold the first sequence that says the program takes input; no later call
+    ///   answers `true` again.
+    // ADR-0590
+    #[must_use]
+    pub(crate) fn look(&mut self, bytes: &[u8]) -> bool {
+        let (works, working, input_ready) = (&self.works, &self.working, &self.input_ready);
+        let mut takes_input = false;
         self.osc.read(bytes, |body| {
-            if let Some(works) = rule.read(body) {
+            if let Some(works) = works.as_ref().and_then(|rule| rule.read(body)) {
                 working.store(works, Ordering::Relaxed);
             }
+            takes_input |= input_ready
+                .as_ref()
+                .is_some_and(|rule| rule.takes_input(body));
         });
+        if takes_input {
+            self.input_ready = None;
+        }
+        takes_input
     }
 }
 

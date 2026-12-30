@@ -532,6 +532,19 @@ impl OutputCore {
         }
     }
 
+    /// This incarnation's program takes input — ends `starting` in the turn table and rings `StatusSink::input_ready`, both only for the
+    ///   first call. ★The table comes first★: the side getting the doorbell asks for busyness again at once.
+    /// Both evidences end here: the first sign in the output (the pump) and the agent's own tool call (`AgentManager::input_ready`). It holds
+    ///   the table's leaf lock for one map operation, so the pump may call it. After `finish` there is no entry, so it does nothing.
+    // ADR-0216
+    // ADR-0590
+    pub(crate) fn input_ready(&self) {
+        if self.turn.table.end_starting(self.id, self.epoch) {
+            tracing::info!(agent = %self.id, epoch = self.epoch, "terminal takes input");
+            self.status_sink.input_ready(self.id, self.epoch);
+        }
+    }
+
     /// Records a turn signal for this incarnation where no output event carries one — nothing goes in the ring and no seq is issued.
     ///
     /// The signal takes the last issued seq, read under the replay lock (0 before the first emit): a new seq without a ring slot would
@@ -1625,6 +1638,78 @@ mod tests {
             let halted = self.turns.get(id, epoch).expect("observed").last_end_failed;
             self.seen.lock().unwrap().push(halted);
         }
+    }
+
+    /// A sink that notes what the table says of the start at each ring.
+    struct StartAtDoorbell {
+        turns: Arc<TurnObservations>,
+        rings: Mutex<Vec<(AgentId, u32, bool)>>,
+    }
+    impl StatusSink for StartAtDoorbell {
+        fn status_changed(&self, _id: AgentId, _status: AgentStatus, _epoch: u32) {}
+        fn agent_list_updated(&self, _agents: Vec<AgentInfo>) {}
+        fn input_ready(&self, id: AgentId, epoch: u32) {
+            let starting = self.turns.get(id, epoch).expect("an entry").starting;
+            self.rings.lock().unwrap().push((id, epoch, starting));
+        }
+    }
+
+    /// The cores of `epochs`, all of one agent, over one table and one sink; nothing is registered.
+    fn starting_cores<const N: usize>(
+        epochs: [u32; N],
+    ) -> (
+        AgentId,
+        Arc<TurnObservations>,
+        Arc<StartAtDoorbell>,
+        [OutputCore; N],
+    ) {
+        let id = uuid::Uuid::new_v4();
+        let turns = Arc::new(TurnObservations::new());
+        let sink = Arc::new(StartAtDoorbell {
+            turns: turns.clone(),
+            rings: Mutex::default(),
+        });
+        let cores = epochs.map(|epoch| {
+            OutputCore::new(
+                id,
+                epoch,
+                sink.clone(),
+                TurnWiring::new(turns.clone(), crate::backend::no_turn_signals),
+            )
+        });
+        (id, turns, sink, cores)
+    }
+
+    // ADR-0590
+    #[test]
+    fn the_input_ready_doorbell_rings_once_and_after_the_table_says_so() {
+        let (id, turns, sink, [core]) = starting_cores([2]);
+        turns.register(id, 2);
+        core.input_ready();
+        assert!(sink.rings.lock().unwrap().is_empty(), "it did not start");
+        turns.begin_starting(id, 2);
+        core.input_ready();
+        core.input_ready();
+        assert_eq!(*sink.rings.lock().unwrap(), [(id, 2, false)]);
+    }
+
+    // ADR-0590
+    #[test]
+    fn a_ready_sign_after_the_end_or_of_an_old_incarnation_does_nothing() {
+        let (id, turns, sink, [old, new]) = starting_cores([5, 3]);
+        turns.register(id, 5);
+        turns.begin_starting(id, 5);
+        old.finish(TerminalReason::Exited { code: Some(0) });
+        old.input_ready();
+        assert_eq!(turns.get(id, 5), None, "no entry comes back after finish");
+
+        turns.register(id, 3);
+        turns.begin_starting(id, 3);
+        old.input_ready();
+        assert!(turns.get(id, 3).expect("the new entry").starting);
+        assert!(sink.rings.lock().unwrap().is_empty());
+        new.input_ready();
+        assert_eq!(*sink.rings.lock().unwrap(), [(id, 3, false)]);
     }
 
     /// A classifier that carries an error end — the production classifier does not yet emit an error end, so the test builds it directly.

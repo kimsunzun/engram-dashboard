@@ -155,7 +155,7 @@ pub(super) fn resolve_addressing(
     // ★Which vocabulary reads which pool is decided by the source (`groups::MemberPools`)★ — here only build the pool and remove the sender (ADR-0121 decision 1).
     // ★The sender is removed by id only (ADR-0309, TRD S29 §4 X3)★: by name would also drop another agent sharing the name (live twin, asleep profile), and an asleep same-name could
     //   otherwise resolve to the sender's own live session and receive its broadcast.
-    // ★A live session with no turn signal enters the live pool★ (roster has no capability condition — ADR-0116 decision 7): injected immediately, no gate.
+    // ★A live session with no turn signal enters the live pool★ (roster has no capability condition — ADR-0116 decision 7); its mail waits only while its program starts (ADR-0590).
     let live_pool: Vec<GroupMember> = sources
         .roster
         .iter()
