@@ -65,6 +65,7 @@ export const ko = {
     zoomIn: '확대',
     zoomOut: '축소',
     zoomReset: '확대/축소 다시 설정',
+    zoomResetButton: '초기화',
     // Accessible names · tooltips of the title-row window buttons (TRD S26-window-chrome §7-4), separate from the command titles above.
     captionMinimize: '최소화',
     captionMaximize: '최대화',
@@ -440,8 +441,7 @@ export const ko = {
     language: '언어',
     languageLine: '화면에 표시되는 언어입니다',
     defaultZoom: '기본 확대/축소',
-    defaultZoomLine: '직접 확대하거나 축소한 창은 그대로 두며, {key}을 누르면 기본 비율로 돌아갑니다',
-    defaultZoomLineNoKey: '직접 확대하거나 축소한 창은 그대로 둡니다',
+    defaultZoomLine: '모든 창의 기본 확대/축소 수준을 조정합니다',
     newAgents: '새 에이전트',
     newAgentPreset: '새 에이전트에 붙는 프리셋',
     confirmations: '확인 창',

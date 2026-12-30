@@ -78,6 +78,8 @@ export const en = {
     zoomIn: 'Zoom in',
     zoomOut: 'Zoom out',
     zoomReset: 'Reset zoom',
+    // The button of the box after a zoom; Chrome's word.
+    zoomResetButton: 'Reset',
     // Accessible names and tooltips of the title-bar window buttons — kept apart from the command
     //   titles above (the words of the Windows caption buttons).
     captionMinimize: 'Minimize',
@@ -498,10 +500,9 @@ export const en = {
     // ADR-0548: the General tab (`slots/settings/general/GeneralTab.tsx`).
     language: 'Language',
     languageLine: 'Used for menus, settings and other text in Engram',
-    // ADR-0589: the name is Firefox's ("Default zoom"), in Korean too; no product says the line.
+    // ADR-0589: the name is Firefox's ("Default zoom"), the line VS Code's (its setting `window.zoomLevel`), both in Korean too.
     defaultZoom: 'Default zoom',
-    defaultZoomLine: 'Windows you zoomed yourself keep their zoom until you press {key}',
-    defaultZoomLineNoKey: 'Windows you zoomed yourself keep their zoom',
+    defaultZoomLine: 'Adjust the default zoom level for all windows',
     // ADR-0493: the Agents tab (`slots/settings/agents/AgentsTab.tsx`).
     newAgents: 'New agents',
     newAgentPreset: 'Preset attached to new agents',

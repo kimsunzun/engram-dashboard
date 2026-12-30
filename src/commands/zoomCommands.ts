@@ -1,4 +1,4 @@
-// `window.zoomIn` · `window.zoomOut` · `window.zoomReset` — Ctrl+=, Ctrl+-, Ctrl+0: this window's whole page larger, smaller, back to the default zoom (setting `zoom.default`). The level is the shell's; an LLM names
+// `window.zoomIn` · `window.zoomOut` · `window.zoomReset` — Ctrl+=, Ctrl+-, Ctrl+0, the wheel with Ctrl (`zoomWheel.ts`) and the buttons of the zoom box (`components/layout/ZoomPercent.tsx`): this window's whole page larger, smaller, back to the default zoom (setting `zoom.default`). The level is the shell's; an LLM names
 //   the one it wants with the bus's `window.setZoom`. A phone's shell refuses.
 // ADR-0578
 // ADR-0589
@@ -24,7 +24,7 @@ function registerZoom(id: string, title: () => string, step: ZoomStep, keys: rea
     run: async (_args, context) => {
       const zoom = await tagShellRejection(id, invoke<WindowZoom>('zoom_window', { step }))
       // ADR-0589: only for a person's own change.
-      if (zoom.changed && context?.human) useZoomPercentStore.getState().show(zoom.percent)
+      if (zoom.changed && context?.human) useZoomPercentStore.getState().show()
       return zoom
     },
   })

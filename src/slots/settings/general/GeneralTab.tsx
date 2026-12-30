@@ -15,8 +15,6 @@ import { isPhone } from '../../../device/phone'
 import { t, type Lang } from '../../../i18n'
 import { LANGUAGE_SETTING_KEY } from '../../../i18n/languageSetting'
 import { useLanguage } from '../../../i18n/react'
-import { areaChain } from '../../../keymap/areas'
-import { useKeyLabels } from '../../../keymap/labels'
 import { useSettingSend } from '../useSettingSend'
 
 const LANGUAGES: readonly Lang[] = ['en', 'ko']
@@ -114,7 +112,6 @@ function ChoiceRow({ settingKey, id, name, description, choices, labelOf }: Choi
 
 export default function GeneralTab() {
   useLanguage()
-  const resetKey = useKeyLabels()('window.zoomReset', areaChain(null))
   return (
     <SettingsPage testId="settings-general">
       <SettingsGroup aria-label={t('settings.tabGeneral')}>
@@ -132,7 +129,7 @@ export default function GeneralTab() {
             settingKey={ZOOM_SETTING_KEY}
             id="default-zoom"
             name={t('settings.defaultZoom')}
-            description={resetKey === null ? t('settings.defaultZoomLineNoKey') : t('settings.defaultZoomLine', { key: resetKey })}
+            description={t('settings.defaultZoomLine')}
             choices={ZOOMS}
             labelOf={value => `${value}%`}
           />

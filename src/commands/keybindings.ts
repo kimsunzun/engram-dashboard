@@ -9,7 +9,7 @@
 import { keybindingsClient, type KeybindingsClient, type KeybindingsSnapshot } from '../api/keybindingsClient'
 import { areaChain, isTypingTarget } from '../keymap/areas'
 import { classifyKeydown, isBareModifier, noteKeydown, trackComposition, type CompositionFlag } from '../keymap/keyEvent'
-import { resolveKey, type FocusedSlot } from '../keymap/resolver'
+import { resolveKey, type Decision, type FocusedSlot } from '../keymap/resolver'
 import { keymapIndex, userRowsOf } from '../keymap/rows'
 import { currentViewId, useViewStore } from '../store/viewStore'
 import { runFromKey } from './dispatch'
@@ -78,6 +78,23 @@ function notePress(e: KeyboardEvent): void {
   press = { key: keyOf(e), target: e.target, command: null, spent: pauses.size > 0 && !isEscape(e), unbound: false }
 }
 
+/** `null` = the key is the IME's or has no name in the grammar. */
+function decide(e: KeyboardEvent, target: Element | null): Decision | null {
+  const verdict = classifyKeydown(e, composition)
+  if (verdict.kind !== 'key') return null
+  return resolveKey(
+    { chain: areaChain(target), candidates: verdict.candidates, target, repeat: e.repeat },
+    keymapIndex(userRowsOf(client.snapshot()).rows),
+    focusedSlot,
+  )
+}
+
+/** The command the key of `e` stands for where it was pressed, for one who only watches keys: it runs nothing. */
+export function commandOfKey(e: KeyboardEvent): string | null {
+  const decision = decide(e, e.target instanceof Element ? e.target : null)
+  return decision?.kind === 'run' ? decision.command.id : null
+}
+
 /**
  * The resolver entry of both entry points — the window listener below and the terminal pre-key hook. Returns `true` when the key was
  * consumed (a command ran, or the key is a repeat that has no business here; default prevented unless the command `keepsDefault`, propagation stopped);
@@ -97,15 +114,7 @@ export function handleKeydown(e: KeyboardEvent): boolean {
   const inTerminal = target !== null && target.closest('.xterm') !== null
   // Without its press the key went down in another window.
   const strayed = e.repeat && !isEscape(e) && press?.target !== e.target && (began !== null || inTerminal)
-  const verdict = classifyKeydown(e, composition)
-  const decision =
-    verdict.kind === 'key'
-      ? resolveKey(
-          { chain: areaChain(target), candidates: verdict.candidates, target, repeat: e.repeat },
-          keymapIndex(userRowsOf(client.snapshot()).rows),
-          focusedSlot,
-        )
-      : null
+  const decision = decide(e, target)
   if (began !== null) began.unbound = decision?.kind === 'unbound'
   if (paused && !(decision?.kind === 'run' && decision.command.underModal)) return false
   if (decision?.kind !== 'run') return strayed && (inTerminal || (isTypingTarget(target) && e.key !== 'Tab')) ? consume(e) : false

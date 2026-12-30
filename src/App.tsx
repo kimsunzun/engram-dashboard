@@ -14,6 +14,7 @@ import { useAgentStore } from './store/agentStore'
 //   registerSlotMenu(...) runs and fills the registry and the slot menu contributions (scattered imports unified, ADR-0064 §4).
 import './commands/contributions'
 import { installKeybindings } from './commands/keybindings'
+import { installZoomWheel } from './commands/zoomWheel'
 // ADR-0155: tells the shell about this window's commands and passes the envelopes the shell sends down into the same registry (TRD §6 Step 4).
 import { installViewCommandBridge } from './commands/viewCommandBridge'
 // ADR-0053: applies the same scrollbar visibility rule as the seam to native scrollers outside the seam (ScrollArea) (= the xterm viewport).
@@ -50,6 +51,8 @@ function App() {
 
   // ADR-0055: the returned disposer keeps listeners from piling up on unmount/HMR.
   useEffect(() => installKeybindings(), [])
+  // ADR-0595: a phone's window cannot be zoomed.
+  useEffect(() => (isPhone() ? undefined : installZoomWheel()), [])
 
   // ★The `contributions` import above has already run and the registry is filled★ (module side effects are evaluated before
   //   this component) — so the list reported here is not empty. The same disposer discipline.
