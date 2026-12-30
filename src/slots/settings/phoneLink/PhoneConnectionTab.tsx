@@ -18,15 +18,15 @@ import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { useDaemonWait, WaitLabel, type DaemonWait } from '../../../components/ui/daemonWait'
 import { RowMenu } from '../../../components/ui/RowMenu'
 import { SettingsGroup, SettingsPage, SettingsRow } from '../../../components/ui/SettingsParts'
+import { useCopyResult } from '../../../components/ui/useCopyResult'
 import { useDialogReturn } from '../../../components/ui/useDialogReturn'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
-import { copyText } from '../../../lib/copyText'
 import { usePeerStore } from '../../../store/peerStore'
 import { usePhoneLinkStore } from '../../../store/phoneLinkStore'
 import { OtherPcsSection } from '../pcLink/otherPcs'
 import { PcDialogHost, type PcDialogRequest } from '../pcLink/PcDialogs'
-import { CopyButton, groupId, NoticeLine, Outside, peerCall, ProblemText, Sentence, type Notice } from '../pcLink/peerUi'
+import { CopyButton, CopyFailed, groupId, NoticeLine, Outside, peerCall, ProblemText, Sentence, type Notice } from '../pcLink/peerUi'
 import { sectionOf, StateDot, useLostFocus } from '../pcLink/rowParts'
 import { BusySwitch, ServerField } from '../pcLink/settingControls'
 import type { SettingValue } from '../settingSender'
@@ -56,7 +56,7 @@ export default function PhoneConnectionTab() {
 
 /** The PC the phone uses: its state in the words of the band with the band's button for asking it again — a closed band must not take that along —, and ⋮. */
 function PcSection({ link, page }: { link: PhoneLinkState; page: RefObject<HTMLElement | null> }) {
-  const [line, setLine] = useState<Notice | undefined>(undefined)
+  const copied = useCopyResult('phoneLink')
   const [asking, setAsking] = useState(false)
   const { pc } = link
   const view = usePcView(link)
@@ -76,7 +76,7 @@ function PcSection({ link, page }: { link: PhoneLinkState; page: RefObject<HTMLE
           </Button>
         )
       }
-      note={<NoticeLine notice={line} />}
+      note={copied.result === 'failed' && <CopyFailed />}
     >
       {pc === null ? (
         <SettingsRow name={<span className="text-muted">{t('phone.noPcAdded')}</span>} />
@@ -108,11 +108,7 @@ function PcSection({ link, page }: { link: PhoneLinkState; page: RefObject<HTMLE
                 markerPrefix="phone-pc-menu"
                 items={[
                   { id: 'edit', label: t('pcLink.edit'), onSelect: () => usePhoneLinkStore.getState().openDialog('edit') },
-                  {
-                    id: 'copy-id',
-                    label: t('pcLink.copyId'),
-                    onSelect: () => void copyText(pc.id, 'phoneLink').then(ok => setLine(ok ? undefined : { kind: 'line', key: 'pcLink.copyFailed' })),
-                  },
+                  { id: 'copy-id', label: t('pcLink.copyId'), onSelect: () => copied.copy(pc.id) },
                   { id: 'remove', label: t('pcLink.removeItem'), danger: true, separatorBefore: true, onSelect: () => setAsking(true) },
                 ]}
               />

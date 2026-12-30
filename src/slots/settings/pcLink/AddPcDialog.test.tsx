@@ -283,11 +283,10 @@ describe('waiting for the new PC', () => {
     expect(screen.getByTestId('pc-add-retry')).toBeTruthy()
   })
 
-  it('the peer link going down while it waits says how to turn it on and offers only [Close]', async () => {
+  it('the peer link going down while it waits says why and offers only [Close]', async () => {
     await connecting()
     push(state({ endpoint: 'error', endpoint_error: 'bind failed', pcs: [pc('endpoint_error')] }))
-    expect(screen.getByTestId('pc-add-turn-on').textContent).toContain(t('pcLink.turnOnHint'))
-    expect(screen.getByTestId('pc-add-turn-on').textContent).toContain('bind failed')
+    expect(screen.getByTestId('pc-add-not-linking').textContent).toBe(`${t('pcLink.endpointFailed')} bind failed`)
     expect(screen.queryByTestId('pc-add-retry')).toBeNull()
     expect(screen.queryByTestId('pc-add-cancel')).toBeNull()
     await advance(CONNECT_WAIT_MS)
@@ -411,12 +410,16 @@ describe('each part that takes the place of the one before', () => {
 
 describe('the peer link not up', () => {
   it.each([
-    ['the switch off', state({ endpoint: 'off' })],
-    ['an endpoint error', state({ endpoint: 'error', endpoint_error: 'bind failed' })],
-  ])('with %s the dialog says how to turn it on, and [Add] adds without waiting and closes', async (_name, s) => {
+    ['the switch off', { enabled: false }, 'off', t('pcLink.othersOff')],
+    ['every method off', { lan: false, relay_on: false, direct: false, lookup_on: false }, 'off', t('pcLink.othersNoMethod')],
+    ['an endpoint error', {}, 'error', `${t('pcLink.endpointFailed')} bind failed`],
+    ['the endpoint starting', {}, 'off', t('pcLink.linkStarting')],
+  ])('with %s the dialog says that, and [Add] adds without waiting and closes', async (_name, network, endpoint, why) => {
+    const base = state({ endpoint, endpoint_error: endpoint === 'error' ? 'bind failed' : null })
+    const s = { ...base, network: { ...base.network!, ...network } }
     daemon.answers['peer.add'] = () => addAnswer
     await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } }, s)
-    expect(screen.getByTestId('pc-add-turn-on').textContent).toContain(t('pcLink.turnOnHint'))
+    expect(screen.getByTestId('pc-add-not-linking').textContent).toBe(why)
     await click(screen.getByTestId('pc-add-submit'))
     expect(sent('peer.add')).toEqual([{ id: PC_ID, name: 'office' }])
     expect(seam.closed).toBe(1)
@@ -556,11 +559,11 @@ describe('the peer link up again (F2)', () => {
   it('a push with the link up and the PC still listed leaves "down" for a new wait', async () => {
     await connecting()
     push(state({ endpoint: 'off', pcs: [pc('offline')] }))
-    expect(screen.getByTestId('pc-add-turn-on')).toBeTruthy()
+    expect(screen.getByTestId('pc-add-not-linking')).toBeTruthy()
     await advance(CONNECT_WAIT_MS)
     push(state({ pcs: [pc('offline')] }))
     expect(screen.getByTestId('pc-add-connecting')).toBeTruthy()
-    expect(screen.queryByTestId('pc-add-turn-on')).toBeNull()
+    expect(screen.queryByTestId('pc-add-not-linking')).toBeNull()
     await advance(CONNECT_WAIT_MS - 1)
     expect(screen.queryByTestId('pc-add-no-response')).toBeNull()
     await advance(1)
@@ -571,7 +574,7 @@ describe('the peer link up again (F2)', () => {
     await connecting()
     push(state({ endpoint: 'off', pcs: [pc('offline')] }))
     push(state())
-    expect(screen.getByTestId('pc-add-turn-on')).toBeTruthy()
+    expect(screen.getByTestId('pc-add-not-linking')).toBeTruthy()
     expect(screen.queryByTestId('pc-add-connecting')).toBeNull()
   })
 })

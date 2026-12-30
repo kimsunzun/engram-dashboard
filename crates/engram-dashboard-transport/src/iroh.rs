@@ -117,17 +117,18 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::task::Poll;
 use std::time::Duration;
 
 use ::iroh::address_lookup::{
-    AddressLookup, DnsAddressLookup, EndpointData, Error as LookupError, Item as LookupItem,
-    PkarrPublisher, PkarrResolver, UserData,
+    AddressLookup, DnsAddressLookup, EndpointData, EndpointInfo, Error as LookupError,
+    Item as LookupItem, PkarrPublisher, PkarrResolver, UserData,
 };
 use ::iroh::endpoint::{
-    presets, ApplicationClose, BindOpts, Builder, ConnectError, ConnectingError, Connection,
-    ConnectionError, IdleTimeout, Incoming, IncomingAddr, QuicTransportConfig, ReadError,
-    ReadExactError, RecvStream, SendStream, TransportAddrUsage, VarInt, WriteError,
+    presets, ApplicationClose, BindError, BindOpts, Builder, ConnectError, ConnectingError,
+    Connection, ConnectionError, IdleTimeout, Incoming, IncomingAddr, QuicTransportConfig,
+    ReadError, ReadExactError, RecvStream, SendStream, TransportAddrUsage, VarInt, WriteError,
 };
 use ::iroh::{
     Endpoint, EndpointAddr, EndpointId, PublicKey, RelayMode, RelayUrl, SecretKey, TransportAddr,
@@ -252,7 +253,7 @@ pub struct IrohConfig {
     pub loopback_only: bool,
     /// Relay servers. With [`Helper::Disabled`] only direct paths are tried.
     pub relay: Helper,
-    /// The lookup server this node publishes its id and addresses to and looks peers up by id through (n0 = pkarr + DNS; a URL = a pkarr relay).
+    /// The lookup server this node publishes its id and relay address to (its direct addresses stay out; the server sees the IP that asks) and looks peers up by id through (n0 = pkarr + DNS; a URL = a pkarr relay).
     /// ★[`Helper::Disabled`] = no lookup server★ — nothing goes to a pkarr or DNS server, so beyond the LAN a peer is reached only through the relay map
     /// and the direct addresses a dial gives. mDNS ([`IrohConfig::lan`]) is not part of this setting.
     pub address_lookup: Helper,
@@ -456,10 +457,10 @@ impl IrohEndpoint {
         if let Some(lan) = &lan {
             builder = builder.address_lookup(lan.clone());
         }
-        let endpoint = builder
-            .bind()
-            .await
-            .map_err(|e| LinkError::new(format!("iroh bind: {}", chain(&e))))?;
+        let endpoint = builder.bind().await.map_err(|e| LinkError {
+            address_in_use: address_in_use(&e),
+            ..LinkError::new(format!("iroh bind: {}", chain(&e)))
+        })?;
         let paths = PathBook::new();
         let offered = Offered(Arc::new(Mutex::new(config.protocols)));
         let shared = Arc::new(Shared {
@@ -565,7 +566,12 @@ impl IrohEndpoint {
             () = closed.wait() => return None,
             events = lan.inner.events() => events,
         };
-        Some(LanEvents { events, closed })
+        Some(LanEvents {
+            events,
+            asked: Vec::new(),
+            lan: Arc::downgrade(&lan),
+            closed,
+        })
     }
 
     /// Why the last mDNS service of an endpoint that does not announce ([`LanConfig::announce`]) could not start; `None` = it did, or none was needed yet. ★A failed dial does not say it
@@ -615,6 +621,12 @@ impl IrohEndpoint {
         LinkPaths {
             table: self.inner.paths.table.subscribe(),
         }
+    }
+
+    /// Takes `lan` for this endpoint's mDNS service from here on: real mDNS reaches the LAN. iroh itself goes on without one.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_lan(&self, lan: &PretendLan) {
+        *self.lan() = Some(Arc::new(LanNamed::new(Box::new(lan.clone()), "")));
     }
 
     /// Reports `path` for `peer_key` as if a newer link ran on it — a relay path needs a relay server, which no test has.
@@ -739,6 +751,11 @@ fn builder(config: &IrohConfig, relay: RelayMode) -> Result<Builder, LinkError> 
         .secret_key(SecretKey::from_bytes(&config.secret_key))
         .alpns(alpns(&config.protocols))
         .transport_config(transport))
+}
+
+/// [`LinkError::address_in_use`] of a failed bind.
+fn address_in_use(err: &BindError) -> bool {
+    matches!(err, BindError::Sockets { source, .. } if source.kind() == std::io::ErrorKind::AddrInUse)
 }
 
 /// An error with its source chain — iroh's errors print only their top line on `Display`.
@@ -938,26 +955,113 @@ pub enum LanEvent {
 /// ★Not every change arrives★ (`iroh-mdns-address-lookup` 0.6.1):
 /// - records the service cached before this subscription are not replayed;
 /// - a refresh that changes nothing is not reported;
-/// - an endpoint this one is resolving at that moment (one it dials) is not reported;
+/// - an endpoint this one is resolving at that moment (one it dials) is not reported — nor later, as long as its record stays the same: whoever wants it
+///   then asks for it ([`LanEvents::ask_for`]);
 /// - when a reader falls behind, the service drops what does not fit its 20-event queue, and a dropped `Seen` is not reported again until that record
 ///   changes or expires.
 pub struct LanEvents {
     events: Pin<Box<dyn Stream<Item = DiscoveryEvent> + Send>>,
+    asked: Vec<Asked>,
+    /// Weak: a strong one would keep the service announcing after [`IrohEndpoint::close`].
+    lan: Weak<LanNamed>,
     closed: Closed,
+}
+
+type Lookup = Pin<Box<dyn Stream<Item = Result<LookupItem, LookupError>> + Send>>;
+
+/// An endpoint asked for.
+struct Asked {
+    id: EndpointId,
+    /// What the service answers; `None` = it ended, but events sent before that may still be waiting in the event queue.
+    answers: Option<Lookup>,
+}
+
+enum LanNext {
+    Event(DiscoveryEvent),
+    Answer(LookupItem),
 }
 
 impl LanEvents {
     pub async fn next(&mut self) -> Option<LanEvent> {
         loop {
             // Close first: an event already buffered when the endpoint closed is not handed out.
-            let event = tokio::select! {
+            let next = tokio::select! {
                 biased;
                 () = self.closed.wait() => return None,
-                event = self.events.next() => event?,
+                next = std::future::poll_fn(|cx| next_of(&mut self.events, &mut self.asked, cx)) => next?,
             };
-            if let Some(event) = lan_event(event) {
-                return Some(event);
+            let event = match next {
+                LanNext::Answer(item) => Some(seen(item.endpoint_info())),
+                LanNext::Event(event) => {
+                    if let DiscoveryEvent::Discovered {
+                        endpoint_info: EndpointInfo { endpoint_id, .. },
+                        ..
+                    }
+                    | DiscoveryEvent::Expired { endpoint_id } = &event
+                    {
+                        self.ask_anew(*endpoint_id);
+                    }
+                    lan_event(event)
+                }
+            };
+            if event.is_some() {
+                return event;
             }
+        }
+    }
+
+    /// Asks the service for the endpoint `key`: the record it holds comes as a [`LanEvent::Seen`] — also one that was not reported because the endpoint was
+    /// dialed when it was first heard (type doc). Nothing comes when it holds none; the endpoint's next announcement does then.
+    /// ★The answer is read for as long as the service gives it★ (about 10 s): until then it reports that endpoint's changes there and nowhere else.
+    pub fn ask_for(&mut self, key: &[u8; 32]) {
+        if let Ok(id) = PublicKey::from_bytes(key) {
+            self.asked.retain(|asked| asked.id != id);
+            if let Some(lan) = self.lan.upgrade() {
+                let answers = lan.inner.resolve(id);
+                self.asked.push(Asked { id, answers });
+            }
+        }
+    }
+
+    /// An event about `id` was read. If `id` was asked for, whether the service said the event before or after what it answered is not known — they come on two
+    /// queues, and neither carries a time: asked again, the service says what holds now, and that comes after the event.
+    fn ask_anew(&mut self, id: EndpointId) {
+        if self.asked.iter().any(|asked| asked.id == id) {
+            self.ask_for(id.as_bytes());
+        }
+    }
+}
+
+/// The next event, else the next answer about an endpoint asked for. ★Events first★: an answer read before an older event would be overwritten by it, while an
+/// event read before an older answer has that answer dropped and asked for anew ([`LanEvents::ask_anew`]). An endpoint whose answer ended counts as asked for
+/// until no event is left that may have been sent before that end. Cancel-safe.
+fn next_of(
+    events: &mut (impl Stream<Item = DiscoveryEvent> + Unpin),
+    asked: &mut Vec<Asked>,
+    cx: &mut std::task::Context<'_>,
+) -> Poll<Option<LanNext>> {
+    loop {
+        if let Poll::Ready(event) = events.poll_next_unpin(cx) {
+            return Poll::Ready(event.map(LanNext::Event));
+        }
+        asked.retain(|asked| asked.answers.is_some());
+        let mut ended = false;
+        for asked in asked.iter_mut() {
+            while let Some(answers) = &mut asked.answers {
+                match answers.as_mut().poll_next(cx) {
+                    Poll::Ready(Some(Ok(item))) => return Poll::Ready(Some(LanNext::Answer(item))),
+                    // iroh's mDNS service sends no error on it.
+                    Poll::Ready(Some(Err(_))) => {}
+                    Poll::Ready(None) => {
+                        asked.answers = None;
+                        ended = true;
+                    }
+                    Poll::Pending => break,
+                }
+            }
+        }
+        if !ended {
+            return Poll::Pending;
         }
     }
 }
@@ -968,22 +1072,125 @@ impl fmt::Debug for LanEvents {
     }
 }
 
+fn seen(info: &EndpointInfo) -> LanEvent {
+    LanEvent::Seen {
+        key: *info.endpoint_id.as_bytes(),
+        name: info.data.user_data().map(|name| name.as_ref().to_string()),
+        addrs: info.data.ip_addrs().copied().collect(),
+    }
+}
+
 /// `None` for a kind this version does not know (`DiscoveryEvent` is non-exhaustive).
 fn lan_event(event: DiscoveryEvent) -> Option<LanEvent> {
     match event {
-        DiscoveryEvent::Discovered { endpoint_info, .. } => Some(LanEvent::Seen {
-            key: *endpoint_info.endpoint_id.as_bytes(),
-            name: endpoint_info
-                .data
-                .user_data()
-                .map(|name| name.as_ref().to_string()),
-            addrs: endpoint_info.data.ip_addrs().copied().collect(),
-        }),
+        DiscoveryEvent::Discovered { endpoint_info, .. } => Some(seen(&endpoint_info)),
         DiscoveryEvent::Expired { endpoint_id } => Some(LanEvent::Gone {
             key: *endpoint_id.as_bytes(),
         }),
         _ => None,
     }
+}
+
+/// iroh's mDNS service without a network, driven by hand: what the task of `iroh-mdns-address-lookup` 0.6.1 does with each message (the loop in
+/// `MdnsAddressLookup::new`, read from its source), in the same order.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Clone, Default)]
+pub struct PretendLan(Arc<Mutex<PretendLanTask>>);
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Default)]
+struct PretendLanTask {
+    records: HashMap<EndpointId, EndpointInfo>,
+    /// Who resolves an endpoint now — one entry per resolve, kept until its time is up, also when nobody reads it any more.
+    resolving: HashMap<EndpointId, Vec<mpsc::UnboundedSender<Result<LookupItem, LookupError>>>>,
+    subscribers: Vec<mpsc::UnboundedSender<DiscoveryEvent>>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl PretendLan {
+    fn task(&self) -> MutexGuard<'_, PretendLanTask> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// An announcement of `key` arrived.
+    pub fn heard(&self, key: &[u8; 32], name: &str, addrs: &[SocketAddr]) {
+        let id = PublicKey::from_bytes(key).expect("a key");
+        let mut data = EndpointData::from_iter(addrs.iter().copied().map(TransportAddr::Ip));
+        data.set_user_data(lan_user_data(name));
+        let info = EndpointInfo::from_parts(id, data);
+        let mut task = self.task();
+        if task.records.insert(id, info.clone()).as_ref() == Some(&info) {
+            return;
+        }
+        if let Some(resolving) = task.resolving.get(&id) {
+            for answer in resolving {
+                let _ = answer.send(Ok(LookupItem::new(info.clone(), "mdns", None)));
+            }
+            return;
+        }
+        task.tell(DiscoveryEvent::Discovered {
+            endpoint_info: info,
+            last_updated: None,
+        });
+    }
+
+    /// Nothing was heard from `key` for too long.
+    pub fn expired(&self, key: &[u8; 32]) {
+        let endpoint_id = PublicKey::from_bytes(key).expect("a key");
+        let mut task = self.task();
+        task.records.remove(&endpoint_id);
+        task.tell(DiscoveryEvent::Expired { endpoint_id });
+    }
+
+    /// iroh began to dial `key` — it resolves it.
+    pub fn dialed(&self, key: &[u8; 32]) {
+        drop(self.resolve(PublicKey::from_bytes(key).expect("a key")));
+    }
+
+    /// The time of every resolve of `key` is up.
+    pub fn resolves_ended(&self, key: &[u8; 32]) {
+        let id = PublicKey::from_bytes(key).expect("a key");
+        self.task().resolving.remove(&id);
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl PretendLanTask {
+    fn tell(&mut self, event: DiscoveryEvent) {
+        self.subscribers
+            .retain(|subscriber| subscriber.send(event.clone()).is_ok());
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl AddressLookup for PretendLan {
+    fn resolve(&self, id: EndpointId) -> Option<Lookup> {
+        let (answer, answers) = mpsc::unbounded_channel();
+        let mut task = self.task();
+        if let Some(info) = task.records.get(&id) {
+            let _ = answer.send(Ok(LookupItem::new(info.clone(), "mdns", None)));
+        }
+        task.resolving.entry(id).or_default().push(answer);
+        Some(Box::pin(received(answers)))
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl LanService for PretendLan {
+    fn events(&self) -> BoxFuture<'_, Pin<Box<dyn Stream<Item = DiscoveryEvent> + Send>>> {
+        let (subscriber, events) = mpsc::unbounded_channel();
+        self.task().subscribers.push(subscriber);
+        let events: Pin<Box<dyn Stream<Item = DiscoveryEvent> + Send>> = Box::pin(received(events));
+        Box::pin(std::future::ready(events))
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn received<T: Send>(queue: mpsc::UnboundedReceiver<T>) -> impl Stream<Item = T> + Send {
+    futures_util::stream::unfold(queue, |mut queue| async move {
+        let one = queue.recv().await?;
+        Some((one, queue))
+    })
 }
 
 /// Changes of this endpoint's direct addresses ([`IrohEndpoint::local_addr_changes`]).
@@ -2460,6 +2667,205 @@ mod tests {
             1,
             "nothing holds the mDNS service any more"
         );
+    }
+
+    /// [`bind_with_lan`] with iroh's mDNS service as its source has it.
+    async fn bind_with_pretend_lan(seed: u8, lan: &PretendLan) -> IrohEndpoint {
+        let accept = IrohAcceptPolicy {
+            accept_if: Arc::new(|_: &[u8; 32], _: &[u8]| Ok(None)),
+            handshake_timeout: Duration::from_secs(10),
+            stream_accept_timeout: Duration::from_secs(10),
+            max_pending: 4,
+        };
+        let lan = lan.clone();
+        let (endpoint, _listener) = IrohEndpoint::bind_with(
+            lan_on(seed, "office"),
+            accept,
+            Arc::new(crate::clock::SystemClock),
+            move |_, _| Ok(Box::new(lan.clone())),
+        )
+        .await
+        .expect("bind");
+        endpoint
+    }
+
+    /// What is ready now — the stand-in queues at once, so nothing is on its way.
+    fn ready_now(events: &mut LanEvents) -> Option<LanEvent> {
+        use futures_util::FutureExt as _;
+        events.next().now_or_never().flatten()
+    }
+
+    fn announced(key: &[u8; 32], name: &str, port: u16) -> LanEvent {
+        LanEvent::Seen {
+            key: *key,
+            name: Some(name.to_string()),
+            addrs: vec![SocketAddr::from(([192, 168, 1, 8], port))],
+        }
+    }
+
+    // T-301
+    #[tokio::test]
+    async fn an_endpoint_first_heard_while_dialed_is_reported_only_when_asked_for() {
+        let lan = PretendLan::default();
+        let endpoint = bind_with_pretend_lan(17, &lan).await;
+        let mut events = endpoint.lan_events().await.expect("lan on");
+        let key = *some_id().as_bytes();
+        let at = |port| [SocketAddr::from(([192, 168, 1, 8], port))];
+        lan.dialed(&key);
+        lan.heard(&key, "laptop", &at(1));
+        assert_eq!(ready_now(&mut events), None, "its record goes to the dial");
+        lan.resolves_ended(&key);
+        lan.heard(&key, "laptop", &at(1));
+        assert_eq!(ready_now(&mut events), None, "nor later: it is unchanged");
+
+        events.ask_for(&key);
+        assert_eq!(ready_now(&mut events), Some(announced(&key, "laptop", 1)));
+        lan.heard(&key, "laptop", &at(2));
+        assert_eq!(
+            ready_now(&mut events),
+            Some(announced(&key, "laptop", 2)),
+            "a change while the answer goes on"
+        );
+        lan.resolves_ended(&key);
+        lan.heard(&key, "laptop", &at(3));
+        assert_eq!(
+            ready_now(&mut events),
+            Some(announced(&key, "laptop", 3)),
+            "a change after it"
+        );
+        assert_eq!(
+            ready_now(&mut events),
+            Some(announced(&key, "laptop", 3)),
+            "asked anew: the end of the answer had not been read yet"
+        );
+        assert_eq!(ready_now(&mut events), None);
+        endpoint.close().await;
+    }
+
+    /// The answer and the expiry come on two queues: whichever was said last is what holds.
+    #[tokio::test]
+    async fn an_expiry_while_an_endpoint_is_asked_for_leaves_what_holds_now() {
+        let lan = PretendLan::default();
+        let endpoint = bind_with_pretend_lan(18, &lan).await;
+        let mut events = endpoint.lan_events().await.expect("lan on");
+        let key = *some_id().as_bytes();
+        let at = |port| [SocketAddr::from(([192, 168, 1, 8], port))];
+        let last = |events: &mut LanEvents| std::iter::from_fn(|| ready_now(events)).last();
+        events.ask_for(&key);
+        assert_eq!(ready_now(&mut events), None, "no record yet");
+
+        lan.heard(&key, "laptop", &at(1));
+        lan.expired(&key);
+        assert_eq!(last(&mut events), Some(LanEvent::Gone { key }));
+        lan.heard(&key, "laptop", &at(2));
+        assert_eq!(last(&mut events), Some(announced(&key, "laptop", 2)));
+        lan.expired(&key);
+        lan.heard(&key, "laptop", &at(3));
+        assert_eq!(last(&mut events), Some(announced(&key, "laptop", 3)));
+        endpoint.close().await;
+    }
+
+    /// A reader that reads nothing for a while finds events and answers at once: in whatever order the service said them, the last one handed out is what
+    /// it holds — also when the lookup ended meanwhile.
+    // T-301
+    #[tokio::test]
+    async fn what_waits_unread_about_an_endpoint_asked_for_ends_with_what_holds_now() {
+        let lan = PretendLan::default();
+        let endpoint = bind_with_pretend_lan(21, &lan).await;
+        let mut events = endpoint.lan_events().await.expect("lan on");
+        let at = |port| [SocketAddr::from(([192, 168, 1, 8], port))];
+        let last = |events: &mut LanEvents| std::iter::from_fn(|| ready_now(events)).last();
+        let key = |seed: u8| public_key(&[seed; 32]);
+
+        // An older announcement waits when the endpoint is asked for.
+        let laptop = key(0x31);
+        lan.heard(&laptop, "laptop", &at(1));
+        lan.dialed(&laptop);
+        lan.heard(&laptop, "laptop", &at(2));
+        events.ask_for(&laptop);
+        assert_eq!(last(&mut events), Some(announced(&laptop, "laptop", 2)));
+
+        // Expired, announced again and the lookup's end.
+        let laptop = key(0x32);
+        lan.heard(&laptop, "laptop", &at(1));
+        events.ask_for(&laptop);
+        assert_eq!(last(&mut events), Some(announced(&laptop, "laptop", 1)));
+        lan.expired(&laptop);
+        lan.heard(&laptop, "laptop", &at(2));
+        lan.resolves_ended(&laptop);
+        assert_eq!(last(&mut events), Some(announced(&laptop, "laptop", 2)));
+
+        // An answer waits, and after the lookup's end an event newer than it.
+        let laptop = key(0x33);
+        events.ask_for(&laptop);
+        assert_eq!(ready_now(&mut events), None);
+        lan.heard(&laptop, "laptop", &at(1));
+        lan.resolves_ended(&laptop);
+        lan.heard(&laptop, "laptop", &at(2));
+        assert_eq!(last(&mut events), Some(announced(&laptop, "laptop", 2)));
+
+        // Nothing waits any more: a lookup that ends is not kept.
+        for seed in [0x31, 0x32, 0x33] {
+            lan.resolves_ended(&key(seed));
+        }
+        assert_eq!(ready_now(&mut events), None);
+        assert!(events.asked.is_empty());
+        endpoint.close().await;
+    }
+
+    /// The service can say an event and end its answer after the event queue was found empty: that event is still one about an endpoint asked for.
+    // T-301
+    #[tokio::test]
+    async fn an_endpoint_whose_answer_ended_is_asked_for_until_the_events_before_that_are_read() {
+        let id = some_id();
+        let (say, said) = mpsc::unbounded_channel();
+        let mut events: Pin<Box<dyn Stream<Item = DiscoveryEvent> + Send>> =
+            Box::pin(received(said));
+        let kept = say.clone();
+        let answers = futures_util::stream::poll_fn(move |_| {
+            let _ = say.send(DiscoveryEvent::Expired { endpoint_id: id });
+            Poll::Ready(None)
+        });
+        let mut asked = vec![Asked {
+            id,
+            answers: Some(Box::pin(answers)),
+        }];
+        let next = std::future::poll_fn(|cx| next_of(&mut events, &mut asked, cx)).await;
+        assert!(matches!(
+            next,
+            Some(LanNext::Event(DiscoveryEvent::Expired { .. }))
+        ));
+        assert_eq!(asked.len(), 1);
+        let nothing =
+            std::future::poll_fn(|cx| Poll::Ready(next_of(&mut events, &mut asked, cx))).await;
+        assert!(nothing.is_pending());
+        assert!(asked.is_empty());
+        drop(kept);
+    }
+
+    #[tokio::test]
+    async fn only_a_port_another_socket_holds_is_an_address_in_use() {
+        let accept = || IrohAcceptPolicy {
+            accept_if: Arc::new(|_: &[u8; 32], _: &[u8]| Ok(None)),
+            handshake_timeout: Duration::from_secs(10),
+            stream_accept_timeout: Duration::from_secs(10),
+            max_pending: 4,
+        };
+        let bind =
+            |config| IrohEndpoint::bind(config, accept(), Arc::new(crate::clock::SystemClock));
+        let held = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let taken = IrohConfig {
+            listen_port: held.local_addr().unwrap().port(),
+            ..loopback(19)
+        };
+        let refused = bind(taken).await.expect_err("the port is held");
+        assert!(refused.address_in_use, "{refused}");
+        let bad_server = IrohConfig {
+            relay: Helper::Url("not a url".into()),
+            ..loopback(20)
+        };
+        let refused = bind(bad_server).await.expect_err("no relay URL");
+        assert!(!refused.address_in_use, "{refused}");
     }
 
     #[tokio::test]

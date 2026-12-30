@@ -12,10 +12,10 @@ use super::super::gate::Visitor;
 use super::super::id::PeerId;
 use super::super::runtime::{EndpointView, PeerSnapshot};
 use super::super::store::{PeerError, PeerStatus};
-use super::super::trusted::{check_phone_name, TrustedPhone};
+use super::super::trusted::{check_phone_name, Field, TrustedPhone};
 use super::{
-    access, caller_word, endpoint_error_text, endpoint_words, knock_row, parse_id, pc_word,
-    phone_row, refused, running, state_word, PhoneAddArgs, PhoneAddOk, PhoneIgnoreArgs,
+    access, bad_value, caller_word, endpoint_error_text, endpoint_words, knock_row, parse_id,
+    pc_word, phone_row, refused, running, state_word, PhoneAddArgs, PhoneAddOk, PhoneIgnoreArgs,
     PhoneIgnoreOk, PhoneListArgs, PhoneListOk, PhoneRemoveArgs, PhoneRemoveOk, PhoneRenameArgs,
     PhoneRenameOk, PhoneSetAccessArgs, PhoneSetAccessOk, NOT_RUNNING, PHONE_ADD, PHONE_IGNORE,
     PHONE_LIST, PHONE_REMOVE, PHONE_RENAME, PHONE_SET_ACCESS,
@@ -126,8 +126,7 @@ fn add(approvals: &Approvals, args: PhoneAddArgs) -> Result<PhoneAddOk, CommandE
     let ops = running(approvals)?;
     let id = parse_id(&args.id)?;
     let name = args.name.trim().to_string();
-    check_phone_name(&name)
-        .map_err(|why| CommandError::invalid_argument(format!("name: {why}")))?;
+    check_phone_name(&name).map_err(|why| bad_value(Field::Name, format!("name: {why}")))?;
     ops.add_phone(TrustedPhone {
         id,
         name: name.clone(),
@@ -170,8 +169,7 @@ fn rename(approvals: &Approvals, args: PhoneRenameArgs) -> Result<PhoneRenameOk,
     let ops = running(approvals)?;
     let id = pick(&ops.snapshot(), args.name.as_deref(), args.id.as_deref())?;
     let name = args.new_name.trim().to_string();
-    check_phone_name(&name)
-        .map_err(|why| CommandError::invalid_argument(format!("new_name: {why}")))?;
+    check_phone_name(&name).map_err(|why| bad_value(Field::Name, format!("new_name: {why}")))?;
     ops.rename_phone(&id, name.clone()).map_err(refused)?;
     Ok(PhoneRenameOk {
         id: id.to_text(),

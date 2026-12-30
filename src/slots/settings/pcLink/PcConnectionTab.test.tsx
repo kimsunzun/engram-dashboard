@@ -1,8 +1,7 @@
 // PcConnectionTab (ADR-0463 · ADR-0506 · ADR-0548) — the PC connection tab over the real peer store and the real `peers.*` commands; only
 // the daemon call and the dialog seam are fakes. Measures: the section order, the settings controls that each send on their own (the switch,
 // the Name, a connection method with its value) and how the switch waits for the Name and the values of the methods that are on, the panel's registration a
-// leave reads (`../leaveCheck`), the request cards and the system questions with the answered placeholder and the place an answered card
-// keeps, every button acting on its first press (ADR-0547), the turn-on hint, the rows of the other PCs with their ⋮ menu, of PCs nearby and
+// leave reads (`../leaveCheck`), every button acting on its first press (ADR-0547), the rows of the other PCs with their ⋮ menu, of PCs nearby and
 // of PCs asking to connect, the new-ID-key confirm (Cancel by default, Enter cancels), the language switch, the
 // store's rule that a late read does not overwrite a newer broadcast, and each control's lock group while it waits for the daemon (no
 // answer = the fake client rejecting with `CommandDeadlineError`, the client deadline's own error), a PC's Remove from its row — its
@@ -47,13 +46,13 @@ import { en } from '../../../i18n/en'
 import { ko } from '../../../i18n/ko'
 import { usePeerStore } from '../../../store/peerStore'
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
-import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
+import { Modal, MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
 import { SettingsPanelHost } from '../SettingsPanelHost'
 import LeavePrompt from '../LeavePrompt'
 import PcConnectionTab from './PcConnectionTab'
 import { MAX_NAME_BYTES } from './pcName'
-import { ANSWERED_MS, groupId, HOLD_MS } from './peerUi'
+import { groupId, HOLD_MS } from './peerUi'
 import { ago } from './rowParts'
 
 const MY_ID = 'a'.repeat(64)
@@ -66,6 +65,7 @@ const NOW = Date.UTC(2026, 11, 7, 12, 0, 0)
 function state(over: Partial<PeerState> = {}): PeerState {
   return {
     state: 'ready',
+    retrying: false,
     reason: null,
     id: MY_ID,
     addresses: [],
@@ -84,6 +84,7 @@ function state(over: Partial<PeerState> = {}): PeerState {
     name: 'DESKTOP-1',
     endpoint: 'up',
     endpoint_error: null,
+    endpoint_reason: null,
     pcs: [],
     knocks: [],
     nearby: [],
@@ -98,6 +99,9 @@ function fresh(): PeerState {
   const s = state({ endpoint: 'off' })
   return { ...s, network: { ...s.network!, enabled: false, lan: false } }
 }
+
+/** `s` with phone access on: it uses the connection methods, so they can be changed while the switch is off (ADR-0586 decision 5). */
+const forPhones = (s: PeerState): PeerState => ({ ...s, phone_access: true })
 
 function pc(online: string, over: Partial<PeerState['pcs'][number]> = {}): PeerState['pcs'][number] {
   return { id: PC_ID, name: 'office', address: null, online, warning: null, directory: 'unknown', agents: [], last_connected_ms: null, ...over }
@@ -117,6 +121,7 @@ function request(kind: string, over: Partial<PeerState['requests'][number]> = {}
     heading: 'Allow agent “builder” to add PC “office”?',
     lines: [`PC ID: ${groupId(PC_ID)}`, '', 'Approving adds it.'],
     popup: false,
+    waits_for_ready: false,
     ...over,
   }
 }
@@ -167,7 +172,6 @@ const knock = (id: string, over: Partial<PeerState['knocks'][number]> = {}): Pee
   last_at_ms: NOW,
   ...over,
 })
-const cardOf = (id: string) => document.querySelector(`[data-request="${id}"]`) as HTMLElement
 const knockOf = (id: string) => document.querySelector(`[data-knock="${id}"]`) as HTMLElement
 const sent = (name: string) => client.peerCommand.mock.calls.filter(([n]) => n === name)
 const noAnswer = (name: string) => new CommandDeadlineError(name, 10_000)
@@ -199,6 +203,11 @@ const value = (testId: string) => (screen.getByTestId(testId) as HTMLInputElemen
 const type = (testId: string, text: string) => fireEvent.change(screen.getByTestId(testId), { target: { value: text } })
 const enterIn = (testId: string) => fireEvent.keyDown(screen.getByTestId(testId), { key: 'Enter' })
 const settled = () => act(async () => {})
+/** The text of `el` without what a cell of texts hides. */
+const visibleText = (el: Element): string =>
+  [...el.childNodes].map(n => (n instanceof HTMLElement ? (n.style.visibility === 'hidden' ? '' : visibleText(n)) : (n.textContent ?? ''))).join('')
+/** Opens the list of those that ask. */
+const review = () => click(screen.getByTestId('pc-asking-review'))
 const lastDialog = () => dialogs.requests[dialogs.requests.length - 1]
 const isOff = (el: HTMLElement) => el.getAttribute('aria-disabled') === 'true'
 const sectionOrder = () =>
@@ -226,15 +235,14 @@ afterEach(() => {
 
 describe('layout', () => {
   // ui-rules R31
-  it('reads peer.list on mount and shows the sections in order — the asking sections, only while something waits, right under the switch', async () => {
+  it('reads peer.list on mount and shows the sections in order, the row for those that ask always there', async () => {
     await mount(state())
     expect(client.peerCommand).toHaveBeenCalledWith('peer.list', { agents: false })
     const lists = ['pc-others', 'pc-nearby', 'phones', 'pc-methods']
-    expect(sectionOrder()).toEqual(['pc-switch-section', 'pc-this', ...lists])
+    expect(sectionOrder()).toEqual(['pc-switch-section', 'pc-asking', 'pc-this', ...lists])
     push(state({ requests: [request('add')], knocks: [knock(PC_ID)] }))
-    expect(sectionOrder()).toEqual(['pc-switch-section', 'pc-knocks', 'pc-requests', 'pc-this', ...lists])
-    expect(screen.getByRole('region', { name: t('pcLink.requests') })).toBeTruthy()
-    expect(screen.getByRole('region', { name: t('pcLink.knocks') })).toBeTruthy()
+    expect(sectionOrder()).toEqual(['pc-switch-section', 'pc-asking', 'pc-this', ...lists])
+    expect(screen.getByRole('region', { name: t('pcLink.asking') })).toBeTruthy()
     // Make a new ID key sits in This PC.
     expect(within(screen.getByTestId('pc-this')).getByTestId('pc-new-key')).toBeTruthy()
   })
@@ -279,7 +287,7 @@ const ONLY_THE_SWITCH = { enabled: true, relay_on: false, direct: false, lookup_
 describe('the switch', () => {
   // ADR-0547
   it('turning it on, and turning a method on, act on the first press — also right after everything moved', async () => {
-    await mount(fresh())
+    await mount(forPhones(fresh()))
     everythingMoves()
     await click(method('lan'))
     everythingMoves()
@@ -287,11 +295,10 @@ describe('the switch', () => {
     expect(sent('peer.setNetwork').map(c => c[1])).toEqual([{ lan: true }, ONLY_THE_SWITCH])
   })
 
-  it('a fresh install shows the switch and all four methods off, and the turn-on hint', async () => {
+  it('a fresh install shows the switch and all four methods off', async () => {
     await mount(fresh())
     expect(isOn(screen.getByRole('switch', { name: t('pcLink.switch') }))).toBe(false)
     for (const id of ['lan', 'relay', 'direct', 'lookup']) expect(isOn(method(id))).toBe(false)
-    expect(screen.getByTestId('pc-turn-on-hint').textContent).toBe(t('pcLink.turnOnHint'))
   })
 
   it('the switch turns the peer link on and off through peers.setNetwork --enabled — that Local network goes with it is the daemon\'s', async () => {
@@ -307,13 +314,13 @@ describe('the switch', () => {
   it('its description says what it is for and that both ways are chosen under Connection methods', async () => {
     await mount(fresh())
     const described = document.getElementById(screen.getByTestId('pc-switch').getAttribute('aria-describedby')!)!
-    expect(described.textContent).toBe(t('pcLink.switchLine') + t('pcLink.switchHow'))
+    expect(visibleText(described)).toBe(t('pcLink.switchLine') + t('pcLink.switchHow'))
   })
 
   // ADR-0548 decision 3: it never starts a method the screen does not show, nor with another value.
   describe('goes on only with what the screen shows, once that landed', () => {
     const relayOn = (over: Partial<NonNullable<PeerState['network']>> = {}) => {
-      const s = fresh()
+      const s = forPhones(fresh())
       return { ...s, network: { ...s.network!, relay_on: true, relay: 'https://a.relay', ...over } }
     }
     const press = () => click(screen.getByTestId('pc-switch'))
@@ -406,8 +413,8 @@ describe('the switch', () => {
     // ADR-0548 decision 5: Local network goes on with the switch whatever its own switch shows, so a failed press of it changes nothing.
     //   Its own line stays only while the state is not what that press asked for.
     it.each([
-      ['on', fresh, false],
-      ['off', () => ({ ...fresh(), network: { ...fresh().network!, lan: true } }), true],
+      ['on', () => forPhones(fresh()), false],
+      ['off', () => ({ ...forPhones(fresh()), network: { ...fresh().network!, lan: true } }), true],
     ] as const)('Local network whose switching %s did not land does not hold it', async (_name, of, lineStays) => {
       const lanLine = () => document.querySelector('[data-method="lan"] [role="alert"]')?.textContent ?? null
       const printed = `${t('pcLink.refusedSetting')} ${t('pcLink.refusalTryAgain')} not saved`
@@ -448,12 +455,12 @@ describe('the switch', () => {
         ['direct', 'pc-port-value', () => t('pcLink.port'), { direct: true }],
         ['lookup', 'pc-lookup-value', () => t('pcLink.methodLookup'), { lookup_on: true }],
       ] as const)('%s: a state that comes with it still off keeps its line, and it holds the switch; one with it on ends both', async (id, field, label, on) => {
-        const s = fresh()
+        const s = forPhones(fresh())
         await mount(s)
         const answer = holdEach(s)
         await click(method(id))
         await answer(0, { error: error() })
-        push(fresh())
+        push(forPhones(fresh()))
         expect(isOn(method(id))).toBe(false)
         expect(screen.getByTestId(`${field}-error`).textContent).toBe(why)
         await press()
@@ -700,7 +707,7 @@ describe('the switch', () => {
       describe('Local network turned on while the switch is on', () => {
         const linked = () => {
           const s = relayOn()
-          return { ...s, network: { ...s.network, enabled: true } }
+          return { ...s, phone_access: false, network: { ...s.network, enabled: true } }
         }
         const patches = () => sent('peer.setNetwork').map(c => c[1])
         const lanLine = () => within(method('lan').closest<HTMLElement>('[data-method]')!).queryByRole('alert')?.textContent ?? null
@@ -777,7 +784,7 @@ describe('the switch', () => {
           }
         })
 
-        it('the line goes when the switch is turned off, and then no Name holds it', async () => {
+        it('the line goes when the switch is turned off, and the method with it', async () => {
           await mount(linked())
           type('pc-name', 'my study')
           await click(method('lan'))
@@ -785,15 +792,18 @@ describe('the switch', () => {
           holdEach(linked())
           await press()
           expect(lanLine()).toBeNull()
-          await click(method('lan'))
-          expect(patches()).toEqual([{ enabled: false }, { lan: true }])
+          expect(isOff(method('lan'))).toBe(true)
+          expect(patches()).toEqual([{ enabled: false }])
         })
 
         it('while the switch still waits it goes at once — the switch itself waits for the Name', async () => {
-          await mount(relayOn())
+          await mount(linked())
           type('pc-relay-value', 'https://b.relay')
           type('pc-name', 'my study')
-          const answer = holdEach(relayOn())
+          // Off in another window: the value typed keeps its method usable.
+          const off = { ...relayOn(), phone_access: false }
+          push(off)
+          const answer = holdEach(off)
           await press()
           await click(method('lan'))
           expect(patches()).toEqual([{ relay: 'https://b.relay' }, { lan: true }])
@@ -816,7 +826,7 @@ describe('the switch', () => {
     })
 
     it('the value of a method that is off does not hold it, and is not sent with it', async () => {
-      await mount(fresh())
+      await mount(forPhones(fresh()))
       type('pc-relay-value', 'nope')
       await press()
       expect(sent('peer.setNetwork')).toEqual([['peer.setNetwork', ONLY_THE_SWITCH]])
@@ -831,10 +841,22 @@ describe('the switch', () => {
     })
   })
 
-  it('a link error shows at the switch as isolated text', async () => {
-    await mount(state({ endpoint: 'error', endpoint_error: HOSTILE }))
-    const alert = within(screen.getByTestId('pc-switch-section')).getByRole('alert')
-    expect(alert.querySelector('bdi[data-outside]')?.textContent).toBe(HOSTILE)
+  it('a link error the page does not know: its own sentence in the second line, the daemon\'s text as isolated text behind Details', async () => {
+    const failed = state({ endpoint: 'error', endpoint_error: HOSTILE })
+    await mount(failed)
+    const section = within(screen.getByTestId('pc-switch-section'))
+    expect(section.getByRole('alert').textContent).toBe(t('pcLink.endpointFailed'))
+    expect(section.queryByTestId('pc-switch-detail')).toBeNull()
+    const details = section.getByRole('button', { name: t('pcLink.details') })
+    details.focus()
+    await click(details)
+    expect(section.getByTestId('pc-switch-detail').querySelector('bdi[data-outside]')?.textContent).toBe(HOSTILE)
+    // The failure ends: the button goes, and the focus on it goes to the switch; the next one starts closed.
+    push(state())
+    expect(document.activeElement).toBe(screen.getByTestId('pc-switch'))
+    expect(section.queryByTestId('pc-switch-detail')).toBeNull()
+    push(failed)
+    expect(section.queryByTestId('pc-switch-detail')).toBeNull()
   })
 })
 
@@ -844,7 +866,7 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
     const group = screen.getByRole('region', { name: t('pcLink.methods') })
     for (const [id, name, desc] of [
       ['lan', 'methodLan', t('pcLink.descLan')],
-      ['relay', 'methodRelay', t('pcLink.descRelay')],
+      ['relay', 'methodRelay', t('pcLink.descRelay') + t('pcLink.relayNeeded')],
       ['direct', 'methodDirect', t('pcLink.descDirect')],
       ['lookup', 'methodLookup', t('pcLink.descLookup') + t('pcLink.descLookupExposes')],
     ] as const) {
@@ -861,7 +883,7 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
     ['direct', { direct: true, port: 'default' }, { direct: false }],
     ['lookup', { lookup_on: true, address_lookup: 'default' }, { lookup_on: false }],
   ] as const)('%s is sent as it is pressed: on with the value on screen in one patch, off alone', async (id, on, off) => {
-    const s = fresh()
+    const s = forPhones(fresh())
     await mount(s)
     await click(method(id))
     expect(sent('peer.setNetwork')).toEqual([['peer.setNetwork', on]])
@@ -946,7 +968,7 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
   })
 
   it('a method without a value refused shows why in its row', async () => {
-    const s = fresh()
+    const s = forPhones(fresh())
     await mount(s)
     const reply = holdCommand(s, 'peer.setNetwork')
     await click(method('lan'))
@@ -957,7 +979,7 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
   })
 
   it('no answer: the state is read again before anything is said — found there it is on, else off with the line', async () => {
-    const s = fresh()
+    const s = forPhones(fresh())
     await mount(s)
     const landed = { ...s, network: { ...s.network!, lan: true } }
     let reply = holdCommand(landed, 'peer.setNetwork')
@@ -974,11 +996,11 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
   })
 
   it('while a method waits only it is busy — nothing on the page turns off, and a newer press goes after the answer', async () => {
-    const s = { ...state(), requests: [request('add')], knocks: [knock(PC_ID)] }
+    const s = { ...state(), knocks: [knock(PC_ID)] }
     await mount(s)
     const reply = holdCommand(s, 'peer.setNetwork')
     await click(method('relay'))
-    for (const id of ['pc-switch', 'peers-deny', 'pc-knock-ignore', 'pc-new-key', 'pc-add', 'pc-method-relay', 'pc-method-direct']) {
+    for (const id of ['pc-switch', 'pc-asking-review', 'pc-new-key', 'pc-add', 'pc-method-relay', 'pc-method-direct']) {
       expect(isOff(screen.getByTestId(id))).toBe(false)
     }
     expect(method('direct').getAttribute('aria-busy')).toBeNull()
@@ -1072,8 +1094,8 @@ describe("the panel's registration (ADR-0512 · ADR-0548 decision 4)", () => {
     expect(reg.hasPendingEdits()).toBe(true)
   })
 
-  it("inFlight() lists every open run of the panel's lock groups in admission order — the switch, the Name, a method, a request's answer, a knock's [Ignore]", async () => {
-    const s = { ...state(), requests: [request('add')], knocks: [knock(PC_ID)] }
+  it("inFlight() lists every open run of the panel's lock groups in admission order — the switch, the Name, a method, a knock's [Ignore]", async () => {
+    const s = { ...forPhones(state()), knocks: [knock(PC_ID)] }
     await mount(s)
     const settles: Array<() => void> = []
     client.peerCommand.mockImplementation((n: string) =>
@@ -1085,10 +1107,10 @@ describe("the panel's registration (ADR-0512 · ADR-0548 decision 4)", () => {
     type('pc-name', 'study')
     enterIn('pc-name')
     await click(method('relay'))
-    await click(screen.getByTestId('peers-deny'))
+    await review()
     await click(screen.getByTestId('pc-knock-ignore'))
     const open = reg.inFlight()
-    expect(open).toHaveLength(5)
+    expect(open).toHaveLength(4)
     expect(open[0]).toBe(first)
     await act(async () => settles.forEach(settle => settle()))
     for (const run of open) await expect(run).resolves.toStrictEqual({ outcome: 'ok' })
@@ -1102,277 +1124,6 @@ describe("the panel's registration (ADR-0512 · ADR-0548 decision 4)", () => {
     type('pc-name', 'study')
     fireEvent.blur(screen.getByTestId('pc-name'))
     expect(registrationOf('s1')!.inFlight()).toHaveLength(1)
-  })
-})
-
-describe('requests to confirm and system questions', () => {
-  // ADR-0549 decision 3
-  it('an agent request (here: turn on connecting) shows the daemon question with two answers, Deny and Allow', async () => {
-    const heading = 'Agent “builder” wants to turn on connecting with other PCs'
-    await mount(state({ requests: [request('enable', { heading })] }))
-    expect(within(screen.getByTestId('pc-requests')).getByText(heading)).toBeTruthy()
-    expect(within(cardOf('r1')).getAllByRole('button').map(b => b.textContent)).toEqual([t('peers.deny'), t('peers.approve')])
-    await click(within(cardOf('r1')).getByTestId('peers-deny'))
-    expect(sent('peer.deny')).toEqual([['peer.deny', { request: 'r1' }]])
-  })
-
-  // ADR-0549 decisions 5 and 6
-  it('the accept-the-list question has "Not this run" on its card; once put off it is listed as that, without "Later"', async () => {
-    const question = (over: Partial<PeerState['requests'][number]> = {}) => state({ requests: [request('acceptList', { agent_id: null, agent_name: null, presentation: 3, ...over })] })
-    await mount(question())
-    const answers = () => within(cardOf('r1')).getAllByRole('button').map(b => b.textContent)
-    expect(answers()).toEqual([t('peers.notThisRun'), t('peers.notNow'), t('peers.acceptList')])
-    expect(cardOf('r1').textContent).not.toContain(t('pcLink.putOff'))
-    push(question({ put_off: true }))
-    expect(answers()).toEqual([t('peers.notThisRun'), t('peers.acceptList')])
-    expect(cardOf('r1').textContent).toContain(t('pcLink.putOff'))
-    await click(within(cardOf('r1')).getByTestId('peers-not-this-run'))
-    expect(sent('peer.deny')).toEqual([['peer.deny', { request: 'r1', stop_asking: true, presentation: 3 }]])
-  })
-
-  // The daemon draws a new number when the list changed again, and lists the question under the same request.
-  describe('a question that changes in the middle of a gesture', () => {
-    const listQuestion = (presentation: number) => state({ requests: [request('acceptList', { agent_id: null, agent_name: null, presentation })] })
-    const accept = () => screen.getByTestId('peers-accept')
-    const down = (detail: number) => {
-      fireEvent.pointerDown(accept())
-      fireEvent.mouseDown(accept(), { detail })
-    }
-
-    it('the second click of a double click does not answer the new question; a press of its own does', async () => {
-      await mount(listQuestion(1))
-      const reply = holdCommand(listQuestion(2), 'peer.approve')
-      down(1)
-      fireEvent.click(accept(), { detail: 1 })
-      await settled()
-      push(listQuestion(2))
-      await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'x', args: { reason: 'question_changed' } }) })
-      expect(isOff(accept())).toBe(false)
-      down(2)
-      fireEvent.click(accept(), { detail: 2 })
-      await settled()
-      expect(sent('peer.approve').map(c => c[1].presentation)).toEqual([1])
-      down(1)
-      fireEvent.click(accept(), { detail: 1 })
-      await settled()
-      expect(sent('peer.approve').map(c => c[1].presentation)).toEqual([1, 2])
-    })
-
-    it('a press begun on the old question does not answer the new one with its release — mouse, Space, a held Enter', async () => {
-      await mount(listQuestion(1))
-      down(1)
-      push(listQuestion(2))
-      fireEvent.click(accept(), { detail: 1 })
-      // A browser clicks on the release of Space, and on every keydown of Enter, unless that event is prevented.
-      fireEvent.keyDown(accept(), { key: ' ' })
-      push(listQuestion(3))
-      if (fireEvent.keyUp(accept(), { key: ' ' })) fireEvent.click(accept(), { detail: 0 })
-      fireEvent.keyDown(accept(), { key: 'Enter' })
-      push(listQuestion(4))
-      if (fireEvent.keyDown(accept(), { key: 'Enter', repeat: true })) fireEvent.click(accept(), { detail: 0 })
-      await settled()
-      expect(sent('peer.approve')).toEqual([])
-    })
-
-    it('an armed "Start fresh" is armed for its question only', async () => {
-      const adopt = (presentation: number) => state({ requests: [request('adopt', { agent_id: null, agent_name: null, presentation })] })
-      await mount(adopt(1))
-      await click(screen.getByTestId('peers-start-fresh'))
-      push(adopt(2))
-      await advance(HOLD_MS)
-      await click(screen.getByTestId('peers-start-fresh'))
-      expect(sent('peer.approve')).toEqual([])
-      expect(screen.getByTestId('peers-start-fresh').textContent).toBe(t('peers.confirmAgain'))
-    })
-  })
-
-  it('"Later" is said as put off — the daemon answers put_off, not denied — and the question is listed again after that', async () => {
-    const question = request('acceptList', { agent_id: null, agent_name: null, heading: 'Accept the list?' })
-    await mount(state({ requests: [question] }))
-    const reply = holdCommand(state({ requests: [{ ...question, put_off: true }] }), 'peer.deny')
-    await click(screen.getByTestId('peers-later'))
-    await reply({ ok: { outcome: 'put_off', message: 'm' } })
-    expect(document.querySelector('[data-ghost="r1"]')!.textContent).toContain(t('peers.answeredPutOff', { what: 'Accept the list?' }))
-    await advance(ANSWERED_MS)
-    expect(cardOf('r1').textContent).toContain(t('pcLink.putOff'))
-  })
-
-  // The daemon consumes a request before it applies it, so the push that takes the row away can come before the reply.
-  it('a double click on Allow answers one request: the card keeps its place from the press on, also when a push takes its row before the reply', async () => {
-    const both = state({ requests: [request('add'), request('add', { request: 'r2' })] })
-    const left = state({ requests: [request('add', { request: 'r2' })] })
-    await mount(both)
-    const reply = holdCommand(left, 'peer.approve')
-    const allow = () => within(cardOf('r1')).getByTestId('peers-approve')
-    await click(allow())
-    push(left)
-    const order = () => Array.from(document.querySelectorAll('[data-ghost], [data-request]')).map(el => el.getAttribute('data-ghost') ?? el.getAttribute('data-request'))
-    expect(order()).toEqual(['r1', 'r2'])
-    // The second click lands on the same button, which is off.
-    await click(allow())
-    expect(sent('peer.approve')).toEqual([['peer.approve', { request: 'r1' }]])
-    await reply({ ok: { outcome: 'applied' } })
-    expect(order()).toEqual(['r1', 'r2'])
-    expect(document.querySelector('[data-ghost="r1"]')).not.toBeNull()
-    await advance(ANSWERED_MS)
-    expect(order()).toEqual(['r2'])
-  })
-
-  it('an answer refused within the second click of its press keeps that place too, its answers off; then the card goes', async () => {
-    await mount(state({ requests: [request('add'), request('add', { request: 'r2' })] }))
-    const left = state({ requests: [request('add', { request: 'r2' })] })
-    const reply = holdCommand(left, 'peer.approve')
-    await click(within(cardOf('r1')).getByTestId('peers-approve'))
-    push(left)
-    await reply({ error: new BusCommandError({ code: 'INTERNAL', message: 'not saved' }) })
-    expect(isOff(within(cardOf('r1')).getByTestId('peers-approve'))).toBe(true)
-    await advance(HOLD_MS - 1)
-    expect(cardOf('r1')).not.toBeNull()
-    await advance(1)
-    expect(cardOf('r1')).toBeNull()
-    expect(cardOf('r2')).not.toBeNull()
-  })
-
-  it('a question that changed meanwhile: said in its section, and the state is read for the new one', async () => {
-    const question = (text: string, presentation: number) => state({ requests: [request('add', { title_text: text, presentation })] })
-    await mount(question('old question', 1))
-    const reply = holdCommand(question('new question', 2), 'peer.approve')
-    await click(screen.getByTestId('peers-approve'))
-    await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'another asking', args: { reason: 'question_changed' } }) })
-    expect(cardOf('r1').textContent).toContain('new question')
-    expect(within(screen.getByTestId('pc-requests')).getByRole('status').textContent).toBe(t('pcLink.questionChanged'))
-    await click(screen.getByTestId('peers-approve'))
-    expect(sent('peer.approve').map(c => c[1].presentation)).toEqual([1, 2])
-  })
-
-  // ADR-0547
-  it.each([
-    ['Allow', () => request('add'), 'peers-approve'],
-    ['Accept', () => request('acceptList', { agent_id: null, agent_name: null }), 'peers-accept'],
-    ['Adopt', () => request('adopt', { agent_id: null, agent_name: null }), 'peers-adopt'],
-  ] as const)('%s acts on the first press, right after its card appeared and everything moved', async (_name, make, testId) => {
-    await mount(state())
-    push(state({ requests: [make()] }))
-    everythingMoves()
-    await click(screen.getByTestId(testId))
-    expect(client.peerCommand).toHaveBeenCalledWith('peer.approve', { request: 'r1' })
-  })
-
-  it('an answered card keeps its place for 3 s, then Requests to confirm goes when nothing else waits', async () => {
-    const second = () => request('add', { request: 'r2' })
-    await mount(state({ requests: [request('add'), second()] }))
-    client.peerCommand.mockImplementation(async (name: string) => (name === 'peer.list' ? state({ requests: [second()] }) : {}))
-    await click(within(document.querySelector('[data-request="r1"]') as HTMLElement).getByTestId('peers-approve'))
-    const order = () =>
-      Array.from(document.querySelectorAll('[data-ghost], [data-request]')).map(el => el.getAttribute('data-ghost') ?? el.getAttribute('data-request'))
-    expect(order()).toEqual(['r1', 'r2'])
-    expect(document.querySelector('[data-ghost="r1"]')?.querySelector('button')).toBeNull()
-    await act(async () => {
-      vi.advanceTimersByTime(ANSWERED_MS)
-    })
-    expect(order()).toEqual(['r2'])
-    client.peerCommand.mockImplementation(async (name: string) => (name === 'peer.list' ? state() : {}))
-    await click(screen.getByTestId('peers-deny'))
-    expect(screen.getByTestId('pc-requests')).toBeTruthy()
-    await act(async () => {
-      vi.advanceTimersByTime(ANSWERED_MS)
-    })
-    expect(screen.queryByTestId('pc-requests')).toBeNull()
-  })
-
-  it("an answered card says what was answered by the request's heading, not the daemon's summary", async () => {
-    await mount(state({ requests: [request('add', { summary: 'add PC office (bbbb…)' })] }))
-    await click(screen.getByTestId('peers-approve'))
-    const ghost = document.querySelector('[data-ghost="r1"]') as HTMLElement
-    expect(ghost.textContent).toContain(t('peers.answeredApproved', { what: request('add').heading }))
-    expect(ghost.textContent).not.toContain('add PC office (bbbb…)')
-  })
-
-  it('an approve that replaced moved network fields says so in the answered card', async () => {
-    await mount(state({ requests: [request('setNetwork')] }))
-    client.peerCommand.mockImplementation(async (name: string) =>
-      name === 'peer.approve' ? { outcome: 'applied', message: 'm', id: null, moved: ['relay'] } : state(),
-    )
-    await click(screen.getByTestId('peers-approve'))
-    const ghost = document.querySelector('[data-ghost="r1"]') as HTMLElement
-    expect(within(ghost).getByRole('status').textContent).toBe(t('peers.networkMoved', { fields: 'relay' }))
-  })
-
-  it('a notice follows a language switch — kept as data, worded at render', async () => {
-    await mount(state({ requests: [request('setNetwork')] }))
-    client.peerCommand.mockImplementation(async (name: string) =>
-      name === 'peer.approve' ? { outcome: 'applied', message: 'm', id: null, moved: ['relay'] } : state(),
-    )
-    await click(screen.getByTestId('peers-approve'))
-    const status = within(document.querySelector('[data-ghost="r1"]') as HTMLElement).getByRole('status')
-    expect(status.textContent).toBe(en.peers.networkMoved.replace('{fields}', 'relay'))
-    act(() => {
-      setLanguage('ko')
-    })
-    expect(status.textContent).toBe(ko.peers.networkMoved.replace('{fields}', 'relay'))
-  })
-
-  it('an older daemon without a heading: the answered card falls back to the kind word and the summary', async () => {
-    await mount(state({ requests: [request('add', { heading: '', lines: [], summary: 'add PC office (bbbb…)' })] }))
-    await click(screen.getByTestId('peers-approve'))
-    const ghost = document.querySelector('[data-ghost="r1"]') as HTMLElement
-    expect(ghost.textContent).toContain(t('peers.kindAdd'))
-    expect(ghost.textContent).toContain(t('peers.answeredApproved', { what: 'add PC office (bbbb…)' }))
-  })
-
-  it('an older daemon without question lines: the kind word and the summary show', async () => {
-    await mount(state({ requests: [request('add', { heading: '', lines: [] })] }))
-    const card = document.querySelector('[data-request="r1"]') as HTMLElement
-    expect(within(card).getByText(t('peers.kindAdd'))).toBeTruthy()
-    expect(within(card).getByText(request('add').summary)).toBeTruthy()
-  })
-
-  it('an agent without a name is said without an empty name part; a daemon-quoted name keeps its quotes', async () => {
-    await mount(state({ requests: [request('add', { agent_name: null }), request('add', { request: 'r2' })] }))
-    const nameless = document.querySelector('[data-request="r1"]') as HTMLElement
-    expect(nameless.textContent).toContain(t('peers.askedByNoName', { id: '6f1c2a90' }))
-    expect(nameless.textContent).not.toContain(t('peers.askedBy', { id: '6f1c2a90', name: '' }))
-    const named = document.querySelector('[data-request="r2"]') as HTMLElement
-    expect(Array.from(named.querySelectorAll('bdi[data-outside]')).some(el => el.textContent === '"builder"')).toBe(true)
-  })
-
-  it('a refused answer keeps the card and says why in Requests to confirm', async () => {
-    await mount(state({ requests: [request('add')] }))
-    client.peerCommand.mockImplementation(async (name: string) => {
-      if (name === 'peer.approve') throw new Error('NOT_FOUND: no such request')
-      return state({ requests: [request('add')] })
-    })
-    await click(screen.getByTestId('peers-approve'))
-    expect(document.querySelector('[data-request="r1"]')).not.toBeNull()
-    const status = within(screen.getByTestId('pc-requests')).getByRole('status')
-    expect(status.querySelector('bdi[data-outside]')?.textContent).toBe('NOT_FOUND: no such request')
-  })
-
-  it('a new system question is brought into view, and This PC names its group apart from Requests to confirm', async () => {
-    const reveal = vi.fn()
-    const original = Element.prototype.scrollIntoView
-    Element.prototype.scrollIntoView = reveal
-    try {
-      await mount(state())
-      push(state({ requests: [request('acceptList', { agent_id: null, agent_name: null })] }))
-      const group = screen.getByRole('group', { name: t('pcLink.systemQuestions') })
-      expect(t('pcLink.systemQuestions')).not.toBe(t('pcLink.requests'))
-      expect(reveal.mock.contexts).toContain(group)
-    } finally {
-      Element.prototype.scrollIntoView = original
-    }
-  })
-
-  it('a system question shows as a warning line in This PC with its own buttons, not in Requests to confirm', async () => {
-    await mount(
-      state({ state: 'list_changed_outside', requests: [request('acceptList', { agent_id: null, agent_name: null, heading: 'Accept the list?' })] }),
-    )
-    expect(screen.queryByTestId('pc-requests')).toBeNull()
-    const line = within(screen.getByTestId('pc-this')).getByTestId('pc-system-questions')
-    expect(within(line).getByText('Accept the list?')).toBeTruthy()
-    expect(within(screen.getByTestId('pc-this')).getAllByRole('alert')[0].textContent).toBe(t('peers.stateListChangedOutside'))
-    await click(within(line).getByTestId('peers-accept'))
-    expect(client.peerCommand).toHaveBeenCalledWith('peer.approve', { request: 'r1' })
   })
 })
 
@@ -1659,6 +1410,9 @@ describe('other PCs', () => {
     await mount(state({ pcs: [pc('duplicate_identity', { warning: 'duplicate identity — two running copies' })] }))
     const row = document.querySelector(`[data-pc="${PC_ID}"]`) as HTMLElement
     expect(within(row).getByRole('alert').textContent).toBe('duplicate identity — two running copies')
+    // After the state, on its one line: the Edit dialog says both whole.
+    expect(within(row).getByText(t('peers.onlineDuplicateIdentity'))).toBeTruthy()
+    expect(within(row).getByRole('alert').closest('.truncate')).not.toBeNull()
   })
 
   it('a disconnected PC says when it was last connected, in the UI language', async () => {
@@ -1672,14 +1426,11 @@ describe('other PCs', () => {
   })
 
   // ui-rules R31
-  it('a disconnected PC says that another network needs the relay server — not while this PC uses it, nor in another state', async () => {
+  it('that another network needs the relay server stands in its row, whatever a PC does', async () => {
     await mount(state({ pcs: [pc('offline')] }))
-    expect(screen.getByTestId('pc-relay-hint').textContent).toBe(t('pcLink.relayHint'))
-    const s = state({ pcs: [pc('offline')] })
-    push({ ...s, network: { ...s.network!, relay_on: true } })
-    expect(screen.queryByTestId('pc-relay-hint')).toBeNull()
-    push(state({ pcs: [pc('refused')] }))
-    expect(screen.queryByTestId('pc-relay-hint')).toBeNull()
+    const relayRow = document.querySelector('[data-method="relay"]') as HTMLElement
+    expect(within(relayRow).getByText(t('pcLink.relayNeeded'))).toBeTruthy()
+    expect(document.querySelector(`[data-pc="${PC_ID}"]`)!.textContent).toBe(`office${t('pcLink.stateDisconnected')}`)
   })
 
   // ui-rules R34
@@ -1724,10 +1475,11 @@ describe('other PCs', () => {
     try {
       await mount(state({ pcs: [pc('online')] }))
       await rowAction('copy-id')
-      expect(screen.getByTestId('pc-others-line').textContent).toBe(t('pcLink.copyFailed'))
+      expect(screen.getByTestId('pc-others-why').textContent).toBe(t('pcLink.copyFailed'))
       const mine = within(screen.getByTestId('pc-this'))
       await click(mine.getByRole('button', { name: t('peers.copy') }))
-      expect(mine.getByRole('alert').textContent).toBe(t('pcLink.copyFailed'))
+      expect(mine.getByRole('alert').textContent).toBe(t('peers.copyFailed'))
+      expect(screen.getByTestId('pc-id-copy').textContent).toBe(t('peers.copyFailed'))
       expect(mine.queryByText(t('peers.copied'))).toBeNull()
     } finally {
       vi.unstubAllGlobals()
@@ -1742,7 +1494,7 @@ describe('other PCs', () => {
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
     try {
       await mount(state({ pcs: [pc('online')] }))
-      const line = () => screen.getByTestId('pc-others-line').textContent
+      const line = () => screen.getByTestId('pc-others-why').textContent
       await rowAction('copy-id')
       expect(line()).toBe(t('pcLink.copyFailed'))
       await rowAction('copy-id')
@@ -1750,8 +1502,32 @@ describe('other PCs', () => {
       const mine = within(screen.getByTestId('pc-this'))
       await click(mine.getByRole('button', { name: t('peers.copy') }))
       expect(mine.getByRole('alert')).toBeTruthy()
-      await click(mine.getByRole('button', { name: t('peers.copy') }))
+      await click(screen.getByTestId('pc-id-copy'))
       expect(mine.queryByRole('alert')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+      warn.mockRestore()
+    }
+  })
+
+  it('what a copy came to goes after a moment, the failure as the success', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const writeText = vi.fn(async () => {})
+    writeText.mockRejectedValueOnce(new Error('denied')).mockRejectedValueOnce(new Error('denied')).mockResolvedValueOnce(undefined)
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+    try {
+      await mount(state({ pcs: [pc('online')] }))
+      const copy = screen.getByTestId('pc-id-copy')
+      const mine = within(screen.getByTestId('pc-this'))
+      await rowAction('copy-id')
+      await click(copy)
+      expect([screen.getByTestId('pc-others-why').textContent, mine.queryByRole('alert')?.textContent]).toEqual([t('pcLink.copyFailed'), t('peers.copyFailed')])
+      await advance(1500)
+      expect([screen.getByTestId('pc-others-why').textContent, mine.queryByRole('alert')]).toEqual(['', null])
+      await click(copy)
+      expect(copy.textContent).toBe(t('peers.copied'))
+      await advance(1500)
+      expect(copy.textContent).toBe(t('peers.copy'))
     } finally {
       vi.unstubAllGlobals()
       warn.mockRestore()
@@ -1775,7 +1551,8 @@ describe('other PCs', () => {
 
 describe('PCs nearby and PCs asking to connect', () => {
   it('with Local network off, one line says so', async () => {
-    await mount(fresh())
+    const s = state()
+    await mount({ ...s, network: { ...s.network!, lan: false } })
     expect(within(screen.getByTestId('pc-nearby')).getByText(t('pcLink.nearbyOff'))).toBeTruthy()
   })
 
@@ -1787,12 +1564,15 @@ describe('PCs nearby and PCs asking to connect', () => {
     expect(lastDialog()).toEqual({ kind: 'add', prefill: { id: NEAR_ID, name: 'study-pc' } })
   })
 
-  it('a PC asking to connect shows its ID end and when, and [Add] opens the add dialog prefilled', async () => {
+  it('a PC asking to connect without a name has the ID end as its title, once, and when it asked; [Add] opens the add dialog prefilled', async () => {
     await mount(state({ knocks: [{ id: PC_ID, name: null, count: 3, last_at_ms: NOW - 5 * 60_000 }] }))
+    await review()
     const rowEl = document.querySelector(`[data-knock="${PC_ID}"]`) as HTMLElement
-    expect(rowEl.textContent).toContain(`…12345678${t('pcLink.knockLine', { when: '5 minutes ago', end: '12345678' })}`)
+    expect(rowEl.textContent).toContain(`…12345678${t('pcLink.knockLineShort', { when: '5 minutes ago' })}${t('pcLink.ignore')}`)
     await click(within(rowEl).getByTestId('pc-knock-add'))
-    expect(lastDialog()).toEqual({ kind: 'add', prefill: { id: PC_ID, name: null } })
+    expect(lastDialog()).toEqual({ kind: 'add', prefill: { id: PC_ID, name: null }, asking: true })
+    // One dialog at a time: the list has closed for the add dialog.
+    expect(screen.queryByTestId('pc-asking-overlay')).toBeNull()
   })
 })
 
@@ -1922,46 +1702,21 @@ describe('a new ID key', () => {
     )
   })
 
-  it.each(['key_transient', 'adopt_or_fresh', 'unavailable', 'not_started'])('is not offered while the state is %s', async word => {
+  it.each(['key_transient', 'adopt_or_fresh', 'unavailable', 'not_started'])('keeps its place, off, while the state is %s', async word => {
     await mount(state({ state: word }))
-    expect(screen.queryByTestId('pc-new-key')).toBeNull()
+    await advance(SHOW_AFTER_MS)
+    expect(isOff(screen.getByTestId('pc-new-key'))).toBe(true)
+    await click(screen.getByTestId('pc-new-key'))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 })
 
 describe('waiting for the daemon — one lock group per control (settings-ui rule 6)', () => {
-  it("a request's answers lock together and nothing else turns off; no answer gives the line and turns them back on", async () => {
-    const OTHER = 'd'.repeat(64)
-    const s = state({ requests: [request('add'), request('add', { request: 'r2' })], knocks: [knock(OTHER)] })
-    await mount(s)
-    const reply = holdCommand(s, 'peer.approve')
-    await click(within(cardOf('r1')).getByTestId('peers-approve'))
-    for (const id of ['peers-approve', 'peers-deny']) {
-      expect(isOff(within(cardOf('r1')).getByTestId(id))).toBe(true)
-      expect(isOff(within(cardOf('r2')).getByTestId(id))).toBe(false)
-    }
-    for (const id of ['pc-switch', 'pc-knock-add', 'pc-knock-ignore', 'pc-add', 'pc-new-key']) expect(isOff(screen.getByTestId(id))).toBe(false)
-    // A second answer while the first waits sends nothing.
-    await click(within(cardOf('r1')).getByTestId('peers-deny'))
-    expect(sent('peer.deny')).toHaveLength(0)
-    // Its own label only, after 1 s.
-    await advance(SHOW_AFTER_MS)
-    expect(within(cardOf('r1')).getByTestId('peers-approve').textContent).toBe(t('pcLink.allowing'))
-    expect(within(cardOf('r1')).getByTestId('peers-deny').textContent).toBe(t('peers.deny'))
-    await reply({ error: noAnswer('peer.approve') })
-    expect(within(screen.getByTestId('pc-requests')).getByRole('status').textContent).toBe(t('pcLink.noAnswerAnswer'))
-    expect(cardOf('r1')).not.toBeNull()
-    expect(isOff(within(cardOf('r1')).getByTestId('peers-deny'))).toBe(false)
-    // A repeat to a request already answered: the daemon finds nothing waiting — said plainly, not as a failure.
-    const again = holdCommand(s, 'peer.deny')
-    await click(within(cardOf('r1')).getByTestId('peers-deny'))
-    await again({ error: notFound() })
-    expect(within(screen.getByTestId('pc-requests')).getByRole('status').textContent).toBe(t('pcLink.noLongerWaiting'))
-  })
-
   it("a knock row's [Add] and [Ignore] lock together; [Ignore] sends peers.ignore and says Ignoring… after 1 s", async () => {
     const OTHER = 'd'.repeat(64)
-    const s = state({ knocks: [knock(PC_ID), knock(OTHER)], requests: [request('add')] })
+    const s = state({ knocks: [knock(PC_ID), knock(OTHER)] })
     await mount(s)
+    await review()
     const reply = holdCommand(s, 'peer.ignore')
     await click(within(knockOf(PC_ID)).getByTestId('pc-knock-ignore'))
     expect(client.peerCommand).toHaveBeenCalledWith('peer.ignore', { id: PC_ID })
@@ -1970,7 +1725,6 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     expect(isOff(within(knockOf(OTHER)).getByTestId('pc-knock-add'))).toBe(false)
     expect(isOff(within(knockOf(OTHER)).getByTestId('pc-knock-ignore'))).toBe(false)
     expect(isOff(screen.getByTestId('pc-switch'))).toBe(false)
-    expect(isOff(screen.getByTestId('peers-deny'))).toBe(false)
     // [Add] of the waiting row opens nothing.
     await click(within(knockOf(PC_ID)).getByTestId('pc-knock-add'))
     expect(dialogs.requests).toHaveLength(0)
@@ -1986,6 +1740,7 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
   it('a double click on [Ignore] ignores one PC: the row keeps its place, off, when the push takes it before the reply, and goes a second after the press', async () => {
     const OTHER = 'd'.repeat(64)
     await mount(state({ knocks: [knock(PC_ID), knock(OTHER)] }))
+    await review()
     const left = state({ knocks: [knock(OTHER)] })
     const reply = holdCommand(left, 'peer.ignore')
     await click(within(knockOf(PC_ID)).getByTestId('pc-knock-ignore'))
@@ -2006,6 +1761,7 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
   it('a held Enter on [Ignore] ignores one PC: when its row goes and the focus moves on, the repeats press nothing there', async () => {
     const OTHER = 'd'.repeat(64)
     await mount(state({ knocks: [knock(PC_ID), knock(OTHER)] }))
+    await review()
     const left = state({ knocks: [knock(OTHER)] })
     const reply = holdCommand(left, 'peer.ignore')
     // A browser clicks on every keydown of a held Enter unless that keydown is prevented.
@@ -2028,6 +1784,7 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
   it('[Ignore] with no answer says so; a row already gone (NOT_FOUND) is a plain line that stays when the row goes', async () => {
     const s = state({ knocks: [knock(PC_ID)] })
     await mount(s)
+    await review()
     const reply = holdCommand(s, 'peer.ignore')
     await click(screen.getByTestId('pc-knock-ignore'))
     await reply({ error: noAnswer('peer.ignore') })
@@ -2050,22 +1807,23 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
         nearby: [{ id: NEAR_ID, name: 'study-pc', addresses, last_seen_ms: 0 }],
       }),
     )
+    await review()
     const shown = Array.from(knockOf(NEAR_ID).querySelectorAll('bdi[data-outside]')).map(el => el.textContent)
     expect(shown).toEqual(['study-pc', ...addresses])
     // Unauthenticated, so never without the ID end (ADR-0465 d4).
     expect(knockOf(NEAR_ID).textContent).toContain('4e0a4e0a')
     await click(within(knockOf(NEAR_ID)).getByTestId('pc-knock-add'))
-    expect(lastDialog()).toEqual({ kind: 'add', prefill: { id: NEAR_ID, name: 'study-pc' } })
+    expect(lastDialog()).toEqual({ kind: 'add', prefill: { id: NEAR_ID, name: 'study-pc' }, asking: true })
   })
 
   it('the master switch waits alone: busy with a spinner after 1 s, then back at the daemon\'s state with the no-answer line', async () => {
-    const s = { ...fresh(), requests: [request('add')], knocks: [knock(PC_ID)] }
+    const s = { ...forPhones(fresh()), knocks: [knock(PC_ID)] }
     await mount(s)
     const reply = holdCommand(s, 'peer.setNetwork')
     await click(screen.getByTestId('pc-switch'))
     expect(sent('peer.setNetwork')).toHaveLength(1)
     expect(screen.getByTestId('pc-switch').getAttribute('aria-busy')).toBe('true')
-    for (const id of ['peers-deny', 'pc-knock-ignore', 'pc-method-lan']) expect(isOff(screen.getByTestId(id))).toBe(false)
+    for (const id of ['pc-asking-review', 'pc-method-lan']) expect(isOff(screen.getByTestId(id))).toBe(false)
     const spinner = () => screen.getByTestId('pc-switch-section').querySelector('.engram-loading-spinner')
     await advance(SHOW_AFTER_MS - 1)
     expect(spinner()).toBeNull()
@@ -2129,6 +1887,7 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     try {
       const s = state({ knocks: [knock(PC_ID)] })
       await mount(s)
+      await review()
       const reply = holdCommand(s, 'peer.ignore')
       await click(screen.getByTestId('pc-knock-ignore'))
       push(state())
@@ -2146,34 +1905,12 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     }
   })
 
-  it('a request whose row a push takes while its answer waits: the run stays in the scope, its section shows the refusal, nothing logged late', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      const s = state({ requests: [request('add'), request('add', { request: 'r2' })] })
-      await mount(s)
-      const reply = holdCommand(s, 'peer.deny')
-      await click(within(cardOf('r1')).getByTestId('peers-deny'))
-      push(state({ requests: [request('add', { request: 'r2' })] }))
-      expect(inFlight()).toHaveLength(1)
-      const open = inFlight()[0]
-      await reply({ error: new BusCommandError({ code: 'INTERNAL', message: 'could not save the decision' }) })
-      await expect(open).resolves.toStrictEqual({
-        outcome: 'failed',
-        refusal: { code: 'INTERNAL', detail: 'could not save the decision', tag: 'answer' },
-      })
-      expect(inFlight()).toHaveLength(0)
-      expect(within(screen.getByTestId('pc-requests')).getByRole('status').textContent).toContain('could not save the decision')
-      expect(lateLogs(warn)).toEqual([])
-    } finally {
-      warn.mockRestore()
-    }
-  })
-
   it('the panel itself unmounted while a row waits: the outcome is logged as late', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const s = state({ knocks: [knock(PC_ID)] })
       await mount(s)
+      await review()
       const reply = holdCommand(s, 'peer.ignore')
       await click(screen.getByTestId('pc-knock-ignore'))
       cleanup()
@@ -2184,97 +1921,10 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     }
   })
 
-  it.each([
-    [
-      'a refusal',
-      () => new BusCommandError({ code: 'INTERNAL', message: 'could not save the decision' }),
-      `${en.pcLink.refusedAnswer} ${en.pcLink.refusalTryAgain} could not save the decision`,
-    ],
-    ['no answer', () => noAnswer('peer.approve'), en.pcLink.noAnswerAnswer],
-    ['NOT_FOUND', () => notFound(), en.pcLink.noLongerWaiting],
-  ] as const)('the only card gone before its answer settles (%s): Requests to confirm stays to show the line', async (_name, error, line) => {
-    const s = state({ requests: [request('add')] })
-    await mount(s)
-    const reply = holdCommand(state(), 'peer.approve')
-    await click(screen.getByTestId('peers-approve'))
-    push(state())
-    await reply({ error: error() })
-    await advance(HOLD_MS)
-    expect(document.querySelector('[data-request]')).toBeNull()
-    expect(within(screen.getByTestId('pc-requests')).getByRole('status').textContent).toBe(line)
-  })
-
-  it('a line for a card still listed stays when a new request shows; an answer sent then clears it', async () => {
-    await mount(state({ requests: [request('add')] }))
-    const reply = holdCommand(state({ requests: [request('add')] }), 'peer.approve')
-    await click(screen.getByTestId('peers-approve'))
-    await reply({ error: noAnswer('peer.approve') })
-    const both = state({ requests: [request('add'), request('add', { request: 'r3' })] })
-    push(both)
-    expect(within(screen.getByTestId('pc-requests')).getByRole('status').textContent).toBe(t('pcLink.noAnswerAnswer'))
-    const second = holdCommand(both, 'peer.deny')
-    await click(within(cardOf('r3')).getByTestId('peers-deny'))
-    expect(within(screen.getByTestId('pc-requests')).queryByRole('status')).toBeNull()
-    await second({ ok: {} })
-  })
-
-  it('a kept line in Requests to confirm goes when a request not listed before shows there — not under the new card', async () => {
-    await mount(state({ requests: [request('add')] }))
-    const reply = holdCommand(state(), 'peer.approve')
-    await click(screen.getByTestId('peers-approve'))
-    push(state())
-    await reply({ error: noAnswer('peer.approve') })
-    expect(within(screen.getByTestId('pc-requests')).getByRole('status').textContent).toBe(t('pcLink.noAnswerAnswer'))
-    push(state({ requests: [request('add', { request: 'r3' })] }))
-    expect(within(screen.getByTestId('pc-requests')).queryByRole('status')).toBeNull()
-    expect(document.querySelector('[data-request="r3"]')).not.toBeNull()
-  })
-
-  // ADR-0519: the daemon consumes the request (a push may go out) before it asks again, and its reply and the push listing the new
-  //   request come in either order — the re-asked line stays under the new card in both.
-  it.each([
-    ['the reply before the push that lists the new request', 'replyFirst'],
-    ['the push that lists the new request before the reply', 'pushFirst'],
-  ] as const)('a re-asked answer keeps its line with %s; answering the new request clears it', async (_name, order) => {
-    await mount(state({ requests: [request('regenerateKey')] }))
-    const again = state({ requests: [request('regenerateKey', { request: 'r2' })] })
-    const reply = holdCommand(again, 'peer.approve')
-    await click(screen.getByTestId('peers-approve'))
-    push(state())
-    const refused = new BusCommandError({
-      code: 'CONFLICT',
-      message: 'the request would now make a fresh start — asked again as r2',
-      args: { reason: 'reasked', reask: 'asked', request: 'r2' },
-    })
-    if (order === 'pushFirst') push(again)
-    await reply({ error: refused })
-    if (order === 'replyFirst') push(again)
-    const line = () => within(screen.getByTestId('pc-requests')).queryByRole('status')
-    expect(line()?.textContent).toBe(`${en.pcLink.reaskedAsked} the request would now make a fresh start — asked again as r2`)
-    expect(document.querySelector('[data-request="r2"]')).not.toBeNull()
-    const second = holdCommand(again, 'peer.deny')
-    await click(within(cardOf('r2')).getByTestId('peers-deny'))
-    expect(line()).toBeNull()
-    await second({ ok: {} })
-  })
-
-  it('the only system question gone before its refusal: its group stays in This PC to show the line, until a new question shows', async () => {
-    const q = request('acceptList', { agent_id: null, agent_name: null })
-    await mount(state({ requests: [q] }))
-    const reply = holdCommand(state(), 'peer.approve')
-    await click(screen.getByTestId('peers-accept'))
-    push(state())
-    await reply({ error: new BusCommandError({ code: 'INTERNAL', message: 'list not saved' }) })
-    expect(within(screen.getByTestId('pc-system-questions')).getByRole('status').textContent).toBe(
-      `${en.pcLink.refusedAnswer} ${en.pcLink.refusalTryAgain} list not saved`,
-    )
-    push(state({ requests: [request('adopt', { request: 'q2', agent_id: null, agent_name: null })] }))
-    expect(within(screen.getByTestId('pc-system-questions')).queryByRole('status')).toBeNull()
-  })
-
   it('NOT_FOUND is a refusal to the wait scope (a leave must not read it as sent) while the row says its plain line', async () => {
     const s = state({ knocks: [knock(PC_ID)] })
     await mount(s)
+    await review()
     const reply = holdCommand(s, 'peer.ignore')
     await click(screen.getByTestId('pc-knock-ignore'))
     const open = inFlight()[0]
@@ -2367,6 +2017,7 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     const all = (['k0', 'k1', 'k2'] as const).map(k => knock(ids[k]))
     const s = state({ knocks: all })
     await mount(s)
+    await review()
     const reply = holdCommand(s, 'peer.ignore')
     const button = within(knockOf(all[gone].id)).getByTestId('pc-knock-ignore')
     button.focus()
@@ -2377,39 +2028,50 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     expect(document.activeElement).toBe(within(knockOf(ids[to])).getByTestId('pc-knock-ignore'))
   })
 
-  it('the only knock row ignored with the focus on its [Ignore], the push removing it before the answer: the section stays and its heading takes the focus', async () => {
+  it('the last one leaving with the focus: the list says that no one waits, the focus is on [Close], and the list stays until that is pressed', async () => {
     const s = state({ knocks: [knock(PC_ID)] })
     await mount(s)
+    screen.getByTestId('pc-asking-review').focus()
+    await review()
     const reply = holdCommand(state(), 'peer.ignore')
     screen.getByTestId('pc-knock-ignore').focus()
     await click(screen.getByTestId('pc-knock-ignore'))
     push(state())
     // The row keeps its place, and the focus, for a second.
     expect(document.activeElement).toBe(screen.getByTestId('pc-knock-ignore'))
+    expect(screen.queryByTestId('pc-asking-none')).toBeNull()
     await reply({ ok: { ignored: true } })
     await advance(HOLD_MS)
-    const heading = within(screen.getByTestId('pc-knocks')).getByRole('heading', { name: t('pcLink.knocks') })
-    expect(document.activeElement).toBe(heading)
+    expect(document.activeElement).toBe(screen.getByTestId('pc-asking-close'))
+    expect(screen.getByTestId('pc-asking-none').textContent).toBe(t('pcLink.askingNone'))
     expect(within(screen.getByTestId('pc-knocks')).getByRole('status').textContent).toBe(t('peers.done'))
-    // Its line keeps it after the focus has left.
-    act(() => screen.getByTestId('pc-add').focus())
-    expect(screen.getByTestId('pc-knocks')).toBeTruthy()
+    await click(screen.getByTestId('pc-asking-close'))
+    expect(screen.queryByTestId('pc-asking-overlay')).toBeNull()
+    // Read in the list, so not said again on the page; its button is off, and keeps the focus.
+    expect(within(screen.getByTestId('pc-asking')).queryByRole('status')).toBeNull()
+    expect(document.activeElement).toBe(screen.getByTestId('pc-asking-review'))
+    expect(isOff(screen.getByTestId('pc-asking-review'))).toBe(true)
   })
 
-  it('a knock section without rows or a line goes when the focus leaves it', async () => {
+  it('the list closed while an [Ignore] waits: what it came to stands under the row, until the list is opened again', async () => {
     const s = state({ knocks: [knock(PC_ID)] })
     await mount(s)
-    screen.getByTestId('pc-knock-ignore').focus()
-    push(state())
-    expect(document.activeElement).toBe(within(screen.getByTestId('pc-knocks')).getByRole('heading', { name: t('pcLink.knocks') }))
-    act(() => screen.getByTestId('pc-add').focus())
-    expect(screen.queryByTestId('pc-knocks')).toBeNull()
+    await review()
+    const reply = holdCommand(s, 'peer.ignore')
+    await click(screen.getByTestId('pc-knock-ignore'))
+    await click(screen.getByTestId('pc-asking-close'))
+    await reply({ error: noAnswer('peer.ignore') })
+    const asking = within(screen.getByTestId('pc-asking'))
+    expect(asking.getByRole('status').textContent).toBe(t('pcLink.noAnswerIgnore'))
+    await review()
+    expect(screen.queryByText(t('pcLink.noAnswerIgnore'))).toBeNull()
   })
 
   it('one push removing the focused row and the one before it: the focus goes to the nearest row still listed', async () => {
     const ids = ['0', '1', '2', '3'].map(c => c.repeat(64))
     const s = state({ knocks: ids.map(id => knock(id)) })
     await mount(s)
+    await review()
     const reply = holdCommand(s, 'peer.ignore')
     const button = within(knockOf(ids[3])).getByTestId('pc-knock-ignore')
     button.focus()
@@ -2420,24 +2082,29 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     expect(document.activeElement).toBe(within(knockOf(ids[1])).getByTestId('pc-knock-ignore'))
   })
 
-  it.each([
-    ['with a nearby PC listed', [{ id: NEAR_ID, name: 'study-pc', addresses: [] as string[], last_seen_ms: 0 }]],
-    ['with Local network off', []],
-  ])('the only knock row going with the focus hands it to its section heading (%s) — PCs nearby is a section of its own', async (_name, nearby) => {
-    const base = state({ knocks: [knock(PC_ID)], nearby })
-    const s = nearby.length === 0 ? { ...base, network: { ...base.network!, lan: false } } : base
+  it('the row of the focus gone while another dialog stood over the list: the focus is on [Close] once that has closed', async () => {
+    const s = state({ knocks: [knock(PC_ID), knock('d'.repeat(64))] })
     await mount(s)
-    const reply = holdCommand(s, 'peer.ignore')
-    screen.getByTestId('pc-knock-ignore').focus()
-    await click(screen.getByTestId('pc-knock-ignore'))
-    await reply({ ok: { ignored: true } })
-    push({ ...s, knocks: [] })
-    await advance(HOLD_MS)
-    const heading = within(screen.getByTestId('pc-knocks')).getByRole('heading', { name: t('pcLink.knocks') })
-    expect(document.activeElement).toBe(heading)
-    // Focusable only until it loses the focus — it is no tab stop afterwards.
-    act(() => heading.blur())
-    expect(heading.hasAttribute('tabindex')).toBe(false)
+    await review()
+    act(() => within(knockOf(PC_ID)).getByTestId('pc-knock-ignore').focus())
+    const over = render(
+      <Modal testId="over" labelledBy="over-title" onBack="must-answer">
+        <button id="over-title">over</button>
+      </Modal>,
+    )
+    push(state({ knocks: [knock('d'.repeat(64))] }))
+    over.unmount()
+    expect(document.activeElement).toBe(screen.getByTestId('pc-asking-close'))
+  })
+
+  it('the row counts PCs and phones apart, and says when no one waits; its button opens the list only then', async () => {
+    await mount(state())
+    const line = () => screen.getByTestId('pc-asking-line').textContent
+    expect([line(), isOff(screen.getByTestId('pc-asking-review'))]).toEqual([t('pcLink.askingNone'), true])
+    await review()
+    expect(screen.queryByTestId('pc-asking-overlay')).toBeNull()
+    push(state({ knocks: [knock(PC_ID), knock('d'.repeat(64)), knock('e'.repeat(64), { kind: 'phone' })] }))
+    expect([line(), isOff(screen.getByTestId('pc-asking-review'))]).toEqual([t('pcLink.askingCounts', { pcs: '2', phones: '1' }), false])
   })
 
   it('a key made after a no-answer takes that line out of This PC', async () => {
@@ -2475,7 +2142,8 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
 describe('a failed read', () => {
   it('a failed read after an action says the shown state may be stale; the next state received takes the line away', async () => {
     await mount(state())
-    expect(screen.queryByTestId('pc-read-failed')).toBeNull()
+    const second = () => screen.getByTestId('pc-switch-line').textContent
+    expect(second()).toBe(t('pcLink.switchHow'))
     client.peerCommand.mockImplementation(async (name: string) => {
       if (name === 'peer.list') throw new Error('connection down')
       return {}
@@ -2483,10 +2151,10 @@ describe('a failed read', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     await click(screen.getByTestId('pc-switch'))
     expect(client.peerCommand).toHaveBeenCalledWith('peer.setNetwork', { enabled: false })
-    expect(screen.getByTestId('pc-read-failed').textContent).toBe(t('pcLink.readFailedStale'))
+    expect(second()).toBe(t('pcLink.readFailedStale'))
     expect(screen.getByTestId('pc-switch-section')).toBeTruthy()
     push(fresh())
-    expect(screen.queryByTestId('pc-read-failed')).toBeNull()
+    expect(second()).toBe(t('pcLink.switchHow'))
     warn.mockRestore()
   })
 
@@ -2566,7 +2234,7 @@ describe('the store', () => {
     await click(screen.getByTestId('pc-switch'))
     act(() => usePeerStore.getState().dropRequests())
     await act(async () => fail(new Error('connection down')))
-    expect(screen.getByTestId('pc-read-failed').textContent).toBe(t('pcLink.readFailedStale'))
+    expect(screen.getByTestId('pc-switch-line').textContent).toBe(t('pcLink.readFailedStale'))
     warn.mockRestore()
   })
 })
@@ -2699,21 +2367,6 @@ describe('the leave prompt over this panel', () => {
     await click(screen.getByTestId('leave-prompt-cancel'))
     expect(answer()).toBe(false)
     expect(value('pc-relay-value')).toBe('nope')
-  })
-
-  it("a leave waiting for a card's answer whose approval was used up stops with that line, not the card's \"no longer waiting\"", async () => {
-    const s = state({ requests: [request('add')] })
-    await mount(s)
-    render(<LeavePrompt label="main" />)
-    const reply = holdCommand(state(), 'peer.approve')
-    await click(screen.getByTestId('peers-approve'))
-    await leave()
-    expect(screen.getByTestId('leave-prompt-waiting')).toBeTruthy()
-    const detail = 'the request was approved and is used up, but applying it failed: no trusted PC has the ID'
-    await reply({ error: new BusCommandError({ code: 'NOT_FOUND', message: detail, args: { reason: 'applied_failed' } }) })
-    expect(screen.getByTestId('leave-prompt-error').querySelector('p')!.textContent).toBe(`${en.pcLink.refusedAppliedFailed} ${detail}`)
-    // The card's own line says the same (`act`'s not-found branch).
-    expect(within(screen.getByTestId('pc-requests')).getByRole('status').textContent).toBe(`${en.pcLink.refusedAppliedFailed} ${detail}`)
   })
 
 })

@@ -55,7 +55,7 @@ function LayoutLeaf({
   node,
   rect,
   hidden,
-  focusedSlotId,
+  ringed,
   isForeign,
   viewIdOverride,
 }: {
@@ -64,7 +64,8 @@ function LayoutLeaf({
   rect: SlotRect
   /** Another slot fills the tab: this one stays mounted and is not drawn, as in a hidden tab — its terminal keeps running at the size it has (ADR-0574, ADR-0056). */
   hidden: boolean
-  focusedSlotId: string | null
+  /** The focused slot, if it is a content slot and the tab shows another one to tell it from (ADR-0588 decision 2). */
+  ringed: boolean
   /** This slot is in the snapshot's `foreign_slots` — it holds content this version does not know and was loaded as `empty`, but it is not empty. */
   isForeign: boolean
   viewIdOverride?: string | null
@@ -106,7 +107,7 @@ function LayoutLeaf({
       //   treats a frame without it (the agent tree) as no target, by the same classifier as the click gate below.
       data-content-slot={isContentSlot(node.content) ? '1' : undefined}
       // ADR-0066: click-to-focus — clicking the slot pane focuses this slot. viewStore.focusSlot → invoke(focus_slot) → emit(layout:updated), a single control surface (human click = LLM = slot.focus, §5).
-      //   ★No optimistic update★: the ring (isFocused) is updated only by the backend emit snapshot (authority = src-tauri, ADR-0035).
+      //   ★No optimistic update★: the ring is updated only by the backend emit snapshot (authority = src-tauri, ADR-0035).
       //   ★Bubbling allowed (no stopPropagation/preventDefault)★: do not intercept inner interactions (terminal focus, AgentList buttons, etc.).
       //   ★Control-slot focus excluded — allowlist (ADR-0066 refinement)★: focusSlot is called only for content slots (empty/agent); the tree (agent_list) and later control variants are non-focusable.
       //   The gate is the single classifier isContentSlot (allowlist) shared with selectOpenTarget, so the "open" target choice and this gate cannot diverge.
@@ -133,7 +134,7 @@ function LayoutLeaf({
         <TabShownContext value={tabShown && !hidden}>
           <SlotBody
             node={node}
-            isFocused={node.id === focusedSlotId}
+            ringed={ringed}
             isForeign={isForeign}
             targetViewId={targetViewId}
             contextMenu={contextMenu}
@@ -159,7 +160,7 @@ function focusPressedTerminal(e: ReactMouseEvent<HTMLElement>): void {
 }
 
 /**
- * The click of a press that did not give the terminal the focus, though the ring comes to its slot: xterm's scroll bar makes no mousedown, the reason text of a failed
+ * The click of a press that did not give the terminal the focus, though its slot becomes the focused one: xterm's scroll bar makes no mousedown, the reason text of a failed
  * start is left to be selected, and its [Start], also by Enter, stands over the terminal only until the agent runs.
  */
 function focusClickedTerminal(e: ReactMouseEvent<HTMLElement>): void {
@@ -172,7 +173,7 @@ function focusClickedTerminal(e: ReactMouseEvent<HTMLElement>): void {
 // ★Does not take the rectangle★: while dragging the splitter only the frame's four custom properties change per frame; taking the rectangle would redraw the slot renderer (terminal, chat) on every change.
 const SlotBody = memo(function SlotBody({
   node,
-  isFocused,
+  ringed,
   isForeign,
   targetViewId,
   contextMenu,
@@ -180,7 +181,7 @@ const SlotBody = memo(function SlotBody({
   onCloseMenu,
 }: {
   node: SlotNode
-  isFocused: boolean
+  ringed: boolean
   isForeign: boolean
   targetViewId: string | null
   contextMenu: ContextMenuPlace | null
@@ -385,7 +386,8 @@ const SlotBody = memo(function SlotBody({
           pointerEvents: 'none',
           ...(isContentSlot(node.content) ? { outline: 'none' } : {}),
         }}
-        // The ring marks a content slot; a control slot has none, so there the lists' focus line shows, inside the slot's clipped edge.
+        // A control slot never has the ring (ADR-0588), so there the lists' focus line shows, inside the slot's clipped edge. A content slot has no line
+        //   of its own: the ring marks it where there is another to tell it from, and alone it shows nothing.
         className="-outline-offset-2 focus-visible:[outline:var(--row-focus-outline)]"
       />
       {contextMenu && (
@@ -399,13 +401,11 @@ const SlotBody = memo(function SlotBody({
           onClose={onCloseMenu}
         />
       )}
-      {isFocused && (
-        // ★Strength 40%★: lowered from 65% because the frame was judged noisy (compared by eye on the actual screen). It equals the 40% ADR-0066 rejected as "too weak to see", but that rejection was made without comparing the real thing, so this measured decision takes precedence. To revert, raise only this line.
-        //   All three themes adapt via color-mix. Control slots (tree, etc.) are excluded from focusSlot (isContentSlot gate), so isFocused=false → no ring.
+      {ringed && (
+        // ADR-0588: its colours are `--slot-focus-ring` (theme.css), 3:1 or more on the page and on a terminal in every theme.
         // ADR-0280
         // ★The ring color must not vary with slot state★ — so the ring stands above the absence veil (z-20, whether the leaf or the slot component draws it) and the veil does not dim it. Two premises: no ancestor of the veil under this element has a z-index above 20,
         //   and the ring is this element's last child — then z is equal and the ring, later in tree order, is on top. Below the connection notice (z 40) and menus (`components/ui/layers.ts`).
-        // ★Remaining difference (accepted — reopen if it looks awkward)★: the ring is translucent (accent 40% mix) so the visible color still follows the background — a live terminal has a fixed dark background, so in light and e-ink themes its ring and a veiled slot's ring look different.
         // pointer-events is cut so clicks and menus still reach the slot.
         <div
           data-slot-focus-ring=""
@@ -413,7 +413,7 @@ const SlotBody = memo(function SlotBody({
             position: 'absolute',
             inset: 0,
             pointerEvents: 'none',
-            boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent)',
+            boxShadow: 'var(--slot-focus-ring)',
             zIndex: 20,
           }}
         />

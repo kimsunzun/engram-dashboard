@@ -92,6 +92,7 @@ mod tests {
     fn state(word: &str) -> PeerState {
         PeerState {
             state: word.into(),
+            retrying: false,
             reason: None,
             id: None,
             addresses: vec![],
@@ -99,6 +100,7 @@ mod tests {
             name: None,
             endpoint: "off".into(),
             endpoint_error: None,
+            endpoint_reason: None,
             pcs: vec![],
             knocks: vec![],
             phone_access: false,

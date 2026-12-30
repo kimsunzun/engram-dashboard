@@ -2,9 +2,11 @@
 //   gives its rows and controls and draws no card, title or spacing of its own.
 // ★A row's description is always visible★ (settings-ui-conventions rule 8): one short line, a second only where ui-rules R32 allows one.
 
-import { useId, type HTMLAttributes, type ReactNode } from 'react'
+import { useContext, useId, type HTMLAttributes, type ReactNode } from 'react'
 
 import { cn } from '../../lib/utils'
+import { FieldError } from './Field'
+import { GroupOffContext } from './groupOff'
 import { hasContent } from './hasContent'
 import './uiParts.css'
 
@@ -23,11 +25,16 @@ export interface SettingsGroupProps extends Omit<HTMLAttributes<HTMLElement>, 't
   action?: ReactNode
   /** A line under the card about the whole group. */
   note?: ReactNode
+  /**
+   * What it sets does not apply now: every shared control in it, `action` included, is unavailable, but for what stands in [`StaysOn`] and a
+   * `DisclosureButton`, which only opens a detail; and its rows' words are dimmed. Title, note and errors are not, so the note can say why.
+   */
+  off?: boolean
   /** The rows; each child is parted from the one above it by a line. */
   children: ReactNode
 }
 
-export function SettingsGroup({ title, action, note, children, testId, className, ...rest }: SettingsGroupProps) {
+export function SettingsGroup({ title, action, note, off = false, children, testId, className, ...rest }: SettingsGroupProps) {
   const titleId = useId()
   const titled = hasContent(title)
   return (
@@ -35,17 +42,34 @@ export function SettingsGroup({ title, action, note, children, testId, className
       {...rest}
       aria-labelledby={titled ? titleId : rest['aria-labelledby']}
       data-testid={testId}
+      data-off={off ? '' : undefined}
       className={cn('ui-settings-group', className)}
     >
-      {(titled || hasContent(action)) && (
-        <div className="ui-settings-head">
-          {titled ? <h3 id={titleId}>{title}</h3> : <span />}
-          {action}
-        </div>
-      )}
-      {hasContent(children) && <div className="ui-settings-card">{children}</div>}
-      {hasContent(note) && <div className="ui-settings-note">{note}</div>}
+      <GroupOffContext value={off}>
+        {(titled || hasContent(action)) && (
+          <div className="ui-settings-head">
+            {titled ? <h3 id={titleId}>{title}</h3> : <span />}
+            {action}
+          </div>
+        )}
+        {hasContent(children) && <div className="ui-settings-card">{children}</div>}
+        {hasContent(note) && <div className="ui-settings-note">{note}</div>}
+      </GroupOffContext>
     </section>
+  )
+}
+
+/** Controls that stay usable in a group or row that is `off` (a row's ⋮ menu). The words around them are dimmed all the same. */
+export function StaysOn({ children }: { children: ReactNode }) {
+  return <GroupOffContext value={false}>{children}</GroupOffContext>
+}
+
+/** A list in a card that others fill (what the network finds): two rows high whatever it holds, with its own scroll, so nothing below it moves. */
+export function SettingsScrollList({ testId, children }: Marked & { children: ReactNode }) {
+  return (
+    <div className="ui-settings-scroll-list" data-testid={testId}>
+      {children}
+    </div>
   )
 }
 
@@ -66,10 +90,13 @@ export interface SettingsRowProps extends Omit<HTMLAttributes<HTMLDivElement>, '
   children?: WithIds
   /** The last change was refused or got no answer. */
   error?: ReactNode
+  /** As [`SettingsGroupProps.off`], for this row alone. */
+  off?: boolean
 }
 
-export function SettingsRow({ name, description, control, children, error, testId, className, ...rest }: SettingsRowProps) {
+export function SettingsRow({ name, description, control, children, error, off = false, testId, className, ...rest }: SettingsRowProps) {
   const base = useId()
+  const groupOff = useContext(GroupOffContext)
   const nameId = `${base}-name`
   const described = hasContent(description)
   const ids: SettingsRowIds = { nameId, descriptionId: described ? `${base}-description` : undefined }
@@ -77,24 +104,26 @@ export function SettingsRow({ name, description, control, children, error, testI
   const extra = shown(children)
   const controls = shown(control)
   return (
-    <div {...rest} data-testid={testId} className={cn('ui-settings-row', className)}>
-      <div className="ui-settings-text">
-        <div id={nameId} className="ui-settings-name">
-          {name}
+    <div {...rest} data-testid={testId} data-off={off ? '' : undefined} className={cn('ui-settings-row', className)}>
+      <GroupOffContext value={groupOff || off}>
+        <div className="ui-settings-text">
+          <div id={nameId} className="ui-settings-name">
+            {name}
+          </div>
+          {described && (
+            <div id={ids.descriptionId} className="ui-settings-description">
+              {description}
+            </div>
+          )}
+          {hasContent(extra) && <div className="ui-settings-extra">{extra}</div>}
+          {hasContent(error) && (
+            <div role="alert" className="ui-settings-error" data-testid={testId && `${testId}-error`}>
+              {error}
+            </div>
+          )}
         </div>
-        {described && (
-          <div id={ids.descriptionId} className="ui-settings-description">
-            {description}
-          </div>
-        )}
-        {hasContent(extra) && <div className="ui-settings-extra">{extra}</div>}
-        {hasContent(error) && (
-          <div role="alert" className="ui-settings-error" data-testid={testId && `${testId}-error`}>
-            {error}
-          </div>
-        )}
-      </div>
-      {hasContent(controls) && <div className="ui-settings-control">{controls}</div>}
+        {hasContent(controls) && <div className="ui-settings-control">{controls}</div>}
+      </GroupOffContext>
     </div>
   )
 }
@@ -106,11 +135,14 @@ export function SettingsRow({ name, description, control, children, error, testI
 export function SettingsField({
   label,
   help,
+  error,
   testId,
   children,
 }: {
   label: ReactNode
   help: ReactNode
+  /** What the value has to be, in place of the help line: the field keeps its width and takes `invalid`. */
+  error?: ReactNode
   /** The field's own; the help line carries it with `-help` added. */
   testId?: string
   children: (ids: { id: string; helpId: string }) => ReactNode
@@ -121,12 +153,20 @@ export function SettingsField({
     <>
       {/* On the baseline: a problem under the field makes it taller. */}
       <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-        <label htmlFor={id}>{label}</label>
+        <label htmlFor={id} className="ui-settings-field-label">
+          {label}
+        </label>
         {children({ id, helpId })}
       </div>
-      <div id={helpId} className="ui-field-help" data-testid={testId && `${testId}-help`}>
-        {help}
-      </div>
+      {hasContent(error) ? (
+        <FieldError role="alert" id={helpId} data-testid={testId && `${testId}-error`}>
+          {error}
+        </FieldError>
+      ) : (
+        <div id={helpId} className="ui-field-help" data-testid={testId && `${testId}-help`}>
+          {help}
+        </div>
+      )}
     </>
   )
 }

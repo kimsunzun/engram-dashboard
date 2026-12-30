@@ -88,4 +88,6 @@ const PANEL: CSSProperties = {
   flex: '1 1 0',
   minWidth: 0,
   overflow: 'auto',
+  // A scroll bar that comes or goes does not wrap the lines anew.
+  scrollbarGutter: 'stable',
 }

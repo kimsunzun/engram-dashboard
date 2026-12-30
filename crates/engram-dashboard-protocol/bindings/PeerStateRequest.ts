@@ -37,8 +37,8 @@ origin: string | null, asked_at_ms: number, expires_in_s: number | null,
  */
 title: string, heading: string, lines: Array<string>, 
 /**
- * This request is the one the daemon shows as the in-app popup now — at most one row; the daemon paces it (one new showing per
- * kind per minute, shared with its OS dialog). Absent from a daemon built before it (read as false).
+ * This request is the one the daemon shows as the in-app popup now — at most one row; the daemon paces it (the agents' requests that wait
+ * when one comes up follow each other, then none for a minute — ADR-0586 decision 7). Absent from a daemon built before it (read as false).
  */
 popup: boolean, 
 /**
@@ -67,10 +67,15 @@ details?: Array<PeerStateDetail>,
  */
 compare_id?: string | null, 
 /**
- * The user put it off ("Later"): it is asked again when its hold ends. Until then it is never the popup and is not counted as
- * waiting, but it can be answered.
+ * The user put the question off: later (it is asked again after about 10 minutes) | run (not again until the daemon restarts). Until then it is
+ * never the popup and is not counted as waiting, but it can be answered. Absent = not put off.
  */
-put_off?: boolean, 
+put_off?: string | null, 
+/**
+ * An agent's request that is not asked now: the state blocks it, and it comes forward once that ends. A yes to it is refused meanwhile, a no
+ * works.
+ */
+waits_for_ready: boolean, 
 /**
  * The number of this asking — given back with the answer (`presentation` of `peer.approve` / `peer.deny`), it answers this asking or
  * is refused (reason `question_changed`). A new one is drawn when the question is put off and when it is asked again. Absent from a

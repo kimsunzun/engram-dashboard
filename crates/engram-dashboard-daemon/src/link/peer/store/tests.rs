@@ -206,6 +206,66 @@ fn no_key_file_gives_a_fresh_identity_on_first_need_without_a_prompt() {
     assert_eq!(again.id(), Some(id));
 }
 
+/// ADR-0586 decision 1: `Blocked::State` is only for a state that blocks ([`PeerStatus::blocks`]).
+#[test]
+fn a_change_before_the_first_key_is_refused_with_words_of_its_own() {
+    let dir = TempDir::new();
+    let mut store = open(dir.path(), ACCOUNT_X, MACHINE_1, &FakeOs::alone(1));
+    let refusals = [
+        store.switch_phones_off().map(drop),
+        store.remove(&PeerId::from_bytes([1; 32])).map(drop),
+        store.remove_phone(&PeerId::from_bytes([1; 32])).map(drop),
+        store.edit(&PeerId::from_bytes([1; 32]), PeerEdit::default()),
+        store.rename_phone(&PeerId::from_bytes([1; 32]), "x".to_string()),
+    ];
+    for refused in refusals {
+        assert!(
+            matches!(refused, Err(PeerError::Blocked(Blocked::Other(_)))),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(store.status(), PeerStatus::NoIdentityYet);
+}
+
+/// What an agent's approved request for a new key is held against: a block other than an unreadable key, and another ID than the one its question had.
+///   A person's own new key ([`PeerStore::regenerate`]) is not held against it.
+// ADR-0586 decision 6
+#[test]
+fn an_approved_new_key_is_refused_under_a_block_and_for_another_id() {
+    let dir = TempDir::new();
+    let os = FakeOs::alone(1);
+    let mut store = furnished(dir.path(), &os);
+    let asked = store.id();
+    assert_eq!(store.check_new_key_as_asked(asked), Ok(()));
+    assert_eq!(store.keys_made(), 1, "the first one");
+    let made = store.regenerate().unwrap();
+    assert_eq!(store.keys_made(), 2);
+    assert!(matches!(
+        store.check_new_key_as_asked(asked),
+        Err(PeerError::NotAsShown(_))
+    ));
+    assert_eq!(store.check_new_key_as_asked(Some(made.id)), Ok(()));
+    drop(store);
+
+    edit_body(&list_path(dir.path(), ACCOUNT_X, MACHINE_1), |body| {
+        body.replace("\"home\"", "\"evil\"")
+    });
+    let mut store = open(dir.path(), ACCOUNT_X, MACHINE_1, &os);
+    assert_eq!(
+        store.check_new_key_as_asked(store.id()),
+        Err(PeerError::Blocked(Blocked::State(
+            PeerStatus::ListChangedOutside
+        )))
+    );
+    store.regenerate().expect("the person's own");
+    drop(store);
+
+    std::fs::write(key_path(dir.path(), ACCOUNT_X, MACHINE_1), "not a blob").unwrap();
+    let store = open(dir.path(), ACCOUNT_X, MACHINE_1, &os);
+    assert!(matches!(store.status(), PeerStatus::KeyUnreadable(_)));
+    assert_eq!(store.check_new_key_as_asked(None), Ok(()), "the way out");
+}
+
 #[test]
 fn the_key_file_holds_the_sealed_blob_not_the_secret() {
     let dir = TempDir::new();
@@ -366,7 +426,6 @@ fn files_of_other_names_are_left_untouched() {
     let mut store = paired(dir.path(), &os);
     store.add(peer(2, "office")).unwrap();
     store.regenerate().unwrap();
-    accept_as_shown(&mut store).unwrap();
     for (name, text) in others {
         assert_eq!(
             std::fs::read_to_string(dir.path().join(name)).unwrap(),
@@ -482,13 +541,12 @@ fn a_corrupt_key_file_is_unreadable() {
 }
 
 #[test]
-fn regenerate_keeps_timestamped_backups_changes_the_id_and_does_not_re_sign_the_list() {
+fn regenerate_keeps_timestamped_backups_and_changes_the_id() {
     let dir = TempDir::new();
     let os = FakeOs::alone(1);
     let mut store = paired(dir.path(), &os);
     let first_id = store.id().unwrap();
     let first_blob = std::fs::read(key_path(dir.path(), ACCOUNT_X, MACHINE_1)).unwrap();
-    let list_before = std::fs::read(list_path(dir.path(), ACCOUNT_X, MACHINE_1)).unwrap();
 
     let done = store.regenerate().unwrap();
     assert_eq!(done.old, Some(first_id));
@@ -500,13 +558,6 @@ fn regenerate_keeps_timestamped_backups_changes_the_id_and_does_not_re_sign_the_
         format!("peer-key.{ACCOUNT_X}.{MACHINE_1}.bak-20261121T103005Z")
     );
     assert_eq!(std::fs::read(&first_backup).unwrap(), first_blob);
-    assert_eq!(
-        std::fs::read(list_path(dir.path(), ACCOUNT_X, MACHINE_1)).unwrap(),
-        list_before,
-        "the list is not re-signed"
-    );
-    assert_eq!(store.status(), PeerStatus::ListChangedOutside);
-    assert_eq!(names(&store), ["home"]);
 
     // A second regenerate in the same second keeps both backups.
     let second_blob = std::fs::read(key_path(dir.path(), ACCOUNT_X, MACHINE_1)).unwrap();
@@ -518,31 +569,323 @@ fn regenerate_keeps_timestamped_backups_changes_the_id_and_does_not_re_sign_the_
     assert_ne!(again.id, done.id);
 }
 
+// ── the list under a new key ──
+
+/// A store whose list holds a PC, a phone and settings of its own.
+fn furnished(dir: &Path, os: &Arc<FakeOs>) -> PeerStore {
+    let mut store = paired(dir, os);
+    store
+        .add_phone(TrustedPhone {
+            id: PeerId::from_bytes([9; 32]),
+            name: "pixel".to_string(),
+        })
+        .unwrap();
+    store
+        .set_network(
+            NetworkSettings {
+                enabled: true,
+                direct: true,
+                port: Some(5000),
+                phone_access: true,
+                ..NetworkSettings::default()
+            },
+            |_| {},
+        )
+        .unwrap();
+    store
+}
+
+fn whole_list(store: &PeerStore) -> TrustedList {
+    TrustedList {
+        peers: store.peers().to_vec(),
+        phones: store.phones().to_vec(),
+        network: store.network().unwrap().clone(),
+    }
+}
+
+fn list_bytes(dir: &Path) -> Vec<u8> {
+    std::fs::read(list_path(dir, ACCOUNT_X, MACHINE_1)).unwrap()
+}
+
+/// Three in a row, as a person who presses again: each one leaves the list in use, now and after a start.
+// ADR-0585
 #[test]
-fn a_restart_between_regenerate_and_accept_brings_the_accept_state_back() {
+fn a_new_key_signs_a_list_that_passed_its_check_and_changes_nothing_in_it() {
+    let dir = TempDir::new();
+    let os = FakeOs::alone(1);
+    let mut store = furnished(dir.path(), &os);
+    let list = whole_list(&store);
+    for round in 1..=3 {
+        let made = store.regenerate().unwrap();
+        assert_eq!(made.list, ListUnderNewKey::InUse, "{round}");
+        assert_eq!(store.status(), PeerStatus::Ready, "{round}");
+        assert_eq!(whole_list(&store), list, "{round}");
+        assert_eq!(store.list_to_accept(), None, "{round}");
+
+        // The lock of the running copy is not this one's business.
+        let fresh = open(dir.path(), ACCOUNT_X, MACHINE_1, &FakeOs::alone(1));
+        assert_eq!(
+            (fresh.status(), fresh.id()),
+            (PeerStatus::Ready, Some(made.id)),
+            "{round}: its MAC holds under the new key"
+        );
+        assert_eq!(whole_list(&fresh), list, "{round}");
+    }
+    store.add(peer(2, "office")).unwrap();
+}
+
+/// Nothing vouches for such a list, so a new key signs none of them: the file stays byte for byte and the question comes, now and at the next
+///   start.
+// ADR-0585 decision 2
+#[test]
+fn a_new_key_signs_no_list_that_did_not_pass_its_check() {
+    type Break = fn(&Path);
+    let cases: [(&str, Break); 5] = [
+        ("changed outside", |dir| {
+            edit_body(&list_path(dir, ACCOUNT_X, MACHINE_1), |body| {
+                body.replace("\"home\"", "\"evil\"")
+            })
+        }),
+        ("damaged", |dir| {
+            std::fs::write(list_path(dir, ACCOUNT_X, MACHINE_1), "not json").unwrap()
+        }),
+        ("key missing", |dir| {
+            std::fs::remove_file(key_path(dir, ACCOUNT_X, MACHINE_1)).unwrap()
+        }),
+        ("key unreadable", |dir| {
+            std::fs::write(key_path(dir, ACCOUNT_X, MACHINE_1), "not a blob").unwrap()
+        }),
+        ("written by a newer Engram", |dir| {
+            std::fs::write(list_path(dir, ACCOUNT_X, MACHINE_1), r#"{"version":5}"#).unwrap()
+        }),
+    ];
+    for (what, damage) in cases {
+        let dir = TempDir::new();
+        let os = FakeOs::alone(1);
+        drop(furnished(dir.path(), &os));
+        damage(dir.path());
+        let file = list_bytes(dir.path());
+        let expected: fn(&PeerStatus) -> bool = match what {
+            "damaged" => |status| matches!(status, PeerStatus::ListCorrupt(_)),
+            "written by a newer Engram" => {
+                |status| *status == PeerStatus::ListRefused(ListRefusal::Newer { found: 5 })
+            }
+            _ => |status| *status == PeerStatus::ListChangedOutside,
+        };
+
+        let mut store = open(dir.path(), ACCOUNT_X, MACHINE_1, &os);
+        assert_ne!(store.status(), PeerStatus::Ready, "{what}");
+        // The second one replaces a key that is loaded in every case.
+        for round in 1..=2 {
+            let made = store.regenerate().unwrap();
+            if what == "written by a newer Engram" {
+                assert!(
+                    matches!(
+                        made.list,
+                        ListUnderNewKey::NotWritten(PeerError::Conflict(_))
+                    ),
+                    "{what} {round}: {:?}",
+                    made.list
+                );
+            } else {
+                assert_eq!(made.list, ListUnderNewKey::Waits, "{what} {round}");
+            }
+            assert!(
+                expected(&store.status()),
+                "{what} {round}: {:?}",
+                store.status()
+            );
+            assert_eq!(list_bytes(dir.path()), file, "{what} {round}: not signed");
+        }
+        drop(store);
+        let store = open(dir.path(), ACCOUNT_X, MACHINE_1, &os);
+        assert!(expected(&store.status()), "{what}: {:?}", store.status());
+    }
+}
+
+/// ★The status hides it★: while another copy holds the identity it reads "in use" and says nothing of the list, whose check decides alone.
+// ADR-0585 decision 2
+#[test]
+fn a_new_key_signs_no_changed_list_while_the_identity_is_in_use() {
+    let dir = TempDir::new();
+    let locks: Arc<Mutex<HashSet<String>>> = Arc::default();
+    let _first = paired(dir.path(), &FakeOs::new(1, locks.clone()));
+    let copy = TempDir::new();
+    for path in [key_path, list_path] {
+        std::fs::copy(
+            path(dir.path(), ACCOUNT_X, MACHINE_1),
+            path(copy.path(), ACCOUNT_X, MACHINE_1),
+        )
+        .unwrap();
+    }
+    edit_body(&list_path(copy.path(), ACCOUNT_X, MACHINE_1), |body| {
+        body.replace("\"home\"", "\"evil\"")
+    });
+    let file = list_bytes(copy.path());
+
+    let mut second = open(copy.path(), ACCOUNT_X, MACHINE_1, &FakeOs::new(1, locks));
+    assert_eq!(second.status(), PeerStatus::IdentityInUse);
+    assert_eq!(names(&second), ["evil"]);
+    assert_eq!(second.regenerate().unwrap().list, ListUnderNewKey::Waits);
+    assert_eq!(list_bytes(copy.path()), file, "not signed");
+    assert_eq!(second.status(), PeerStatus::ListChangedOutside);
+}
+
+/// The key stands, the answer says why the list does not, and a person's accept ends it.
+// ADR-0585 decision 3
+#[test]
+fn a_new_key_whose_list_cannot_be_written_says_so_and_the_list_waits() {
+    let dir = TempDir::new();
+    let os = FakeOs::alone(1);
+    let mut store = furnished(dir.path(), &os);
+    let list = whole_list(&store);
+    let before = list_bytes(dir.path());
+    let path = list_path(dir.path(), ACCOUNT_X, MACHINE_1);
+    // A folder in the file's place refuses the write.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+
+    let made = store.regenerate().unwrap();
+    assert!(
+        matches!(&made.list, ListUnderNewKey::NotWritten(PeerError::Conflict(why)) if why.contains("could not be read")),
+        "{:?}",
+        made.list
+    );
+    assert_eq!(store.id(), Some(made.id), "the new key stands");
+    assert_eq!(store.status(), PeerStatus::ListChangedOutside);
+    assert_eq!(whole_list(&store), list, "nothing is lost in memory");
+
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, before).unwrap();
+    let fresh = open(dir.path(), ACCOUNT_X, MACHINE_1, &FakeOs::alone(1));
+    assert_eq!(fresh.id(), Some(made.id));
+    assert_eq!(fresh.status(), PeerStatus::ListChangedOutside);
+    drop(fresh);
+    accept_as_shown(&mut store).unwrap();
+    drop(store);
+    let store = open(dir.path(), ACCOUNT_X, MACHINE_1, &os);
+    assert_eq!(store.status(), PeerStatus::Ready);
+    assert_eq!(whole_list(&store), list);
+}
+
+/// The folder as a crash right before the list is written leaves it: the new key, the list signed with the old one.
+// ADR-0585 decision 3
+#[test]
+fn a_crash_between_the_new_key_and_its_list_brings_the_accept_state_back() {
+    let dir = TempDir::new();
+    let os = FakeOs::alone(1);
+    let mut store = furnished(dir.path(), &os);
+    let old_id = store.id().unwrap();
+    let list = whole_list(&store);
+    let hold = |store: &mut PeerStore| {
+        let (reached_tx, reached) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        store.write_holds.push_back((reached_tx, release_rx));
+        (reached, release)
+    };
+    let (at_key, write_key) = hold(&mut store);
+    let (at_list, write_list) = hold(&mut store);
+    let crashed = TempDir::new();
+    let new_id = std::thread::scope(|scope| {
+        let made = scope.spawn(|| store.regenerate().unwrap());
+        at_key.recv_timeout(Duration::from_secs(30)).unwrap();
+        write_key.send(()).unwrap();
+        at_list.recv_timeout(Duration::from_secs(30)).unwrap();
+        for path in [key_path, list_path] {
+            std::fs::copy(
+                path(dir.path(), ACCOUNT_X, MACHINE_1),
+                path(crashed.path(), ACCOUNT_X, MACHINE_1),
+            )
+            .unwrap();
+        }
+        write_list.send(()).unwrap();
+        made.join().unwrap().id
+    });
+    assert_ne!(new_id, old_id);
+
+    for start in 1..=2 {
+        let store = open(crashed.path(), ACCOUNT_X, MACHINE_1, &FakeOs::alone(1));
+        assert_eq!(
+            store.id(),
+            Some(new_id),
+            "start {start}: the key was written first"
+        );
+        assert_eq!(
+            store.status(),
+            PeerStatus::ListChangedOutside,
+            "every start until accepted"
+        );
+    }
+    let mut store = open(crashed.path(), ACCOUNT_X, MACHINE_1, &FakeOs::alone(1));
+    accept_as_shown(&mut store).unwrap();
+    drop(store);
+    let store = open(crashed.path(), ACCOUNT_X, MACHINE_1, &FakeOs::alone(1));
+    assert_eq!(store.status(), PeerStatus::Ready);
+    assert_eq!(whole_list(&store), list);
+}
+
+/// What was put into the file since it was loaded is written over, as every other list change does — it is never what gets signed.
+// ADR-0585 decision 1
+#[test]
+fn a_new_key_signs_the_list_in_memory_not_a_file_changed_since() {
     let dir = TempDir::new();
     let os = FakeOs::alone(1);
     let mut store = paired(dir.path(), &os);
-    let new_id = store.regenerate().unwrap().id;
-    drop(store);
+    let path = list_path(dir.path(), ACCOUNT_X, MACHINE_1);
+    edit_body(&path, |body| body.replace("\"home\"", "\"evil\""));
+    assert_eq!(store.regenerate().unwrap().list, ListUnderNewKey::InUse);
+    assert_eq!(names(&store), ["home"]);
 
-    let store = open(dir.path(), ACCOUNT_X, MACHINE_1, &os);
-    assert_eq!(store.id(), Some(new_id));
-    assert_eq!(store.status(), PeerStatus::ListChangedOutside);
-    drop(store);
-    let mut store = open(dir.path(), ACCOUNT_X, MACHINE_1, &os);
-    assert_eq!(
-        store.status(),
-        PeerStatus::ListChangedOutside,
-        "every start until accepted"
-    );
-
-    accept_as_shown(&mut store).unwrap();
-    assert_eq!(store.status(), PeerStatus::Ready);
+    // A PC removed while its save was refused stays removed.
+    store.add(peer(2, "office")).unwrap();
+    let with_office = std::fs::read(&path).unwrap();
+    std::fs::write(&path, r#"{"version":9}"#).unwrap();
+    let removal = store.remove(&PeerId::from_bytes([2; 32])).unwrap();
+    assert!(removal.saved.is_err());
+    std::fs::write(&path, with_office).unwrap();
+    assert_eq!(store.regenerate().unwrap().list, ListUnderNewKey::InUse);
     drop(store);
     let store = open(dir.path(), ACCOUNT_X, MACHINE_1, &os);
     assert_eq!(store.status(), PeerStatus::Ready);
     assert_eq!(names(&store), ["home"]);
+}
+
+#[test]
+fn a_new_key_without_a_list_file_makes_none() {
+    let dir = TempDir::new();
+    let os = FakeOs::alone(1);
+    let mut store = open(dir.path(), ACCOUNT_X, MACHINE_1, &os);
+    store.ensure_identity().unwrap();
+    assert_eq!(store.regenerate().unwrap().list, ListUnderNewKey::InUse);
+    assert_eq!(store.status(), PeerStatus::Ready);
+    assert!(!list_path(dir.path(), ACCOUNT_X, MACHINE_1).exists());
+    store.add(peer(1, "home")).unwrap();
+    assert_eq!(names(&store), ["home"]);
+}
+
+/// The way out for a copied data folder: its new key takes a lock of its own, its list with it, and the first copy keeps its identity.
+#[test]
+fn a_new_key_in_a_copy_whose_identity_is_in_use_makes_that_copy_ready() {
+    let dir = TempDir::new();
+    let locks: Arc<Mutex<HashSet<String>>> = Arc::default();
+    let first = paired(dir.path(), &FakeOs::new(1, locks.clone()));
+    let copy = TempDir::new();
+    for path in [key_path, list_path] {
+        std::fs::copy(
+            path(dir.path(), ACCOUNT_X, MACHINE_1),
+            path(copy.path(), ACCOUNT_X, MACHINE_1),
+        )
+        .unwrap();
+    }
+    let os = FakeOs::new(1, locks);
+    let mut second = open(copy.path(), ACCOUNT_X, MACHINE_1, &os);
+    assert_eq!(second.status(), PeerStatus::IdentityInUse);
+    let made = second.regenerate().unwrap();
+    assert_eq!(made.list, ListUnderNewKey::InUse);
+    assert_eq!(second.status(), PeerStatus::Ready);
+    assert_ne!(second.id(), first.id());
+    assert_eq!(names(&second), ["home"]);
+    assert_eq!(first.status(), PeerStatus::Ready);
 }
 
 // ── trusted list ──
@@ -633,11 +976,15 @@ fn a_newer_list_file_is_refused_and_writes_answer_conflict() {
     );
     assert!(matches!(
         store.add(peer(1, "home")),
-        Err(PeerError::Conflict(_))
+        Err(PeerError::Blocked(Blocked::State(PeerStatus::ListRefused(
+            _
+        ))))
     ));
     assert!(matches!(
         store.set_network(NetworkSettings::default(), |_| {}),
-        Err(PeerError::Conflict(_))
+        Err(PeerError::Blocked(Blocked::State(PeerStatus::ListRefused(
+            _
+        ))))
     ));
     assert!(!store.retry(), "a newer file is not retried");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
@@ -653,7 +1000,7 @@ fn a_newer_list_file_that_appears_during_the_run_is_not_overwritten() {
     std::fs::write(&path, newer).unwrap();
     assert!(matches!(
         store.add(peer(2, "office")),
-        Err(PeerError::Conflict(_))
+        Err(PeerError::ListNotWritable(_))
     ));
     assert_eq!(names(&store), ["home"], "a refused add is not kept");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
@@ -677,7 +1024,9 @@ fn a_list_file_that_cannot_be_read_is_refused_until_it_reads() {
     ));
     assert!(matches!(
         store.add(peer(1, "home")),
-        Err(PeerError::Conflict(_))
+        Err(PeerError::Blocked(Blocked::State(PeerStatus::ListRefused(
+            _
+        ))))
     ));
     std::fs::remove_dir(&path).unwrap();
     assert!(store.retry());
@@ -806,7 +1155,7 @@ fn entries_follow_the_rules_and_our_own_id_is_refused() {
     mine.id = own;
     assert_eq!(
         store.add(mine),
-        Err(PeerError::Invalid("that is this PC's own ID".to_string()))
+        Err(PeerError::Invalid(Invalid::OwnId(Visitor::Pc)))
     );
     assert!(
         matches!(store.add(peer(1, "again")), Err(PeerError::Invalid(_))),
@@ -886,7 +1235,7 @@ fn a_removal_whose_save_is_refused_still_revokes_for_this_run() {
     .unwrap();
 
     let removal = store.remove(&PeerId::from_bytes([1; 32])).unwrap();
-    assert!(matches!(removal.saved, Err(PeerError::Conflict(_))));
+    assert!(matches!(removal.saved, Err(PeerError::ListNotWritable(_))));
     assert_eq!(names(&store), ["office"], "revoked in memory");
 }
 

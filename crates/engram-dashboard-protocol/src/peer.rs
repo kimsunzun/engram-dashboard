@@ -18,6 +18,9 @@ pub struct PeerState {
     /// ready | not_started | no_identity | key_unreadable | key_transient | adopt_or_fresh | identity_in_use | list_refused |
     /// list_changed_outside | list_corrupt | unavailable.
     pub state: String,
+    /// The daemon tries again by itself to get out of `state`.
+    // ADR-0586
+    pub retrying: bool,
     pub reason: Option<String>,
     /// This PC's ID (its full text — the app groups it for reading).
     pub id: Option<String>,
@@ -31,6 +34,9 @@ pub struct PeerState {
     /// off | up | error.
     pub endpoint: String,
     pub endpoint_error: Option<String>,
+    /// What `endpoint_error` comes down to, where the daemon knows; absent = only its text.
+    // ADR-0586 decision 4
+    pub endpoint_reason: Option<PeerStateEndpointReason>,
     pub pcs: Vec<PeerStatePc>,
     pub knocks: Vec<PeerStateKnock>,
     /// The switch "Allow phones to connect" (ADR-0552). Absent from a daemon built before it (read as off).
@@ -48,6 +54,20 @@ pub struct PeerState {
     pub requests: Vec<PeerStateRequest>,
     /// What a human must do — sentences for an LLM reader; the app shows its own text per state.
     pub actions: Vec<String>,
+}
+
+/// Why the endpoint does not run, for the page to word.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, TS)]
+#[ts(export)]
+pub struct PeerStateEndpointReason {
+    /// bad_server (a stored server address is refused) | port_in_use (another program holds the port of External direct).
+    pub reason: String,
+    /// Whose address — relay | address_lookup; with `bad_server` only.
+    #[ts(optional = nullable)]
+    pub field: Option<String>,
+    /// With `port_in_use` only.
+    #[ts(optional = nullable, type = "number | null")]
+    pub port: Option<u16>,
 }
 
 /// This PC's network settings: the switch "Connect with other PCs" and the four connection methods, each with the value it keeps
@@ -251,8 +271,8 @@ pub struct PeerStateRequest {
     pub heading: String,
     #[serde(default)]
     pub lines: Vec<String>,
-    /// This request is the one the daemon shows as the in-app popup now — at most one row; the daemon paces it (one new showing per
-    /// kind per minute, shared with its OS dialog). Absent from a daemon built before it (read as false).
+    /// This request is the one the daemon shows as the in-app popup now — at most one row; the daemon paces it (the agents' requests that wait
+    /// when one comes up follow each other, then none for a minute — ADR-0586 decision 7). Absent from a daemon built before it (read as false).
     #[serde(default)]
     pub popup: bool,
     /// The same question in fields, in the words of `heading` and `lines` (ADR-0549): who wants to do what. Absent from a daemon built
@@ -280,11 +300,15 @@ pub struct PeerStateRequest {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub compare_id: Option<String>,
-    /// The user put it off ("Later"): it is asked again when its hold ends. Until then it is never the popup and is not counted as
-    /// waiting, but it can be answered.
-    #[serde(default)]
-    #[ts(as = "Option<bool>", optional)]
-    pub put_off: bool,
+    /// The user put the question off: later (it is asked again after about 10 minutes) | run (not again until the daemon restarts). Until then it is
+    /// never the popup and is not counted as waiting, but it can be answered. Absent = not put off.
+    // ADR-0586 decision 3
+    #[ts(optional = nullable)]
+    pub put_off: Option<String>,
+    /// An agent's request that is not asked now: the state blocks it, and it comes forward once that ends. A yes to it is refused meanwhile, a no
+    /// works.
+    // ADR-0586 decision 6
+    pub waits_for_ready: bool,
     /// The number of this asking — given back with the answer (`presentation` of `peer.approve` / `peer.deny`), it answers this asking or
     /// is refused (reason `question_changed`). A new one is drawn when the question is put off and when it is asked again. Absent from a
     /// daemon built before it — then it must not be sent either.
@@ -309,6 +333,7 @@ pub(crate) mod tests {
     pub(crate) fn sample() -> PeerState {
         PeerState {
             state: "ready".into(),
+            retrying: false,
             reason: None,
             id: Some("abc".into()),
             addresses: vec!["192.168.0.2:47120".into()],
@@ -327,6 +352,11 @@ pub(crate) mod tests {
             name: Some("DESKTOP-1".into()),
             endpoint: "up".into(),
             endpoint_error: None,
+            endpoint_reason: Some(PeerStateEndpointReason {
+                reason: "port_in_use".into(),
+                field: None,
+                port: Some(47120),
+            }),
             pcs: vec![PeerStatePc {
                 id: "def".into(),
                 name: "office".into(),
@@ -410,7 +440,8 @@ pub(crate) mod tests {
                     value: "0123456789ab".into(),
                 }],
                 compare_id: Some("abcd efgh".into()),
-                put_off: false,
+                put_off: Some("later".into()),
+                waits_for_ready: false,
                 presentation: Some(3),
                 takes_yes: true,
             }],
@@ -425,6 +456,7 @@ pub(crate) mod tests {
             json,
             serde_json::json!({
                 "state": "ready",
+                "retrying": false,
                 "reason": null,
                 "id": "abc",
                 "addresses": ["192.168.0.2:47120"],
@@ -443,6 +475,7 @@ pub(crate) mod tests {
                 "name": "DESKTOP-1",
                 "endpoint": "up",
                 "endpoint_error": null,
+                "endpoint_reason": { "reason": "port_in_use", "field": null, "port": 47120 },
                 "pcs": [{
                     "id": "def",
                     "name": "office",
@@ -503,7 +536,8 @@ pub(crate) mod tests {
                     "notes": ["n"],
                     "details": [{ "label": "Request", "value": "0123456789ab" }],
                     "compare_id": "abcd efgh",
-                    "put_off": false,
+                    "put_off": "later",
+                    "waits_for_ready": false,
                     "presentation": 3,
                     "takes_yes": true
                 }],
@@ -575,7 +609,7 @@ pub(crate) mod tests {
         let request = &back.requests[0];
         assert_eq!(request.title_text, None);
         assert!(request.changes.is_empty() && request.notes.is_empty());
-        assert!(request.details.is_empty() && !request.put_off);
+        assert!(request.details.is_empty() && request.put_off.is_none());
         assert_eq!(request.presentation, None);
         assert!(
             request.takes_yes,

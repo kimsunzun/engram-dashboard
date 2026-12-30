@@ -9,7 +9,8 @@ import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { useDaemonWait, type DaemonWait } from '../../../components/ui/daemonWait'
 import { useDialogReturn } from '../../../components/ui/useDialogReturn'
 import { t } from '../../../i18n'
-import { groupId, NoticeLine, Outside, peerCall, Sentence, type LineKey, type Notice } from './peerUi'
+import { useBlocked } from './pageBlock'
+import { DialogLine, groupId, NoticeLine, Outside, peerCall, Sentence, useForgetNotice, type LineKey, type Notice } from './peerUi'
 import { sectionOf } from './rowParts'
 
 /** What a list holds: its remove command and the words for it. One object per list, for the whole run. */
@@ -144,8 +145,9 @@ export function RemovableRows<E extends Removable>({
   )
 }
 
-/** The line of a list's last Remove. */
-export function RemovalNotice({ what, line }: { what: Removal; line: RemovalLine | undefined }) {
+/** The line of a list's last Remove; `forget` takes it away for good. */
+export function RemovalNotice({ what, line, forget }: { what: Removal; line: RemovalLine | undefined; forget: () => void }) {
+  useForgetNotice(line?.kind === 'removeNotSaved' ? undefined : line, forget)
   return line?.kind === 'removeNotSaved' ? <div role="status">{t(what.notSaved)}</div> : <NoticeLine notice={line} />
 }
 
@@ -177,6 +179,8 @@ function RemoveConfirm({
 }) {
   const guard = removals.guardOf(entry.id)
   const [notice, setNotice] = useState<Notice | undefined>(undefined)
+  const blocked = useBlocked()
+  useForgetNotice(notice, () => setNotice(undefined))
   // Set as the Remove is sent; a refusal removed nothing, so only no answer keeps it.
   const [mayHaveRemoved, setMayHaveRemoved] = useState(false)
   const close = useRef(onClose)
@@ -227,7 +231,8 @@ function RemoveConfirm({
       }
       confirmLabel={t('peers.remove')}
       danger
-      notice={notice && <NoticeLine notice={notice} />}
+      actingOff={blocked}
+      notice={(notice !== undefined || blocked) && <DialogLine notice={notice} />}
       onAnswer={answer => {
         if (answer !== 'confirm') {
           onClose()

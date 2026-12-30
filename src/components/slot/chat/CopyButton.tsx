@@ -1,14 +1,11 @@
 // The copy button of a code block — inside the block, at its top right corner, shown on hover and on focus (VS Code, Zed: ADR-0546), and while it says a copy failed.
-// The shared button reads one context (`PressHoldContext`), which never changes outside a dialog — there is one button per code block.
+// The shared button reads two contexts (`PressHoldContext`, `GroupOffContext`), and neither changes in a chat — there is one button per code block.
 import { Check, Copy, TriangleAlert } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback } from 'react'
 
 import { t } from '../../../i18n'
-import { copyText } from '../../../lib/copyText'
 import { IconButton } from '../../ui/Button'
-
-/** How long the button says what a copy came to. */
-const RESULT_MS = 1500
+import { useCopyResult } from '../../ui/useCopyResult'
 
 interface CopyButtonProps {
   /** Lazy computation — a code block's textContent is known only after render. */
@@ -17,22 +14,14 @@ interface CopyButtonProps {
 }
 
 export function CopyButton({ getText, label = t('common.copy') }: CopyButtonProps) {
-  // An object per press, so that a second press shows its result for the whole time.
-  const [result, setResult] = useState<{ ok: boolean } | null>(null)
-  const copied = result?.ok === true
-  const failed = result?.ok === false
-
-  useEffect(() => {
-    if (result === null) return
-    const timer = setTimeout(() => setResult(null), RESULT_MS)
-    return () => clearTimeout(timer)
-  }, [result])
+  const { result, copy } = useCopyResult('chat/CopyButton')
+  const copied = result === 'copied'
+  const failed = result === 'failed'
 
   const onClick = useCallback(() => {
     const text = getText()
-    if (!text) return
-    void copyText(text, 'chat/CopyButton').then((ok) => setResult({ ok }))
-  }, [getText])
+    if (text) copy(text)
+  }, [getText, copy])
 
   return (
     // Its own opaque fill: it lies over the end of a long first line.

@@ -3,7 +3,7 @@
 //! - Unusable as a whole ([`Unusable`]) — corrupt (`not JSON` · `not a JSON object` · `` `version` is not an integer of 1 or more `` · the head (`saved_at_ms` · `clean_exit` · `resolved_crash_copy` · the `windows` array) unreadable · `exceeded the {cap} byte cap` · not UTF-8) or a `version` newer than this shell. Without `version` it is version 1.
 //! - Skip only that window — unknown `kind` · an unreadable window field (tab fields included).
 //! - Skip only that tab — an unreadable tab (unknown node kind · slot content that is not an object, etc.).
-//! A window's `theme` unknown or `number` not an integer in `1..=MAX_SAVED_NUMBER` keeps the window and folds only that field to `None` (global theme · no number). `bounds` · `number` absent or `null` are `None` (a window whose position was never seen · a file that wrote no numbers) — not a warning; restore does not look at main's `number` (D3), so a missing one warns not at all. `zoom_level` absent or `null` is 0, an integer out of range the nearest level (no warning), anything else 0 (ADR-0578). A tab's `expanded` is read the same way (`None` = no slot fills it, ADR-0574). A tab's `named` absent or not a bool keeps the tab and reads `None` (auto name) — not a warning either (TRD S26-window-chrome §3-3; decided by the serde of `schema::TabEntry`). What was skipped and folded is returned as [`DecodeWarning`] — the caller emits the logs.
+//! A window's `theme` unknown or `number` not an integer in `1..=MAX_SAVED_NUMBER` keeps the window and folds only that field to `None` (global theme · no number). `bounds` · `number` absent or `null` are `None` (a window whose position was never seen · a file that wrote no numbers) — not a warning; restore does not look at main's `number` (D3), so a missing one warns not at all. `zoom_level` absent or `null` is 0, an integer out of range the nearest level (no warning), anything else 0 (ADR-0578). `settings_window_size` absent or `null` is `None`, one that is not two numbers above 0 too, with a warning (ADR-0587). A tab's `expanded` is read the same way (`None` = no slot fills it, ADR-0574). A tab's `named` absent or not a bool keeps the tab and reads `None` (auto name) — not a warning either (TRD S26-window-chrome §3-3; decided by the serde of `schema::TabEntry`). What was skipped and folded is returned as [`DecodeWarning`] — the caller emits the logs.
 
 use std::fmt;
 
@@ -12,8 +12,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use super::landing::usable_size;
 use super::schema::{
-    Bounds, StateFile, TabEntry, TabStrip, WindowEntry, WindowKind, STATE_VERSION,
+    Bounds, SavedSize, StateFile, TabEntry, TabStrip, WindowEntry, WindowKind, STATE_VERSION,
 };
 use crate::fnv1a::fnv1a_hex;
 use crate::layout::library_view::{self, AgentPresetsCollapse, LibraryViewState, SavedPanels};
@@ -90,6 +91,11 @@ pub enum DecodeWarning {
         entry: Option<String>,
         reason: String,
     },
+    /// The size of the settings window is not two numbers above 0 — a new one opens at the default size. Absent · `null` do not raise this warning.
+    // ADR-0587
+    SettingsSizeDropped {
+        raw: String,
+    },
 }
 
 impl fmt::Display for DecodeWarning {
@@ -133,6 +139,10 @@ impl fmt::Display for DecodeWarning {
                 ),
                 None => write!(f, "{field} is unusable — using the default: {reason}"),
             },
+            DecodeWarning::SettingsSizeDropped { raw } => write!(
+                f,
+                "settings window size {raw} is unusable — using the default"
+            ),
         }
     }
 }
@@ -171,6 +181,7 @@ pub fn decode_parsed(parsed: Parsed) -> Result<(StateFile, Vec<DecodeWarning>), 
         resolved_crash_copy: head.resolved_crash_copy,
         windows,
         panels,
+        settings_window_size: decode_settings_size(&head.settings_window_size, &mut warnings),
     };
     Ok((state, warnings))
 }
@@ -225,6 +236,24 @@ struct Head {
     library_collapse: Value,
     #[serde(default)]
     agent_presets_collapse: Value,
+    #[serde(default)]
+    settings_window_size: Value,
+}
+
+// ADR-0587
+fn decode_settings_size(raw: &Value, warnings: &mut Vec<DecodeWarning>) -> Option<SavedSize> {
+    if raw.is_null() {
+        return None;
+    }
+    let size = SavedSize::deserialize(raw)
+        .ok()
+        .filter(|size| usable_size(Some((size.w, size.h))).is_some());
+    if size.is_none() {
+        warnings.push(DecodeWarning::SettingsSizeDropped {
+            raw: raw_for_warning(raw),
+        });
+    }
+    size
 }
 
 /// The library screens' view state, part by part — an absent part is the default without a warning; an unreadable part (or
@@ -541,6 +570,7 @@ mod tests {
         let popout = tab("View 3", known(SlotContent::ReferenceGraph));
         StateFile {
             panels: Default::default(),
+            settings_window_size: None,
             version: STATE_VERSION,
             saved_at_ms: 1_759_400_000_000,
             clean_exit: false,
@@ -1150,6 +1180,51 @@ mod tests {
         assert_eq!(back, state);
     }
 
+    // ── the settings window's size (ADR-0587) ──
+
+    #[test]
+    fn the_settings_window_size_round_trips_and_a_file_without_it_still_loads() {
+        let mut state = full_state();
+        assert!(json_of(&state).get("settings_window_size").is_none());
+        let (back, warnings) = decode_value(&json_of(&state));
+        assert_eq!((back.settings_window_size, warnings), (None, vec![]));
+
+        state.settings_window_size = Some((1100.5, 800.0).into());
+        let doc = json_of(&state);
+        assert_eq!(
+            doc["settings_window_size"],
+            json!({ "w": 1100.5, "h": 800.0 })
+        );
+        let (back, warnings) = decode_value(&doc);
+        assert_eq!((back, warnings), (state, vec![]));
+    }
+
+    #[test]
+    fn an_unusable_settings_window_size_is_dropped_with_a_warning_and_the_windows_stay() {
+        for bad in [
+            json!("970x750"),
+            json!({ "w": 970 }),
+            json!({ "w": 0, "h": 750 }),
+            json!({ "w": 970, "h": -1 }),
+        ] {
+            let mut doc = file(vec![readable("w-0")]);
+            doc["settings_window_size"] = bad.clone();
+            let (state, warnings) = decode_value(&doc);
+            assert_eq!(state.settings_window_size, None, "{bad}");
+            assert_eq!(state.windows.len(), 1, "{bad}");
+            assert!(
+                matches!(
+                    warnings.as_slice(),
+                    [DecodeWarning::SettingsSizeDropped { .. }]
+                ),
+                "{bad}: {warnings:?}"
+            );
+        }
+        let mut doc = file(vec![]);
+        doc["settings_window_size"] = Value::Null;
+        assert_eq!(decode_value(&doc).1, vec![]);
+    }
+
     // ── files unusable as a whole ──
 
     #[test]
@@ -1287,6 +1362,7 @@ mod tests {
         let only = tab("Deep tab", layout);
         StateFile {
             panels: Default::default(),
+            settings_window_size: None,
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,

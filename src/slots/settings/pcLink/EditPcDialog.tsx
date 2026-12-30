@@ -1,6 +1,8 @@
 // ADR-0463: the edit dialog of one listed PC (PRD R6a) — its name, its direct address, its ID and, while it is linked, how the link runs (both
 //   read-only); [Cancel] and [Save] at the right. Removing a PC is its row's Remove… (`PcConnectionTab.tsx`), never this dialog's — one
 //   dialog at a time (ADR-0518 d2).
+// ★It says the PC's state and the daemon's warning about it whole★: the row has one line for both, and no warning while the switch is off or the page
+//   is blocked (ADR-0586 decision 9).
 // ★The address field is always there★ (ui-rules R37): unavailable, with the reason, while External direct is off. The address the link runs on
 //   shows under it, said to be found automatically unless it is the one typed in. ★The route is what the daemon says now★ (R36): a link can start
 //   over the relay and turn direct while the dialog is open; nothing said = nothing shown.
@@ -27,7 +29,8 @@ import { SendButton } from '../../../components/ui/SendButton'
 import { t } from '../../../i18n'
 import { usePeerStore } from '../../../store/peerStore'
 import { pcNameError } from './pcName'
-import { groupId, NoticeLine, Outside, peerCall, Sentence } from './peerUi'
+import { DialogLine, groupId, Outside, peerCall, refusedAt, Sentence, type Notice } from './peerUi'
+import { PcState } from './rowParts'
 import { useDialogSubmit } from './useDialogSubmit'
 
 /**
@@ -120,6 +123,14 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
     },
   })
 
+  const refused = refusedAt(save.notice)
+  const refusedName = refused?.field === 'name' ? refused.words : null
+  const refusedAddress = refused?.field === 'address' ? refused.words : null
+  // ADR-0519: what an address refused after the rename does not say by itself is that the name was saved.
+  const renamed = save.notice?.kind === 'failed' && save.notice.refusal.tag === 'setAddressAfterRename'
+  const line: Notice | undefined =
+    refusedName === null && refusedAddress === null ? save.notice : renamed ? { kind: 'line', key: 'pcLink.refusedSetAddressAfterRename' } : undefined
+
   return (
     <Dialog
       testId="pc-edit-overlay"
@@ -143,8 +154,8 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
           ref={nameField}
           testId="pc-edit-name"
           label={t('pcLink.name')}
-          help={<Sentence text={t('pcLink.nameHelp', { name: '{name}' })} values={{ name: name.text.trim() }} />}
-          error={!gone && nameError !== null && t(nameError)}
+          help={refusedName === null && <Sentence text={t('pcLink.nameHelp', { name: '{name}' })} values={{ name: name.text.trim() }} />}
+          error={!gone && (nameError !== null ? t(nameError) : refusedName)}
           readOnly={gone || save.waiting}
           value={name.text}
           onBlur={name.blur}
@@ -159,7 +170,7 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
         label={t('pcLink.addressOptional')}
         help={
           <>
-            <div>{direct ? t('pcLink.addressHelp') : t('pcLink.addressOff')}</div>
+            {refusedAddress === null && <div>{direct ? t('pcLink.addressHelp') : t('pcLink.addressOff')}</div>}
             {inUse !== null && (
               <div data-testid="pc-edit-address-in-use">
                 <Sentence
@@ -170,6 +181,7 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
             )}
           </>
         }
+        error={refusedAddress}
         disabled={!direct}
         readOnly={gone || save.waiting}
         value={address.text}
@@ -182,6 +194,16 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
       <ReadOnlyValue label={t('pcLink.id')} testId="pc-edit-id">
         <Outside mono>{groupId(id)}</Outside>
       </ReadOnlyValue>
+      {pc !== null && (
+        <ReadOnlyValue label={t('pcLink.pcState')} testId="pc-edit-state">
+          <PcState pc={pc} />
+          {pc.warning !== null && (
+            <div>
+              <Outside>{pc.warning}</Outside>
+            </div>
+          )}
+        </ReadOnlyValue>
+      )}
       {(pc?.route === 'direct' || pc?.route === 'relay') && (
         <ReadOnlyValue label={t('pcLink.route')} testId="pc-edit-route">
           {pc.route === 'direct' ? t('pcLink.routeDirect') : t('pcLink.routeRelay')}
@@ -192,7 +214,7 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
           {t('pcLink.alreadyRemoved')}
         </p>
       )}
-      <NoticeLine notice={save.notice} />
+      <DialogLine notice={line} />
       {readFailed && (
         <p role="status" data-testid="pc-edit-read-failed">
           {t('pcLink.readFailedStale')}

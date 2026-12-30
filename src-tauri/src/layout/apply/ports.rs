@@ -4,7 +4,7 @@ use std::pin::Pin;
 use engram_dashboard_protocol::AgentOutputFormat;
 use uuid::Uuid;
 
-use crate::layout::manager::{ViewManager, WindowLabel, WindowTabsSnapshot};
+use crate::layout::manager::{ViewManager, WindowBounds, WindowLabel, WindowTabsSnapshot};
 use crate::layout::tab_name::window_title;
 use crate::layout::types::{ViewMeta, ViewSnapshot};
 
@@ -118,6 +118,21 @@ pub trait WindowHost: Send + Sync {
         activate: bool,
         zoom_level: i8,
     ) -> Result<(), String>;
+    /// Where a settings window of logical size `size` opens over window `over`, to be given to [`Self::open_at`] · [`Self::move_window`]; `normal` = the normal place `over` has in the model, used when it cannot be seen. Moves nothing. `None` = this host places none (the default), and the window opens as any other.
+    // ADR-0587
+    fn place_over(
+        &self,
+        _over: Option<&str>,
+        _normal: Option<WindowBounds>,
+        _size: (f64, f64),
+    ) -> Option<WindowPlace> {
+        None
+    }
+    /// Whether a window at `normal` lies on a monitor at least in part. Default = yes: nothing to rescue.
+    // ADR-0587
+    fn on_a_monitor(&self, _normal: WindowBounds) -> bool {
+        true
+    }
     fn close(&self, label: &str);
     fn is_open(&self, label: &str) -> bool;
     /// Moves an up window to `at`: position → size, ★stops at the first failure★ and returns that step. An empty field or a position overlapping no monitor skips that step. Overlap is measured with the size the window will have after moving (`at.size`, else its normal size). A missing window fails the position step. A window in full screen leaves it first, unless both steps are skipped (ADR-0580). For a maximized window the position step unmaximizes: a visible window shows at normal size, a hidden one flickers briefly with `SW_RESTORE` then `SW_HIDE` and stays hidden (tao 0.35.3 `platform_impl/windows/window_state.rs` `apply_diff`; not GUI-verified). On failure the window may be half moved or unmaximized and there is no port to revert it (reuse docking leaves it where it was dropped — [`dock_tab`](super::dock_tab)).

@@ -16,7 +16,7 @@ import type { ViewMeta, ViewSnapshot } from '../../api/layoutTypes'
 import { listenThen, readRetried, shellIpc } from '../../api/shellMirror'
 import { whereTabIs } from '../../commands/closeRefusal'
 import { reportClickFailure, runAutomatic } from '../../commands/dispatch'
-import { selectView, tabSlotIds, useViewStore, type WindowTabsPayload } from '../../store/viewStore'
+import { MAIN_WINDOW_LABEL, selectView, tabSlotIds, useViewStore, type WindowTabsPayload } from '../../store/viewStore'
 import { REPORT_DEBOUNCE_MS } from '../../util/latestValueReporter'
 import { loggable } from '../../lib/launchFeedback'
 import { retryAsync, RetryCancelledError } from '../../util/retryInvoke'
@@ -178,6 +178,13 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
   // The notice comes after the title row's minimum window size report (`titleRow/minSizeReport.ts`) finishes, so the window is widened before the shell shows it (TRD S26-window-chrome §7-7). The wait has an upper bound; if deps change while waiting, that notice is discarded — an old adoption number going out after the new one is sent once more.
   // ADR-0299
   const activeLaidOut = useViewStore(s => active === null || selectView(s, active) !== null)
+  // The shell's own test for the same thing = `ViewManager::is_settings_window` (`src-tauri/src/layout/settings_window.rs`).
+  // ADR-0587
+  const settingsWindow = useViewStore(s => {
+    if (label === MAIN_WINDOW_LABEL || tabIds?.length !== 1) return false
+    const layout = selectView(s, tabIds[0])?.layout
+    return layout?.type === 'slot' && layout.content.type === 'settings'
+  })
   const tabsShown = !framed && tabs !== undefined && activeLaidOut
   const firstScreen = bootFailed || tabsShown
   useEffect(() => {
@@ -299,7 +306,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%' }}>
-      <TitleRow ref={titleRowRef} label={label} number={framed ? null : (win?.number ?? null)} standby={framed}>
+      <TitleRow ref={titleRowRef} label={label} number={framed ? null : (win?.number ?? null)} standby={framed} settingsWindow={settingsWindow}>
         {tabs ? (
           <TabBar
             label={label}

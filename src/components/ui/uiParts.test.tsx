@@ -9,7 +9,7 @@ import { Chip } from './Chip'
 import { Checkbox, SearchField, SelectButton, TextField } from './Field'
 import { PressHoldContext } from './pressHold'
 import { PopupFrame } from './PopupSurface'
-import { SettingsGroup, SettingsTabs } from './SettingsParts'
+import { SettingsField, SettingsGroup, SettingsRow, SettingsTabs } from './SettingsParts'
 import { Switch } from './Switch'
 
 // The project has no node types.
@@ -208,6 +208,41 @@ describe('Button — fill and state', () => {
       expect(busy[3]).toBe('0.65')
     },
   )
+})
+
+describe('a settings group that is off', () => {
+  it.each(THEMES)('%s: its words look like its controls; its title, its note and an error do not', name => {
+    document.documentElement.dataset.theme = name
+    const texts = (off: boolean) => {
+      cleanup()
+      const { container } = render(
+        <SettingsGroup title="Other PCs" note="They connect when you turn it on." off={off}>
+          <SettingsRow name="laptop" description="Connected" error="No answer.">
+            <SettingsField label="Server address" help="Leave empty to use the default.">
+              {() => <TextField label="Port" help="1 to 65535" />}
+            </SettingsField>
+          </SettingsRow>
+        </SettingsGroup>,
+      )
+      const drawn = (selector: string) => {
+        const el = container.querySelector(selector)!
+        return [value(el, 'color'), value(el, 'font-style'), value(el, 'opacity')]
+      }
+      return {
+        words: ['.ui-settings-name', '.ui-settings-description', '.ui-settings-field-label', '.ui-field-label', '.ui-field-help'].map(drawn),
+        control: drawn('input'),
+        rest: ['h3', '.ui-settings-note', '.ui-settings-error'].map(drawn),
+      }
+    }
+    const on = texts(false)
+    const off = texts(true)
+    // e-ink says it in italics alone, and an unavailable field's opacity is written out there.
+    const look = ([color, style]: (string | undefined)[]) => [color, style]
+    expect(off.words.map(look)).toEqual(off.words.map(() => look(off.control)))
+    off.words.forEach((word, i) => expect(word).not.toEqual(on.words[i]))
+    if (name === 'e-ink') expect(off.words.map(([, style, opacity]) => [style, opacity ?? '1'])).toEqual(off.words.map(() => ['italic', '1']))
+    expect(off.rest).toEqual(on.rest)
+  })
 })
 
 describe('Chip — on and off', () => {

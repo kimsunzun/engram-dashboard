@@ -14,7 +14,7 @@ vi.mock('../../../api/clientFactory', () => ({ agentClient: client }))
 
 import '../../../commands/peerCommands' // side-effect: peers.* and phones.* registration
 import { BusCommandError, CommandDeadlineError } from '../../../api/agentClient'
-import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
+import { Modal, MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import { pressButton } from '../../../components/ui/testing/pressButton'
 import { answerBack } from '../../../device/backLayers'
 import { SettingsPanelHost } from '../SettingsPanelHost'
@@ -44,6 +44,7 @@ async function mount(s: PeerState) {
 }
 /** A dialog that follows another act takes no press in its first second. */
 const pastGuard = () => advance(MODAL_GUARD_MS)
+const review = () => click(el('pc-asking-review'))
 async function menu(item: string) {
   await click(within(document.querySelector<HTMLElement>(`[data-phone="${PHONE}"]`)!).getByTestId('phone-more'))
   await click(document.querySelector<HTMLElement>(`[data-phone-menu-item="${item}"]`)!)
@@ -62,6 +63,7 @@ afterEach(() => {
 describe('a phone that asks', () => {
   it('stands in a section of its own under the PCs that ask; one without a kind is a PC', async () => {
     await mount(state({ knocks: [asks(PHONE, 'phone'), asks(OTHER)] }))
+    await review()
     expect(el('phone-knocks').querySelectorAll('[data-knock]')).toHaveLength(1)
     expect(el('phone-knocks').querySelector(`[data-knock="${PHONE}"]`)?.textContent).toContain('Phone')
     expect(el('pc-knocks').querySelectorAll('[data-knock]')).toHaveLength(1)
@@ -72,6 +74,7 @@ describe('a phone that asks', () => {
 
   it('[Add] shows the whole ID and sends phone.add with the name — never peer.add', async () => {
     await mount(state({ knocks: [asks(PHONE, 'phone')] }))
+    await review()
     await click(el('phone-knock-add'))
     expect(screen.queryByTestId('pc-add-overlay')).toBeNull()
     expect(el('phone-add-id').textContent).toBe(groupId(PHONE))
@@ -85,6 +88,7 @@ describe('a phone that asks', () => {
 
   it('an empty name is the ID end; a name the daemon refuses is not sent', async () => {
     await mount(state({ knocks: [asks(PHONE, 'phone')] }))
+    await review()
     await click(el('phone-knock-add'))
     await pastGuard()
     type(el('phone-add-name'), 'me@home')
@@ -99,6 +103,7 @@ describe('a phone that asks', () => {
       throw new BusCommandError({ code: 'CONFLICT', message: 'it is on the list as a PC' })
     }
     await mount(state({ knocks: [asks(PHONE, 'phone')] }))
+    await review()
     await click(el('phone-knock-add'))
     await pastGuard()
     type(el('phone-add-name'), 'mine')
@@ -115,31 +120,31 @@ describe('a phone that asks', () => {
     expect(screen.queryByTestId('phone-add-overlay')).toBeNull()
   })
 
-  it.each(['the list, then the dialog', 'the dialog, then the list'])('added, its [Add] goes and the focus stays on the page: %s', async order => {
+  it.each(['the list, then the dialog', 'the dialog, then the list'])('added, the focus goes back to the row of those that ask: %s', async order => {
     let answer = (_: unknown) => {}
     daemon.answers['phone.add'] = () => new Promise(resolve => (answer = resolve))
     await mount(state({ knocks: [asks(PHONE, 'phone')] }))
+    pressButton(el('pc-asking-review'))
+    await act(async () => {})
     pressButton(el('phone-knock-add'))
     await act(async () => {})
+    await pastGuard()
+    // One dialog at a time.
+    expect(screen.queryByTestId('pc-asking-overlay')).toBeNull()
     await click(el('phone-add-submit'))
     const listed = () => push(state({ phones: [phone()] }))
-    if (order.startsWith('the list')) {
-      listed()
-      expect(screen.queryByTestId('phone-add-overlay')).toBeNull()
-      expect(document.activeElement).toBe(el('phone-more'))
-    } else {
-      await act(async () => answer({}))
-      expect(document.activeElement).toBe(el('phone-knock-add'))
-      listed()
-      expect(screen.queryByTestId('phone-knock-add')).toBeNull()
-      // The section hands it on by itself (`KnocksSection`).
-      expect(document.activeElement).toBe(within(el('phone-knocks')).getByRole('heading'))
-    }
+    if (order.startsWith('the list')) listed()
+    else await act(async () => answer({}))
+    expect(screen.queryByTestId('phone-add-overlay')).toBeNull()
+    expect(document.activeElement).toBe(el('pc-asking-review'))
+    listed()
+    expect(isOff(el('pc-asking-review'))).toBe(true)
+    expect(document.activeElement).toBe(el('pc-asking-review'))
   })
 
   it.each(['the list, then the dialog', 'the dialog, then the list'])('a PC nearby that was added: the focus goes to its row when its [Add] has gone: %s', async order => {
     const other = pc('online', { id: OTHER, name: 'laptop' })
-    const near = { nearby: [{ id: OTHER, name: 'laptop', addresses: [], last_seen_ms: NOW }], network: { ...state().network!, enabled: false } }
+    const near = { nearby: [{ id: OTHER, name: 'laptop', addresses: [], last_seen_ms: NOW }], endpoint: 'off' }
     daemon.answers['peer.add'] = () => ({ outcome: 'applied', request: null, message: 'm', entry: 'e1' })
     await mount(state(near))
     pressButton(el('pc-nearby-add'))
@@ -158,6 +163,7 @@ describe('a phone that asks', () => {
 
   it('[Ignore] sends phone.ignore', async () => {
     await mount(state({ knocks: [asks(PHONE, 'phone')] }))
+    await review()
     await click(el('phone-knock-ignore'))
     expect(sent('phone.ignore')).toEqual([{ id: PHONE }])
     expect(sent('peer.ignore')).toEqual([])
@@ -185,9 +191,10 @@ describe('the switch', () => {
   // ui-rules R32
   it('its description says what a phone can do and what leaves this PC', async () => {
     await mount(off())
-    expect(document.getElementById(el('phone-access').getAttribute('aria-describedby')!)!.textContent).toBe(
-      'Phones you add can use everything in this app' + 'Turning this on makes this PC’s name and ID visible on the local network',
+    expect(document.getElementById(el('phone-access').getAttribute('aria-describedby')!)!.firstChild!.textContent).toBe(
+      'Phones you add can use everything in this app',
     )
+    expect(el('phone-access-line').textContent).toBe('Turning this on makes this PC’s name and ID visible on the local network')
   })
 
   // ADR-0548 decision 3: it starts the same endpoint, so it does not start it with a value the screen shows as wrong.
@@ -214,8 +221,8 @@ describe('the switch', () => {
   it('an endpoint that does not run is said at the switch that is on', async () => {
     const s = state({ phone_access: true, endpoint: 'error', endpoint_error: 'port in use' })
     await mount({ ...s, network: { ...s.network!, enabled: false } })
-    expect(el('phone-access-row-error').textContent).toBe('Connection error: port in use')
-    expect(screen.queryByTestId('pc-switch-row-error')).toBeNull()
+    expect(within(el('phone-access-line')).getByRole('alert').textContent).toBe('The connection could not be started.')
+    expect(within(el('pc-switch-line')).queryByRole('alert')).toBeNull()
   })
 })
 
@@ -227,7 +234,7 @@ describe('the list', () => {
         phones: [phone({ connected: true, last_connected_ms: NOW }), phone({ id: OTHER, name: 'Tab', last_connected_ms: NOW - 3 * day }), phone({ id: 'f'.repeat(64), name: 'New' })],
       }),
     )
-    const rows = [...document.querySelectorAll('[data-phone]')].map(row => row.querySelector('[data-online]')?.textContent)
+    const rows = [...document.querySelectorAll('[data-phone]')].map(row => row.querySelector('[data-testid="phone-state"]')?.textContent)
     expect(rows).toEqual(['Connected', 'Disconnected · Last connected 3 days ago', 'Disconnected'])
     push(state())
     expect(el('phones').textContent).toContain('No phones added yet.')
@@ -250,6 +257,19 @@ describe('the list', () => {
     push(state())
     expect(el('phone-rename-gone').textContent).toBe('That phone is no longer in the list.')
     expect(screen.queryByTestId('phone-rename-save')).toBeNull()
+    expect(document.activeElement).toBe(el('phone-rename-close'))
+  })
+
+  it('gone while another dialog stood over the rename: the focus is on its way out once that has closed', async () => {
+    await mount(state({ phones: [phone()] }))
+    await menu('rename')
+    const over = render(
+      <Modal testId="over" labelledBy="over-title" onBack="must-answer">
+        <button id="over-title">over</button>
+      </Modal>,
+    )
+    push(state())
+    over.unmount()
     expect(document.activeElement).toBe(el('phone-rename-close'))
   })
 
@@ -287,8 +307,12 @@ describe('Back', () => {
   ] as const)('closes the dialog as [Cancel] does, but not while the write is out: %s', async (kind, command) => {
     await mount(state({ knocks: [asks(OTHER, 'phone')], phones: [phone()] }))
     const open = async () => {
-      if (kind === 'add') await click(el('phone-knock-add'))
-      else await menu('rename')
+      if (kind === 'add') {
+        await review()
+        // It follows another dialog.
+        await pastGuard()
+        await click(el('phone-knock-add'))
+      } else await menu('rename')
       await pastGuard()
     }
     const overlay = `phone-${kind}-overlay`
@@ -309,25 +333,5 @@ describe('Back', () => {
     act(() => void answerBack())
     expect(screen.queryByTestId(overlay)).toBeNull()
     vi.restoreAllMocks()
-  })
-})
-
-describe('beside the PCs', () => {
-  it('the relay line shows while phones may connect and the relay is off', async () => {
-    await mount(state())
-    expect(screen.queryByTestId('phone-relay-hint')).toBeNull()
-    push(state({ phone_access: true }))
-    expect(el('phone-relay-hint').textContent).toBe('Away from this network, phones need the relay server turned on.')
-    const s = state({ phone_access: true })
-    push({ ...s, network: { ...s.network!, relay_on: true } })
-    expect(screen.queryByTestId('phone-relay-hint')).toBeNull()
-  })
-
-  it('a link that runs for phones alone is not one for PCs: the hint to turn that on stays', async () => {
-    const s = state({ phone_access: true })
-    await mount({ ...s, network: { ...s.network!, enabled: false } })
-    expect(el('pc-turn-on-hint')).toBeTruthy()
-    push(s)
-    expect(screen.queryByTestId('pc-turn-on-hint')).toBeNull()
   })
 })

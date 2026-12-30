@@ -243,6 +243,14 @@ function contentSlotNode(id: string, content: SlotContent): LayoutNode {
   return { type: 'slot', id, content }
 }
 
+/** Draws `node` with the shell's rectangles and `slotId` focused. */
+function renderFocused(node: LayoutNode, slotId: string, expanded = false): void {
+  const { slotRects, splitRects } = rectsFor(node)
+  render(<ViewLayoutRenderer node={node} focusedSlotId={slotId} expanded={expanded} slotRects={slotRects} splitRects={splitRects} />)
+}
+
+const ringIn = (slotId: string) => borderOf(slotId).querySelector<HTMLElement>(':scope > [data-slot-focus-ring]')
+
 // Only caps matter so the other fields are minimal. structured=true → RichSlot, false → TerminalSlot branch.
 function caps(structured: boolean): Capabilities {
   return {
@@ -294,31 +302,57 @@ describe('ViewLayoutRenderer — slot branch', () => {
     expect(screen.queryByText('— empty —')).toBeNull()
   })
 
-  it('focusedSlotId == node.id → the focus-ring overlay (inset box-shadow, accent 40%) shows above the content', () => {
-    render(<ViewLayoutRenderer node={slotNode('s1', null)} focusedSlotId="s1" />)
+  // ADR-0588
+  it('the focused slot of two → the focus ring lies over its content, in the token every theme defines; the other slot has none', () => {
+    renderFocused(splitNode('sp', slotNode('s1', null), slotNode('s2', null)), 's1')
     const border = borderOf('s1')
     // ADR-0066 (focus-ring): the ring is drawn as an absolute overlay *above* the content, not as the border (fixes the bug where a child filling 100% of an
     //   overflow:hidden slot covered the inset box-shadow). The anchor is the border element (ADR-0227).
-    const overlay = [...border.querySelectorAll('div')].find(d => d.style.boxShadow.includes('accent'))
-    expect(overlay).toBeTruthy()
-    expect(overlay!.parentElement).toBe(border)
-    // ★Actually measure the strength★: the old assertion was only `includes('accent')` so it passed even if reverted to 65% — a test that
-    //   could not catch a value-changing regression while only its title advertised the strength (review finding 2026-08-23). Value = ADR-0168 decision 1.
-    expect(overlay!.style.boxShadow).toContain('40%')
-    expect(overlay!.style.pointerEvents).toBe('none')
-    expect(overlay!.style.position).toBe('absolute')
+    const ring = ringIn('s1')
+    expect(ring).not.toBeNull()
+    expect(ring!.parentElement).toBe(border)
+    // Its colours and their contrast in each theme: `styles/contrast.test.ts`.
+    expect(ring!.style.boxShadow).toBe('var(--slot-focus-ring)')
+    expect(ring!.style.pointerEvents).toBe('none')
+    expect(ring!.style.position).toBe('absolute')
+    expect(ringIn('s2')).toBeNull()
     // The border color does not change with focus — the ring is the overlay's job.
     expect(border.style.borderColor).toBe('var(--border)')
-    expect(border.style.borderColor).not.toContain('accent')
+    expect(borderOf('s2').style.borderColor).toBe('var(--border)')
   })
 
-  it('focusedSlotId != node.id → not focused: no ring overlay', () => {
-    render(<ViewLayoutRenderer node={slotNode('s1', null)} focusedSlotId="s-other" />)
-    const border = borderOf('s1')
-    expect(border.style.borderColor).toBe('var(--border)')
-    expect(border.style.borderColor).not.toContain('accent')
-    const overlay = [...frameOf('s1').querySelectorAll('div')].find(d => d.style.boxShadow.includes('accent'))
-    expect(overlay).toBeUndefined()
+  // ADR-0588 decision 2
+  it.each<[string, LayoutNode, boolean, boolean]>([
+    ['one agent alone', slotNode('s1', 'a1'), false, false],
+    ['an empty slot alone', slotNode('s1', null), false, false],
+    ['the agent tree beside one agent', splitNode('sp', contentSlotNode('s2', { type: 'agent_list' }), slotNode('s1', 'a1')), false, false],
+    ['settings beside one agent', splitNode('sp', slotNode('s1', 'a1'), contentSlotNode('s2', { type: 'settings', tab: '' })), false, false],
+    ['two agents', splitNode('sp', slotNode('s1', 'a1'), slotNode('s2', 'a2')), false, true],
+    ['an agent beside an empty slot', splitNode('sp', slotNode('s1', 'a1'), slotNode('s2', null)), false, true],
+    [
+      'the agent tree beside two agents',
+      splitNode('sp', contentSlotNode('s3', { type: 'agent_list' }), splitNode('sp2', slotNode('s1', 'a1'), slotNode('s2', 'a2'))),
+      false,
+      true,
+    ],
+    // The shell can hold such a slot as the focused one, though no click makes it so: the slot beside it closed, or its content was changed.
+    ...(
+      [
+        { type: 'agent_list' },
+        { type: 'settings', tab: '' },
+        { type: 'usage', show_claude: true, show_codex: true },
+        { type: 'reference_graph' },
+      ] as SlotContent[]
+    ).map((content): [string, LayoutNode, boolean, boolean] => [
+      `a focused control slot (${content.type}) beside two agents`,
+      splitNode('sp', contentSlotNode('s1', content), splitNode('sp2', slotNode('s2', 'a1'), slotNode('s3', 'a2'))),
+      false,
+      false,
+    ]),
+    ['one of two agents that fills the tab', splitNode('sp', slotNode('s1', 'a1'), slotNode('s2', 'a2')), true, false],
+  ])('%s: the ring shows only on a content slot, and only while two or more are visible', (_what, node, expanded, shown) => {
+    renderFocused(node, 's1', expanded)
+    expect([...document.querySelectorAll('[data-slot-focus-ring]')]).toEqual(shown ? [ringIn('s1')] : [])
   })
 
   // ── ADR-0060/0062: agent_list variant → real renderer mounts (hasContent=true) ──
@@ -567,7 +601,7 @@ describe('ViewLayoutRenderer — slot branch', () => {
       agentStoreState.agentsLoaded = true
       agentStoreState.profilesLoaded = true
       agentStoreState.profiles = [profile(GONE)]
-      render(<ViewLayoutRenderer node={slotNode('s1', GONE)} focusedSlotId="s1" />)
+      renderFocused(splitNode('sp', slotNode('s1', GONE), slotNode('s2', null)), 's1')
 
       const veil = leafVeil('s1')
       const ring = borderOf('s1').querySelector<HTMLElement>(':scope > [data-slot-focus-ring]')
@@ -1005,7 +1039,7 @@ describe('ViewLayoutRenderer — click-to-focus gate (control-slot focus exclude
 
   // ★The icon does not swallow clicks★: a click on the icon must also reach the container for focusSlot to be called. Without this,
   //   re-attaching interaction to the icon leaves the suite green and click-to-focus quietly dies (with left-click no longer
-  //   opening a menu there is no visible signal other than the focus ring, ADR-0144).
+  //   opening a menu (ADR-0144) the only visible signal is the focus ring, and a slot alone in its tab has none, ADR-0588).
   it('a click on the `+` icon also reaches the container and calls focusSlot', () => {
     render(<ViewLayoutRenderer node={contentSlotNode('s1', { type: 'empty' })} focusedSlotId={null} />)
     fireEvent.click(emptyIcons()[0], { clientX: 5, clientY: 5 })

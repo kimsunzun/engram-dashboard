@@ -389,8 +389,11 @@ pub(crate) fn run() {
                         crate::pc::windows::placement::record(window);
                     }
                     // Applies the recorded OS minimum size to a window that returned to normal size from maximized/minimized/full screen (not applied while in one of them; reason = the head of the `crate::pc::chrome` ledger). Prewarm windows report too, so they are not excluded. (TRD S26-window-chrome §7-7)
+                    // A settings window on another work area gets its minimum cut again, moved or resized (ADR-0587).
                     if matches!(event, tauri::WindowEvent::Resized(_)) {
                         crate::pc::chrome::on_resized(window);
+                    } else {
+                        crate::pc::chrome::on_moved(window);
                     }
                 }
                 // The foreground field of the window facts (title bar dimming): pushed with the event's value. When another of our windows comes to the front, both its `Focused(true)` and the old one's `Focused(false)` arrive and each pushes. Windows outside the model (prewarm) are skipped by the pushing side. (TRD S26-window-chrome §6-5)

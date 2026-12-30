@@ -2,7 +2,9 @@
 //! - Position = physical outer position (`outer_position` as is), size = logical inner size divided by the window's scale factor. A logical position is ambiguous when monitors of different scale factors are mixed (150% right of 100%: the logical x 1280..1920 band points at two monitors), so the window would restore on the other monitor — do not turn the position back into logical. Writing the position physical equals tauri-plugin-window-state (which writes the size physical too); a logical size keeps the visible size across scale changes and goes straight into the popout builder's (logical) size argument.
 //! - The monitor a window actually sits on is decided by its physical position — the one [`locate`] picks is used only to decide whether to discard and for the popout builder's first placement.
 
-use crate::layout::{WindowBounds, WindowPlace};
+use crate::layout::manager::WindowLabel;
+use crate::layout::settings_window::SETTINGS_WINDOW_MIN;
+use crate::layout::{ViewManager, WindowBounds, WindowPlace, MAIN_WINDOW_LABEL};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MonitorArea {
@@ -11,6 +13,88 @@ pub struct MonitorArea {
     pub w: u32,
     pub h: u32,
     pub scale: f64,
+}
+
+impl MonitorArea {
+    fn usable(self) -> bool {
+        self.scale.is_finite() && self.scale > 0.0
+    }
+
+    fn rect(self) -> PhysicalRect {
+        PhysicalRect {
+            x: f64::from(self.x),
+            y: f64::from(self.y),
+            w: f64::from(self.w),
+            h: f64::from(self.h),
+        }
+    }
+}
+
+/// One monitor: all of it, and the part the taskbar leaves free.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Display {
+    pub monitor: MonitorArea,
+    pub work: MonitorArea,
+}
+
+/// What placing a settings window needs to know of the screens — read outside every lock.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Desk {
+    pub displays: Vec<Display>,
+    /// Index of the primary one in `displays`.
+    pub primary: usize,
+    /// Outer − inner width and height of our windows, logical px: the invisible resize border (0 = not known). Half the width is one side's, and the same is at the bottom; the rest of the height is at the top.
+    pub frame: (f64, f64),
+}
+
+impl Desk {
+    /// Monitors whose work area is not known: the whole monitor counts.
+    pub fn of_monitors(monitors: Vec<MonitorArea>) -> Self {
+        Desk {
+            displays: monitors
+                .into_iter()
+                .map(|monitor| Display {
+                    monitor,
+                    work: monitor,
+                })
+                .collect(),
+            primary: 0,
+            frame: (0.0, 0.0),
+        }
+    }
+
+    pub fn monitors(&self) -> Vec<MonitorArea> {
+        self.displays.iter().map(|d| d.monitor).collect()
+    }
+
+    fn primary(&self) -> Option<Display> {
+        let usable = |d: &&Display| d.work.usable();
+        self.displays
+            .get(self.primary)
+            .filter(usable)
+            .or_else(|| self.displays.iter().find(usable))
+            .copied()
+    }
+
+    /// The display a rectangle lies on most ([`most_on`]).
+    fn under(&self, x: f64, y: f64, size: impl Fn(f64) -> (f64, f64)) -> Option<Display> {
+        most_on((x, y), size, self.displays.iter().map(|d| d.monitor))
+            .and_then(|(i, _)| self.displays.get(i))
+            .copied()
+    }
+
+    fn frame_at(&self, scale: f64) -> (f64, f64) {
+        (self.frame.0 * scale, self.frame.1 * scale)
+    }
+}
+
+/// Physical screen px.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PhysicalRect {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) w: f64,
+    pub(crate) h: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -22,28 +106,38 @@ pub struct Landing {
 
 /// The monitor the saved placement goes to. For each monitor take the physical rectangle for "the window on that monitor" (saved position as is · logical size × that monitor's scale factor) and pick the one it overlaps most (the first enumerated if equal). `None` = overlaps no monitor (zero-area contact included) — that placement is discarded and the window opens at the default placement (§6-5 ⑧ ⑨ · user decision F8). A monitor whose scale factor is not a finite positive number is treated as absent.
 pub fn locate(bounds: WindowBounds, monitors: &[MonitorArea]) -> Option<Landing> {
-    let (left, top) = (bounds.x(), bounds.y());
-    let mut best: Option<(f64, f64)> = None;
-    for m in monitors {
-        if !(m.scale.is_finite() && m.scale > 0.0) {
-            continue;
-        }
-        let (mx, my) = (f64::from(m.x), f64::from(m.y));
-        let (mr, mb) = (mx + f64::from(m.w), my + f64::from(m.h));
-        let w = (left + bounds.w() * m.scale).min(mr) - left.max(mx);
-        let h = (top + bounds.h() * m.scale).min(mb) - top.max(my);
+    most_on(
+        (bounds.x(), bounds.y()),
+        |scale| (bounds.w() * scale, bounds.h() * scale),
+        monitors.iter().copied(),
+    )
+    .map(|(_, monitor)| Landing {
+        x: to_px(bounds.x()),
+        y: to_px(bounds.y()),
+        scale: monitor.scale,
+    })
+}
+
+/// The monitor (and its index) a rectangle overlaps most, the first one if equal; `None` = none, touching edges included. `size` = the rectangle's physical size on a monitor of that scale. A monitor with an unusable scale is left out.
+fn most_on(
+    (left, top): (f64, f64),
+    size: impl Fn(f64) -> (f64, f64),
+    monitors: impl Iterator<Item = MonitorArea>,
+) -> Option<(usize, MonitorArea)> {
+    let mut best: Option<(f64, usize, MonitorArea)> = None;
+    for (index, m) in monitors.enumerate().filter(|(_, m)| m.usable()) {
+        let on = m.rect();
+        let (width, height) = size(m.scale);
+        let w = (left + width).min(on.x + on.w) - left.max(on.x);
+        let h = (top + height).min(on.y + on.h) - top.max(on.y);
         if w > 0.0 && h > 0.0 {
             let area = w * h;
-            if best.is_none_or(|(widest, _)| area > widest) {
-                best = Some((area, m.scale));
+            if best.is_none_or(|(widest, ..)| area > widest) {
+                best = Some((area, index, m));
             }
         }
     }
-    best.map(|(_, scale)| Landing {
-        x: to_px(left),
-        y: to_px(top),
-        scale,
-    })
+    best.map(|(_, index, monitor)| (index, monitor))
 }
 
 fn to_px(v: f64) -> i32 {
@@ -125,18 +219,199 @@ pub(crate) fn fit_min_width(
     if !(bounds.w() < min_w) {
         return bounds;
     }
-    let x = if work.scale.is_finite() && work.scale > 0.0 {
-        let side = frame.max(0.0) / 2.0;
-        let left = f64::from(work.x);
-        let right = left + f64::from(work.w);
-        // The range of outer x — visible right (x + side + inner width) ≤ work-area right · visible left (x + side) ≥ work-area left. Fit the right first and the left wins — if both cannot be met (narrow work area), the visible left end.
-        let max_x = (right - side - min_w * work.scale).floor();
-        let min_x = (left - side).ceil();
-        bounds.x().min(max_x).max(min_x)
+    let x = if work.usable() {
+        pull_x(bounds.x(), min_w, work, frame.max(0.0) / 2.0)
     } else {
         bounds.x()
     };
     WindowBounds::new(x, bounds.y(), min_w, bounds.h()).unwrap_or(bounds)
+}
+
+// Outer x with the window (logical inner width `w`, one side's border `side`) inside the work area: visible right (x + side + inner width) ≤ work-area right · visible left (x + side) ≥ work-area left. Fit the right first and the left wins — if both cannot be met (narrow work area), the visible left end.
+fn pull_x(x: f64, w: f64, work: MonitorArea, side: f64) -> f64 {
+    let area = work.rect();
+    let max_x = (area.x + area.w - side - w * work.scale).floor();
+    let min_x = (area.x - side).ceil();
+    x.min(max_x).max(min_x)
+}
+
+// ── The settings window (rules: ADR-0587) ──
+//
+// `work` = the work area it goes to, with that monitor's scale; `frame` = [`Desk::frame`] in physical px there.
+
+// The borders of one side and of the top, from [`Desk::frame`]'s sums.
+fn borders((frame_w, frame_h): (f64, f64)) -> (f64, f64) {
+    let side = frame_w.max(0.0) / 2.0;
+    (side, (frame_h - side).max(0.0))
+}
+
+// The largest logical inner size that is whole in the work area.
+fn room(work: MonitorArea, frame: (f64, f64)) -> (f64, f64) {
+    let (_, top) = borders(frame);
+    let area = work.rect();
+    (
+        area.w.floor() / work.scale,
+        (area.h - top).floor() / work.scale,
+    )
+}
+
+/// Cut to the work area and pulled into it, by the visible edges.
+fn whole_in(bounds: WindowBounds, work: MonitorArea, frame: (f64, f64)) -> WindowBounds {
+    if !work.usable() {
+        return bounds;
+    }
+    let (side, top) = borders(frame);
+    let (max_w, max_h) = room(work, frame);
+    let (w, h) = (bounds.w().min(max_w), bounds.h().min(max_h));
+    let area = work.rect();
+    let max_y = (area.y + area.h - top - h * work.scale).floor();
+    WindowBounds::new(
+        pull_x(bounds.x(), w, work, side),
+        bounds.y().min(max_y).max(area.y),
+        w,
+        h,
+    )
+    .unwrap_or(bounds)
+}
+
+/// The minimum of a settings window, cut to its work area: a larger one would keep the window from ever being whole.
+pub(crate) fn settings_min(min: (f64, f64), work: MonitorArea, frame: (f64, f64)) -> (f64, f64) {
+    if !work.usable() {
+        return min;
+    }
+    let (max_w, max_h) = room(work, frame);
+    (min.0.min(max_w), min.1.min(max_h))
+}
+
+/// [`fit_min_width`] for a settings window: grows it to `min` ([`settings_min`]'s) in both directions, and a window that grew is whole in the work area. One that is large enough is not touched.
+pub(crate) fn fit_settings_min(
+    bounds: WindowBounds,
+    min: (f64, f64),
+    work: MonitorArea,
+    frame: (f64, f64),
+) -> WindowBounds {
+    let (w, h) = (bounds.w().max(min.0), bounds.h().max(min.1));
+    if (w, h) == (bounds.w(), bounds.h()) {
+        return bounds;
+    }
+    WindowBounds::new(bounds.x(), bounds.y(), w, h)
+        .map_or(bounds, |grown| whole_in(grown, work, frame))
+}
+
+/// The window a settings window is asked from, as it is now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Asking {
+    /// Visible at normal size: its outer rectangle.
+    Shown(PhysicalRect),
+    /// Maximized or in full screen: the rectangle tells its monitor, whose work area it stands for. Not the normal place, which can lie on another monitor.
+    Filling(PhysicalRect),
+    /// Minimized or hidden: its normal place.
+    Unseen(WindowBounds),
+    /// No window, or no place known.
+    Nowhere,
+}
+
+/// The place of a settings window of logical size `size` that opens over `asking`: centred on it with 45 % of the free height above, whole in the work area of the monitor `asking` lies on most, cut to it if larger. An `asking` on no monitor counts as the primary work area. `None` = no monitor is known.
+pub(crate) fn place_settings_window(
+    asking: Asking,
+    size: (f64, f64),
+    desk: &Desk,
+) -> Option<WindowBounds> {
+    // The normal place knows no border, so it gets the one our windows have.
+    let outer = |bounds: WindowBounds, scale: f64| {
+        let (frame_w, frame_h) = desk.frame_at(scale);
+        (bounds.w() * scale + frame_w, bounds.h() * scale + frame_h)
+    };
+    let (on, over) = match asking {
+        Asking::Shown(rect) => (desk.under(rect.x, rect.y, |_| (rect.w, rect.h)), Some(rect)),
+        Asking::Filling(rect) => (desk.under(rect.x, rect.y, |_| (rect.w, rect.h)), None),
+        Asking::Unseen(bounds) => {
+            let on = desk.under(bounds.x(), bounds.y(), |scale| outer(bounds, scale));
+            let over = on.map(|display| {
+                let (w, h) = outer(bounds, display.work.scale);
+                PhysicalRect {
+                    x: bounds.x(),
+                    y: bounds.y(),
+                    w,
+                    h,
+                }
+            });
+            (on, over)
+        }
+        Asking::Nowhere => (None, None),
+    };
+    let work = on.or_else(|| desk.primary())?.work;
+    let over = over.filter(|_| on.is_some()).unwrap_or_else(|| work.rect());
+    let frame = desk.frame_at(work.scale);
+    let (max_w, max_h) = room(work, frame);
+    let w = size.0.max(SETTINGS_WINDOW_MIN.0).min(max_w);
+    let h = size.1.max(SETTINGS_WINDOW_MIN.1).min(max_h);
+    let x = over.x + (over.w - (w * work.scale + frame.0)) / 2.0;
+    let y = over.y + (over.h - (h * work.scale + frame.1)) * 0.45;
+    WindowBounds::new(x.round(), y.round(), w, h).map(|bounds| whole_in(bounds, work, frame))
+}
+
+/// What the window port is given for a placed settings window.
+pub(crate) fn port_place(bounds: WindowBounds) -> WindowPlace {
+    WindowPlace {
+        pos: Some((to_px(bounds.x()), to_px(bounds.y()))),
+        size: Some((bounds.w(), bounds.h())),
+    }
+}
+
+/// The settings windows of a model whose pop-outs are about to be opened again, and what placing one anew takes.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct SettingsWindows {
+    labels: Vec<WindowLabel>,
+    main: Option<WindowBounds>,
+    new_size: (f64, f64),
+}
+
+impl SettingsWindows {
+    pub(crate) fn of(mgr: &ViewManager) -> Self {
+        SettingsWindows {
+            labels: mgr
+                .windows
+                .keys()
+                .filter(|label| mgr.is_settings_window(label))
+                .cloned()
+                .collect(),
+            main: mgr
+                .window_attrs(MAIN_WINDOW_LABEL)
+                .ok()
+                .and_then(|attrs| attrs.bounds),
+            new_size: mgr.new_settings_window_size(),
+        }
+    }
+}
+
+/// Where a pop-out of a saved screen opens again — the one way for a restart, Close windows and an accepted crash copy. As saved, or `None` = at its default place. A settings window is also pulled whole into the work area and cut to it, and one with no place on any monitor is placed as new, over main's normal place.
+// ADR-0587
+pub(crate) fn land_popout(
+    label: &str,
+    saved: Option<WindowBounds>,
+    settings: &SettingsWindows,
+    desk: &Desk,
+) -> Option<(WindowBounds, Landing)> {
+    let monitors = desk.monitors();
+    if !settings.labels.iter().any(|l| l == label) {
+        let bounds = saved?;
+        return land(label, bounds, &monitors, Fallback::DefaultPlace).map(|at| (bounds, at));
+    }
+    let on = saved.and_then(|bounds| {
+        let size = |scale: f64| (bounds.w() * scale, bounds.h() * scale);
+        desk.under(bounds.x(), bounds.y(), size)
+            .map(|display| (bounds, display.work))
+    });
+    let bounds = match on {
+        Some((bounds, work)) => whole_in(bounds, work, desk.frame_at(work.scale)),
+        None => {
+            let main = settings.main.map_or(Asking::Nowhere, Asking::Unseen);
+            let size = saved.map_or(settings.new_size, |bounds| (bounds.w(), bounds.h()));
+            place_settings_window(main, size, desk)?
+        }
+    };
+    locate(bounds, &monitors).map(|at| (bounds, at))
 }
 
 #[cfg(test)]
@@ -502,5 +777,250 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    // ── The settings window (ADR-0587) ──
+
+    const RIGHT_WORK: MonitorArea = MonitorArea {
+        x: 1920,
+        y: 0,
+        w: 2560,
+        h: 1368,
+        scale: 1.5,
+    };
+    const NEW: (f64, f64) = (970.0, 750.0);
+
+    fn desk() -> Desk {
+        Desk {
+            displays: vec![
+                Display {
+                    monitor: PRIMARY,
+                    work: WORK,
+                },
+                Display {
+                    monitor: RIGHT,
+                    work: RIGHT_WORK,
+                },
+            ],
+            primary: 0,
+            frame: (16.0, 9.0),
+        }
+    }
+
+    fn one_display(w: u32, h: u32, work_h: u32, scale: f64) -> Desk {
+        Desk {
+            displays: vec![Display {
+                monitor: monitor(0, 0, w, h, scale),
+                work: monitor(0, 0, w, work_h, scale),
+            }],
+            ..desk()
+        }
+    }
+
+    fn px(x: f64, y: f64, w: f64, h: f64) -> PhysicalRect {
+        PhysicalRect { x, y, w, h }
+    }
+
+    #[test]
+    fn a_settings_window_is_centred_on_the_asking_window_and_whole_on_its_monitor() {
+        use Asking::{Filling, Nowhere, Shown, Unseen};
+        // Where the values come from, at 100 %: outer = 986 x 759, one side's border 8, the top's 1.
+        let cases = [
+            (
+                "over main",
+                Shown(px(300.0, 100.0, 1296.0, 809.0)),
+                (455, 123),
+            ),
+            (
+                "over main on the monitor at 150 %",
+                Shown(px(2100.0, 200.0, 1944.0, 1214.0)),
+                (2333, 234),
+            ),
+            (
+                "a small main: it sticks out on every side",
+                Shown(px(800.0, 400.0, 416.0, 309.0)),
+                (515, 198),
+            ),
+            (
+                "main in the corner, a little on the next monitor",
+                Shown(px(1700.0, 800.0, 416.0, 309.0)),
+                (942, 281),
+            ),
+            (
+                "main off the top left",
+                Shown(px(-300.0, -100.0, 1296.0, 809.0)),
+                (-8, 0),
+            ),
+            (
+                "main maximized on the other monitor",
+                Filling(px(1908.0, -12.0, 2584.0, 1392.0)),
+                (2461, 103),
+            ),
+            (
+                "main minimized: its normal place",
+                Unseen(rect(2100.0, 200.0, 1280.0, 800.0)),
+                (2333, 234),
+            ),
+            (
+                "minimized, its normal place on no monitor",
+                Unseen(rect(-5000.0, 0.0, 1280.0, 800.0)),
+                (467, 123),
+            ),
+            (
+                "shown on no monitor",
+                Shown(px(-5000.0, 0.0, 1296.0, 809.0)),
+                (467, 123),
+            ),
+            ("no window", Nowhere, (467, 123)),
+        ];
+        for (case, asking, pos) in cases {
+            assert_eq!(
+                place_settings_window(asking, NEW, &desk()).map(port_place),
+                Some(WindowPlace {
+                    pos: Some(pos),
+                    size: Some(NEW)
+                }),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_settings_window_larger_than_the_work_area_is_cut_to_it() {
+        let place = |desk: &Desk| place_settings_window(Asking::Nowhere, NEW, desk).map(port_place);
+        assert_eq!(
+            place(&one_display(1280, 720, 672, 1.0)),
+            Some(WindowPlace {
+                pos: Some((147, 0)),
+                size: Some((970.0, 671.0))
+            })
+        );
+        // Both ways, on a monitor of another scale: 1000 x 800 at 200 % = 500 x 400, less 1 at the top.
+        assert_eq!(
+            place(&one_display(1000, 860, 800, 2.0)),
+            Some(WindowPlace {
+                pos: Some((-16, 0)),
+                size: Some((500.0, 399.0))
+            })
+        );
+    }
+
+    #[test]
+    fn a_remembered_size_is_used_as_it_is_but_not_under_the_minimum() {
+        let size = |size| {
+            place_settings_window(Asking::Nowhere, size, &desk())
+                .map(|b| (b.w(), b.h()))
+                .unwrap()
+        };
+        assert_eq!(size((1200.0, 900.0)), (1200.0, 900.0));
+        assert_eq!(size((300.0, 900.0)), (580.0, 900.0));
+    }
+
+    #[test]
+    fn with_no_usable_monitor_there_is_no_place_and_the_primary_need_not_be_the_first() {
+        let place = |desk: &Desk| place_settings_window(Asking::Nowhere, NEW, desk);
+        assert_eq!(place(&Desk::default()), None);
+        assert_eq!(place(&one_display(1920, 1080, 1032, f64::NAN)), None);
+        let second = Desk {
+            primary: 1,
+            ..desk()
+        };
+        assert_eq!(
+            place(&second).map(|b| (b.x(), b.y())),
+            Some((2461.0, 103.0))
+        );
+    }
+
+    #[test]
+    fn a_settings_window_under_its_minimum_grows_both_ways_and_is_pulled_in() {
+        let frame = (16.0, 9.0);
+        let min = settings_min((580.0, 480.0), WORK, frame);
+        assert_eq!(min, (580.0, 480.0));
+        assert_eq!(
+            fit_settings_min(rect(1700.0, 900.0, 325.0, 300.0), min, WORK, frame),
+            rect(1332.0, 551.0, 580.0, 480.0)
+        );
+        // Wide enough: only the height grows, and the bottom stays in.
+        assert_eq!(
+            fit_settings_min(rect(300.0, 700.0, 970.0, 300.0), min, WORK, frame),
+            rect(300.0, 551.0, 970.0, 480.0)
+        );
+        let off = rect(1800.0, 900.0, 580.0, 480.0);
+        assert_eq!(fit_settings_min(off, min, WORK, frame), off);
+
+        let tiny = monitor(0, 0, 500, 400, 1.0);
+        let min = settings_min((580.0, 480.0), tiny, frame);
+        assert_eq!(min, (500.0, 399.0));
+        assert_eq!(
+            fit_settings_min(rect(40.0, 40.0, 325.0, 300.0), min, tiny, frame),
+            rect(-8.0, 0.0, 500.0, 399.0)
+        );
+    }
+
+    // The place and the minimum report that follows agree: nothing moves a second time.
+    #[test]
+    fn a_new_settings_window_needs_no_growing_to_its_minimum() {
+        for desk in [
+            desk(),
+            one_display(1280, 720, 672, 1.0),
+            one_display(1000, 860, 800, 2.0),
+        ] {
+            let placed = place_settings_window(Asking::Nowhere, (100.0, 100.0), &desk).unwrap();
+            let work = desk.displays[0].work;
+            let frame = desk.frame_at(work.scale);
+            let min = settings_min(SETTINGS_WINDOW_MIN, work, frame);
+            assert_eq!(fit_settings_min(placed, min, work, frame), placed);
+        }
+    }
+
+    #[test]
+    fn a_restored_settings_window_is_pulled_in_and_another_popout_is_not() {
+        let (settings, other) = ("slot-popup-1", "slot-popup-2");
+        let mut mgr = ViewManager::new();
+        let view = mgr.create_window(settings).unwrap();
+        mgr.create_window(other).unwrap();
+        let slot = crate::layout::tree::first_slot_id(&mgr.snapshot(view).unwrap().layout);
+        let content = crate::layout::SlotContent::Settings {
+            tab: "general".to_string(),
+        };
+        mgr.set_slot_content(view, slot, content).unwrap();
+        let main = crate::layout::WindowPlacement {
+            minimized: false,
+            maximized: false,
+            fullscreen: false,
+            scale: 1.5,
+            bounds: Some(rect(2100.0, 200.0, 1280.0, 800.0)),
+        };
+        mgr.observe_window_placement(MAIN_WINDOW_LABEL, main)
+            .unwrap();
+        let windows = SettingsWindows::of(&mgr);
+        let land = |label, saved| land_popout(label, saved, &windows, &desk());
+        let on = |bounds, x, y, scale| Some((bounds, Landing { x, y, scale }));
+
+        let corner = rect(960.0, 600.0, 970.0, 750.0);
+        assert_eq!(land(other, Some(corner)), on(corner, 960, 600, 1.0));
+        assert_eq!(
+            land(settings, Some(corner)),
+            on(rect(942.0, 281.0, 970.0, 750.0), 942, 281, 1.0)
+        );
+        let tall = rect(100.0, 50.0, 1200.0, 1300.0);
+        assert_eq!(
+            land(settings, Some(tall)),
+            on(rect(100.0, 0.0, 1200.0, 1031.0), 100, 0, 1.0)
+        );
+        let inside = rect(300.0, 100.0, 970.0, 750.0);
+        assert_eq!(land(settings, Some(inside)), on(inside, 300, 100, 1.0));
+
+        // On no monitor any more: as new over main, in the size it had.
+        let off = rect(-5000.0, 0.0, 970.0, 750.0);
+        assert_eq!(land(other, Some(off)), None);
+        for saved in [Some(off), None] {
+            assert_eq!(
+                land(settings, saved),
+                on(rect(2333.0, 234.0, 970.0, 750.0), 2333, 234, 1.5),
+                "{saved:?}"
+            );
+        }
+        assert_eq!(land(other, None), None);
     }
 }

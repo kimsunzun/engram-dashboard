@@ -291,7 +291,10 @@ fn the_answers_say_what_keeps_the_phones_from_connecting() {
     }
     rig.ops.with(|state| {
         state.network.direct = true;
-        state.endpoint = EndpointView::Error(EndpointError::Bind("port in use".to_string()));
+        state.endpoint = EndpointView::Error(EndpointError::Bind(BindFailure {
+            why: "port in use".to_string(),
+            port_in_use: None,
+        }));
     });
     for said in [on(), add(0x82)] {
         assert!(
@@ -394,4 +397,29 @@ fn the_first_phone_command_of_a_fresh_pc_makes_its_id() {
     assert_eq!(rig.ops.calls(), ["ensureIdentity", "phonesOn"]);
     let listed = run(&rig, PHONE_LIST, json!({}), &human()).unwrap();
     assert_eq!(listed["id"], id_text(0xAA));
+}
+
+/// ADR-0586 decision 1: `blocked` is only for a state that blocks. A PC whose first key could not be made is none — its page says no state for it.
+#[test]
+fn a_change_before_the_first_id_is_refused_but_not_as_blocked() {
+    let rig = rig();
+    rig.ops.with(|state| {
+        state.status = PeerStatus::NoIdentityYet;
+        state.id = None;
+        state.no_first_key = true;
+    });
+    let refused = run(
+        &rig,
+        PHONE_SET_ACCESS,
+        json!({ "enabled": false }),
+        &human(),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::Conflict);
+    assert_eq!(args_of(&refused), Value::Null);
+    assert!(
+        refused.message().contains("no ID yet"),
+        "{}",
+        refused.message()
+    );
 }

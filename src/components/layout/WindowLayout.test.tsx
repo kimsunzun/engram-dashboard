@@ -413,6 +413,36 @@ describe('WindowLayout — first screen · first-paint notice', () => {
     await waitFor(() => expect(order).toEqual(['report:325x70', 'first-paint']))
   })
 
+  // ADR-0587: the minimum that belongs to a settings window is out before the first screen is announced, so the window is not seen growing.
+  it.each([
+    ['a pop-out with only settings', 'slot-popup-3', ['v1'], '580x480'],
+    ['settings in main', 'main', ['v1'], '325x70'],
+    ['a pop-out with a second tab', 'slot-popup-3', ['v1', 'v2'], '325x70'],
+  ])('%s: the last minimum size before the notice is right', async (_name, label, ids, want) => {
+    const order: string[] = []
+    invokeMock.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'list_tabs') {
+        const tabs = ids.map(id => ({ id, name: id, named: true, expanded: false }))
+        return { label, window_id: `wid-${label}`, number: 2, tabs, active: 'v1', version: 1 }
+      }
+      if (cmd === 'get_view') {
+        const snap = slotSnap((args as { viewId: string }).viewId, 1)
+        return { ...snap, layout: { type: 'slot', id: `s-${snap.view_id}`, content: { type: 'settings', tab: 'general' } } }
+      }
+      if (cmd === 'window_frame') return FACTS
+      if (cmd === 'report_window_min_width') {
+        const { width, height } = args as { width: number; height: number }
+        order.push(`${width}x${height}`)
+      }
+      return undefined
+    })
+    reportFirstPaintMock.mockImplementation(() => void order.push('first-paint'))
+
+    render(<WindowLayout label={label} />)
+    await waitFor(() => expect(order[order.length - 1]).toBe('first-paint'))
+    expect(order[order.length - 2]).toBe(want)
+  })
+
   // Virtual time: how long the first screen takes to come up must not eat into the wait.
   it.each(['does not answer', 'is refused'])('if the report %s the notice goes out at the cap, not before', async how => {
     vi.useFakeTimers()

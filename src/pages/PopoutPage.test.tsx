@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // ── listen mock ──
@@ -59,6 +59,9 @@ vi.mock('../api/clientFactory', async importOriginal => ({
 }))
 
 import type { Band } from '../../src-tauri/bindings/Band'
+import { useOpenedQuestion } from '../slots/settings/pcLink/openedQuestion'
+import { state as peerState } from '../slots/settings/pcLink/testing/dialogFixtures'
+import { usePeerStore } from '../store/peerStore'
 import PopoutPage from './PopoutPage'
 
 const POPUP_LABEL = 'slot-popup-1'
@@ -92,6 +95,23 @@ describe('PopoutPage (tab ownership model, ADR-0057)', () => {
     render(<PopoutPage />)
     // Old bug: window self-exit via a view:closed listener → double fire/re-entry.
     expect(listeners.has('view:closed')).toBe(false)
+  })
+})
+
+// ADR-0586 decision 2: main's popup asks what the daemon puts forward.
+it('shows the question a person opens in this window, and not the one the daemon puts forward', () => {
+  const question = {
+    ...{ request: 'q1', kind: 'acceptList', summary: '', agent_id: null, agent_name: null, origin: null, asked_at_ms: 0, expires_in_s: null },
+    ...{ title: '', heading: 'the list changed', lines: [], popup: true, waits_for_ready: false },
+  }
+  render(<PopoutPage />)
+  act(() => usePeerStore.getState().receive({ ...peerState(), requests: [question] }))
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+  act(() => useOpenedQuestion.getState().open())
+  expect(screen.getByRole('alertdialog', { name: 'the list changed' })).toBeTruthy()
+  act(() => {
+    useOpenedQuestion.getState().close()
+    usePeerStore.setState({ state: null })
   })
 })
 

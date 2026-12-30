@@ -30,21 +30,46 @@ pub struct StateFile {
     // ADR-0428
     #[serde(flatten)]
     pub panels: SavedPanels,
+    /// The size a person last gave a settings window; `None` = never, and the field is not written. A file without it still reads, so
+    /// `version` is not bumped (header 「Field addition rule」).
+    // ADR-0587
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings_window_size: Option<SavedSize>,
 }
 
-/// What a save writes besides the file header — the windows and the library screens' view state. A bare window list is a
-/// screen with the default view state.
+/// A logical inner window size.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SavedSize {
+    pub w: f64,
+    pub h: f64,
+}
+
+impl From<(f64, f64)> for SavedSize {
+    fn from((w, h): (f64, f64)) -> Self {
+        SavedSize { w, h }
+    }
+}
+
+impl From<SavedSize> for (f64, f64) {
+    fn from(size: SavedSize) -> Self {
+        (size.w, size.h)
+    }
+}
+
+/// What a save writes besides the file header — the windows, the library screens' view state and the size of the settings window.
+/// A bare window list is a screen with the defaults of the other two.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Screen {
     pub windows: Vec<WindowEntry>,
     pub panels: SavedPanels,
+    pub settings_window_size: Option<SavedSize>,
 }
 
 impl From<Vec<WindowEntry>> for Screen {
     fn from(windows: Vec<WindowEntry>) -> Self {
         Screen {
             windows,
-            panels: SavedPanels::default(),
+            ..Screen::default()
         }
     }
 }

@@ -12,6 +12,7 @@ use tauri::{
     WebviewWindowBuilder, Window,
 };
 
+use crate::layout::labels::is_popup_label;
 use crate::layout::zoom::zoom_factor;
 use crate::layout::{
     LayoutState, MoveFailed, MoveStep, WindowAttrs, WindowBounds, WindowPlace, WindowPlacement,
@@ -19,7 +20,8 @@ use crate::layout::{
 };
 use crate::pc::windows::popout::POPOUT_DEFAULT_SIZE;
 use crate::state::landing::{
-    land, resolve_place, saved_bounds, usable_size, Fallback, Landing, MonitorArea,
+    land, land_popout, resolve_place, saved_bounds, usable_size, Asking, Desk, Display, Fallback,
+    Landing, MonitorArea, PhysicalRect, SettingsWindows,
 };
 use crate::state::restore::RestoreWindows;
 use crate::theme::ThemeControl;
@@ -140,7 +142,7 @@ pub trait PopoutWindows {
 
 struct TauriPopouts<'a> {
     app: &'a AppHandle,
-    monitors: &'a [MonitorArea],
+    settings: SettingsWindows,
 }
 
 impl PopoutWindows for TauriPopouts<'_> {
@@ -149,7 +151,10 @@ impl PopoutWindows for TauriPopouts<'_> {
     }
 
     fn open(&mut self, label: &str, attrs: WindowAttrs) -> Result<(), String> {
-        open_popout(self.app, label, attrs, self.monitors)
+        // It is in the model already, so its first events are recorded while it is still being placed.
+        sized_by_shell(self.app, label, || {
+            open_popout(self.app, label, attrs, &self.settings)
+        })
     }
 
     fn close(&mut self, label: &str) {
@@ -275,24 +280,24 @@ pub(crate) fn restore_windows(
     exiting: &dyn Fn() -> bool,
 ) -> Result<(), MainWindowFailed> {
     let monitors = monitors(app);
-    let main = match layout.0.lock() {
-        Ok(mgr) => mgr.window_attrs(MAIN_WINDOW_LABEL).ok(),
+    let (main, settings) = match layout.0.lock() {
+        Ok(mgr) => (
+            mgr.window_attrs(MAIN_WINDOW_LABEL).ok(),
+            SettingsWindows::of(&mgr),
+        ),
         Err(_) => {
             tracing::debug!(
                 module = "state",
                 "the layout lock is poisoned, so the main window position is not applied"
             );
-            None
+            (None, SettingsWindows::default())
         }
     };
     open_boot_windows(
         static_window(main, &monitors),
         |window| open_static(app, env, window),
         layout,
-        &mut TauriPopouts {
-            app,
-            monitors: &monitors,
-        },
+        &mut TauriPopouts { app, settings },
         themes,
         exiting,
     )
@@ -414,16 +419,14 @@ fn confirm_created(
     })
 }
 
-/// Open one restored popout window — the saved placement (the label's default if it overlaps no monitor) · maximize · the first placement record. The window must already be in the model (the record writes into that entry).
+/// Open one restored popout window — the saved placement ([`land_popout`]; none = the label's default) · maximize · the first placement record. The window must already be in the model (the record writes into that entry).
 fn open_popout(
     app: &AppHandle,
     label: &str,
     attrs: WindowAttrs,
-    monitors: &[MonitorArea],
+    settings: &SettingsWindows,
 ) -> Result<(), String> {
-    let saved = attrs.bounds.and_then(|bounds| {
-        land(label, bounds, monitors, Fallback::DefaultPlace).map(|at| (bounds, at))
-    });
+    let saved = land_popout(label, attrs.bounds, settings, &desk(app));
     let built = crate::pc::windows::popout::build_runtime_window(
         app,
         label,
@@ -657,10 +660,31 @@ pub(crate) fn move_window(
         }
         None => None,
     };
-    if pos.is_some() || size.is_some() {
-        leave_full_screen_first(app, &window);
+    sized_by_shell(app, label, || {
+        if pos.is_some() || size.is_some() {
+            leave_full_screen_first(app, &window);
+        }
+        move_steps(&window, pos, size)
+    })
+}
+
+/// Runs `give`, in which the shell gives window `label` a size, and reads what the window got: none of it counts as a person's resize (`crate::layout::settings_window`). Only a settings window is marked and read. ★Every setter that gives a pop-out already in the model another size runs in here★ (a new one's first read counts as the shell's by itself); undoing a maximize and leaving full screen do not, for they return to a size already known. What the window got is not read while its maximize is deferred ([`record`]): the next read at normal state counts then. Do not call it holding any lock.
+// ADR-0587
+pub(crate) fn sized_by_shell<T>(app: &AppHandle, label: &str, give: impl FnOnce() -> T) -> T {
+    let mark = |on: bool| {
+        app.try_state::<LayoutState>()
+            .is_some_and(|layout| sync::lock(&layout.0).set_shell_sizing(label, on))
+    };
+    let settings = mark(true);
+    let given = give();
+    if settings {
+        // Off the main thread the setters are only queued; this read waits for them.
+        if let Some(window) = app.get_webview_window(label) {
+            record(&window.as_ref().window());
+        }
     }
-    move_steps(&window, pos, size)
+    mark(false);
+    given
 }
 
 // The size (logical) used to measure overlap for a move that chose no size — the window's size after the move. The popout default size would decide a smaller window overlaps and place it off-screen. The model's normal-placement size comes first (a maximized window's getter gives the maximized size, but the position setter lowers the maximize and it returns to normal size — F8); not in the model → the current inner size. The layout lock only reads the value and releases it at once — the getter is outside it (module header).
@@ -878,6 +902,10 @@ impl RestoreWindows for TauriRestoreWindows {
         monitors(&self.app)
     }
 
+    fn desk(&self) -> Desk {
+        desk(&self.app)
+    }
+
     fn open_hidden(
         &self,
         label: &str,
@@ -1031,18 +1059,19 @@ pub(crate) fn foreground_is_ours(app: &AppHandle) -> bool {
     })
 }
 
+fn whole_monitor(m: &tauri::Monitor) -> MonitorArea {
+    MonitorArea {
+        x: m.position().x,
+        y: m.position().y,
+        w: m.size().width,
+        h: m.size().height,
+        scale: m.scale_factor(),
+    }
+}
+
 pub(crate) fn monitors(app: &AppHandle) -> Vec<MonitorArea> {
     match app.available_monitors() {
-        Ok(list) => list
-            .iter()
-            .map(|m| MonitorArea {
-                x: m.position().x,
-                y: m.position().y,
-                w: m.size().width,
-                h: m.size().height,
-                scale: m.scale_factor(),
-            })
-            .collect(),
+        Ok(list) => list.iter().map(whole_monitor).collect(),
         Err(e) => {
             tracing::warn!(
                 module = "state",
@@ -1052,6 +1081,86 @@ pub(crate) fn monitors(app: &AppHandle) -> Vec<MonitorArea> {
             Vec::new()
         }
     }
+}
+
+/// The monitors with their work areas, and the border of our windows. The border is read from any of them at normal size, for its logical size is the same in each; with none (every one maximized or in full screen) it is 0, and the visible window then stands half a border off. Call it holding no lock.
+pub(crate) fn desk(app: &AppHandle) -> Desk {
+    let list = app.available_monitors().unwrap_or_else(|e| {
+        tracing::warn!(module = "state", error = %e, "could not read the monitor list — a settings window opens at the default position");
+        Vec::new()
+    });
+    let primary = app.primary_monitor().ok().flatten();
+    Desk {
+        primary: primary
+            .and_then(|primary| list.iter().position(|m| m.position() == primary.position()))
+            .unwrap_or(0),
+        displays: list
+            .iter()
+            .map(|m| {
+                let work = m.work_area();
+                Display {
+                    monitor: whole_monitor(m),
+                    work: MonitorArea {
+                        x: work.position.x,
+                        y: work.position.y,
+                        w: work.size.width,
+                        h: work.size.height,
+                        scale: m.scale_factor(),
+                    },
+                }
+            })
+            .collect(),
+        frame: app
+            .webview_windows()
+            .into_iter()
+            .filter(|(label, _)| label == MAIN_WINDOW_LABEL || is_popup_label(label))
+            .find_map(|(_, window)| frame_of(&window.as_ref().window()))
+            .unwrap_or_default(),
+    }
+}
+
+fn frame_of(window: &Window) -> Option<(f64, f64)> {
+    let normal = !window.is_minimized().ok()?
+        && !window.is_maximized().ok()?
+        && !window.is_fullscreen().ok()?;
+    let scale = window.scale_factor().ok()?;
+    let (outer, inner) = (window.outer_size().ok()?, window.inner_size().ok()?);
+    let border = |outer: u32, inner: u32| f64::from(outer.saturating_sub(inner)) / scale;
+    (normal && scale > 0.0).then(|| {
+        (
+            border(outer.width, inner.width),
+            border(outer.height, inner.height),
+        )
+    })
+}
+
+/// Window `over` as a settings window is asked from it; `normal` = its normal place in the model. Call it holding no lock.
+pub(crate) fn asking(app: &AppHandle, over: Option<&str>, normal: Option<WindowBounds>) -> Asking {
+    let unseen = normal.map_or(Asking::Nowhere, Asking::Unseen);
+    let Some(window) = over.and_then(|label| app.get_webview_window(label)) else {
+        return unseen;
+    };
+    let read = || {
+        if !window.is_visible()? || window.is_minimized()? {
+            return Ok(unseen);
+        }
+        let (at, size) = (window.outer_position()?, window.outer_size()?);
+        let rect = PhysicalRect {
+            x: f64::from(at.x),
+            y: f64::from(at.y),
+            w: f64::from(size.width),
+            h: f64::from(size.height),
+        };
+        Ok::<_, tauri::Error>(if window.is_maximized()? || window.is_fullscreen()? {
+            Asking::Filling(rect)
+        } else {
+            Asking::Shown(rect)
+        })
+    };
+    read().unwrap_or_else(|e| {
+        tracing::warn!(module = "state", label = window.label(), error = %e, "could not read the window the settings are asked from — using its last normal position");
+        unseen
+    })
 }
 
 /// One set of window getters. `None` if the minimized · maximized · full screen state cannot be read (do not record — the placement during minimize would be recorded as the normal placement). Call it holding no lock.
@@ -1072,11 +1181,12 @@ fn read(window: &Window) -> Option<WindowPlacement> {
             return None;
         }
     };
-    let bounds = (|| {
+    let (scale, bounds) = (|| {
         let scale = window.scale_factor()?;
         let at = window.outer_position()?;
         let size = window.inner_size()?;
-        Ok::<_, tauri::Error>(saved_bounds(at.x, at.y, size.width, size.height, scale))
+        let bounds = saved_bounds(at.x, at.y, size.width, size.height, scale);
+        Ok::<_, tauri::Error>((scale, bounds))
     })()
     .unwrap_or_else(|e| {
         tracing::debug!(
@@ -1085,12 +1195,13 @@ fn read(window: &Window) -> Option<WindowPlacement> {
             error = %e,
             "could not read the window position · size — not recording this position"
         );
-        None
+        (1.0, None)
     });
     Some(WindowPlacement {
         minimized,
         maximized,
         fullscreen,
+        scale,
         bounds,
     })
 }
@@ -1177,6 +1288,7 @@ mod tests {
                     minimized: false,
                     maximized,
                     fullscreen: false,
+                    scale: 1.0,
                     bounds: Some(at),
                 };
                 mgr.observe_window_placement("slot-popup-2", seen).unwrap();

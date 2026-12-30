@@ -56,6 +56,7 @@ const asked: PeerStateRequest = {
   heading: 'Allow it?',
   lines: [],
   popup: true,
+  waits_for_ready: false,
 }
 
 function rowsOf(...names: string[]): PeerAgents {

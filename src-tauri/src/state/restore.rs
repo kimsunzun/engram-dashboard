@@ -10,7 +10,7 @@ use ts_rs::TS;
 
 use super::boot_plugin::{report_restore_warning, ResolveResult, StateSession};
 use super::convert::{RestoreWarning, Restored};
-use super::landing::{land, Fallback, Landing, MonitorArea};
+use super::landing::{land, land_popout, Desk, Fallback, Landing, MonitorArea, SettingsWindows};
 use super::schema::{StateFile, WindowKind};
 use crate::layout::manager::WindowLabel;
 use crate::layout::{
@@ -485,7 +485,12 @@ impl fmt::Display for AnswerError {
 pub trait RestoreWindows: Send + Sync {
     fn app_has_focus(&self) -> bool;
     fn monitors(&self) -> Vec<MonitorArea>;
-    /// Create popout `label` hidden and place it at `at` (saved normal placement · its monitor; `None` = the label's default). `Err` = no window (any deferral set was withdrawn too).
+    /// The monitors with their work areas, for the settings window among the restored ones. Default = [`Self::monitors`], each counted whole.
+    // ADR-0587
+    fn desk(&self) -> Desk {
+        Desk::of_monitors(self.monitors())
+    }
+    /// Create popout `label` hidden and place it at `at` (normal placement as [`land_popout`] gives it · its monitor; `None` = the label's default). `Err` = no window (any deferral set was withdrawn too).
     /// `zoom_level` = that of the copy's window (ADR-0578).
     /// `maximized` defers the copy's maximize until the window is first shown — maximizing a hidden window shows then hides it. While deferred the window's placement is not recorded ([`Self::record_placement`] · `Moved` · `Resized`); the show (`set_shown` `true` · the tray show) applies the maximize and clears it, and destruction clears it. Set the deferral before creating the window: if set after, a close of a window the tray 「Show」 revealed in between passes destruction cleanup before the deferral and it stays.
     fn open_hidden(
@@ -550,7 +555,7 @@ struct Committed {
 }
 
 struct Desktop {
-    monitors: Vec<MonitorArea>,
+    desk: Desk,
     app_had_focus: bool,
 }
 
@@ -651,7 +656,7 @@ impl RestoreCoordinator {
         // Focus is read before touching any window (before ②): read after a hidden-built popout (`focused(true)`) took focus, it could miss that another app was in front before the answer (defensive — [unverified — inference]).
         let desktop = Desktop {
             app_had_focus: ports.windows.app_has_focus(),
-            monitors: ports.windows.monitors(),
+            desk: ports.windows.desk(),
         };
         // A new popout is created before entering the model so its background · first theme · first pull are decided in advance from the copy's window theme — else it paints once with the global theme. After commit the model answers, so it is withdrawn on success or failure alike.
         // ADR-0265
@@ -663,15 +668,18 @@ impl RestoreCoordinator {
                 ports.themes.unstage(label);
             }
         };
-        let created =
-            match open_hidden_popouts(ports.windows.as_ref(), &prepared.popouts, &desktop.monitors)
-            {
-                Ok(created) => created,
-                Err(reason) => {
-                    unstage(&prepared.popouts);
-                    return Err(reason);
-                }
-            };
+        let created = match open_hidden_popouts(
+            ports.windows.as_ref(),
+            &prepared.popouts,
+            &SettingsWindows::of(&prepared.layout),
+            &desktop.desk,
+        ) {
+            Ok(created) => created,
+            Err(reason) => {
+                unstage(&prepared.popouts);
+                return Err(reason);
+            }
+        };
 
         let Prepared {
             layout,
@@ -704,6 +712,8 @@ impl RestoreCoordinator {
         warnings.iter().for_each(report_restore_warning);
         // ADR-0428: accepting the copy brings back its library view state too (`adopt_restored` takes it).
         layout.restore_panels(copy.file.panels.clone());
+        // ADR-0587
+        layout.restore_settings_window_size(copy.file.settings_window_size.map(Into::into));
         if let Some(RestoreWarning::Internal(reason)) = warnings
             .iter()
             .find(|w| matches!(w, RestoreWarning::Internal(_)))
@@ -803,12 +813,12 @@ impl RestoreCoordinator {
             layouts,
             tabs,
         } = committed;
-        let monitors = desktop.monitors.as_slice();
+        let monitors = desktop.desk.monitors();
         crate::layout::apply::announce(ports.events.as_ref(), &layouts, &tabs);
 
         let windows = ports.windows.as_ref();
         let main_at = main.bounds.and_then(|bounds| {
-            land(MAIN_WINDOW_LABEL, bounds, monitors, Fallback::StayPut).map(|at| (bounds, at))
+            land(MAIN_WINDOW_LABEL, bounds, &monitors, Fallback::StayPut).map(|at| (bounds, at))
         });
         windows.place_main(main_at, main.maximized, main.zoom_level);
         // If the copy's placement was discarded or could not be applied, the model holds a placement the window never went to — align it to the current one. If main's maximize could not be applied, main is not recorded (the deferral stays — `place_main`).
@@ -874,13 +884,12 @@ impl RestoreCoordinator {
 fn open_hidden_popouts(
     windows: &dyn RestoreWindows,
     popouts: &[(WindowLabel, WindowAttrs)],
-    monitors: &[MonitorArea],
+    settings: &SettingsWindows,
+    desk: &Desk,
 ) -> Result<Vec<WindowLabel>, String> {
     let mut created = Vec::new();
     for (label, attrs) in popouts {
-        let at = attrs.bounds.and_then(|bounds| {
-            land(label, bounds, monitors, Fallback::DefaultPlace).map(|at| (bounds, at))
-        });
+        let at = land_popout(label, attrs.bounds, settings, desk);
         if let Err(e) = windows.open_hidden(label, at, attrs.maximized, attrs.zoom_level) {
             destroy_all(windows, &created, Leftover::HiddenRestored);
             return Err(format!(
@@ -997,6 +1006,7 @@ mod tests {
             hash: hash.into(),
             file: StateFile {
                 panels: Default::default(),
+                settings_window_size: None,
                 version: STATE_VERSION,
                 saved_at_ms: 1234,
                 clean_exit: false,
@@ -1411,7 +1421,7 @@ mod tests {
 
     // ── Restore coordinator ──
 
-    use crate::layout::{tree, TabName, WindowPlacement};
+    use crate::layout::{tree, SlotContent, TabName, WindowPlacement};
     use crate::settings::SettingsService;
     use crate::state::convert::to_persisted;
     use crate::theme::{EffectiveThemes, ThemeWindows, UiSettingsPayload};
@@ -1434,6 +1444,7 @@ mod tests {
             minimized: false,
             maximized,
             fullscreen: false,
+            scale: 1.0,
             bounds: Some(bounds),
         }
     }
@@ -1490,6 +1501,7 @@ mod tests {
             hash: "h".into(),
             file: StateFile {
                 panels: Default::default(),
+                settings_window_size: None,
                 version: STATE_VERSION,
                 saved_at_ms: 1,
                 clean_exit: false,
@@ -1520,6 +1532,8 @@ mod tests {
         opened_with: Mutex<Vec<(String, String)>>,
         /// The zoom level each window was given, in order.
         zoomed: Mutex<Vec<(String, i8)>>,
+        /// The place each hidden popout was opened at.
+        opened_at: Mutex<Vec<Option<WindowBounds>>>,
     }
 
     impl FakeWindows {
@@ -1598,6 +1612,10 @@ mod tests {
                 ));
                 self.deferred.lock().unwrap().push(label.into());
             }
+            self.opened_at
+                .lock()
+                .unwrap()
+                .push(at.map(|(bounds, _)| bounds));
             self.note(format!(
                 "open_hidden {label} at={} in_model={}",
                 at.is_some(),
@@ -2018,6 +2036,51 @@ mod tests {
                 CrashCopyStatus::Answered
             )))
         ));
+    }
+
+    // ADR-0587
+    #[test]
+    fn an_accept_pulls_the_copys_settings_window_in_and_takes_its_remembered_size() {
+        let mut previous = ViewManager::new();
+        let view = previous.create_window("slot-popup-90").unwrap();
+        let slot = first_slot(&previous, view);
+        let content = SlotContent::Settings {
+            tab: "general".to_string(),
+        };
+        previous.set_slot_content(view, slot, content).unwrap();
+        previous
+            .observe_window_placement(
+                "slot-popup-90",
+                seen(false, rect(1800.0, 900.0, 970.0, 750.0)),
+            )
+            .unwrap();
+        let mut copy = copy_of(to_persisted(&previous));
+        copy.file.settings_window_size = Some((1000.0, 700.0).into());
+
+        for accept in [false, true] {
+            let rig = Rig::new(None);
+            rig.attach();
+            let live = Some((1300.0, 900.0));
+            rig.layout
+                .0
+                .lock()
+                .unwrap()
+                .restore_settings_window_size(live);
+            rig.service
+                .set_boot(Some(copy.clone()), StateFileStatus::Ok, true);
+            rig.coordinator.answer(accept).expect("answer");
+
+            let remembered = rig.layout.0.lock().unwrap().settings_window_size();
+            let opened = rig.windows.opened_at.lock().unwrap().clone();
+            if accept {
+                // The fake's one monitor counts whole: 1920 x 1080.
+                assert_eq!(opened, [Some(rect(950.0, 330.0, 970.0, 750.0))]);
+                assert_eq!(remembered, Some((1000.0, 700.0)));
+            } else {
+                assert!(opened.is_empty());
+                assert_eq!(remembered, live, "a declined copy leaves this run's size");
+            }
+        }
     }
 
     /// Acceptance pushes the copy's window theme: main is up and a new popout may have pulled its first (global) value before entering the model. Pushed before the show, outside the layout lock.

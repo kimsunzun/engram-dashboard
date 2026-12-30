@@ -221,12 +221,13 @@ function profile(id: string, displayName: string | null): AgentProfile {
 }
 
 /** A peer state for the PC connection tab; daemon-written text is Korean, as the daemon writes it in the Korean UI. */
-function peerFixture(o: { endpoint?: string; enabled?: boolean; lan?: boolean; filled?: boolean }): PeerState {
+function peerFixture(o: { endpoint?: string; enabled?: boolean; lan?: boolean; filled?: boolean; state?: string }): PeerState {
   const id = (c: string) => c.repeat(64)
   const now = Date.now()
   const filled = o.filled === true
   return {
-    state: filled ? 'list_changed_outside' : 'ready',
+    state: o.state ?? (filled ? 'list_changed_outside' : 'ready'),
+    retrying: false,
     reason: null,
     id: id('a'),
     addresses: [],
@@ -245,6 +246,7 @@ function peerFixture(o: { endpoint?: string; enabled?: boolean; lan?: boolean; f
     name: 'desk-home',
     endpoint: filled ? 'error' : (o.endpoint ?? 'up'),
     endpoint_error: filled ? 'bind: 47120' : null,
+    endpoint_reason: null,
     pcs: filled
       ? ['online', 'refused', 'offline', 'version_mismatch'].map((online, i) => ({
           id: id(String(i)),
@@ -264,11 +266,11 @@ function peerFixture(o: { endpoint?: string; enabled?: boolean; lan?: boolean; f
           {
             request: 'r1', kind: 'add', summary: '', agent_id: '6f1c2a90-0000-4000-8000-000000000001', agent_name: '"builder"', origin: null,
             asked_at_ms: 0, expires_in_s: 100, title: 'Engram — 승인 필요', // hangul-ok
-            heading: '에이전트 「builder」에서 PC 「회사PC」를 추가하도록 허용하시겠습니까?', lines: ['승인하면 연결됩니다.'], popup: false, // hangul-ok
+            heading: '에이전트 「builder」에서 PC 「회사PC」를 추가하도록 허용하시겠습니까?', lines: ['승인하면 연결됩니다.'], popup: false, waits_for_ready: true, // hangul-ok
           },
           {
             request: 's1', kind: 'acceptList', summary: '', agent_id: null, agent_name: null, origin: null, asked_at_ms: 0, expires_in_s: null,
-            title: 'Engram — 승인 필요', heading: '신뢰 PC 목록을 받아들이시겠습니까?', lines: [], popup: false, // hangul-ok
+            title: 'Engram — 승인 필요', heading: 'PC 목록이 Engram 밖에서 바뀌었습니다', lines: [], popup: false, waits_for_ready: false, // hangul-ok
           },
         ]
       : [],
@@ -478,25 +480,32 @@ describe('Korean render shows no English table text', () => {
     expectNoEnglish()
   })
 
-  // ADR-0463 · ADR-0506: the PC connection tab — a fresh install (switch and methods off, the turn-on hint), and every section filled:
+  // ADR-0463 · ADR-0506: the PC connection tab — a fresh install (switch and methods off, their groups off), and every section filled:
   //   an agent request, a system question, each row state of the other PCs, a nearby PC and a PC asking to connect, a link error, and the new-ID-key confirm open.
   it.each<[string, () => PeerState]>([
     ['a fresh install', () => peerFixture({ endpoint: 'off', enabled: false, lan: false })],
     ['every section filled', () => peerFixture({ filled: true })],
-  ])('PcConnectionTab — %s', async (_name, make) => {
+    ['every section filled, nothing blocked', () => ({ ...peerFixture({ filled: true }), state: 'ready' })],
+  ])('PcConnectionTab — %s', async (name, make) => {
     client.peerState = make()
     usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
     render(<PcConnectionTab />)
     await waitFor(() => expect(document.querySelector('[data-testid="pc-switch-section"]')).not.toBeNull())
     expectNoEnglish()
+    if (name.endsWith('nothing blocked')) {
+      fireEvent.click(document.querySelector('[data-testid="pc-asking-review"]') as HTMLElement)
+      expect(document.querySelector('[data-knock]')).not.toBeNull()
+      expectNoEnglish()
+      fireEvent.click(document.querySelector('[data-testid="pc-asking-close"]') as HTMLElement)
+    }
     fireEvent.click(document.querySelector('[data-testid="pc-new-key"]') as HTMLElement)
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
     expectNoEnglish()
   })
 
-  // ADR-0463: the add dialog — the ID checks and the turn-on line, then waiting and no response (fake timers for the hold and the
+  // ADR-0463: the add dialog — the ID checks and why nothing links, then waiting and no response (fake timers for the hold and the
   //   wait) — and the edit dialog.
-  it('PcDialogs — the add dialog (an ID error, the turn-on line, connecting, no response)', async () => {
+  it('PcDialogs — the add dialog (an ID error, why nothing links, connecting, no response)', async () => {
     vi.useFakeTimers()
     try {
       const s = peerFixture({ endpoint: 'off' })
@@ -504,7 +513,7 @@ describe('Korean render shows no English table text', () => {
       const { rerender } = render(<PcDialogHost request={{ kind: 'add' }} state={s} onClose={() => {}} />)
       fireEvent.change(document.querySelector('[data-testid="pc-add-id"]') as HTMLElement, { target: { value: 'zz' } })
       expect(document.querySelector('[data-testid="pc-add-id-error"]')).not.toBeNull()
-      expect(document.querySelector('[data-testid="pc-add-turn-on"]')).not.toBeNull()
+      expect(document.querySelector('[data-testid="pc-add-not-linking"]')).not.toBeNull()
       expectNoEnglish()
       const up = peerFixture({})
       client.peerCommand.mockImplementation(async (name: string) =>
@@ -538,7 +547,7 @@ describe('Korean render shows no English table text', () => {
 
   // ADR-0518: a row's Remove… opens its confirm from the page.
   it('PcConnectionTab — a PC row with its remove confirm open', async () => {
-    const s = peerFixture({ filled: true })
+    const s = peerFixture({ filled: true, state: 'ready' })
     client.peerState = s
     usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
     render(<PcConnectionTab />)

@@ -34,8 +34,8 @@ use std::time::UNIX_EPOCH;
 
 use engram_dashboard_protocol::{
     PeerAgents, PeerAgentsPc, PeerState, PeerStateAgent, PeerStateChange, PeerStateDetail,
-    PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc, PeerStatePhone,
-    PeerStateRequest,
+    PeerStateEndpointReason, PeerStateKnock, PeerStateNearby, PeerStateNetwork, PeerStatePc,
+    PeerStatePhone, PeerStateRequest,
 };
 use engram_dashboard_transport::iroh::LinkPath;
 
@@ -45,8 +45,8 @@ use engram_dashboard_command::{
 };
 
 use super::approvals::{
-    apply, quote, Answered, Applied, Approvals, Change, Decision, KeyChange, Kind, Moved,
-    NetworkPatch, NoRequest, PendingRow, Refusal, Requested, TrustOps, MAX_PENDING,
+    apply, quote, Answered, Applied, Approvals, Change, Decision, Kind, Moved, NetworkPatch,
+    NoRequest, PendingRow, PutOff, Refusal, Requested, TrustOps, MAX_PENDING,
 };
 pub(crate) use super::approvals::{PeerCaller, Requester};
 use super::book::{Online, Warning};
@@ -56,8 +56,8 @@ use super::interfaces::{cached_interface_ips, my_addresses};
 use super::runtime::{
     EndpointError, EndpointView, LinkSettings, PeerRow, PeerSnapshot, PhoneRow, Redialed,
 };
-use super::store::{NotRunning, PeerEdit, PeerError, PeerStatus};
-use super::trusted::{check_name, Helper, Permission, TrustedPeer};
+use super::store::{Blocked, ListUnderNewKey, NotRunning, PeerEdit, PeerError, PeerStatus};
+use super::trusted::{check_name, Field, Helper, Invalid, Permission, TrustedPeer};
 use super::wire::{AgentState, DuplicateKind};
 use crate::peer_state::Reader;
 
@@ -74,8 +74,9 @@ declare_commands! {
     //   fields, `put_off` and `presentation` (ADR-0549), which `peer.approve` / `peer.deny` take back; `peer.deny` answers `put_off` for
     //   a question only put off; `pcs[].route` · `address_in_use`; `peer.setNetwork --enabled true` turns Local network on
     //   (ADR-0548). v6: `phone.*` (ADR-0552, ADR-0553); `peer.list` carries `phone_access`, `phones` and `knocks[].kind`;
-    //   a request row carries `takes_yes`.
-    catalog_version: 6;
+    //   a request row carries `takes_yes`. v7: `put_off` is a word (later | run) and a system question stays listed after every no;
+    //   `waits_for_ready`, `retrying`, `endpoint_reason` (ADR-0586).
+    catalog_version: 7;
 
     /// This PC's network settings — the switch and the four connection methods; a method switched off keeps its value.
     struct PeerNetworkRow {
@@ -190,8 +191,8 @@ declare_commands! {
         title: String,
         heading: String,
         lines: Vec<String>,
-        /// The one request the app shows as its popup now — at most one; the others wait for it, or for their kind's pace (one new
-        /// showing per kind per minute, shared with the OS dialog).
+        /// The one request the app shows as its popup now — at most one. The agents' requests that wait when a popup comes up follow each other;
+        /// then none comes up for a minute (an OS dialog: one per kind a minute).
         popup: bool,
         /// The same question in fields: who wants to do what.
         title_text: Option<String>,
@@ -202,13 +203,27 @@ declare_commands! {
         details: Vec<PeerDetailRow>,
         /// The full ID the user has to compare.
         compare_id: Option<String>,
-        /// The user put the question off; it is asked again after about 10 minutes.
-        put_off: bool,
+        /// The user put this question off: later (asked again after about 10 minutes) | run (not again until the daemon restarts). It still
+        /// waits and can be answered; absent = not put off.
+        put_off: Option<String>,
+        /// An agent's request the state blocks: the user is asked once the state is ready. Until then peer.approve refuses it (it stays) and
+        /// peer.deny works.
+        waits_for_ready: bool,
         /// The number of this asking — `peer.approve` / `peer.deny --presentation` answers exactly it. A new one is drawn when the
         /// question is put off and when it is asked again.
         presentation: Option<u64>,
         /// Whether `peer.approve` can apply it now — false: it would be refused, `notes` say why (the other answers stand).
         takes_yes: bool,
+    }
+
+    /// Why the endpoint does not run, where it is known.
+    struct PeerEndpointReason {
+        /// bad_server | port_in_use.
+        reason: String,
+        /// bad_server: whose address, relay | address_lookup.
+        field: Option<String>,
+        /// port_in_use: the port another program holds.
+        port: Option<u16>,
     }
 
     /// The peer area in one query — this PC's ID, name and direct addresses, the network settings, the endpoint, every trusted PC with
@@ -225,6 +240,8 @@ declare_commands! {
         /// ready | not_started | no_identity | key_unreadable | key_transient | adopt_or_fresh | identity_in_use | list_refused |
         /// list_changed_outside | list_corrupt | unavailable.
         state: String,
+        /// The daemon tries again by itself to get out of that state.
+        retrying: bool,
         reason: Option<String>,
         id: Option<String>,
         addresses: Vec<String>,
@@ -235,6 +252,7 @@ declare_commands! {
         /// off | up | error.
         endpoint: String,
         endpoint_error: Option<String>,
+        endpoint_reason: Option<PeerEndpointReason>,
         pcs: Vec<PeerPcRow>,
         /// Allow phones to connect.
         phone_access: bool,
@@ -366,8 +384,9 @@ declare_commands! {
     } errors [CONFLICT];
 
     /// Approves a waiting request — a human only. `--start_fresh true` answers the adopt request with a fresh identity instead. A new-key
-    /// request whose operation changed since it was asked (the adopt question opened or was answered), or a network request that would now
-    /// put something into use its question did not show, applies nothing: CONFLICT, and it is asked again under a new request id.
+    /// request asked while this PC had another ID, or a network request that would now
+    /// put something into use its question did not show, applies nothing: CONFLICT, and it is asked again under a new request id. While the state
+    /// blocks changes, an agent's request is refused with reason blocked and still waits.
     #[effect(Write)]
     #[since(1)]
     "peer.approve" => args PeerApproveArgs {
@@ -389,7 +408,8 @@ declare_commands! {
     } errors [NOT_FOUND, CONFLICT];
 
     /// Denies a waiting request — a human only. `--stop_asking true` also refuses that agent's requests until the daemon restarts. The
-    /// trusted-list question is only put off: it stays listed and is asked again after about 10 minutes, unless `--stop_asking true`.
+    /// trusted-list and adopt questions are only put off and stay listed: the first is asked again after about 10 minutes, unless
+    /// `--stop_asking true`; the second not until the daemon restarts.
     #[effect(Write)]
     #[since(1)]
     "peer.deny" => args PeerDenyArgs {
@@ -762,7 +782,7 @@ impl PeerCommands {
                         }),
                         Ok(Answered::Reasked { now, again }) => Err(reasked(now, again)),
                         Ok(Answered::Failed(e)) => Err(applied_failed(e)),
-                        Ok(Answered::Denied | Answered::PutOff) => {
+                        Ok(Answered::Denied | Answered::PutOff(_)) => {
                             Err(CommandError::internal("an approval was recorded as a deny"))
                         }
                         Err(missing) => Err(no_request(&args.request, missing)),
@@ -781,7 +801,14 @@ impl PeerCommands {
                         Decision::Deny
                     };
                     match a.answer(args.request.trim(), decision, args.presentation) {
-                        Ok(Answered::PutOff) => Ok(PeerDenyOk {
+                        Ok(Answered::PutOff(PutOff::Run)) => Ok(PeerDenyOk {
+                            outcome: "denied".to_string(),
+                            message: format!(
+                                "request {} is not asked again until the daemon restarts — it stays listed and can still be answered; nothing was changed",
+                                quote(args.request.trim())
+                            ),
+                        }),
+                        Ok(Answered::PutOff(PutOff::Later)) => Ok(PeerDenyOk {
                             outcome: "put_off".to_string(),
                             message: format!(
                                 "put off request {} — it still waits and is asked again after about 10 minutes (--stop_asking true: not again until the daemon restarts); nothing was changed",
@@ -845,9 +872,12 @@ impl PeerCommands {
         caller: &PeerCaller,
     ) -> Result<PeerCall, CommandError> {
         self.ensure_identity();
+        // Read before the table takes the arguments.
+        let no_text = field_without_text(name, args);
         match caller {
             PeerCaller::Agent(agent) => {
-                if let Some(answer) = self.gate(name, args, agent)? {
+                let gated = self.gate(name, args, agent);
+                if let Some(answer) = gated.map_err(|e| name_the_field(e, no_text))? {
                     return Ok(PeerCall::Answered(answer));
                 }
             }
@@ -868,6 +898,8 @@ impl PeerCommands {
             .table
             .call(name, args)
             .ok_or_else(|| CommandError::internal(format!("'{name}' is not in the peer table")))?;
+        let run: CommandFuture =
+            Box::pin(async move { run.await.map_err(|e| name_the_field(e, no_text)) });
         Ok(PeerCall::Run(match (ignored, phone_change) {
             (Some(pc), _) => log_ignore(run, caller, pc),
             (None, Some(change)) => change.logged(run),
@@ -1024,6 +1056,58 @@ fn parse<T: serde::de::DeserializeOwned>(args: &serde_json::Value) -> Result<T, 
     serde_json::from_value(args.clone()).map_err(|e| CommandError::invalid_argument(e.to_string()))
 }
 
+/// The arguments that carry a value of a [`Field`], and whether the command needs them.
+fn value_arguments(name: &str) -> &'static [(&'static str, Field, bool)] {
+    match name {
+        ADD => &[
+            ("name", Field::Name, true),
+            ("address", Field::Address, false),
+        ],
+        EDIT => &[
+            ("new_name", Field::Name, false),
+            ("address", Field::Address, false),
+        ],
+        SET_NETWORK => &[
+            ("relay", Field::Relay, false),
+            ("address_lookup", Field::AddressLookup, false),
+            ("port", Field::Port, false),
+            ("lan_name", Field::LanName, false),
+        ],
+        PHONE_ADD => &[("name", Field::Name, true)],
+        PHONE_RENAME => &[("new_name", Field::Name, true)],
+        _ => &[],
+    }
+}
+
+/// The field whose value the arguments' parse refuses because it is no text (every one of these is a string on the wire).
+fn field_without_text(name: &str, args: &serde_json::Value) -> Option<Field> {
+    value_arguments(name)
+        .iter()
+        .find(|(argument, _, needed)| match args.get(argument) {
+            Some(serde_json::Value::String(_)) | None => false,
+            Some(serde_json::Value::Null) => *needed,
+            Some(_) => true,
+        })
+        .map(|(_, field, _)| *field)
+}
+
+/// `e` as a refusal of `no_text`'s value when it is the parse's: nothing else refuses such a call with this code and without a reason.
+fn name_the_field(e: CommandError, no_text: Option<Field>) -> CommandError {
+    match no_text {
+        Some(field) if e.code() == ErrorCode::InvalidArgument && e.args().is_none() => {
+            e.with_args(bad_value_args(field))
+        }
+        _ => e,
+    }
+}
+
+const BLOCKED: &str = "blocked";
+const LIST_NOT_WRITABLE: &str = "list_not_writable";
+const LINK_BUSY: &str = "link_busy";
+const BAD_VALUE: &str = "bad_value";
+const NAME_TAKEN: &str = "name_taken";
+const ALREADY_LISTED: &str = "already_listed";
+const OWN_ID: &str = "own_id";
 const LINK_OFF: &str = "link_off";
 const LINK_DOWN: &str = "link_down";
 const REASKED: &str = "reasked";
@@ -1035,9 +1119,57 @@ fn reason(word: &str) -> serde_json::Map<String, serde_json::Value> {
     serde_json::Map::from_iter([("reason".to_string(), word.into())])
 }
 
+fn bad_value_args(field: Field) -> serde_json::Map<String, serde_json::Value> {
+    let mut args = reason(BAD_VALUE);
+    args.insert("field".to_string(), field.word().into());
+    args
+}
+
+/// A value `field`'s own rule refuses.
+fn bad_value(field: Field, why: impl Into<String>) -> CommandError {
+    CommandError::invalid_argument(why).with_args(bad_value_args(field))
+}
+
+/// `word` with what kind of entry it is about.
+fn entry_args(word: &str, kind: Visitor) -> serde_json::Map<String, serde_json::Value> {
+    let mut args = reason(word);
+    args.insert("kind".to_string(), kind.word().into());
+    args
+}
+
+/// A refusal the state alone makes. ★Only for one that blocks★ ([`PeerStatus::blocks`]): the page leaves these refusals out while it says the state.
+fn blocked(status: &PeerStatus, why: impl Into<String>) -> CommandError {
+    let mut args = reason(BLOCKED);
+    args.insert("state".to_string(), state_word(status).into());
+    CommandError::of(ErrorCode::Conflict, why).with_args(args)
+}
+
+fn invalid(why: Invalid) -> CommandError {
+    let text = why.to_string();
+    match why {
+        Invalid::BadValue(bad) => bad_value(bad.field, text),
+        Invalid::NameTaken { kind, .. } => {
+            CommandError::invalid_argument(text).with_args(entry_args(NAME_TAKEN, kind))
+        }
+        Invalid::AlreadyListed { kind, .. } => {
+            CommandError::invalid_argument(text).with_args(entry_args(ALREADY_LISTED, kind))
+        }
+        Invalid::OwnId(kind) => {
+            CommandError::invalid_argument(text).with_args(entry_args(OWN_ID, kind))
+        }
+        Invalid::Other(_) => CommandError::invalid_argument(text),
+    }
+}
+
 /// A refusal of the peer state → the command error vocabulary.
 ///
 /// `args.reason` names the refusals a reader words by cause, set from typed values only, never from the message:
+/// - `blocked` with `state` (as `peer.list`'s) — the peer state refuses every change now; ★from nothing else★;
+/// - `bad_value` with `field` (`relay` | `address_lookup` | `port` | `lan_name` | `name` | `address`) — the field's own rule refuses the value;
+/// - `name_taken` · `already_listed` · `own_id` with `kind` (`pc` | `phone`) — what the list has under that name or ID; for `own_id` what was to be
+///   added;
+/// - `list_not_writable` — the state is ready and the list's file must not be written now; the detail says why;
+/// - `link_busy` — the peer link did not take a redial in time;
 /// - `link_off` — the link is not running and the saved settings have the switch or every connection method off;
 /// - `link_down` — it is not running for any other reason: never installed, endpoint failed, a status stop, a restart, its task gone,
 ///   or the daemon stopping;
@@ -1047,17 +1179,25 @@ fn reason(word: &str) -> serde_json::Map<String, serde_json::Value> {
 /// - `applied_failed` — an approved request used up whose apply failed, on whatever code this gives.
 ///
 /// Any other refusal carries no reason. A new word goes here and in the app's list together.
-// ADR-0519
+// ADR-0519, ADR-0586 decision 4
 fn refused(e: PeerError) -> CommandError {
     match e {
-        PeerError::Invalid(why) => CommandError::invalid_argument(why),
+        PeerError::Invalid(why) => invalid(why),
+        PeerError::Blocked(Blocked::State(status)) => blocked(&status, status.to_string()),
+        PeerError::Blocked(Blocked::Busy) => {
+            CommandError::of(ErrorCode::Conflict, Blocked::Busy.to_string())
+                .with_args(reason(LINK_BUSY))
+        }
+        PeerError::ListNotWritable(why) => {
+            CommandError::of(ErrorCode::Conflict, why).with_args(reason(LIST_NOT_WRITABLE))
+        }
         PeerError::NotFound(id) => CommandError::not_found(format!(
             "no trusted PC has the ID {id} — peer.list lists them"
         )),
         PeerError::PhoneNotFound(id) => CommandError::not_found(format!(
             "no phone on the list has the ID {id} — phone.list lists them"
         )),
-        PeerError::Blocked(why)
+        PeerError::Blocked(Blocked::Other(why))
         | PeerError::Conflict(why)
         | PeerError::NotOffered(why)
         | PeerError::NotAsShown(why) => CommandError::of(ErrorCode::Conflict, why),
@@ -1103,6 +1243,13 @@ fn no_request(request: &str, missing: NoRequest) -> CommandError {
             quote(request.trim())
         )),
         NoRequest::NotRunning => not_installed(),
+        NoRequest::Blocked(status) => blocked(
+            &status,
+            format!(
+                "request {} was not applied: the peer state blocks changes now ({status}) — nothing was changed, and it still waits (peer.list shows it); it can be approved once the state is ready",
+                quote(request.trim())
+            ),
+        ),
         NoRequest::NotAdopt => CommandError::invalid_argument(
             "start_fresh answers only the adopt request — approve or deny this one; the request still waits",
         ),
@@ -1119,20 +1266,26 @@ fn no_request(request: &str, missing: NoRequest) -> CommandError {
 
 /// The answer to an agent's gated call (ADR-0394 decision 4), in the command's declared answer shape.
 fn requested_answer(name: &str, requested: &Requested) -> Result<serde_json::Value, CommandError> {
-    // Dropped unanswered: `approvals.rs` `expire`, `consume`, `sync_edits`.
-    let goes = if name == EDIT {
-        "it also goes unanswered when it expires, the user stops your requests, or the PC is gone or already has the values"
+    // Dropped unanswered: `approvals.rs` `expire`, `consume`, `sync_edits`, `settle`.
+    let goes = match name {
+        EDIT => "it also goes unanswered when it expires, the user stops your requests, or the PC is gone or already has the values",
+        REGENERATE_KEY => "it also goes unanswered when it expires, the user stops your requests, or this PC gets a new ID while the peer state blocks the request",
+        _ => "it also goes unanswered when it expires or the user stops your requests",
+    };
+    // ADR-0586 decision 6
+    let asked = if requested.waits_for_ready {
+        "; the user is asked once the peer state is ready — it blocks changes now (peer.list state and actions)"
     } else {
-        "it also goes unanswered when it expires or the user stops your requests"
+        ""
     };
     let message = if requested.existing {
         format!(
-            "already requested — waiting for the user's approval (request {}); do not call again, peer.list shows it while it waits; {goes}",
+            "already requested — waiting for the user's approval (request {}){asked}; do not call again, peer.list shows it while it waits; {goes}",
             requested.id
         )
     } else {
         format!(
-            "requested — waiting for the user's approval (request {}); nothing changes until the user approves it, and peer.list shows it while it waits; {goes}",
+            "requested — waiting for the user's approval (request {}){asked}; nothing changes until the user approves it, and peer.list shows it while it waits; {goes}",
             requested.id
         )
     };
@@ -1178,8 +1331,20 @@ fn applied_message(applied: &Applied) -> String {
                 .old
                 .map(|old| format!(" (the old ID was {})", old.grouped()))
                 .unwrap_or_default();
+            let list = match &regenerated.list {
+                ListUnderNewKey::InUse => {
+                    "The trusted list and the network settings stay as they were.".to_string()
+                }
+                ListUnderNewKey::Waits => {
+                    "Peer links stay off until a human accepts the trusted list (peer.list says how)."
+                        .to_string()
+                }
+                ListUnderNewKey::NotWritten(why) => format!(
+                    "But the trusted list could not be signed with the new key ({why}), so peer links stay off until a human settles that (peer.list says how)."
+                ),
+            };
             format!(
-                "this PC's ID is now {}{old}. Every other PC must remove this PC's old ID and pair with the new one, and every phone must be given the new ID. Peer links stay off until a human accepts the trusted list again (peer.list shows the request).",
+                "this PC's ID is now {}{old}. Every other PC must remove this PC's old ID and pair with the new one, and every phone must be given the new ID. {list}",
                 regenerated.id.grouped()
             )
         }
@@ -1221,13 +1386,9 @@ fn id_change(applied: &Applied) -> Option<String> {
 /// The refusal of an approved request that would now do something else than it was asked as ([`Answered::Reasked`]).
 fn reasked(now: Moved, again: Result<Requested, Refusal>) -> CommandError {
     let (asked, would) = match now {
-        Moved::Key(KeyChange::Fresh) => (
-            "make a new key that replaces this PC's key",
-            "start fresh instead (a new ID and an empty trusted list), because an identity of this account was found under another machine id",
-        ),
-        Moved::Key(KeyChange::NewKey) => (
-            "start fresh instead of adopting",
-            "make a new key that replaces this PC's key instead, because the adopt question was answered",
+        Moved::Id => (
+            "make a new ID key for this PC",
+            "replace another ID than the one this PC had then, because its ID changed meanwhile",
         ),
         Moved::Network => (
             "change the network settings",
@@ -1274,11 +1435,12 @@ fn parse_id(text: &str) -> Result<PeerId, CommandError> {
 
 fn parse_address(text: &str) -> Result<SocketAddr, CommandError> {
     text.trim().parse::<SocketAddr>().map_err(|_| {
-        CommandError::invalid_argument(format!(
+        let why = format!(
             "address: {} is not ip:port (e.g. 192.168.0.7:{})",
             quote(text),
             super::trusted::RELEASE_DEFAULT_PORT
-        ))
+        );
+        bad_value(Field::Address, why)
     })
 }
 
@@ -1328,19 +1490,21 @@ fn not_listed(snapshot: &PeerSnapshot) -> CommandError {
 fn add_of(args: PeerAddArgs, snapshot: Option<&PeerSnapshot>) -> Result<TrustedPeer, CommandError> {
     let id = parse_id(&args.id)?;
     let name = args.name.trim().to_string();
-    check_name(&name).map_err(|why| CommandError::invalid_argument(format!("name: {why}")))?;
+    check_name(&name).map_err(|why| bad_value(Field::Name, format!("name: {why}")))?;
     let address = args.address.as_deref().map(parse_address).transpose()?;
     if let Some(snapshot) = snapshot {
         if snapshot.id == Some(id) {
             return Err(CommandError::invalid_argument(
                 "that is this PC's own ID — add the ID shown by peer.list on the other PC",
-            ));
+            )
+            .with_args(entry_args(OWN_ID, Visitor::Pc)));
         }
         if let Some(row) = snapshot.peers.iter().find(|row| row.peer.id == id) {
             return Err(CommandError::of(
                 ErrorCode::Conflict,
                 format!("that PC is already trusted as {}", quote(&row.peer.name)),
-            ));
+            )
+            .with_args(entry_args(ALREADY_LISTED, Visitor::Pc)));
         }
         if let Some(row) = snapshot.phones.iter().find(|row| row.phone.id == id) {
             return Err(CommandError::of(
@@ -1349,7 +1513,8 @@ fn add_of(args: PeerAddArgs, snapshot: Option<&PeerSnapshot>) -> Result<TrustedP
                     "that ID is a phone's, already listed as {}",
                     quote(&row.phone.name)
                 ),
-            ));
+            )
+            .with_args(entry_args(ALREADY_LISTED, Visitor::Phone)));
         }
         if let Some(row) = snapshot
             .peers
@@ -1363,7 +1528,8 @@ fn add_of(args: PeerAddArgs, snapshot: Option<&PeerSnapshot>) -> Result<TrustedP
                     quote(&row.peer.name),
                     row.peer.id
                 ),
-            ));
+            )
+            .with_args(entry_args(NAME_TAKEN, Visitor::Pc)));
         }
     }
     Ok(TrustedPeer {
@@ -1383,8 +1549,7 @@ fn edit_of(
     let name = match args.new_name {
         Some(name) => {
             let name = name.trim().to_string();
-            check_name(&name)
-                .map_err(|why| CommandError::invalid_argument(format!("new_name: {why}")))?;
+            check_name(&name).map_err(|why| bad_value(Field::Name, format!("new_name: {why}")))?;
             Some(name)
         }
         None => None,
@@ -1422,7 +1587,8 @@ fn patch_of(
             text => match text.parse::<u16>() {
                 Ok(port) if port != 0 => Some(port),
                 _ => {
-                    return Err(CommandError::invalid_argument(
+                    return Err(bad_value(
+                        Field::Port,
                         "port: a UDP port from 1 to 65535, or default",
                     ))
                 }
@@ -1432,21 +1598,21 @@ fn patch_of(
     if let Some(relay) = args.relay.as_deref() {
         patch.relay = Some(
             Helper::parse(relay.trim())
-                .map_err(|why| CommandError::invalid_argument(format!("relay: {why}")))?,
+                .map_err(|why| bad_value(Field::Relay, format!("relay: {why}")))?,
         );
     }
     if let Some(lookup) = args.address_lookup.as_deref() {
-        patch.address_lookup = Some(
-            Helper::parse(lookup.trim())
-                .map_err(|why| CommandError::invalid_argument(format!("address_lookup: {why}")))?,
-        );
+        patch.address_lookup =
+            Some(Helper::parse(lookup.trim()).map_err(|why| {
+                bad_value(Field::AddressLookup, format!("address_lookup: {why}"))
+            })?);
     }
     if let Some(name) = args.lan_name.as_deref().map(str::trim) {
         patch.lan_name = Some(match name {
             "default" => None,
             name => {
                 check_name(name)
-                    .map_err(|why| CommandError::invalid_argument(format!("lan_name: {why}")))?;
+                    .map_err(|why| bad_value(Field::LanName, format!("lan_name: {why}")))?;
                 Some(name.to_string())
             }
         });
@@ -1458,18 +1624,19 @@ fn patch_of(
     }
     // Without the settings of this moment (the list file could not be read) the question could show no true "from" — refused.
     let Some(current) = &snapshot.network else {
-        return Err(CommandError::of(
-            ErrorCode::Conflict,
-            format!(
-                "the current network settings are not known ({}) — nothing was recorded or changed; peer.list shows the state",
-                snapshot.status
-            ),
-        ));
+        let why = format!(
+            "the current network settings are not known ({}) — nothing was recorded or changed; peer.list shows the state",
+            snapshot.status
+        );
+        return Err(match snapshot.status.blocks() {
+            true => blocked(&snapshot.status, why),
+            false => CommandError::of(ErrorCode::Conflict, why),
+        });
     };
     let merged = patch.applied_to(current);
-    merged.check_for_endpoint(current).map_err(|why| {
-        CommandError::invalid_argument(format!("the link refuses that server: {why}"))
-    })?;
+    merged
+        .check_for_endpoint(current)
+        .map_err(|bad| bad_value(bad.field, format!("the link refuses that server: {bad}")))?;
     Ok(patch)
 }
 
@@ -1489,6 +1656,7 @@ fn list(
     let Some(ops) = approvals.ops() else {
         return Ok(PeerListOk {
             state: "not_started".to_string(),
+            retrying: false,
             reason: Some(NOT_RUNNING.to_string()),
             id: None,
             addresses: Vec::new(),
@@ -1496,6 +1664,7 @@ fn list(
             name: None,
             endpoint: "off".to_string(),
             endpoint_error: None,
+            endpoint_reason: None,
             pcs: Vec::new(),
             phone_access: false,
             phones: Vec::new(),
@@ -1584,6 +1753,7 @@ fn list(
     };
     Ok(PeerListOk {
         state: state_word(&snapshot.status).to_string(),
+        retrying: snapshot.retrying,
         reason: (snapshot.status != PeerStatus::Ready).then(|| snapshot.status.to_string()),
         id: snapshot.id.map(|id| id.to_text()),
         addresses,
@@ -1606,6 +1776,7 @@ fn list(
         name: snapshot.name.clone(),
         endpoint: endpoint.to_string(),
         endpoint_error,
+        endpoint_reason: endpoint_reason(&snapshot.endpoint),
         pcs,
         phone_access: access(&snapshot),
         phones,
@@ -1628,6 +1799,26 @@ fn endpoint_words(endpoint: &EndpointView) -> (&'static str, Option<String>) {
         EndpointView::Off => ("off", None),
         EndpointView::Up { .. } => ("up", None),
         EndpointView::Error(e) => ("error", Some(endpoint_error_text(e))),
+    }
+}
+
+/// What an endpoint error comes down to, where the types say it.
+// ADR-0586 decision 4
+fn endpoint_reason(endpoint: &EndpointView) -> Option<PeerEndpointReason> {
+    match endpoint {
+        EndpointView::Error(EndpointError::HelperRefused(bad)) => Some(PeerEndpointReason {
+            reason: "bad_server".to_string(),
+            field: Some(bad.field.word().to_string()),
+            port: None,
+        }),
+        EndpointView::Error(EndpointError::Bind(failure)) => {
+            failure.port_in_use.map(|port| PeerEndpointReason {
+                reason: "port_in_use".to_string(),
+                field: None,
+                port: Some(port),
+            })
+        }
+        EndpointView::Off | EndpointView::Up { .. } => None,
     }
 }
 
@@ -1722,6 +1913,7 @@ impl crate::peer_state::PeerStateSource for AppPeerState {
             // Unreachable without a filter; still a state the app can show, never a silent gap.
             Err(e) => PeerState {
                 state: "unavailable".to_string(),
+                retrying: false,
                 reason: Some(e.to_string()),
                 id: None,
                 addresses: Vec::new(),
@@ -1729,6 +1921,7 @@ impl crate::peer_state::PeerStateSource for AppPeerState {
                 name: None,
                 endpoint: "off".to_string(),
                 endpoint_error: None,
+                endpoint_reason: None,
                 pcs: Vec::new(),
                 knocks: Vec::new(),
                 phone_access: false,
@@ -1780,6 +1973,7 @@ fn app_agents(rows: Vec<PeerAgentRow>) -> Vec<PeerStateAgent> {
 fn app_state(ok: PeerListOk) -> PeerState {
     PeerState {
         state: ok.state,
+        retrying: ok.retrying,
         reason: ok.reason,
         id: ok.id,
         addresses: ok.addresses,
@@ -1798,6 +1992,11 @@ fn app_state(ok: PeerListOk) -> PeerState {
         name: ok.name,
         endpoint: ok.endpoint,
         endpoint_error: ok.endpoint_error,
+        endpoint_reason: ok.endpoint_reason.map(|r| PeerStateEndpointReason {
+            reason: r.reason,
+            field: r.field,
+            port: r.port,
+        }),
         pcs: ok
             .pcs
             .into_iter()
@@ -1884,6 +2083,7 @@ fn app_state(ok: PeerListOk) -> PeerState {
                     .collect(),
                 compare_id: r.compare_id,
                 put_off: r.put_off,
+                waits_for_ready: r.waits_for_ready,
                 presentation: r.presentation,
                 takes_yes: r.takes_yes,
             })
@@ -1934,7 +2134,14 @@ fn request_row(row: &PendingRow) -> PeerRequestRow {
             })
             .collect(),
         compare_id: wording.compare_id.clone(),
-        put_off: row.put_off,
+        put_off: row.put_off.map(|put_off| {
+            match put_off {
+                PutOff::Later => "later",
+                PutOff::Run => "run",
+            }
+            .to_string()
+        }),
+        waits_for_ready: row.waits_for_ready,
         presentation: Some(row.presentation),
         takes_yes: wording.takes_yes(),
     }
@@ -1957,14 +2164,23 @@ fn actions(snapshot: &PeerSnapshot, pending: &[PendingRow], reader: Reader) -> V
             if reader == Reader::Phone => {}
         PeerStatus::KeyUnreadable(_) => out.push("this PC's identity key cannot be used — a human makes a new one with peer.regenerateKey (every other PC must pair again)".to_string()),
         PeerStatus::AdoptOrFresh { .. } => out.push(match waiting(Kind::Adopt) {
-            Some((id, _, true)) => format!("this account's identity was found under another machine id — a human answers request {id}: adopt it (peer.approve), or start fresh (peer.approve --start_fresh true)"),
-            Some((id, _, false)) => format!("this account's identity was found under another machine id, but it cannot be adopted now (the request's notes say why) — a human waits, or answers request {id} by starting fresh (peer.approve --start_fresh true)"),
-            None => "this account's identity was found under another machine id — the user put the question off for this run; it comes back at the next start, or a human starts fresh with peer.regenerateKey".to_string(),
+            Some((id, put_off, takes_yes)) => {
+                let answers = match takes_yes {
+                    true => format!("this account's identity was found under another machine id — a human answers request {id}: adopt it (peer.approve), or start fresh (peer.approve --start_fresh true)"),
+                    false => format!("this account's identity was found under another machine id, but it cannot be adopted now (the request's notes say why) — a human waits, or answers request {id} by starting fresh (peer.approve --start_fresh true)"),
+                };
+                match put_off {
+                    Some(_) => format!("{answers}; {NOT_ASKED_AGAIN}"),
+                    None => answers,
+                }
+            }
+            None => "this account's identity was found under another machine id — the user's answer is being applied, or the question is about to be asked".to_string(),
         }),
         PeerStatus::ListChangedOutside | PeerStatus::ListCorrupt(_) => out.push(match waiting(Kind::AcceptList) {
-            Some((id, false, _)) => format!("peer links stay off until a human accepts the trusted list — request {id} (the app, or the dialog)"),
-            Some((id, true, _)) => format!("peer links stay off until a human accepts the trusted list — the user put the question off (request {id}, still in the app's settings); it comes back after about 10 minutes"),
-            None => "peer links stay off until a human accepts the trusted list — the user put the question off for this run; it comes back at the next start".to_string(),
+            Some((id, None, _)) => format!("peer links stay off until a human accepts the trusted list — request {id}, in the app (its popup, or Settings › PC connection; the dialog only points there)"),
+            Some((id, Some(PutOff::Later), _)) => format!("peer links stay off until a human accepts the trusted list — the user put the question off (request {id}, still in the app's settings); it comes back after about 10 minutes"),
+            Some((id, Some(PutOff::Run), _)) => format!("peer links stay off until a human accepts the trusted list — request {id}, in the app's settings; {NOT_ASKED_AGAIN}"),
+            None => "peer links stay off until a human accepts the trusted list — the user's answer is being applied, or the question is about to be asked".to_string(),
         }),
         PeerStatus::IdentityInUse => out.push("another Engram copy on this PC uses this identity — stop that copy; this one retries by itself".to_string()),
         PeerStatus::ListRefused(_) => out.push("the trusted list file cannot be written (reason) — fix or move it; peer changes answer CONFLICT until then".to_string()),
@@ -1972,6 +2188,7 @@ fn actions(snapshot: &PeerSnapshot, pending: &[PendingRow], reader: Reader) -> V
     }
     match &snapshot.endpoint {
         EndpointView::Error(EndpointError::HelperRefused(_)) => out.push("a stored relay or address-lookup URL is refused — a human changes it with peer.setNetwork".to_string()),
+        EndpointView::Error(EndpointError::Bind(failure)) if failure.port_in_use.is_some() => out.push("another program holds the listen port — retried every minute; peer.setNetwork --port changes it".to_string()),
         EndpointView::Error(EndpointError::Bind(_)) => out.push("the listen port cannot be bound (in use?) — retried every minute; peer.setNetwork --port changes it".to_string()),
         _ => {}
     }
@@ -1990,14 +2207,25 @@ fn actions(snapshot: &PeerSnapshot, pending: &[PendingRow], reader: Reader) -> V
     {
         out.push("PCs not on the trusted list tried to link (knocks) — a human pairs one only after its owner confirms its ID another way; an unknown ID is not a reason to add it (peer.ignore --id hides one until the daemon restarts)".to_string());
     }
-    let agent_waiting = pending.iter().filter(|row| row.agent.is_some()).count();
-    if agent_waiting > 0 {
+    let of_agents = || pending.iter().filter(|row| row.agent.is_some());
+    let not_asked = of_agents().filter(|row| row.waits_for_ready).count();
+    let asked = of_agents().count() - not_asked;
+    if asked > 0 {
         out.push(format!(
-            "{agent_waiting} request(s) from agents wait for a human's answer (the app or the dialog) — agents cannot answer them"
+            "{asked} request(s) from agents wait for a human's answer (the app or the dialog) — agents cannot answer them"
+        ));
+    }
+    if not_asked > 0 {
+        out.push(format!(
+            "{not_asked} request(s) from agents are not shown to the user yet — the state blocks them; the app or the dialog asks once it is ready"
         ));
     }
     out
 }
+
+/// What a question put off for the run adds to an action.
+const NOT_ASKED_AGAIN: &str =
+    "the user put the question off for this run, so nothing asks it again until the daemon restarts";
 
 fn state_word(status: &PeerStatus) -> &'static str {
     match status {
@@ -2051,7 +2279,9 @@ fn endpoint_error_text(error: &EndpointError) -> String {
         EndpointError::HelperRefused(why) => {
             format!("a stored helper server URL is refused: {why}")
         }
-        EndpointError::Bind(why) => format!("could not bind the listen port: {why}"),
+        EndpointError::Bind(failure) => {
+            format!("could not bind the listen port: {}", failure.why)
+        }
     }
 }
 

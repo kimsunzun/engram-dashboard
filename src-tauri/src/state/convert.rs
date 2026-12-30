@@ -18,7 +18,7 @@ use crate::layout::{
 };
 use crate::ui_theme::UiTheme;
 
-/// The writer's change numbers — the layout `version` · window attribute `attrs_rev`; the writer only checks equality (§6-4). Read inside the layout lock.
+/// The writer's change numbers — the layout `version` · `attrs_rev` (window attributes and the size of the settings window); the writer only checks equality (§6-4). Read inside the layout lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StateRevision {
     pub layout: u64,
@@ -76,6 +76,7 @@ fn tabbed_entry(
         number,
         attrs,
         placement_memo: _,
+        size_watch: _,
     } = window;
     let tabs = tabs
         .iter()
@@ -843,6 +844,7 @@ mod tests {
             minimized: false,
             maximized: false,
             fullscreen: false,
+            scale: 1.0,
             bounds: Some(bounds_at(x)),
         };
         mgr.observe_window_placement(label, normal).unwrap();
@@ -851,6 +853,7 @@ mod tests {
                 minimized: false,
                 maximized: true,
                 fullscreen: false,
+                scale: 1.0,
                 bounds: None,
             };
             mgr.observe_window_placement(label, max).unwrap();
@@ -945,6 +948,7 @@ mod tests {
         let written = to_persisted(&mgr);
         let text = codec::encode(&StateFile {
             panels: Default::default(),
+            settings_window_size: None,
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1078,6 +1082,7 @@ mod tests {
         mgr.expand_slot(view, slot).unwrap();
         let text = codec::encode(&StateFile {
             panels: Default::default(),
+            settings_window_size: None,
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1339,6 +1344,7 @@ mod tests {
                 minimized: false,
                 maximized: true,
                 fullscreen: false,
+                scale: 1.0,
                 bounds: Some(bounds_at(0.0)),
             },
         )
@@ -1350,6 +1356,7 @@ mod tests {
 
         let text = codec::encode(&StateFile {
             panels: Default::default(),
+            settings_window_size: None,
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: false,
@@ -1386,6 +1393,7 @@ mod tests {
 
         let text = codec::encode(&StateFile {
             panels: Default::default(),
+            settings_window_size: None,
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1428,6 +1436,7 @@ mod tests {
 
         let text = codec::encode(&StateFile {
             panels: Default::default(),
+            settings_window_size: None,
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1467,6 +1476,7 @@ mod tests {
 
         let text = codec::encode(&StateFile {
             panels: mgr.saved_panels(),
+            settings_window_size: None,
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1573,6 +1583,7 @@ mod tests {
         let mgr = ViewManager::new();
         let mut file = serde_json::to_value(StateFile {
             panels: Default::default(),
+            settings_window_size: None,
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1642,6 +1653,7 @@ mod tests {
         let mgr = ViewManager::new();
         let mut file = serde_json::to_value(StateFile {
             panels: Default::default(),
+            settings_window_size: None,
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1670,6 +1682,7 @@ mod tests {
         let mgr = ViewManager::new();
         let mut file = serde_json::to_value(StateFile {
             panels: Default::default(),
+            settings_window_size: None,
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1711,6 +1724,7 @@ mod tests {
         let s = first_slot(&mgr, v);
         let text = codec::encode(&StateFile {
             panels: Default::default(),
+            settings_window_size: None,
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -2328,6 +2342,7 @@ mod tests {
         assert_eq!(written[0].number, Some(1), "main writes 1 too");
         let text = codec::encode(&StateFile {
             panels: Default::default(),
+            settings_window_size: None,
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: false,
