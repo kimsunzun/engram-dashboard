@@ -635,5 +635,6 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0586](0586-a-block-of-the-whole-pc-connection-page-is-said-once-known.md) | A block of the whole PC connection page is said once, known refusals are worded by the page, and its question never leaves the page | Accepted |
 | [0587](0587-a-settings-window-opens-over-the-window-that-asked-at-970-x.md) | A settings window opens over the window that asked, at 970 x 750 or the size the person gave it, whole on that monitor | Accepted |
 | [0588](0588-the-focused-slot-has-a-neutral-1-px-frame-drawn-only-while.md) | The focused slot has a neutral 1 px frame, drawn only while two or more content slots are visible | Accepted |
-| [0589](0589-a-zoom-key-shows-the-percentage-for-a-moment-and-a-default.md) | A zoom key shows the percentage for a moment, and a default zoom is what Ctrl+0 and new windows take | Accepted |
+| [0589](0589-a-zoom-key-shows-the-percentage-for-a-moment-and-a-default.md) | A zoom key shows the percentage for a moment, and a default zoom is what Ctrl+0 and new windows take | Accepted (partly replaced by ADR-0595: decisions 1 and 2: the box has -, + and Reset, holds under the pointer and takes a press) |
 | [0590](0590-mail-waits-until-claudes-terminal-says-that-it-takes-input.md) | Mail waits until claude's terminal says that it takes input | Accepted |
+| [0595](0595-the-zoom-box-works-as-chromes-minus-plus-and-reset-beside.md) | The zoom box works as Chrome's: minus, plus and Reset beside the percentage, held while the pointer is on it | Accepted |

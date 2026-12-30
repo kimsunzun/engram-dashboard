@@ -1,7 +1,7 @@
 # ADR-0589: A zoom key shows the percentage for a moment, and a default zoom is what Ctrl+0 and new windows take
 
-- Status: Accepted (2026-12-30, basis: user decisions of 2026-12-29 quoted below and a design review; decision 4 is Claude's, decision pending (user))
-- Related: Amends ADR-0578 (decisions 1 and 3: Ctrl+0 goes back to the default zoom, not to 100%, and a new window starts at it) · ADR-0568 (the bar for a convention) · `docs/process/S90-shell-refactor/trd-zoom-percentage.md` · `docs/research/zoom-percentage-default-2026-12-30.md`
+- Status: Accepted (2026-12-30, basis: user decisions of 2026-12-29 quoted below and a design review; decision 4 is Claude's, decision pending (user)) · partly replaced by ADR-0595 (decisions 1 and 2: the box has -, + and Reset, holds under the pointer and takes a press)
+- Related: Amends ADR-0578 (decisions 1 and 3: Ctrl+0 goes back to the default zoom, not to 100%, and a new window starts at it) · ADR-0568 (the bar for a convention) · `docs/process/S90-shell-refactor/trd-zoom-percentage.md` · `docs/research/zoom-percentage-default-2026-12-30.md` · Amended by ADR-0595 (decisions 1 and 2: the box has -, + and Reset, holds under the pointer and takes a press)
 
 ## Context
 After Ctrl+Plus nothing said what the zoom was, and a person who wants everything larger had to zoom each new window. The user chose from pictures: the percentage comes and goes by itself 「저절로 떳다가 사라지는게 맞지」, without an icon 「돋보기 아이콘 빼고」, and the zoom by hand is a setting 「비율 수동조절? 은 옵션에 있는게 맞아보이고.」
