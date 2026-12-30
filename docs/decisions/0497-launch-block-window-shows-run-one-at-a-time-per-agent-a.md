@@ -1,7 +1,7 @@
 # ADR-0497: Launch-block window shows run one at a time per agent; a reuse answers only for a window still open
 
-- Status: Accepted (2026-12-11, basis: user decision on option (b) — S25 step 12a item (6) review; the rest decided by main during the rework)
-- Related: ADR-0447 · ADR-0302 · ADR-0446 · ADR-0348
+- Status: Accepted (2026-12-11, basis: user decision on option (b) — S25 step 12a item (6) review; the rest decided by main during the rework) · partly replaced by ADR-0591 (decision 4, the NoWindow close waits for running edits)
+- Related: ADR-0447 · ADR-0302 · ADR-0446 · ADR-0348 · Amended by ADR-0591 (decision 4, the NoWindow close waits for running edits)
 
 ## Context
 S25 step 12a item (6) built the launch-block window: the shell keeps the block reasons of a person's refused launch, and `LaunchBlocks::show` (bus verb `agentPresets.showBlocked`, webview invoke `show_launch_blocked`) opens at most one block window per agent or reuses it. Requests for the same agent could run concurrently. Three review rounds in a row (cross-family reviewer, rounds 2–4) each found new instances of one pattern — concurrent show / close / build / refusal interleavings: a waiter answering `Reused` after the window was closed, a show that started with no window overwriting a newer window's list, a retry reopening with superseded reasons, a `Reused` reply disagreeing with the panel, a fresh refusal dropped because its mark was taken before the command was sent. The pattern was raised to the user as options (a) keep closing each instance, (b) serialize the requests of one agent, (c) leave as is, with (b) recommended; the user answered 「ㅇㅇ 쭉 진행하고, 핸드오프가 이득이 될때 핸드오프 하면 될듯.」 (gist: agree with the recommended (b) and continue).
