@@ -496,6 +496,7 @@ export const ko = {
     nearbyLineShort: '로컬 네트워크에 있습니다',
     nearbyLine: '로컬 네트워크에 있습니다 · ID 끝 {end}',
     knocks: '연결하려는 PC',
+    knocksOff: '「다른 PC와 연결」을 켜면 추가할 수 있습니다.',
     knockLineShort: '{when} 연결 요청',
     knockLine: '{when} 연결 요청 · ID 끝 {end}',
     methods: '연결 방법',

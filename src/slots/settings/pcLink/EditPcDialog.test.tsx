@@ -75,6 +75,16 @@ describe('saving', () => {
     expect(screen.getByTestId('pc-edit-state').textContent).toBe(`${t('peers.onlineDuplicateIdentity')}two running copies of it`)
   })
 
+  // The daemon keeps a warning while it runs.
+  it.each([
+    ['the switch is off', { enabled: false }],
+    ['every connection method is off', { lan: false, relay_on: false, direct: false, lookup_on: false }],
+  ])('says no warning while %s: no PC links then', async (_name, network) => {
+    const s = state({ endpoint: 'off', pcs: [pc('offline', { warning: 'two running copies of it' })] })
+    await edit({ ...s, network: { ...s.network!, ...network } })
+    expect(screen.getByTestId('pc-edit-state').textContent).toBe(t('pcLink.stateDisconnected'))
+  })
+
   // ui-rules R36 · R37
   it('says how the link runs as the daemon says it now — nothing while that is not known — and the address found', async () => {
     await edit(state({ pcs: [pc('online')] }))

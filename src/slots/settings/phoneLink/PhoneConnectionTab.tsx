@@ -100,7 +100,7 @@ function PcSection({ link, page }: { link: PhoneLinkState; page: RefObject<HTMLE
           control={
             <>
               {askNow !== null && (
-                <AskNowButton action={askNow} wait={wait} press={press} onFocusLost={() => sectionOf(page, 'phone-pc-more')?.focus()} />
+                <AskNowButton action={askNow} wait={wait} press={press} onFocusLost={() => sectionOf(page, 'phone-pc-more')?.focus({ preventScroll: true })} />
               )}
               <RowMenu
                 testId="phone-pc-more"
@@ -175,7 +175,7 @@ function RemovePc({ pc, page, onClose }: { pc: PhoneLinkPc; page: RefObject<HTML
     if ('ok' in result) {
       onClose()
       // Its row is gone, and with it the ⋮ that had the focus.
-      requestAnimationFrame(() => sectionOf(page, 'phone-pc-add')?.focus())
+      requestAnimationFrame(() => sectionOf(page, 'phone-pc-add')?.focus({ preventScroll: true }))
     } else if ('failed' in result) setNotice(result.failed)
   }
   return (

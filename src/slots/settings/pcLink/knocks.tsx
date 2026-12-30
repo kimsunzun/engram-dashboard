@@ -98,16 +98,16 @@ export function KnocksSection({
     const rowButton = heir === undefined ? null : box.querySelector<HTMLElement>(`[data-knock="${heir}"] [data-testid="${kind}-knock-ignore"]`)
     const next = rowButton ?? box.querySelector<HTMLElement>('button')
     const heading = box.querySelector<HTMLElement>('h3')
-    if (next) next.focus()
+    if (next) next.focus({ preventScroll: true })
     else if (heading) {
       heading.tabIndex = -1
       heading.addEventListener('blur', () => heading.removeAttribute('tabindex'), { once: true })
-      heading.focus()
+      heading.focus({ preventScroll: true })
     }
   })
   if (rows.length === 0 && notice === undefined && !holdsFocus) return null
   const why = kind === 'pc' && rows.length > 0 && (
-    <OneCellText testId="pc-knocks-why" texts={{ none: '', off: t('pcLink.othersOff') }} shown={switchOff && !blocked ? 'off' : 'none'} />
+    <OneCellText testId="pc-knocks-why" texts={{ none: '', off: t('pcLink.knocksOff') }} shown={switchOff && !blocked ? 'off' : 'none'} />
   )
   return (
     <SettingsGroup
@@ -134,7 +134,8 @@ export function KnocksSection({
           gone={gone}
           hold={() => hold(k, index)}
           onFocusLost={() => (lost.current = k.id)}
-          addresses={state.nearby.find(n => n.id === k.id)?.addresses ?? []}
+          // The first only, as in PCs nearby: one more, heard later, would add a line (ui-rules R56).
+          address={state.nearby.find(n => n.id === k.id)?.addresses[0]}
           act={act}
           shownWhile={shownWhile}
           addOff={switchOff}
@@ -146,7 +147,7 @@ export function KnocksSection({
 }
 
 /**
- * A PC or a phone asking to connect. A PC shows its announced name and the addresses heard for the same ID on the same network — both
+ * A PC or a phone asking to connect. A PC shows its announced name and an address heard for the same ID on the same network — both
  * unauthenticated, so only with the ID end (ADR-0465 d4); a phone sends no name and gets one when it is added. [Add] and [Ignore] are one lock
  * group; the outcome shows below the rows (the row goes with the push that answers an ignore), so the run outlives the row in the panel's
  * wait scope.
@@ -156,7 +157,7 @@ function KnockRow({
   gone,
   hold,
   onFocusLost,
-  addresses,
+  address,
   act,
   shownWhile,
   addOff,
@@ -169,7 +170,7 @@ function KnockRow({
   hold: () => () => void
   /** Called as the row goes with the focus inside it — before the browser drops that focus. */
   onFocusLost: () => void
-  addresses: string[]
+  address: string | undefined
   act: RunCommand
   shownWhile: () => boolean
   addOff: boolean
@@ -192,12 +193,12 @@ function KnockRow({
       description={
         <>
           {kind === 'phone' ? line(endOf(k.id)) : announcedLine(k, line, () => t('pcLink.knockLineShort', { when }))}
-          {addresses.map(address => (
-            <span key={address}>
+          {address !== undefined && (
+            <>
               {' · '}
               <Outside mono>{address}</Outside>
-            </span>
-          ))}
+            </>
+          )}
         </>
       }
       control={

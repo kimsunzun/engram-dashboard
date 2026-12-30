@@ -13,7 +13,7 @@ import { t } from '../../../i18n'
 import { ONLINE_WORDS } from '../../../lib/peerWords'
 import { useBlocked } from './pageBlock'
 import type { PcDialogRequest } from './PcDialogs'
-import { CopyFailed, notLinking, Outside } from './peerUi'
+import { CopyFailed, notLinking, Outside, warningAbout } from './peerUi'
 import { PC_REMOVAL, RemovableRows, RemovalNotice, type RemovalLine, type RowRemoval } from './removal'
 import { EmptyRow, PcState, StateDot, useLostFocus } from './rowParts'
 
@@ -43,8 +43,7 @@ export function OtherPcsSection({
   const copied = useCopyResult('pcLink')
   const blocked = useBlocked()
   const here = readFrom === undefined
-  const unlinked = notLinking(state)
-  const why = blocked ? null : switchOff ? 'off' : unlinked === 'noMethod' ? 'noMethod' : null
+  const why = blocked ? null : switchOff ? 'off' : notLinking(state) === 'noMethod' ? 'noMethod' : null
   const copyFailed = copied.result === 'failed' && <CopyFailed />
   return (
     <SettingsGroup
@@ -81,7 +80,7 @@ export function OtherPcsSection({
             pc={pc}
             relayOff={!here && state.network?.relay_on === false}
             still={here}
-            links={unlinked === null}
+            warning={warningAbout(pc, state)}
             onEdit={() => openDialog({ kind: 'edit', id: pc.id })}
             removal={removal}
             blocked={blocked}
@@ -97,7 +96,7 @@ function PcRow({
   pc,
   relayOff,
   still,
-  links,
+  warning,
   onEdit,
   removal,
   blocked,
@@ -108,8 +107,7 @@ function PcRow({
   relayOff: boolean
   /** The state keeps the row's height whatever it says, and the daemon's warning stands after it, cut; the Edit dialog has both whole. */
   still: boolean
-  /** PCs can link now. */
-  links: boolean
+  warning: string | null
   onEdit: () => void
   removal: RowRemoval
   /** The page is blocked: the daemon refuses every change. */
@@ -117,8 +115,6 @@ function PcRow({
   onCopyId: () => void
 }) {
   const inRow = useLostFocus(removal.onFocusLost)
-  // It stays while the daemon runs, so it says nothing about a PC that cannot link now.
-  const warning = still && links ? pc.warning : null
   return (
     <SettingsRow
       data-pc={pc.id}
@@ -142,7 +138,7 @@ function PcRow({
           {pc.online === 'offline' && relayOff && <div data-testid="pc-relay-hint">{t('pcLink.relayHint')}</div>}
         </>
       }
-      error={!still && pc.warning !== null && <Outside>{pc.warning}</Outside>}
+      error={!still && warning !== null && <Outside>{warning}</Outside>}
       control={
         // Copy ID works while the page is blocked, all of them while the switch is off: they are about stored data (ui-rules R55).
         <StaysOn>

@@ -535,6 +535,11 @@ export function notLinking(state: PeerState): NotLinking | null {
   return endpointCause(state) !== null ? 'error' : 'waits'
 }
 
+/** The daemon's warning about `pc`, whole; `null` = none that counts now: the daemon keeps it while it runs, and it says nothing about a PC that cannot link. */
+export function warningAbout(pc: PeerState['pcs'][number], state: PeerState): string | null {
+  return notLinking(state) === null ? pc.warning : null
+}
+
 /** [`notLinking`] in words, for a dialog. */
 export function NotLinkingText({ state }: { state: PeerState }) {
   const cause = endpointCause(state)

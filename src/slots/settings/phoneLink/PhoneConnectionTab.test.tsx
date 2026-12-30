@@ -46,6 +46,7 @@ import { usePeerStore } from '../../../store/peerStore'
 import { hasNoPc, usePhoneLinkStore } from '../../../store/phoneLinkStore'
 import { groupId } from '../pcLink/peerUi'
 import { advance, click, daemon, isOff, pc, state, type } from '../pcLink/testing/dialogFixtures'
+import { focusCalls, WITHOUT_SCROLL } from '../pcLink/testing/focusCalls'
 import { SettingsPanelHost } from '../SettingsPanelHost'
 import { NoPcAdded } from './NoPcAdded'
 import PhoneConnectionTab from './PhoneConnectionTab'
@@ -283,6 +284,14 @@ describe('the PC', () => {
     expect(document.activeElement).toBe(el('phone-pc-more'))
   })
 
+  it('a button that goes by itself with the focus hands it on without scrolling the page', async () => {
+    await mount()
+    connection('down', { kind: 'not_added', removed: true })
+    act(() => el('phone-pc-ask').focus())
+    expect(focusCalls(() => connection('connected'))).toEqual(WITHOUT_SCROLL)
+    expect(document.activeElement).toBe(el('phone-pc-more'))
+  })
+
   it('a button that goes while the focus is elsewhere leaves it there', async () => {
     await mount()
     connection('down', { kind: 'not_added', removed: true })
@@ -341,6 +350,9 @@ describe('the PC', () => {
     await click(el('phone-pc-remove-confirm'))
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(el('phone-pc').textContent).toContain('No PC added yet.')
+    // Its row went with the focus.
+    expect(focusCalls(() => vi.advanceTimersByTime(20))).toEqual(WITHOUT_SCROLL)
+    expect(document.activeElement).toBe(el('phone-pc-add'))
     vi.restoreAllMocks()
   })
 })
@@ -434,6 +446,17 @@ describe('the other PCs of the PC', () => {
     expect(el('pc-others').textContent).toContain('office')
     expect(screen.queryByTestId('pc-add')).toBeNull()
     expect(screen.queryByTestId('pc-others-why')).toBeNull()
+  })
+
+  it('a warning about one shows while that PC links with others, not while it cannot', async () => {
+    const warned = { pcs: [pc('online', { warning: 'two copies' })] }
+    daemon.listed = state(warned)
+    await mount()
+    await act(async () => {})
+    expect(within(el('pc-others')).getByRole('alert').textContent).toBe('two copies')
+    const { network } = state()
+    act(() => usePeerStore.getState().receive(state({ ...warned, network: { ...network!, enabled: false } })))
+    expect(within(el('pc-others')).queryByRole('alert')).toBeNull()
   })
 
   // Nothing here adds a PC, so the list has no [Add PC] for the focus to go to.

@@ -51,7 +51,8 @@ export function StateDot({ online }: { online: string }) {
   )
 }
 
-/** Goes on an element of a row: calls `lost` as that element goes, with its row or alone, while the focus is inside the row — before the browser drops that focus. */
+/** Goes on an element of a row: calls `lost` as that element goes, with its row or alone, while the focus is inside the row — before the browser drops that focus.
+ *  ★Who hands that focus on does it with `preventScroll`★: the row may have gone by itself, and then the page does not move (ui-rules R56). */
 export function useLostFocus(lost: () => void): RefObject<HTMLSpanElement | null> {
   const inRow = useRef<HTMLSpanElement>(null)
   const latest = useRef(lost)

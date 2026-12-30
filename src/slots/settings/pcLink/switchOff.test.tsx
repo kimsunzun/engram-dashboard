@@ -19,6 +19,7 @@ import { en } from '../../../i18n/en'
 import { SettingsPanelHost } from '../SettingsPanelHost'
 import PcConnectionTab from './PcConnectionTab'
 import { click, daemon, isOff, pc, PC_ID, push, state as ready, type } from './testing/dialogFixtures'
+import { focusCalls, WITHOUT_SCROLL } from './testing/focusCalls'
 
 const NOW = Date.UTC(2026, 11, 7, 12, 0, 0)
 
@@ -125,7 +126,7 @@ describe('what is off', () => {
     const base = page()
     await mount({ ...base, knocks: [...base.knocks, { id: 'e'.repeat(64), name: null, kind: 'phone', count: 1, last_at_ms: NOW }] })
     expect(offOf(['pc-knock-add', 'pc-knock-ignore', 'phone-knock-add', 'phone-knock-ignore'])).toEqual(['pc-knock-add'])
-    expect(text('pc-knocks-why')).toBe(en.pcLink.othersOff)
+    expect(text('pc-knocks-why')).toBe(en.pcLink.knocksOff)
     push(on())
     expect(offOf(['pc-knock-add'])).toEqual([])
     // The place of the line stays (ui-rules R56).
@@ -254,13 +255,9 @@ describe('a nearby PC that goes with the focus on its [Add]', () => {
   ])('%s', async (_name, next, heir) => {
     await mount(on())
     act(() => el('pc-nearby-add').focus())
-    const focus = vi.spyOn(HTMLElement.prototype, 'focus')
-    push(next)
-    const { calls } = focus.mock
-    focus.mockRestore()
-    expect(document.activeElement).toBe(heir())
     // It went by itself, so the page does not scroll to where the focus is now.
-    expect(calls).toEqual([[{ preventScroll: true }]])
+    expect(focusCalls(() => push(next))).toEqual(WITHOUT_SCROLL)
+    expect(document.activeElement).toBe(heir())
   })
 })
 

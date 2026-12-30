@@ -51,6 +51,7 @@ import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
 import { SettingsPanelHost } from '../SettingsPanelHost'
 import LeavePrompt from '../LeavePrompt'
 import PcConnectionTab from './PcConnectionTab'
+import { focusCalls, WITHOUT_SCROLL } from './testing/focusCalls'
 import { MAX_NAME_BYTES } from './pcName'
 import { groupId, HOLD_MS } from './peerUi'
 import { ago } from './rowParts'
@@ -1409,9 +1410,10 @@ describe('other PCs', () => {
     const row = document.querySelector(`[data-pc="${PC_ID}"]`) as HTMLElement
     expect(within(row).getByRole('alert').textContent).toBe('duplicate identity — two running copies')
     // After the state, cut where its line ends: the Edit dialog says both whole.
-    expect(within(row).getByText(t('peers.onlineDuplicateIdentity'))).toBeTruthy()
+    expect(within(row).getByTestId('pc-state').textContent).toBe(`${t('peers.onlineDuplicateIdentity')} · duplicate identity — two running copies`)
     expect(within(row).getByRole('alert').closest('.truncate')).not.toBeNull()
-    expect(within(row).getByText(t('peers.onlineDuplicateIdentity')).closest('.truncate')).toBeNull()
+    const word = row.querySelector('[data-online]')!
+    expect([word.textContent, word.closest('.truncate')]).toEqual([t('peers.onlineDuplicateIdentity'), null])
   })
 
   // ui-rules R56
@@ -1570,7 +1572,7 @@ describe('PCs nearby and PCs asking to connect', () => {
   it('with Local network off, one line says so', async () => {
     const s = state()
     await mount({ ...s, network: { ...s.network!, lan: false } })
-    expect(within(screen.getByTestId('pc-nearby')).getByText(t('pcLink.nearbyOff'))).toBeTruthy()
+    expect(screen.getByTestId('pc-nearby-none').textContent).toBe(t('pcLink.nearbyOff'))
   })
 
   it('a nearby PC shows its name · ID end · address, and [Add] opens the add dialog prefilled', async () => {
@@ -1828,7 +1830,7 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     expect(within(screen.getByTestId('pc-knocks')).getByRole('status').textContent).toBe(t('pcLink.ignoreGone'))
   })
 
-  it('a knock row shows the addresses heard for its ID nearby; its [Add] still prefills no address', async () => {
+  it('a knock row shows the first address heard for its ID nearby and no other, so one announced later adds no line; its [Add] still prefills no address', async () => {
     const addresses = ['192.168.0.31:47120', '[fe80::1]:47120']
     await mount(
       state({
@@ -1837,7 +1839,7 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
       }),
     )
     const shown = Array.from(knockOf(NEAR_ID).querySelectorAll('bdi[data-outside]')).map(el => el.textContent)
-    expect(shown).toEqual(['study-pc', ...addresses])
+    expect(shown).toEqual(['study-pc', addresses[0]])
     // Unauthenticated, so never without the ID end (ADR-0465 d4).
     expect(knockOf(NEAR_ID).textContent).toContain('4e0a4e0a')
     await click(within(knockOf(NEAR_ID)).getByTestId('pc-knock-add'))
@@ -2079,6 +2081,17 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     expect(document.activeElement).toBe(within(screen.getByTestId('pc-knocks')).getByRole('heading', { name: t('pcLink.knocks') }))
     act(() => screen.getByTestId('pc-add').focus())
     expect(screen.queryByTestId('pc-knocks')).toBeNull()
+  })
+
+  // ui-rules R56: nothing was pressed.
+  it('a knock row that goes elsewhere with the focus hands it on without scrolling the page: to the next row, then to the heading', async () => {
+    const NEXT = 'd'.repeat(64)
+    await mount(state({ knocks: [knock(PC_ID), knock(NEXT)] }))
+    act(() => within(knockOf(PC_ID)).getByTestId('pc-knock-ignore').focus())
+    expect(focusCalls(() => push(state({ knocks: [knock(NEXT)] })))).toEqual(WITHOUT_SCROLL)
+    expect(document.activeElement).toBe(within(knockOf(NEXT)).getByTestId('pc-knock-ignore'))
+    expect(focusCalls(() => push(state()))).toEqual(WITHOUT_SCROLL)
+    expect(document.activeElement).toBe(within(screen.getByTestId('pc-knocks')).getByRole('heading'))
   })
 
   it('one push removing the focused row and the one before it: the focus goes to the nearest row still listed', async () => {

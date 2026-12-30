@@ -560,6 +560,7 @@ export const en = {
     nearbyLineShort: 'On the local network',
     nearbyLine: 'On the local network · ID ends in {end}',
     knocks: 'PCs asking to connect',
+    knocksOff: 'Turn on “Connect with other PCs” to add them.',
     knockLineShort: 'Asked to connect {when}',
     knockLine: 'Asked to connect {when} · ID ends in {end}',
     methods: 'Connection methods',

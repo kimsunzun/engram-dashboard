@@ -21,6 +21,7 @@ import { SettingsPanelHost } from '../SettingsPanelHost'
 import PcConnectionTab from './PcConnectionTab'
 import { groupId } from './peerUi'
 import { advance, click, daemon, isOff, pc, push, state, type } from './testing/dialogFixtures'
+import { focusCalls, WITHOUT_SCROLL } from './testing/focusCalls'
 
 const PHONE = 'd'.repeat(56) + '77777777'
 const OTHER = 'c'.repeat(56) + '4e0a4e0a'
@@ -243,6 +244,16 @@ describe('the list', () => {
     await click(el('phone-rename-save'))
     expect(sent('phone.rename')).toEqual([{ id: PHONE, new_name: 'old phone' }])
     expect(screen.queryByTestId('phone-rename-overlay')).toBeNull()
+  })
+
+  it.each([
+    ['PC', 'pc-more', 'pc-add'],
+    ['phone', 'phone-more', 'phone-access'],
+  ])('a listed %s removed elsewhere with the focus on its ⋮ hands it on without scrolling the page', async (_name, more, heir) => {
+    await mount(state({ pcs: [pc('online')], phones: [phone()] }))
+    act(() => el(more).focus())
+    expect(focusCalls(() => push(state()))).toEqual(WITHOUT_SCROLL)
+    expect(document.activeElement).toBe(el(heir))
   })
 
   it('a phone removed elsewhere leaves the rename dialog with a way out only', async () => {

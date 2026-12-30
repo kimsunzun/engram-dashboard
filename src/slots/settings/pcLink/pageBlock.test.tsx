@@ -24,6 +24,7 @@ import { useOpenedQuestion } from './openedQuestion'
 import { pageBlock, type WayOut } from './pageBlock'
 import PcConnectionTab from './PcConnectionTab'
 import { click, daemon, isOff, later, pc, PC_ID, push, state as ready, type } from './testing/dialogFixtures'
+import { focusCalls, WITHOUT_SCROLL } from './testing/focusCalls'
 
 const NOW = Date.UTC(2026, 11, 7, 12, 0, 0)
 const PHONE = 'f'.repeat(64)
@@ -303,7 +304,8 @@ describe('the way out', () => {
   it('a block that ends elsewhere with the focus on the button hands it to [Copy]', async () => {
     await mount(changed())
     wayOut()!.focus()
-    push(page())
+    // Nothing was pressed, so the page does not scroll.
+    expect(focusCalls(() => push(page()))).toEqual(WITHOUT_SCROLL)
     expect(document.activeElement).toBe(screen.getByTestId('pc-id-copy'))
   })
 

@@ -380,7 +380,7 @@ export default function PcConnectionTab() {
   useLayoutEffect(() => {
     if (!lineLost.current) return
     lineLost.current = false
-    ;(sectionOf(page, ID_COPY) ?? sectionOf(page, NEW_KEY))?.focus()
+    ;(sectionOf(page, ID_COPY) ?? sectionOf(page, NEW_KEY))?.focus({ preventScroll: true })
   })
 
   return (
