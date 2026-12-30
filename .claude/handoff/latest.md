@@ -1,70 +1,75 @@
-# S90 shortcuts: F2 and Del are on master; copy and paste in a terminal is built, one must and the app check are open
+# S98 and S101 are in master; next: S102, "Presets…" and the reference graph in light windows of their own (looks and places decided, the TRD is next)
 
 ## What to know first
-- **The user finds the session has run away** (「지금 약간 폭주상태이긴한데」). Start no chain of workers by yourself: say what is left and let them pick. No worker runs now.
-- **An unanswered question stands** (asked 2026-12-30, picture of a tab whose one slot fills it): the button beside the × that ends "one slot over the tab" looks odd to them. Offered: 1 a sign before the tab's name, not a button (Windows Terminal; recommended), 2 a button in the slot's upper right corner (VS Code, Zed, Konsole; here it would lie over the terminal's text, a slot has no title row), 3 as now (Orca alone of ten). Ask it first.
-- A key or behaviour that Chrome, Windows or VS Code clearly has: build it. Anything unclear: ask, one at a time. Keys where products differ: VS Code decides (ADR-0568).
-- The app may run only so that it does not disturb the user: no real input, no window or console on their desktop, own data, never the real claude or codex, never the app and daemon of wt2 (pids 21724, 7004).
-- `scripts/run-detached.ps1` opens a minimized console on the user's desktop for each command.
-- Bash `$` in a script merges stderr into stdout: take the LAST line of a git command's output.
+- **S98 (a start without its working folder is refused, R50) and S101 (T-28, a letter waits for a starting claude) are merged.** Nothing of them is open except what "Open" lists.
+- **The user is going through the test result page** (docs/process/S101-letter-before-ready/test-result.html, also on their "QA 목록"; it holds S98's ten items too). If they paste answers (「테스트 결과: …」), items with 「문제 있음」 or 「수정」 are a QA failure to fix. Talked through so far: 1, 4, 7, 9 to 12, 14; no fault found in the two topics.
+- **Do not delete anything under I:/engram-qa, I:/demo or Claude's session records until the user says so.** QA workers must not compile and run helper programs of their own (no csc.exe) until the user has decided; .claude/skill-bindings/qa-verify.md (about line 169) still tells them to. Write "CDP and DOM only" into every QA brief.
+- Say things to the user in plain short sentences with what is seen on the screen. Item titles such as "시작이 아닌 동작" or "손가락으로 쓰는 화면" had to be explained one by one.
+- The repository is public: no real names, accounts or home paths in pages and pictures.
+- A release app (PID 21724) and its daemon (7004) from this worktree's target/release are the user's: do not touch them or build a release over them.
+- PC limits: one heavy run at a time, --test-threads=4, VITEST_MAX_WORKERS=4; the daemon tests need CI's six --skip names, else a real claude starts. claude showed 89% of the weekly limit on the morning of 2026-12-30.
 
 ## One-line status · next first action
-- On master: F11 (eaf4148e2), F2 / Del in the library list and the agent tree (73ff139bf).
-- **Next first action (proposal):** on `v0.5.0/feat/terminal-copy-paste` fix N1 and N2 below, then the app check.
+- Status: S102 has its decisions, mocks, guidance draft and code map on the branch; no code is written. No worker runs, no app of ours runs.
+- **Next: write docs/process/S102-light-windows/trd.md** (format = .claude/skill-bindings/implement.md), from README.md, code-map.md and window-rules-draft.md in that folder. Then design review (full), ADR, coding, review, QA with a test result page.
+  - Look first whether origin/v0.5.0/fix/pc-connection-page (S100) is in master: it changes the same shell files and brings placement with work areas (WindowHost::place_over, on_a_monitor, state/landing.rs). If it is not merged, tell the user and build on master so that it can be taken in later.
+  - The TRD must answer: the graph view without a slot (its requests go by slot id today), graph slots made by hand, what the LLM commands answer (new command generation, prompts/engram-help.md), keys in the graph window, edits still waiting when a preset window closes, the phone (no OS windows; precedent src/device/BlockedLaunchDialog.tsx).
+  - The guidance goes into docs/conventions/ui-rules.md with the code, as a default that may be departed from, not as an order; the proposed convention rows (C64 to C66) are in the research report's topic, take fresh numbers.
+- After it: T-391, one shared tooltip for the app, on the same placement; its touch part waits for the phone's screens.
 
-## Copy and paste in a terminal - what is open
-TRD `docs/process/S90-shell-refactor/trd-terminal-copy-paste.md`, ADR-0584. Units 0 to 2 are built (4ceab9668, cb994c48c). Review of the whole: **FIX**, two points:
-- **N1, must:** `src/components/slot/terminal/useTerminalPaste.tsx`, `paste` (about 125-129): the branch that asks does not call `sendComposed()`. A Hangul syllable still composing when several lines are pasted is lost: the dialog takes the focus, xterm's blur empties its textarea before its timer reads it. Fix: call `sendComposed()` after the size check, before the rule. Test in `composedText.test.tsx`: the syllable goes before the answer, once.
-- **N2, recommended:** same file (about 95 and 179): `unsent` is cleared only by its timer or by `sendComposed`. Syllable, Space, Ctrl+V queued while the page is busy sends the syllable twice. Fix: set it to null when xterm gets a keydown that ends a composition (any key but 16, 17, 18, 20, 229).
-- Then a short re-review, merge origin/master (13 commits; a dry run shows no conflict), full CI run, merge.
+## Repo state (measured 20261230-141002; the handoff commit follows)
+- I:/Engram/apps/engram-dashboard-wt2, branch v0.5.0/feat/light-windows at 542ca4114, level with its origin, 8 ahead of and 0 behind origin/master (71021d9bf). No tracked changes; 167 untracked entries, old, of several sessions.
+- The 8 commits are docs only (S102, tracking T-391, one line in ADR-0583).
+- Numbers used last: S102, ADR-0590, T-391, R52, C63. Take new ones from all refs.
 
 ## Verification state
-- Affected tests at cb994c48c: all pass (page 7951, shell 2772, agent 1778, daemon 1652, asset-library 1174, cli 165 and the rest).
-- **App check: NOT done.** The checker's own helper (separate desktop and watcher, started through WMI) was refused by the automatic permission check, and it did not go round it. Only Ctrl+C was tried, on the page bundle in headless Edge with a real daemon and real shells: copying is right in pwsh, Windows PowerShell, cmd and Git bash.
-- **Open, possibly a failure:** Ctrl+C without a selection sends 0x03 from the page in all four shells, but a running `ping` stopped only in Git bash; in pwsh, Windows PowerShell and cmd it went on for 6 s. 「미검 추정」 the daemon was started as a background child of Git Bash, and Windows programs inherit "ignore Ctrl+C" from such a parent. Check: the same with a daemon started the normal way, on this branch and on ac616fdc1.
-- Not run: paste of every kind, the question, the menu with the real plugin, a view attached after long output, Korean typing against ac616fdc1, key rows, F6 / F11 / zoom in a terminal. The scenes stand in the TRD, section 5.
-- The license gate fails in this folder only because `node_modules` is stale: run `npm ci` here first (CI is not touched by it).
-- F2 / Del: reviews, app checks and full CI (run 52556545451) passed. Not verified: real keys, a real Korean IME, a finger (rows in `docs/unverified-tests.md`).
-- All reviews by one model family (the user's setting).
-- Re-run: `node scripts/affected-tests.mjs --base ac616fdc1`; CI: `node scripts/integrate.mjs start`.
-
-## After that, in this order
-1. The zoom percentage and the setting "default zoom" (decided, `docs/process/S90-shell-refactor/README.md` "The zoom percentage"; no TRD yet: what a changed default does to a window zoomed by key).
-2. Item 13: a streaming chat renders once per frame. Then further optimisations.
-3. T-376, security, belongs to the tracking session (wt2): a plain click on a link in an answer replaces the app's page. The user was told not to click such links until it is fixed.
+- S98: full CI 52572956116, QA PASS. S101: full CI 52661652503 on the merged tree, QA PASS (claude 2.1.354 and codex 0.180.0 lanes passed; the app with a real claude, the trust question included). Re-run = .claude/skill-bindings/qa.md.
+- S102: nothing to run yet. The mocks were rendered and looked at.
+- **Not verified:** a real phone; a network folder that does not answer; light and e-ink themes for R50; claude with its window title switched off (known limit, T-389); from S102's scout, read in code and not tried: the launch-blocked window is placed without leaving out the taskbar, and "hide all windows" may leave it on the screen.
 
 ## Failed approaches (do not)
-- Work started and not awaited in a REPL script cannot make another call after the script returned: "CI passes, then merge" chained that way did not merge. Await it, or merge in a new script.
-- `integrate.mjs merge` was refused twice by the automatic permission check (「Destructive or Unwanted Actions」); after the user said merging is up to Claude it went through. If it is refused again, ask, do not go round it.
-- Master moves often (S92, S96, S97 in one day): merge it in right before the full run.
-- jsdom tests hold no focus order, no held button, no IME: every piece of this work passed them and failed in the app.
-
-## Repo state (measured 20261230-011337, before this handoff's commits)
-- wt3: v0.5.0/feat/terminal-copy-paste at cb994c48c, level with its origin, clean; 4 ahead of and 13 behind origin/master (73ff139bf).
-- v0.5.0/feat/full-screen, library-rename-delete, agent-tree-keys: merged.
-- I: has 144 GB free.
+- mutate.mjs in wt2: "marker scan before mutation: found" (old records under .claude/handoff). Use a detached copy of the commit, without the untracked files.
+- CDP Emulation.setEmulatedMedia with pointer: coarse does nothing in this WebView; Emulation.setTouchEmulationEnabled works.
+- `engram mail send` from a claude agent: refused (MAIL_NOT_ALLOWED); claude and codex send with eg_send (MCP). The QA binding does not say so; it cost three model turns.
+- Holding codex's letters until its first idle report: its sandbox setup screen reports idle too, and versions before 0.163 report nothing (ADR-0590).
+- A script that waits for the result of one still running: after 30 s they run side by side. Put both into one script.
 
 ## Resume command
-`git -C I:/Engram/apps/engram-dashboard-wt3 fetch -q; git -C I:/Engram/apps/engram-dashboard-wt3 status -sb | head -3; git -C I:/Engram/apps/engram-dashboard-wt3 log --oneline --first-parent -4 origin/master; git -C I:/Engram/apps/engram-dashboard-wt3 rev-list --left-right --count origin/master...HEAD`
+- `git -C I:/Engram/apps/engram-dashboard-wt2 fetch -q; git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline -10; git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline --first-parent HEAD..origin/master; git -C I:/Engram/apps/engram-dashboard-wt2 merge-base --is-ancestor origin/v0.5.0/fix/pc-connection-page origin/master && echo S100-merged`
 
 ## Decisions
-User decided:
-- Ctrl+Shift+Enter(한 칸을 탭 전체로 키우기)를 유지할지 · 상황: 이미 master에 있음, 이름을 짚은 승인 기록이 없었음 · 선택지 유지 ★ / 안 함 · 고른 것 「음? 그거 좋은기능 아냐?」 · 추천과 같음 · 근거: 「좋은기능」
-- (묻지 않음) 슬롯별 확대 · 상황: 확대는 창 전체에만 있음 · 선택지 없음 · 고른 것 「구지 각각하면 복잡해지니 할 필요가 없음.」 · 추천과 — · 근거: 「각각하면 복잡해지니」
-- 확대 비율 표시 · 상황: 확대 기능은 있고 표시가 없음, 되돌리기 쉬움 · 선택지 지금처럼 / Chrome처럼(버튼과 돋보기 아이콘까지) ★ / VS Code처럼 · 고른 것 「저절로 떳다가 사라지는게 맞지. 그리고 비율 수동조절? 은 옵션에 있는게 맞아보이고.」, 「돋보기 아이콘 빼고」 · 추천과 갈림
-- (묻지 않음) 구현과 질문의 기준 · 상황: 단축키 작업 중 · 선택지 없음 · 고른 것 「어쨋든 구글 마소 같이 명확한건 구현하고 애매한건 꼭 물어봐」 · 추천과 —
-- 라이브러리 삭제 확인 창의 모양 · 상황: 새 확인 창이라 그림을 준비함 · 선택지 그림대로(앱의 공용 확인 창) ★ / 안 함 · 고른 것 「음? 뭐 보여준게 잇음? 삭제는 기존 ui룰대로 하면 되는거 아님?」 · 추천과 같음
-- master 머지를 누가 정할지 · 상황: 자동 권한 검사가 머지를 두 번 막음, push한 master는 되돌리기 어려움 · 선택지 머지 ★ / 안 함 · 고른 것 「어쨋든 머지는 알아서 하면 되긴 하는데.」 · 추천과 같음
-- (묻지 않음) 여기서 끊기 · 상황: 워커가 이어 돌던 중, 터미널 복사·붙여넣기의 앱 확인 전 · 선택지 없음 · 고른 것 「지금 약간 폭주상태이긴한데 일단 핸드오프 가능하면 핸드오프해봐.」 · 추천과 —
-Claude decided:
-- Paste in a terminal can be unbound but not moved to another key (ADR-0584 decision 4, **decision pending**): an agent can write keybinding rows, and paste on Enter would put the person's clipboard into its terminal. VS Code lets it be moved. The user was told.
-- The menu reads the clipboard through a new package, tauri-plugin-clipboard-manager 2.3.3, not the webview's own access, which would open it to a foreign page. The user was told.
-- After Alt+Tab a half-typed name stays open in the library list and the tree (VS Code ends its field, from knowledge).
-- Library and tree branches were merged as one, since the second contained the first.
-Open for the user, one at a time: the button beside the × (above); T-375 (9): after a delete, go on past a preset that cannot be written, as Explorer does (recommended), or stop as ADR-0384 says; T-368 (11): an `agent.delete` command for agents or an exception by ADR; paste on another key.
+User:
+- S98을 master에 머지할지 · 상황: 전체 CI와 앱 확인이 끝났고 사용자는 결과 페이지를 아직 안 봄 · 선택지 머지 ★ / 안 함 · 고른 것 「쭉쭉 진행해 QA는 이따가 확인할게.」 · 추천과 같음
+- (묻지 않음) 두 작업의 QA를 보는 방법 · 상황: 자러 가면서 남긴 말, S98 결과 페이지는 이미 있고 T-28은 진행 중 · 선택지 없음 · 고른 것 「잘테니깐 이따가 qa 결합시키던가」, 「작업들 다 하고.」 · 추천과 —
+- S101(T-28)을 master에 머지할지 · 상황: 전체 CI와 앱 확인 통과 · 선택지 머지 ★ / 안 함 · 고른 것 「머지는 그냥 너가 알아서 하면 되는데.」 · 추천과 같음
+- codex가 시작 질문을 띄운 동안 메일을 붙잡아 둘지 · 상황: 전부터 있던 드문 문제, 메일의 Enter가 폴더 신뢰나 업데이트에 답할 수 있음 · 선택지 고침 ★ / 나중에 · 고른 것 「일단 나중에.」 · 추천과 갈림
+- (묻지 않음) 메뉴에서 여는 그래프와 프리셋을 어디에 띄울지 · 상황: 빈 슬롯에 넣고 없으면 거절하던 동작, 그래프 거절은 Claude가 정한 것(ADR-0503, 2026-12-12) · 선택지 없음 · 고른 것 「참조 그래프나 그런것들은 보통 팝업으로 따로 띄워야지. 당연한거 아냐?」, 「구지 탭있는 전체 버전이 아니라 그냥 닫기만 있는 경량툴팁으로 띄우면 되는거잖아.」 · 추천과 — · 근거: 「보통 뭐 하면서 나오는게 슬롯에 붙는다는것 자체가 애매한것같은데?」
+- 새 창의 모양 · 상황: 시안 세 가지를 그려 보임, 아직 만들지 않음 · 선택지 얇은 제목 줄이 있는 창 ★ / 막혔을 때 뜨는 창과 같은 모양 / 다른 곳을 누르면 닫히는 팝업 · 고른 것 「얇은 제목 줄이 있는 창이 맞아보이고 이거 공용화 해야될것같은데?」, 「제목줄이 있는 큰 창은 추천이 맞아보이고.」 · 추천과 같음 · 근거(Claude): 옮길 수 있고, 라이브러리에서 고르는 동안 닫히지 않음
+- 프리셋 창에서 그래프를 눌렀을 때의 자리 · 상황: 겹치지 않게 하는 전용 규칙을 제안함 · 선택지 프리셋 창 옆 ★ / 전용 규칙 없음 · 고른 것 「일단 그래프 눌렀을 때 저렇게 까지 해야되나 싶은데」, 「일단 프리셋창은 그냥 덮여도 됨.」 · 추천과 갈림
+- 작은 창과 그래프 창이 뜨는 위치 · 상황: 트리만 좁게 따로 띄워 쓰는 일이 많음 · 선택지 누른 창이 그래프보다 좁으면 옆, 아니면 가운데 ★ / 옆, 자리 없으면 반대쪽, 다 안 되면 가운데 · 고른 것 「옆에 띄우고 자리 없으면 반대쪽으로 넘기는? 그런룰이라는거지? 다 안되면 그냥 가운데?」 · 추천과 갈림
+- (지적) 「음? UI 규칙은 반드시 그렇게하라 그러는건 아니고 나중에 똑같이 복사해서 만들지 말고 최대한 공용화 ㅏ하라는거임.」 → 창 규칙 초안을 의무 목록에서 "복사하지 말고 공용을 쓴다"가 먼저 오는 안내로 바꿈
+- 앱 툴팁을 공용 부품 하나로 만들지 · 상황: 100곳쯤이 브라우저 기본 툴팁, 두 곳은 앱이 직접 그림 · 선택지 할 일로 올림 ★ / 안 함 · 고른 것 「내말은 저 기능을 공용으로 쓰자는거지.」 · 추천과 같음 · 근거(Claude): 모양과 뜨는 시간을 정할 수 있고 두 종류가 섞이지 않음
+- (묻지 않음) 터치 화면에서 막힌 이유를 보이는 방법 · 상황: 지금은 줄 끝에 글자로 보여 이름과 이유가 함께 잘림, 폰 화면은 아직 다듬기 전 · 선택지 없음 · 고른 것 「음? 아이콘 터치할때 툴팁 나오면 되잖아.」 · 추천과 — · 조건: 「근데 터치 관련된건 나중에 얘기하는게 좋을텐데 아직 제대로 작업 안됨.」
+- 막혔던 채팅 에이전트가 정상으로 켜졌다 꺼진 뒤 ⊘를 다시 띄울지 · 상황: 성공이 실패 기록을 지우지 않는다는 2026-09-15 결정(ADR-0202)의 예외, 지금 방식으로 이미 만들어 둠 · 선택지 안 띄움 ★ / 다시 띄움 · 고른 것 「ㅇㅇ」 · 추천과 같음 · 근거(Claude): 한 번 정상으로 켜졌으니 예전 표시를 남길 이유가 없음
+- (묻지 않음) 핸드오프 시점 · 상황: 새 창 만들기는 다음 세션으로 넘기기로 함 · 선택지 없음 · 고른 것 「일단 얘기 다하고 QA쪽 얘기까지 다 끝나고 핸드오프하자.」 · 추천과 —
+
+Claude:
+- R50: with a finger the words stay at the row's end (no tooltip there); the reason of a refusal stays in the tooltip while ⊘ stands, also after other actions.
+- ADR-0590 (fact `starting`, two evidences, no clock, the write bound to the incarnation, codex left out). Grounds and rejected alternatives stand there.
+- S102 defaults, told to the user and not objected to: one preset window per agent, one graph window, opened again = brought to the front where it stands; Esc closes, a press elsewhere does not; the place is not remembered; no detail card in the preset window (a double click goes to the item in the library); the launch-blocked window gets the same title row; a window belongs to the tab window it was asked from and closes with it; the menu opens the graph window even if a graph stands in a slot.
+
+Open (ask one at a time, none is urgent):
+1. T-389 (1): claude's window title switched off = letters wait until the agent used an Engram tool once. Keep (as built) or write at once when the variable is set.
+2. The helper programs of the QA: drop window measuring that CDP cannot do ★, or keep one tool in the repository with its source and hash. Then correct qa-verify.md. The user is reworking the QA skill in skill-factory, so it may be settled there.
+3. T-289, T-349, T-367 with T-374 (3) and (4): as before, waiting by the user's word. T-389 (2), codex: later.
+
+## Left on this PC
+- E:/demo-trust (empty; deleting it was refused, the user was given `! rmdir E:/demo-trust`), two trust entries for it in claude's state. I:/demo/projA, projB, home. Sessions of claude and codex from the lanes.
+- .claude/handoff/attachments/t28-claude-ready (untracked), with the recordings of 2026-12-30.
 
 ## Stop conditions
-- A key or behaviour without a known product; anything on the user's desktop or clipboard; a merge that the permission check refuses.
+- S100 not in master when coding of S102 starts: say so before touching popout.rs, placement.rs, ports.rs.
+- A merge of S102 into master needs the user's yes.
 
 ## Reference paths
-- docs/process/S90-shell-refactor/README.md, trd-terminal-copy-paste.md · docs/decisions/0584, 0581, 0568 · docs/research/terminal-copy-paste-2026-12-29.md, pane-fill-fullscreen-zoom-2026-12-29.md · docs/tracking.md T-368, T-375, T-376
+- docs/process/S102-light-windows/ (README.md, code-map.md, window-rules-draft.md, mocks.html, mocks-tree-window.html) · docs/research/light-tool-windows-2026-12-30.md · docs/tracking.md rows T-386, T-389, T-391
