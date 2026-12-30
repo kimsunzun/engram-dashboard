@@ -68,7 +68,7 @@ pub struct ControlRegistry {
     ui_language: AtomicU8,
     /// RwLock: installs are rare (test setup), lookups on every relay are short.
     delivery_observer: RwLock<Option<Arc<dyn DeliveryObserver>>>,
-    /// ★Mid-send yield-seam hook (ADR-0088 Stage 1 — test-harness only)★: fires at the latest point of the resolve↔write gap in `handle_send` (just before injecting the recipient), to deterministically reproduce a mid-flight epoch race — if the hook swaps the same AgentId in as a new-epoch incarnation, resolve saw the old incarnation but write lands on the new one. ★ADR-0086 §F5 marks that race design-accepted★ (mail targets the logical agent); this seam observes that behavior, not pins the epoch.
+    /// ★Mid-send yield-seam hook (ADR-0088 Stage 1 — test-harness only)★: fires in the entrance `handle_send` right before the messaging kernel takes the send, so before its roster snapshot — a test that swaps the same AgentId in as a new-epoch incarnation there sees the letter go to the new one (mail targets the logical agent, ADR-0086 §F5). After the snapshot the write is bound to the incarnation (ADR-0590).
     ///   Production build = feature OFF → the field does not exist and handle_send is byte-identical. RwLock: same shape as observer.
     // ADR-0088
     #[cfg(feature = "test-harness")]

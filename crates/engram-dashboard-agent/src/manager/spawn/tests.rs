@@ -295,6 +295,23 @@ fn the_queued_registry_and_pending_table_are_wired_through_the_spawn_path() {
     );
 }
 
+/// ★The start of the program is marked before mail can see the session (ADR-0590)★ — wiring pinned in the source: after the insert, a letter that comes in between is written
+/// to a program that takes no input yet, and no signal brings the omission to light. Real pair: `late_sign` in the daemon's `tests/control_send.rs`.
+#[test]
+fn a_start_is_marked_after_the_registration_and_before_the_session_is_visible() {
+    let session = squashed_production_body("fn spawn_session(", "fn activation_in_flight(");
+    let at = |code: &str| {
+        session
+            .find(code)
+            .unwrap_or_else(|| panic!("`{code}` is not in `spawn_session`"))
+    };
+    let register = at("self.turns.register(id,epoch);");
+    let start = at("ifstarts_unready{self.turns.begin_starting(id,epoch);}");
+    let insert = at("self.sessions.write()");
+    assert!(register < start, "the registration replaces the entry");
+    assert!(start < insert);
+}
+
 /// ★The first-submission latch is carried on the spawn path (ADR-0226)★ — wiring pinned in the source: ① `open_spawn`'s record port slot is the latch's `offer_sink` (no old port writing the roster) ② the `offer` of the
 /// issued value is **before** `open_spawn` and went through `session_id_to_hand_over` (input is accepted from the roster registration) ③ the same latch goes to `spawn_session`, which destructures `SpawnIncarnation`
 /// **by name** and calls **both** `.with_incarnation(` and `.with_session_id_latch(`; no old issue-and-persist verb. ★Do not remove ③'s `.with_session_id_latch(` assertion★ — the required argument cannot force

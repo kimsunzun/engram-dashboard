@@ -141,9 +141,9 @@ impl FakeDeliveryPort {
     fn inject_inner(
         &self,
         to_id: PeerId,
-        expected_epoch: Option<u32>,
+        expected: u32,
         bytes: &[u8],
-    ) -> Result<InjectReceipt, String> {
+    ) -> Result<InjectReceipt, InjectError> {
         let idx = {
             let mut c = self.call_count.lock().unwrap();
             let i = *c;
@@ -154,34 +154,37 @@ impl FakeDeliveryPort {
         if let Some(f) = hook {
             f(idx);
         }
-        if let Some(expected) = expected_epoch {
-            let now_epoch = self
-                .effective_roster()
-                .iter()
-                .find(|a| a.id == to_id)
-                .map(|a| a.epoch);
-            if now_epoch != Some(expected) {
-                return Err(format!(
-                    "epoch mismatch: agent {to_id} is now at epoch {now_epoch:?}, caller required {expected} — nothing was written"
-                ));
-            }
+        let now_epoch = self
+            .effective_roster()
+            .iter()
+            .find(|a| a.id == to_id)
+            .map(|a| a.epoch);
+        match now_epoch {
+            None => return Err(InjectError::Failed(format!("no session for {to_id}"))),
+            Some(epoch) if epoch != expected => return Err(InjectError::Replaced),
+            Some(_) => {}
         }
         if self.fail_at_call.lock().unwrap().contains(&idx) {
-            return Err("fake inject fail".to_string());
+            return Err(InjectError::Failed("fake inject fail".to_string()));
         }
         self.injected.lock().unwrap().push((to_id, bytes.to_vec()));
         Ok(InjectReceipt {
             bytes_requested: bytes.len(),
             bytes_written: bytes.len(),
             msg_uuid: uuid::Uuid::new_v4(),
-            epoch: expected_epoch.unwrap_or(0),
+            epoch: expected,
         })
     }
 }
 
 impl DeliveryPort for FakeDeliveryPort {
-    fn inject(&self, to_id: PeerId, bytes: &[u8]) -> Result<InjectReceipt, String> {
-        self.inject_inner(to_id, None, bytes)
+    fn inject(
+        &self,
+        to_id: PeerId,
+        epoch: u32,
+        bytes: &[u8],
+    ) -> Result<InjectReceipt, InjectError> {
+        self.inject_inner(to_id, epoch, bytes)
     }
 
     fn live_agents(&self) -> Vec<LiveAgent> {
@@ -448,7 +451,7 @@ fn live_sender_distinct(name: &str) -> (SenderIdentity, LiveAgent) {
     )
 }
 
-/// ★A live agent with no turn signal (terminal/console — ADR-0116 decision 7)★ — **in** the roster (membership is not a condition), injected immediately with no gate.
+/// ★A live agent with no turn signal (terminal/console — ADR-0116 decision 7)★ — **in** the roster (membership is not a condition), injected immediately unless it starts (ADR-0590).
 fn live_no_turn_signal(name: &str) -> (PeerId, LiveAgent) {
     let (id, mut a) = live(name);
     a.turn_signal = false;
@@ -497,6 +500,11 @@ impl super::super::busy::BusyGate for FakeGate {
             }
         }
         self.busy.lock().unwrap().contains(&(id, epoch))
+    }
+
+    /// This gate scripts turns only; the start of a program is scripted with `ScriptedTurnFacts`.
+    fn starting(&self, _id: PeerId, _epoch: u32) -> bool {
+        false
     }
 }
 
@@ -6688,7 +6696,7 @@ fn a_live_agent_without_a_turn_signal_is_injected_with_no_gate() {
     assert_eq!(
         (out[0].status, out[0].code),
         (SendStatus::Delivered, None),
-        "a delivery target even without a turn signal (immediate inject without the gate): {out:?}"
+        "a delivery target even without a turn signal (turn facts do not gate it, and it is not starting): {out:?}"
     );
     assert_eq!(port.injected_bodies().len(), 1, "actually injected");
     assert_eq!(
@@ -9416,4 +9424,402 @@ fn an_inbound_mail_reusing_a_remote_request_id_after_its_history_left_the_ring_i
     ));
 
     assert_eq!(code, FailCode::RemoteRefused);
+}
+
+// ── A terminal that still starts (ADR-0590) ──
+
+/// Notes every delivery observation: `true` = delivered.
+#[derive(Default)]
+struct ObservingControlPlane(StdMutex<Vec<bool>>);
+impl ControlPlanePort for ObservingControlPlane {
+    fn envelope_format(&self) -> EnvelopeFormat {
+        EnvelopeFormat::default()
+    }
+    fn record_delivery(&self, obs: DeliveryObservation) {
+        self.0.lock().unwrap().push(obs.is_delivered());
+    }
+}
+
+/// The terminal `bob` over the production gate, with planted facts.
+struct Starting {
+    svc: Arc<MessagingService>,
+    port: Arc<FakeDeliveryPort>,
+    facts: Arc<super::super::busy::ScriptedTurnFacts>,
+    policy: Arc<super::super::busy::BusyPolicy>,
+    woken: Arc<RecordingIdle>,
+    observed: Arc<ObservingControlPlane>,
+    /// `None` = the inline fallback. Nobody consumes it but [`Starting::answer_bells`].
+    bell: Option<Arc<FakeTrigger>>,
+    bob: PeerId,
+    alice: SenderIdentity,
+}
+
+fn bob_as(epoch: u32) -> LiveAgent {
+    let (_, mut bob) = live_no_turn_signal("bob");
+    bob.epoch = epoch;
+    bob
+}
+
+impl Starting {
+    fn new(doorbell: bool) -> Self {
+        Self::over(doorbell, |facts| facts)
+    }
+
+    fn over(
+        doorbell: bool,
+        facts_of: impl FnOnce(
+            Arc<super::super::busy::ScriptedTurnFacts>,
+        ) -> Arc<dyn super::super::busy::TurnFacts>,
+    ) -> Self {
+        let port = Arc::new(FakeDeliveryPort::new());
+        let facts = super::super::busy::ScriptedTurnFacts::new();
+        let woken = Arc::new(RecordingIdle {
+            seen: StdMutex::new(Vec::new()),
+        });
+        let policy = Arc::new(super::super::busy::BusyPolicy::new(
+            facts_of(facts.clone()),
+            woken.clone(),
+        ));
+        let observed = Arc::new(ObservingControlPlane::default());
+        let mut svc = MessagingService::new_gated(port.clone(), observed.clone(), policy.clone());
+        let bell = doorbell.then(FakeTrigger::new);
+        if let Some(bell) = &bell {
+            svc = svc.with_flush_trigger(bell.clone());
+        }
+        let (alice, _) = live_sender("alice");
+        let this = Self {
+            svc: Arc::new(svc),
+            port,
+            facts,
+            policy,
+            woken,
+            observed,
+            bell,
+            bob: tid("bob"),
+            alice,
+        };
+        this.runs_as(0);
+        this
+    }
+
+    fn runs_as(&self, epoch: u32) {
+        self.port.set_roster(vec![bob_as(epoch)]);
+    }
+
+    fn starts(&self, epoch: u32) {
+        self.facts
+            .set_starting(self.bob, epoch, true, Instant::now());
+    }
+
+    fn ready(&self, epoch: u32) {
+        self.facts
+            .set_starting(self.bob, epoch, false, Instant::now());
+    }
+
+    fn send(&self, id: &str) -> RecipientResult {
+        let body = format!("body-{id}");
+        let mut rows =
+            send_body(&self.svc, id, self.alice, "alice", &["bob"], &body).expect("no bounce");
+        assert_eq!(rows.len(), 1);
+        rows.remove(0)
+    }
+
+    /// The flush lane: one drain per ring. Returns how often it was rung.
+    fn answer_bells(&self) -> usize {
+        let rung = self.bell.as_ref().map_or(Vec::new(), |bell| bell.take());
+        for id in &rung {
+            self.svc.flush_for_agent(*id);
+        }
+        rung.len()
+    }
+
+    fn statuses(&self, ids: &[&str]) -> Vec<DeliveryStatus> {
+        ids.iter()
+            .flat_map(|id| self.svc.ledger_statuses(id))
+            .collect()
+    }
+
+    /// The ids of the letters written, in order ([`Starting::send`] puts the id into the body).
+    fn written(&self) -> Vec<String> {
+        self.port
+            .injected_bodies()
+            .iter()
+            .map(|envelope| {
+                let (_, body) = envelope.split_once("body-").expect("a letter of `send`");
+                body.trim_end_matches("</message>").to_owned()
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn letters_to_a_starting_terminal_wait_and_its_bell_delivers_them_once_oldest_first() {
+    let t = Starting::new(true);
+    t.starts(0);
+    for id in ["m1", "m2", "m3"] {
+        let row = t.send(id);
+        assert_eq!(row.status, SendStatus::Pending, "{row:?}");
+        assert_eq!(
+            row.hint,
+            Some(park_hint_busy("bob", BusyReason::Starting)),
+            "{row:?}"
+        );
+    }
+    t.answer_bells();
+    assert!(t.written().is_empty(), "nothing goes in while it starts");
+    assert_eq!(t.svc.parked_len(t.bob), 3);
+
+    t.ready(0);
+    t.svc.flush_for_agent(t.bob);
+    t.svc.flush_for_agent(t.bob);
+    assert_eq!(t.written(), ["m1", "m2", "m3"]);
+    assert_eq!(
+        t.statuses(&["m1", "m2", "m3"]),
+        [DeliveryStatus::Delivered; 3]
+    );
+}
+
+#[test]
+fn the_starting_hint_says_what_can_last_and_names_no_vendor() {
+    let hint = park_hint_busy("bob", BusyReason::Starting);
+    for part in ["starting", "question", "24h", "eg_messages", "window title"] {
+        assert!(hint.contains(part), "{part}: {hint}");
+    }
+    let lower = hint.to_lowercase();
+    assert!(
+        !lower.contains("claude") && !lower.contains("codex"),
+        "{hint}"
+    );
+}
+
+/// ★No clock ends a start★: with a question open, the submit of the letter answers it.
+#[test]
+fn the_30_minute_sweep_delivers_nothing_to_a_starting_terminal() {
+    use super::super::busy::BUSY_MAX_TURN;
+    // The second one also has a turn the sweep takes for wreckage and wakes.
+    for stale_turn in [false, true] {
+        let t = Starting::new(true);
+        let t0 = Instant::now();
+        t.facts.set_starting(t.bob, 0, true, t0);
+        if stale_turn {
+            t.facts.set_in_turn(t.bob, 0, t0);
+        }
+        t.send("m1");
+        t.policy
+            .sweep_stale_busy(t0 + BUSY_MAX_TURN + Duration::from_secs(1));
+        let woken = t.woken.seen.lock().unwrap().clone();
+        assert_eq!(woken.len(), usize::from(stale_turn));
+        for id in woken {
+            t.svc.flush_for_agent(id);
+        }
+        t.answer_bells();
+        assert!(t.written().is_empty(), "stale turn: {stale_turn}");
+        assert_eq!(t.statuses(&["m1"]), [DeliveryStatus::Pending]);
+    }
+}
+
+#[test]
+fn a_terminal_that_does_not_start_gets_its_letter_at_once_whatever_its_turn_facts_say() {
+    let t = Starting::new(true);
+    assert_eq!(t.send("m1").status, SendStatus::Delivered, "no fact at all");
+    let now = Instant::now();
+    t.facts.set_in_turn(t.bob, 0, now);
+    t.facts.set_inputs_pending(t.bob, 0, true, now);
+    t.facts.set_last_end_failed(t.bob, 0, true, now);
+    assert_eq!(t.send("m2").status, SendStatus::Delivered);
+    assert_eq!(t.written(), ["m1", "m2"]);
+}
+
+#[test]
+fn a_bell_between_the_snapshot_and_the_park_does_not_strand_the_letter() {
+    let t = Starting::new(true);
+    t.starts(0);
+    let (svc, facts, bob) = (t.svc.clone(), t.facts.clone(), t.bob);
+    t.port.arm_on_next_roster(Box::new(move || {
+        facts.set_starting(bob, 0, false, Instant::now());
+        svc.flush_for_agent(bob);
+    }));
+    let row = t.send("m1");
+    assert_eq!(
+        row.status,
+        SendStatus::Delivered,
+        "the drain reads the fact, not the snapshot: {row:?}"
+    );
+    assert_eq!(t.written(), ["m1"]);
+}
+
+#[test]
+fn a_bell_between_the_park_and_the_drain_delivers_once() {
+    let t = Starting::new(true);
+    t.starts(0);
+    let (facts, bob) = (t.facts.clone(), t.bob);
+    t.svc.set_accept_hook_for_test(Arc::new(move |_| {
+        facts.set_starting(bob, 0, false, Instant::now());
+    }));
+    assert_eq!(t.send("m1").status, SendStatus::Delivered);
+    t.svc.flush_for_agent(t.bob);
+    assert_eq!(t.written(), ["m1"]);
+}
+
+/// Facts that end the start right after they said "starting", and let the bell's drain run in a thread from that moment on.
+struct ReadyRightAfterTheAnswer {
+    facts: Arc<super::super::busy::ScriptedTurnFacts>,
+    svc: Arc<std::sync::OnceLock<Arc<MessagingService>>>,
+    drain: Arc<StdMutex<Option<std::thread::JoinHandle<()>>>>,
+}
+impl super::super::busy::TurnFacts for ReadyRightAfterTheAnswer {
+    fn turn_fact(&self, id: PeerId, epoch: u32) -> Option<super::super::busy::TurnFact> {
+        let fact = self.facts.turn_fact(id, epoch);
+        if fact.is_some_and(|f| f.starting) {
+            self.facts.set_starting(id, epoch, false, Instant::now());
+            let svc = self.svc.get().expect("set before the first send").clone();
+            *self.drain.lock().unwrap() = Some(std::thread::spawn(move || svc.flush_for_agent(id)));
+        }
+        fact
+    }
+    fn in_turn_snapshot(&self) -> Vec<(PeerId, u32, Instant)> {
+        self.facts.in_turn_snapshot()
+    }
+}
+
+#[test]
+fn a_bell_right_after_the_gate_said_starting_finds_the_letter_in_the_queue() {
+    let slot = Arc::new(std::sync::OnceLock::new());
+    let drain = Arc::new(StdMutex::new(None));
+    let (svc, handle) = (slot.clone(), drain.clone());
+    let t = Starting::over(true, move |facts| {
+        Arc::new(ReadyRightAfterTheAnswer {
+            facts,
+            svc,
+            drain: handle,
+        })
+    });
+    assert!(slot.set(t.svc.clone()).is_ok());
+    t.starts(0);
+    assert_eq!(t.send("m1").status, SendStatus::Pending);
+    let bell = drain.lock().unwrap().take().expect("the gate was asked");
+    bell.join().expect("the bell's drain");
+    // Without the ring of the send itself: that bell alone is enough.
+    assert_eq!(t.written(), ["m1"]);
+}
+
+#[test]
+fn an_agent_that_appeared_and_got_ready_before_a_dormant_park_gets_the_letter() {
+    for doorbell in [true, false] {
+        let t = Starting::new(doorbell);
+        t.port.set_roster(Vec::new());
+        t.port.set_dormant(&["bob"]);
+        // From the second look on it runs, and both its bells are over.
+        *t.port.roster_after_first.lock().unwrap() = Some(vec![bob_as(4)]);
+        assert_eq!(t.send("m1").status, SendStatus::Pending);
+        t.answer_bells();
+        assert_eq!(t.written(), ["m1"], "doorbell: {doorbell}");
+    }
+}
+
+#[test]
+fn a_letter_to_an_agent_that_stays_asleep_rings_once_and_is_kept() {
+    let t = Starting::new(true);
+    t.port.set_roster(Vec::new());
+    t.port.set_dormant(&["bob"]);
+    assert_eq!(t.send("m1").status, SendStatus::Pending);
+    assert_eq!(t.answer_bells(), 1);
+    assert_eq!(t.answer_bells(), 0);
+    assert!(t.written().is_empty());
+    assert_eq!(t.svc.parked_len(t.bob), 1);
+}
+
+/// Restarts `bob` as an incarnation that starts, at the `nth` write.
+fn restart_at_write(t: &Starting, nth: usize) {
+    let (roster, facts, bob) = (t.port.roster.clone(), t.facts.clone(), t.bob);
+    t.port.set_on_inject(Arc::new(move |call| {
+        if call == nth {
+            facts.set_starting(bob, 1, true, Instant::now());
+            *roster.lock().unwrap() = vec![bob_as(1)];
+        }
+    }));
+}
+
+/// The end of a restart scene: the refused letters wait, the new incarnation's start holds them, and then they arrive in order.
+fn assert_waits_for_incarnation_1(t: &Starting, written_before: &[&str], waiting: &[&str]) {
+    let writes = *t.port.call_count.lock().unwrap();
+    assert_eq!(t.written(), written_before, "nothing goes to the new one");
+    assert_eq!(
+        t.statuses(waiting),
+        vec![DeliveryStatus::Pending; waiting.len()]
+    );
+    if t.bell.is_some() {
+        assert_eq!(t.answer_bells(), 1, "its own bells can be over");
+        assert_eq!(t.answer_bells(), 0, "a start does not ring");
+    }
+    assert_eq!(*t.port.call_count.lock().unwrap(), writes, "no second try");
+
+    t.ready(1);
+    t.svc.flush_for_agent(t.bob);
+    let all: Vec<&str> = [written_before, waiting].concat();
+    assert_eq!(t.written(), all);
+    assert_eq!(
+        *t.observed.0.lock().unwrap(),
+        vec![true; all.len()],
+        "a refusal is no delivery attempt"
+    );
+}
+
+#[test]
+fn an_incarnation_replaced_before_the_gate_gets_nothing_while_it_starts() {
+    for doorbell in [true, false] {
+        let t = Starting::new(doorbell);
+        *t.port.roster_after_first.lock().unwrap() = Some(vec![bob_as(1)]);
+        t.starts(1);
+        let row = t.send("m1");
+        assert_eq!(row.status, SendStatus::Pending);
+        let hint = row.hint.expect("a pending row has a hint");
+        assert!(
+            hint.contains("stays queued") && !hint.contains("failed"),
+            "{hint}"
+        );
+        assert_waits_for_incarnation_1(&t, &[], &["m1"]);
+    }
+}
+
+#[test]
+fn an_incarnation_replaced_between_the_gate_and_the_write_gets_nothing_while_it_starts() {
+    for doorbell in [true, false] {
+        let t = Starting::new(doorbell);
+        restart_at_write(&t, 0);
+        assert_eq!(t.send("m1").status, SendStatus::Pending);
+        assert_waits_for_incarnation_1(&t, &[], &["m1"]);
+    }
+}
+
+#[test]
+fn an_incarnation_replaced_between_two_items_gets_the_rest_later_in_order() {
+    for doorbell in [true, false] {
+        let t = Starting::new(doorbell);
+        t.starts(0);
+        for id in ["m1", "m2", "m3"] {
+            t.send(id);
+        }
+        t.answer_bells();
+        restart_at_write(&t, 1);
+        t.ready(0);
+        t.svc.flush_for_agent(t.bob);
+        assert_waits_for_incarnation_1(&t, &["m1"], &["m2", "m3"]);
+    }
+}
+
+/// Each try stands for one real restart, also where the drain calls itself.
+#[test]
+fn the_retries_end_with_the_restarts_in_the_inline_fallback() {
+    let t = Starting::new(false);
+    let roster = t.port.roster.clone();
+    t.port.set_on_inject(Arc::new(move |call| {
+        if call < 3 {
+            *roster.lock().unwrap() = vec![bob_as(call as u32 + 1)];
+        }
+    }));
+    t.send("m1");
+    assert_eq!(t.written(), ["m1"]);
+    assert_eq!(*t.port.call_count.lock().unwrap(), 4);
+    assert_eq!(*t.observed.0.lock().unwrap(), [true]);
 }

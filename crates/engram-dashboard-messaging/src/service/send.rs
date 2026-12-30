@@ -10,7 +10,7 @@
 //!   1. Entrance bounce → per-recipient failure row: in neither roster nor profiles → `RECIPIENT_NOT_FOUND`; a duplicated name in any layer →
 //!      `RECIPIENT_AMBIGUOUS` (for a name spanning alive and asleep the alive side wins).
 //!   2. Alive — enqueue, then the same-call drain decides the outcome. Capability only decides "when to put it in" (ADR-0116 decision 7).
-//!   3. Asleep (profile exists, not in the roster) — enqueue and mark `pending`; it waits for the re-appearance flush. There is no wake (spec §8 v2).
+//!   3. Asleep (profile exists, not in the roster) — enqueue, ring once and mark `pending`; it waits for the re-appearance flush. There is no wake (spec §8 v2).
 //! Mailbox overflow in any branch is `failed` + `MAILBOX_FULL` for that recipient only (spec §5 partial progress).
 //!
 //! ★One decision-source snapshot per send (ADR-0111 decision 2, ADR-0116)★: one `addressing_sources` call (sessions + profile list + the listed PCs); re-taking it
@@ -165,7 +165,7 @@ impl MessagingService {
 
             // ── pass A: per-recipient acceptance decision ────────────────
             for (i, r) in addressing.recipients.iter().enumerate() {
-                // 2-a) Entrance branches (spec §5, ADR-0116 decision 1). ★Asleep = accepted★ — no doorbell; the re-appearance flush picks it up.
+                // 2-a) Entrance branches (spec §5, ADR-0116 decision 1). ★Asleep = accepted★ — the re-appearance flush picks it up (or the ring after the park, 3 below).
                 let (recipient_id, live) = match admission(r, &roster_names, &unknown_pcs) {
                     Admission::Local { id, live } => (id, live),
                     Admission::Remote {
@@ -517,12 +517,22 @@ impl MessagingService {
                         status: SendStatus::Pending,
                         code: None,
                     },
-                    RecipientPlan::Park { live: false, .. } => RecipientResult {
-                        to: display.clone(),
-                        status: SendStatus::Pending,
-                        code: None,
-                        hint: Some(park_hint_dormant(&display)),
-                    },
+                    RecipientPlan::Park {
+                        recipient_id,
+                        live: false,
+                        ..
+                    } => {
+                        // ★Ring once after the park★: since the snapshot that agent can have appeared and got ready, and both its flushes found an empty queue. With nobody
+                        //   there the drain keeps the letter for the re-appearance flush.
+                        // ADR-0590
+                        self.ring_or_defer(recipient_id, &mut deferred_inline);
+                        RecipientResult {
+                            to: display.clone(),
+                            status: SendStatus::Pending,
+                            code: None,
+                            hint: Some(park_hint_dormant(&display)),
+                        }
+                    }
                     RecipientPlan::Park {
                         recipient_id,
                         live: true,
@@ -538,9 +548,13 @@ impl MessagingService {
                             }
                         } else {
                             // ★A share that could not go out must keep an occasion to be opened (spec §5)★, but press the doorbell narrowly: in the backed-off case the winner
-                            //   echoes it while settling (`deferred_flush`), and pressing because of one's own injection failure is forbidden (re-injection to an unreachable
-                            //   recipient — spec §5). Only the gate-caught and not-in-roster-at-drain branches press.
-                            if !report.retreated && report.caller_inject_error.is_none() {
+                            //   echoes it while settling (`deferred_flush`), after a replaced incarnation the drain itself has rung, and pressing because of one's own
+                            //   injection failure is forbidden (re-injection to an unreachable recipient — spec §5). Only the gate-caught and not-in-roster-at-drain
+                            //   branches press.
+                            if !report.retreated
+                                && !report.replaced
+                                && report.caller_inject_error.is_none()
+                            {
                                 self.ring_or_defer(recipient_id, &mut deferred_inline);
                             }
                             RecipientResult {
@@ -710,7 +724,8 @@ enum RecipientPlan<'a> {
     Park {
         /// Queue key = the receiving agent id (ADR-0309 — the session id if alive, the profile id if asleep).
         recipient_id: PeerId,
-        /// ★`false` = asleep (ADR-0116 decision 1)★: no live entity to drain to; delivery happens in the appearance drain the roster diff opens when that id returns.
+        /// ★`false` = asleep in the snapshot (ADR-0116 decision 1)★: no live entity to drain to; delivery happens in the appearance drain the roster diff opens when that id
+        /// returns, or in the drain rung after the park if it returned meanwhile.
         live: bool,
         contract: PendingContract<'a>,
     },

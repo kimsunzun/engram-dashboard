@@ -51,7 +51,7 @@ use engram_dashboard_agent::backend::{
 };
 use engram_dashboard_agent::failure::AgentFailureKind;
 use engram_dashboard_agent::launch::{LaunchArtifacts, LaunchFs, LaunchKit};
-use engram_dashboard_agent::mechanisms::working_report::WorkingRule;
+use engram_dashboard_agent::mechanisms::working_report::{InputReadyRule, WorkingRule};
 use engram_dashboard_agent::mechanisms::{self, HeldFileThreadId, PidJson};
 use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, SpawnMode};
 use engram_dashboard_agent::runtime::snapshot::RuntimeKey;
@@ -662,9 +662,10 @@ impl AgentHarness for PluginHarness {
     }
 
     // The default `open_spawn` with the manifest's mechanisms added: the `held-file-thread-id` capture (the lock appears only once the
-    //   child is up) and the rule the output is read by.
+    //   child is up) and the rules the output is read by.
     // ADR-0218
     // ADR-0579
+    // ADR-0590
     fn open_spawn(
         &self,
         command: &AgentLaunch,
@@ -683,7 +684,12 @@ impl AgentHarness for PluginHarness {
         // The session counts submissions in terminal mode; no link-owned turn.
         drop(first_turn_sink);
         let (transport, child_pid) = PtyTransport::open(spec, cols, rows)?;
-        let transport = transport.with_working_rule(self.working_rule());
+        // ADR-0590: one resolved value for both — unready without the rule that ends it would hold mail until the agent's first tool call.
+        let input_ready = self.input_ready_rule();
+        let starts_unready = input_ready.is_some();
+        let transport = transport
+            .with_working_rule(self.working_rule())
+            .with_input_ready_rule(input_ready);
         if let Some(capture) = self.held_file_capture() {
             let resumes_by_argv =
                 resume_handle(resume_session_id, self.held_file_session_id()).is_some();
@@ -697,6 +703,7 @@ impl AgentHarness for PluginHarness {
             turn_classifier: no_turn_signals,
             reads_messages: self.reads_messages(),
             mid_turn: MidTurnPolicy::None,
+            starts_unready,
         })
     }
 
@@ -1468,6 +1475,17 @@ impl PluginHarness {
             .as_ref()?
             .rule()
             .map_err(|why| tracing::warn!(harness = %self.id(), "working report skipped: {why}"))
+            .ok()
+    }
+
+    /// The rule of the manifest's `input_ready`. The parse checked it, so a refusal here is only logged: mail is then written from the start.
+    // ADR-0590
+    fn input_ready_rule(&self) -> Option<InputReadyRule> {
+        self.terminal()?
+            .input_ready
+            .as_ref()?
+            .rule()
+            .map_err(|why| tracing::warn!(harness = %self.id(), "input ready rule skipped: {why}"))
             .ok()
     }
 }

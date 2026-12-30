@@ -81,7 +81,7 @@ pub enum SendStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailCode {
     /// ★A name in neither the roster nor the profiles★ (ADR-0116 decision 1). An asleep session is `pending`, not this; a live peer with no structured output
-    /// is injected immediately (decision 7). ★Do not revive `RecipientUnreachable`★ — no state for it to point at; needs a new decision first.
+    /// is injected immediately once its program takes input (decision 7, ADR-0590). ★Do not revive `RecipientUnreachable`★ — no state for it to point at; needs a new decision first.
     // ADR-0116
     RecipientNotFound,
     /// Two or more agents share the name (ADR-0114 decision 4). ★Same code in any layer★: duplicate roster names and the asleep layer (two profiles
@@ -181,7 +181,7 @@ pub enum SendReject {
 
 /// ★Injection receipt (ADR-0110 decision 2)★ — the 4-field value `DeliveryPort` returns to prove the envelope bytes were written; pure scalars so this
 /// crate need not know the host type. `msg_uuid` = replay-dedup key the recipient session assigned to this user turn; `epoch` = the incarnation that
-/// **executed** the write (not a resolution-time snapshot, so a mid-flight epoch race is visible from the record). ★`bytes_written` is not a short-write
+/// **executed** the write (the session's own, not a resolution-time snapshot). ★`bytes_written` is not a short-write
 /// detector★: on success it equals `bytes_requested`; completeness is Ok/Err (`DeliveryObservation::is_delivered`). ADR-0088 correlation.
 // ADR-0110
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +191,16 @@ pub struct InjectReceipt {
     pub bytes_written: usize,
     pub msg_uuid: uuid::Uuid,
     pub epoch: u32,
+}
+
+/// Why `DeliveryPort::inject` did not deliver.
+// ADR-0590
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InjectError {
+    /// The agent runs as another incarnation than the one asked for; nothing was written. No delivery attempt: it leaves no observation record.
+    Replaced,
+    /// Unreachable (no session of that id) or the write failed.
+    Failed(String),
 }
 
 /// ★Control-plane port (ADR-0110 decision 3; the port lives in the lib, the adapter in the host)★ — the two things the service asks the host control
@@ -209,15 +219,18 @@ pub trait ControlPlanePort: Send + Sync {
 /// sweep deterministically (FakeDeliveryPort); production = host-owned `messaging_host::ManagerDeliveryPort` (ADR-0110 decision 3).
 /// ★Out-of-lock call contract★: methods are called only with the messaging lock **released** (`service.rs` header), so implementations may take other locks.
 pub trait DeliveryPort: Send + Sync {
-    /// Injects the finished envelope bytes into the recipient (a write to its stdin). `Err` = unreachable or write failure; the upper layer parks.
+    /// Injects the finished envelope bytes into the recipient (a write to its stdin). `Err` = not delivered; the upper layer parks.
     /// ★Contract = the recipient receives this and starts processing it★: what submits it (some recipients buffer input and wait for a submit signal) is
     /// host-adapter knowledge — branching on recipient kind here would make the kernel know the host (ADR-0110). ★Do not append a submit character to the
     /// envelope★ (content vs channel act).
-    /// ★Unconditional-incarnation injection★: it writes to whatever session that PeerId points at now, even after an epoch bump — correct, since the address is
-    /// the name and re-spawn takeover is a feature (ADR-0101). ★Do not revive `inject_if_epoch`★ — the send-time binding was abolished (ADR-0111 decision 6);
-    /// reopening it means a v2 personal-mail option (spec §8).
-    // ADR-0111
-    fn inject(&self, to_id: PeerId, bytes: &[u8]) -> Result<InjectReceipt, String>;
+    /// ★Only into the incarnation `epoch`★ — the one the gate was asked about: another one can be starting, and a letter written then stands unsubmitted or answers
+    /// a question. It refuses with `InjectError::Replaced`, nothing written; the comparison and the whole write (text, pause, submit) use the same session.
+    /// ★This binds the single write, not the letter★: the address stays the agent (ADR-0111 decision 6, ADR-0101), so the drain queues the refused letter again and the next
+    /// drain asks about the incarnation it finds then. Do not drop a letter because its incarnation is gone.
+    /// ★Replaced means that a later `live_agents` shows another incarnation, or none★ — both must read the same sessions, or the drain rings for ever.
+    // ADR-0111, ADR-0590
+    fn inject(&self, to_id: PeerId, epoch: u32, bytes: &[u8])
+        -> Result<InjectReceipt, InjectError>;
 
     /// ★Roster = every agent that currently has a process attached (`Running`|`Exiting`)★ — a snapshot of (name, id, epoch, turn_signal), shared by resolve,
     /// flush (appearance/epoch-change detection), `@`address expansion and the entrance decision.
@@ -266,7 +279,8 @@ pub struct AddressingSources {
 /// flush channel (host `messaging_host.rs` `ChannelIdleNotifier`).
 /// ★Why (ADR-0125)★: inject is a blocking child-stdin write; making the send path (a tokio worker handling an MCP/HTTP request) also push other people's queues
 /// lets one blocked pipe eat request handling. The sender draining its own target's queue is the normal path (ADR-0125 decision 1), so the doorbell only carries
-/// queues unrelated to the send: a backed-off drain's deferral marker, idle transition, re-appearance. ★Contract★: `request_flush` is non-blocking.
+/// queues the send's own drain could not empty: a backed-off drain's deferral marker, idle transition, the end of a start, re-appearance, a recipient that restarted during
+/// the drain or was asleep in the sender's snapshot. ★Contract★: `request_flush` is non-blocking.
 /// ★Unwired fallback★: an assembly without the doorbell (experiment bin, unit tests) flushes **inline** (fail-open); production always plugs it in (lib.rs).
 pub trait FlushTrigger: Send + Sync {
     /// Duplicate requests are folded by the consumer (coalescing).
@@ -279,9 +293,9 @@ pub struct LiveAgent {
     pub name: String,
     pub epoch: u32,
     /// ★Can the turn boundary be observed — does the idle gate hold for this recipient (ADR-0116 decision 7, load-bearing)★.
-    /// `true` (structured-output backend) → ask `BusyGate` before injecting and park if busy. `false` (terminal/console) → skip the gate: that CLI has its own input
-    /// queue, so this value decides **only timing, not membership**. ★It does not decide order★ (ADR-0121 decision 2, ADR-0125): "ready to receive" is not "in what order".
-    // ADR-0116, ADR-0121
+    /// `true` (structured-output backend) → ask `BusyGate` before injecting and park if busy. `false` (terminal/console) → ask it only whether the program still starts
+    /// (ADR-0590): once started, that CLI has its own input queue. So this value decides **only timing, not membership**. ★It does not decide order★ (ADR-0121 decision 2, ADR-0125): "ready to receive" is not "in what order".
+    // ADR-0116, ADR-0121, ADR-0590
     pub turn_signal: bool,
 }
 

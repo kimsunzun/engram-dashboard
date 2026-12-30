@@ -1270,7 +1270,7 @@ fn do_injection(
         to_epoch,
         error: error.clone(),
     }));
-    let _ = agent_epoch; // no epoch pin (ADR-0086 F5/ADR-0089) — to_epoch is observation only.
+    let _ = agent_epoch; // mail is addressed to the agent (ADR-0086 F5/ADR-0089); only the single write is bound to an incarnation (ADR-0590).
 
     // ★On a delivery failure no real user turn went into stdin★ — waiting for wait_turn_end would time out in vain, so skip the fencing.
     if !delivered {

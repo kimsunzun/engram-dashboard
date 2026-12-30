@@ -5,8 +5,9 @@
 //! facts (host adapter) ② `BusyPolicy` — builds the `BusyGate` answer from facts + policy (positive-knowledge-only, the `BUSY_MAX_TURN`
 //!   limit) and wakes turns past the limit with a doorbell ③ `BusyGate`/`IdleNotifier` —
 //! the door the service asks through and the flush doorbell exit.
-//! ★Busy = a user-waiting list exists ∨ stopped after an error ∨ (mid-turn ∧ within the limit) (ADR-0231)★: the first two have no limit —
-//!   user input comes first (N6·N8), and mail is not pushed in after a real error (N11);
+//! ★Busy = still starting (ADR-0590) ∨ a user-waiting list exists ∨ stopped after an error ∨ (mid-turn ∧ within the limit) (ADR-0231)★: the
+//!   first three have no limit — a letter written while a question at the program's start is open answers that question, user input comes
+//!   first (N6·N8), and mail is not pushed in after a real error (N11);
 //! an intended exception to ADR-0104 "going late is better than not going".
 //! ★positive-knowledge-only (load-bearing — spec §5 capability fallback)★: an (id, epoch) with **no** observation is **treated as idle**
 //!   (inject at once); reading "unknown" as busy would make delivery wait forever for
@@ -16,16 +17,17 @@
 //! so one consumer erasing an "old" entry would evaporate another's fact. Here: **read and decide by one's own criterion**.
 //! ★Observation targets = backends that emit turn signals★: turn events come only from agents with a backend decoder, which exists under
 //!   exactly the structured-output capability condition; the proxy rides on the roster entry as
-//! `LiveAgent::turn_signal` (ADR-0116 decision 7), and the send path injects at once for `turn_signal == false` **without asking this
-//!   gate**. If the proxy breaks (a structured backend with no turn events), add a real
-//! capability field (ADR-0104 capability principle).
+//! `LiveAgent::turn_signal` (ADR-0116 decision 7). For `turn_signal == false` the service asks this gate only [`BusyGate::starting`]
+//!   (ADR-0590); turn, waiting list and halt do not hold such a recipient's mail. If the proxy breaks (a structured backend with no turn
+//!   events), add a real capability field (ADR-0104 capability principle).
 //! ★Callback discipline (load-bearing)★: `IdleNotifier::notify_idle` runs on the host's sweep task, and the host rings the same flush
-//!   channel from whichever thread emitted the signal (a pump, a chat link's thread, a caller withdrawing an input); both must do **only a non-blocking notification send** — injection, the messaging lock or
+//!   channel from whichever thread emitted the signal (a pump, a chat link's thread, a caller withdrawing an input, a thread serving an
+//!   agent's tool call); both must do **only a non-blocking notification send** — injection, the messaging lock or
 //! a blocking write would stall the sweep or every agent's output stream behind delivery. The flush worker that receives it does the flush.
 //! ★Known unverified (spec §7)★: whether the `result` line of a nested Task subagent leaks as a **parent turn end** signal; if so the
 //!   parent could be judged idle mid-turn and injected early (no loss, only timing). Left as a
 //! real-harness measurement item.
-// ADR-0104, ADR-0110, ADR-0113, ADR-0231
+// ADR-0104, ADR-0110, ADR-0113, ADR-0231, ADR-0590
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -42,11 +44,12 @@ use crate::PeerId;
 /// cost is blurred read time, **no loss**; without the limit all mail waits until TTL (ADR-0104). ★Why 30 min★: at human message rates a
 ///   30-minute no-output turn is far outside normal (any tool call, delta or usage refreshes the
 /// fact's time, so it means output stopped completely with no end signal); shorter cuts normal long turns, longer delays recovery.
-///   ★Applies only to turn observation (`in_turn`)★ — not to `inputs_pending` or `last_end_failed`.
+///   ★Applies only to turn observation (`in_turn`)★ — not to `starting`, `inputs_pending` or `last_end_failed`.
 pub const BUSY_MAX_TURN: Duration = Duration::from_secs(30 * 60);
 
 /// ★Idle gate lookup seam (ADR-0012)★ — the only door through which MessagingService asks "can this recipient receive mail now"; the
-///   service calls only `busy_reason` (delivery decision = `is_some()`, hint = that value).
+///   service calls only `busy_reason` (delivery decision = `is_some()`, hint = that value) and, for a recipient without turn signals,
+///   `starting`.
 /// ★Contract★: a pure query — no side effects, no blocking (short locks only); must not take the messaging lock — `drain_queue`
 ///   (`service/drain.rs`) calls it **while holding** that lock.
 pub trait BusyGate: Send + Sync {
@@ -59,12 +62,21 @@ pub trait BusyGate: Send + Sync {
     fn busy_reason(&self, id: PeerId, epoch: u32) -> Option<BusyReason> {
         self.is_busy(id, epoch).then_some(BusyReason::InTurn)
     }
+
+    /// Whether this incarnation's program still starts and takes no input yet. Unobserved = `false`. Where it is true `busy_reason` answers
+    ///   `Starting`.
+    /// ★It has no time limit★: with a question open at the start, the submit of a letter answers that question.
+    // ADR-0590
+    fn starting(&self, id: PeerId, epoch: u32) -> bool;
 }
 
 /// Why the recipient cannot receive mail — for hint text. If several overlap, the one written higher wins (`BusyPolicy::busy_reason`).
 // ADR-0231
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BusyReason {
+    /// Its program still starts and has not said that it takes input.
+    // ADR-0590
+    Starting,
     /// The last turn ended in an error and there is no successful turn since.
     HaltedAfterError,
     /// Mid-turn (a turn judged wreckage by the limit does not count here).
@@ -78,6 +90,10 @@ pub struct AlwaysIdleGate;
 
 impl BusyGate for AlwaysIdleGate {
     fn is_busy(&self, _id: PeerId, _epoch: u32) -> bool {
+        false
+    }
+
+    fn starting(&self, _id: PeerId, _epoch: u32) -> bool {
         false
     }
 }
@@ -94,6 +110,9 @@ pub struct TurnFact {
     /// That incarnation's last turn end was an error and there is no clean successful end after it (stopped after an error).
     // ADR-0231
     pub last_end_failed: bool,
+    /// That incarnation's program still starts and takes no input yet.
+    // ADR-0590
+    pub starting: bool,
 }
 
 /// ★Turn-fact lookup port (ADR-0110 decision 3, ADR-0113 decision 1)★ — the door through which the kernel reads the host's shared
@@ -189,7 +208,10 @@ impl BusyPolicy {
     /// Produces the busy decision and its reason in one fact lookup — `is_busy` is the `is_some()` of this.
     pub fn busy_reason(&self, id: PeerId, epoch: u32) -> Option<BusyReason> {
         let fact = self.facts.turn_fact(id, epoch)?;
-        // ADR-0231: does not look at the limit ledger — these two facts are busy even after 30 minutes (module header).
+        // ADR-0231, ADR-0590: these do not look at the limit ledger — they are busy even after 30 minutes (module header).
+        if fact.starting {
+            return Some(BusyReason::Starting);
+        }
         if fact.last_end_failed {
             return Some(BusyReason::HaltedAfterError);
         }
@@ -202,6 +224,14 @@ impl BusyPolicy {
         }
         fact.inputs_pending.then_some(BusyReason::InputsPending)
     }
+
+    /// The fact as it stands: neither the limit ledger nor the turn has a say.
+    // ADR-0590
+    pub fn starting(&self, id: PeerId, epoch: u32) -> bool {
+        self.facts
+            .turn_fact(id, epoch)
+            .is_some_and(|fact| fact.starting)
+    }
 }
 
 impl BusyGate for BusyPolicy {
@@ -211,6 +241,10 @@ impl BusyGate for BusyPolicy {
 
     fn busy_reason(&self, id: PeerId, epoch: u32) -> Option<BusyReason> {
         BusyPolicy::busy_reason(self, id, epoch)
+    }
+
+    fn starting(&self, id: PeerId, epoch: u32) -> bool {
+        BusyPolicy::starting(self, id, epoch)
     }
 }
 
@@ -255,6 +289,12 @@ impl ScriptedTurnFacts {
         self.update(id, epoch, at, |f| f.last_end_failed = failed);
     }
 
+    /// Changes only the starting slot; with no fact yet, plants it on "not a turn, last signal = `at`".
+    // ADR-0590
+    pub fn set_starting(&self, id: PeerId, epoch: u32, starting: bool, at: Instant) {
+        self.update(id, epoch, at, |f| f.starting = starting);
+    }
+
     fn update(&self, id: PeerId, epoch: u32, at: Instant, change: impl FnOnce(&mut TurnFact)) {
         let mut g = self.facts.lock().unwrap();
         let fact = g.entry((id, epoch)).or_insert(TurnFact {
@@ -262,6 +302,7 @@ impl ScriptedTurnFacts {
             last_signal: at,
             inputs_pending: false,
             last_end_failed: false,
+            starting: false,
         });
         change(fact);
     }
@@ -374,6 +415,7 @@ mod tests {
                 last_signal: t0,
                 inputs_pending: false,
                 last_end_failed: false,
+                starting: false,
             }),
             "the facts stay as they are — the mail's decision does not change the shared table"
         );
@@ -515,6 +557,42 @@ mod tests {
         );
     }
 
+    // ── the start of the program (ADR-0590) ──
+
+    #[test]
+    fn a_start_is_busy_and_wins_over_every_other_reason() {
+        let (p, f, _n) = policy();
+        let id = PeerId::new_v4();
+        let t0 = Instant::now();
+        assert!(!p.starting(id, 0), "unobserved = not starting");
+        f.set_starting(id, 0, true, t0);
+        assert_eq!(p.busy_reason(id, 0), Some(BusyReason::Starting));
+        assert!(p.starting(id, 0) && p.is_busy(id, 0));
+        assert!(!p.starting(id, 1), "another incarnation");
+        f.set_in_turn(id, 0, t0);
+        f.set_inputs_pending(id, 0, true, t0);
+        f.set_last_end_failed(id, 0, true, t0);
+        assert_eq!(p.busy_reason(id, 0), Some(BusyReason::Starting));
+        f.set_starting(id, 0, false, t0);
+        assert_eq!(p.busy_reason(id, 0), Some(BusyReason::HaltedAfterError));
+        assert!(
+            !p.starting(id, 0),
+            "the narrow question sees only the start"
+        );
+    }
+
+    #[test]
+    fn the_ceiling_does_not_end_a_start() {
+        let (p, f, n) = policy();
+        let id = PeerId::new_v4();
+        let t0 = Instant::now();
+        f.set_starting(id, 0, true, t0);
+        assert_eq!(p.sweep_stale_busy(t0 + 2 * BUSY_MAX_TURN), 0);
+        assert!(n.seen().is_empty());
+        assert!(p.starting(id, 0));
+        assert_eq!(p.busy_reason(id, 0), Some(BusyReason::Starting));
+    }
+
     #[test]
     fn clearing_the_facts_releases_the_gate() {
         let (p, f, _n) = policy();
@@ -533,6 +611,7 @@ mod tests {
         let g = AlwaysIdleGate;
         assert!(!g.is_busy(PeerId::new_v4(), 7));
         assert_eq!(g.busy_reason(PeerId::new_v4(), 7), None);
+        assert!(!g.starting(PeerId::new_v4(), 7));
     }
 
     #[test]

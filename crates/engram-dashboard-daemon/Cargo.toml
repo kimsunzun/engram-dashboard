@@ -11,7 +11,7 @@ name = "engram_dashboard_daemon"
 path = "src/lib.rs"
 
 # ★test-harness (ADR-0088 Stage 1)★: a feature flag that opens the yield-seam for reproducing handle_send's deterministic
-#   mid-flight epoch race (a test hook that fires in the resolve↔write gap). Default OFF — production builds
+#   mid-flight epoch race (a test hook that fires before the send reads the roster). Default OFF — production builds
 #   **do not compile this hook at all** (feature OFF = handle_send behaves byte-identically to today). It also turns on
 #   the same-named feature of agent, which opens the `insert_test_session` seam along with it. How integration tests turn it on =
 #   the self-dev-dependency under [dev-dependencies] below (redeclaring this crate with features = ["test-harness", "test-support"]) —

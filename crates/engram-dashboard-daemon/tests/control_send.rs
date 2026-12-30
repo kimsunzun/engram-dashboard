@@ -131,7 +131,7 @@ async fn wire(
     Arc<MessagingService>,
     Arc<engram_dashboard_messaging::busy::BusyPolicy>,
 ) {
-    wire_with(tag, false).await
+    wire_with(tag, |manager, _, _| manager).await
 }
 
 /// [`wire`] with production's harnesses: the built-in plugin registry, the shared adapter runtime and the MCP attach watch —
@@ -147,12 +147,20 @@ async fn wire_live(
     Arc<MessagingService>,
     Arc<engram_dashboard_messaging::busy::BusyPolicy>,
 ) {
-    wire_with(tag, true).await
+    wire_with(tag, |manager, data_dir, registry| {
+        let harnesses = acp_live::builtin_registry(data_dir, registry);
+        manager
+            .with_runtime(process_runtime(&harnesses))
+            .with_harnesses(Arc::new(DaemonHarnesses(harnesses)))
+            .with_attach_watch(registry.clone())
+    })
+    .await
 }
 
+/// `outfit` gives the manager its harnesses, before anything shares it.
 async fn wire_with(
     tag: &str,
-    acp: bool,
+    outfit: impl FnOnce(AgentManager, &std::path::Path, &Arc<ControlRegistry>) -> AgentManager,
 ) -> (
     Arc<AgentManager>,
     Arc<ControlRegistry>,
@@ -209,15 +217,8 @@ async fn wire_with(
         },
         Arc::new(|_, _| {}),
     ));
-    let mut manager = AgentManager::new_with_control(sink, profiles, tracker, control);
-    if acp {
-        let harnesses = acp_live::builtin_registry(&data_dir, &registry);
-        manager = manager
-            .with_runtime(process_runtime(&harnesses))
-            .with_harnesses(Arc::new(DaemonHarnesses(harnesses)))
-            .with_attach_watch(registry.clone());
-    }
-    let manager = Arc::new(manager);
+    let manager = AgentManager::new_with_control(sink, profiles, tracker, control);
+    let manager = Arc::new(outfit(manager, &data_dir, &registry));
     slot.set(manager.clone());
     let idle_notifier = Arc::new(
         engram_dashboard_daemon::messaging_host::ChannelIdleNotifier::new(
@@ -1252,7 +1253,7 @@ async fn control_send_delivery_observation_records_bytes_and_correlated_ids() {
 // ═══════════════════════════════════════════════════════════════════════════════════════════
 // ADR-0088 Stage 1 — delivery correctness oracle (deterministic · seam-based, no real claude needed)
 // ═══════════════════════════════════════════════════════════════════════════════════════════
-// Seam observation scope = handle_send → registry → submit_stdin_observed → session.submit_input_observed (envelope assembly · encoder) → SeamTransport.send_input inclusive. The physical layer below (the transport's
+// Seam observation scope = handle_send → registry → submit_stdin_observed_if_epoch → session.submit_input_observed (envelope assembly · encoder) → SeamTransport.send_input inclusive. The physical layer below (the transport's
 //   writer + `write_all`/`flush`) is bypassed — SeamTransport receives a complete Vec and captures it atomically with `push`.
 // If production behavior violates the oracle, the test is not weakened but left failing and reported as a FINDING (no masking).
 
@@ -2358,12 +2359,12 @@ async fn stage1_lifecycle_epoch_rotation_delivers_to_current_incarnation() {
     handle.shutdown().await;
 }
 
-/// ── ADR-0088 Stage 1 oracle (mid-flight epoch race): reproducing the deterministic resolve↔write race ──────────────
-/// Proves: if right after handle_send resolves the recipient (a list_agents snapshot) and right before injecting, the same AgentId is replaced by an incarnation with a new marker (a restart), the write lands on the incarnation (marker 1) at write-resolution time, not the old one (marker 0) resolve saw.
-/// (Strictly, one more concurrent replacement after get_session may land bytes on the incarnation that became current in between — to_epoch still carries the incarnation actually landed on, so record-self-sufficiency holds.) This is a true race between resolve↔write, not a sequential replacement (oracle 5): the production yield-seam
-/// (ControlRegistry::set_mid_send_hook, feature=test-harness) fires a hook right before the write and intervenes deterministically. ADR-0086 §F5 = design-accepted: landing on the new incarnation is correct (no loss); proven directly by the record's `to_epoch == Some(1)`.
-///
-/// Does not prove: a real transport/real agent do not intervene (EpochSeam only captures the write), and scheduling races other than that injected point (e.g. reachability↔write, physical OS-pipe interleaving) are not covered.
+/// ── ADR-0088 Stage 1 oracle (mid-flight epoch race): an incarnation replaced while the send runs ──────────────
+/// Proves: the kernel takes its own roster, so a restart between the entrance (`handle_send`) and that snapshot sends the letter to the incarnation that runs then, in the
+/// same call; the record's `to_epoch` says so. The hook (`ControlRegistry::set_mid_send_hook`, feature=test-harness) fires exactly there, so it is deterministic.
+/// Does not prove: a restart after that snapshot. There the port refuses the write and the letter is tried again (ADR-0590) —
+/// `the_delivery_port_writes_only_to_the_incarnation_it_is_given` below for the port, `service/tests.rs` `an_incarnation_replaced_*` in the messaging crate for the retry. No real
+/// transport or agent takes part (EpochSeam only captures the write).
 #[tokio::test]
 async fn stage1_lifecycle_mid_flight_epoch_race_lands_on_new_incarnation_deterministic() {
     use engram_dashboard_agent::backend::InputEncoder;
@@ -2543,7 +2544,7 @@ async fn stage1_lifecycle_mid_flight_epoch_race_lands_on_new_incarnation_determi
     assert_eq!(
         obs.to_epoch,
         Some(1),
-        "the write lands on the replaced current incarnation (epoch 1) — not the resolve-time one (epoch 0). to_epoch={:?}",
+        "the write lands on the replaced current incarnation (epoch 1) — not the one at the entrance (epoch 0). to_epoch={:?}",
         obs.to_epoch
     );
     assert_eq!(
@@ -2567,7 +2568,7 @@ async fn stage1_lifecycle_mid_flight_epoch_race_lands_on_new_incarnation_determi
     );
     assert!(
         old_buf.lock().unwrap().is_empty(),
-        "the old incarnation (epoch 0) the resolve saw must not receive bytes (a mid-flight landing goes to current)"
+        "the replaced incarnation (epoch 0) must not receive bytes"
     );
     assert!(
         String::from_utf8_lossy(&new_buf.lock().unwrap()[0]).contains("mid-flight-race-body"),
@@ -2575,6 +2576,40 @@ async fn stage1_lifecycle_mid_flight_epoch_race_lands_on_new_incarnation_determi
     );
 
     registry.set_mid_send_hook(None);
+    manager.kill_agent(id).ok();
+    let _ = std::fs::remove_dir_all(&data_dir);
+    handle.shutdown().await;
+}
+
+// ADR-0590
+#[tokio::test]
+async fn the_delivery_port_writes_only_to_the_incarnation_it_is_given() {
+    use engram_dashboard_daemon::messaging_host::ManagerDeliveryPort;
+    use engram_dashboard_messaging::service::{DeliveryPort, InjectError};
+
+    let (manager, _registry, _base, data_dir, handle, _messaging, _busy) = wire("port-epoch").await;
+    let (id, captured) = obs_seam::insert_seam_recipient(&manager, false);
+    let port = ManagerDeliveryPort::new(manager.clone());
+    let epoch = manager.agent_epoch(id).expect("in the map");
+
+    assert_eq!(
+        port.inject(id, epoch.wrapping_add(1), b"letter"),
+        Err(InjectError::Replaced)
+    );
+    assert!(obs_seam::all_written(&captured).is_empty());
+    assert!(
+        matches!(
+            port.inject(AgentId::new_v4(), epoch, b"letter"),
+            Err(InjectError::Failed(_))
+        ),
+        "no session is not a replaced one"
+    );
+    let receipt = port
+        .inject(id, epoch, b"letter")
+        .expect("its own incarnation");
+    assert_eq!(receipt.epoch, epoch);
+    assert_eq!(obs_seam::all_written(&captured), vec![b"letter".to_vec()]);
+
     manager.kill_agent(id).ok();
     let _ = std::fs::remove_dir_all(&data_dir);
     handle.shutdown().await;
@@ -3674,4 +3709,357 @@ async fn d_messages_declares_whether_the_row_list_is_complete() {
 
     let _ = std::fs::remove_dir_all(&data_dir);
     handle.shutdown().await;
+}
+
+// ── A terminal that still starts (ADR-0590): the whole span from its output, or its tool call, to the letter with its Enter ──
+mod late_sign {
+    use super::*;
+    use engram_dashboard_agent::backend::{
+        AgentHarness, CallCtx, FirstTurnSink, HarnessCallError, InputEncoder, SessionIdSink,
+        SpawnParts,
+    };
+    use engram_dashboard_agent::harness_lookup::{
+        HarnessHandle, HarnessListing, HarnessLookup, HarnessUnavailable,
+    };
+    use engram_dashboard_agent::launch::LaunchArtifacts;
+    use engram_dashboard_agent::mechanisms::working_report::InputReadyRule;
+    use engram_dashboard_agent::session_id::SessionId;
+    use engram_dashboard_agent::transport::pty::PtyTransport;
+    use engram_dashboard_agent::transport::step_child::{StepChild, NEXT};
+    use engram_dashboard_agent::transport::LinkSink;
+    use engram_dashboard_agent::types::{
+        BackendCaps, CommandSpec, ControlEndpoint, InputOrigin, MidTurnPolicy, ModelCaps, PtyError,
+        SessionCaps,
+    };
+    use engram_dashboard_daemon::control::ingress::{handle_send, ControlCommand};
+    use engram_dashboard_daemon::control::registry::BoundIdentity;
+    use engram_dashboard_messaging::envelope::{DeliveryObservation, Entrance};
+    use engram_dashboard_messaging::ledger::DeliveryStatus;
+
+    /// Hang guard, never a pass criterion.
+    const GUARD: Duration = Duration::from_secs(60);
+    const NAME: &str = "late";
+
+    /// A CLI that prints what the test scripts, one step more for each Enter it gets; `✳` in its title says that it takes input.
+    struct LateSign {
+        child: StepChild,
+        token: Mutex<Option<String>>,
+    }
+
+    impl AgentHarness for LateSign {
+        fn assigns_session_id(&self, _command: &AgentLaunch) -> bool {
+            false
+        }
+        fn can_resume_stored_session(&self, _command: &AgentLaunch) -> bool {
+            false
+        }
+        fn supports_control_channel(&self) -> bool {
+            true
+        }
+        fn accepts_mcp_config(&self, _command: &AgentLaunch) -> bool {
+            true
+        }
+        fn build_spec(
+            &self,
+            _command: &AgentLaunch,
+            _mode: SpawnMode,
+            _session_id: Option<SessionId>,
+            _resume_session_id: Option<SessionId>,
+            _cwd: std::path::PathBuf,
+            env: Vec<(String, String)>,
+            control: Option<ControlEndpoint>,
+            _artifacts: &LaunchArtifacts,
+            _ctx: &CallCtx,
+        ) -> Result<CommandSpec, HarnessCallError> {
+            *self.token.lock().unwrap() = control.map(|endpoint| endpoint.token);
+            Ok(CommandSpec {
+                env,
+                ..self.child.spec()
+            })
+        }
+        fn capabilities(&self, _command: &AgentLaunch) -> BackendCaps {
+            BackendCaps {
+                session: SessionCaps {
+                    resume: false,
+                    snapshot: false,
+                    cwd_env: true,
+                },
+                model: ModelCaps {
+                    select: false,
+                    temperature: false,
+                    max_tokens: false,
+                },
+            }
+        }
+        fn open_spawn(
+            &self,
+            command: &AgentLaunch,
+            spec: &CommandSpec,
+            cols: u16,
+            rows: u16,
+            _sid_sink: Option<SessionIdSink>,
+            _first_turn_sink: Option<FirstTurnSink>,
+            _resume_session_id: Option<SessionId>,
+            _link_sink: Option<LinkSink>,
+            _control: Option<&ControlEndpoint>,
+            _artifacts: &LaunchArtifacts,
+        ) -> Result<SpawnParts, PtyError> {
+            let (transport, child_pid) = PtyTransport::open(spec, cols, rows)?;
+            let sign = InputReadyRule::title_sign(vec![('✳', '✳')]).expect("a range");
+            Ok(SpawnParts {
+                transport: Box::new(transport.with_input_ready_rule(Some(sign))),
+                child_pid,
+                backend_caps: self.capabilities(command),
+                encoder: InputEncoder::Raw,
+                turn_classifier: engram_dashboard_agent::backend::no_turn_signals,
+                reads_messages: true,
+                mid_turn: MidTurnPolicy::None,
+                starts_unready: true,
+            })
+        }
+    }
+
+    struct Only(Arc<LateSign>);
+
+    impl HarnessLookup for Only {
+        fn get(&self, id: &str, _ctx: &CallCtx) -> Result<HarnessHandle, HarnessUnavailable> {
+            Ok(HarnessHandle::new(id, self.0.clone()))
+        }
+        fn known(&self, _id: &str) -> Result<(), HarnessUnavailable> {
+            Ok(())
+        }
+        fn list(&self) -> Vec<HarnessListing> {
+            Vec::new()
+        }
+    }
+
+    /// The daemon's own assembly around one such agent, still asleep, and a sender.
+    struct Scene {
+        manager: Arc<AgentManager>,
+        registry: Arc<ControlRegistry>,
+        messaging: Arc<MessagingService>,
+        base: String,
+        data_dir: std::path::PathBuf,
+        handle: McpServerHandle,
+        harness: Arc<LateSign>,
+        profile: AgentProfile,
+        sender: BoundIdentity,
+        seen: Arc<Mutex<Vec<DeliveryObservation>>>,
+    }
+
+    const SENDER_TOKEN: &str = "late-sign-sender";
+
+    impl Scene {
+        async fn new(tag: &str, steps: &[&str]) -> Self {
+            let steps: Vec<&[u8]> = steps.iter().map(|step| step.as_bytes()).collect();
+            let harness = Arc::new(LateSign {
+                child: StepChild::new(&steps),
+                token: Mutex::default(),
+            });
+            let lookup = Arc::new(Only(harness.clone()));
+            let (manager, registry, base, data_dir, handle, messaging, _busy) =
+                wire_with(tag, |manager, _, _| manager.with_harnesses(lookup)).await;
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            registry.set_delivery_observer(Arc::new(DeliveryCapture { seen: seen.clone() }));
+            let sender = BoundIdentity {
+                agent_id: AgentId::new_v4(),
+                epoch: 0,
+            };
+            registry.issue(sender.agent_id, 0, SENDER_TOKEN.to_string(), true);
+            let mut profile = AgentProfile::new(
+                NAME.to_string(),
+                AgentLaunch::harness("late", AgentOutputFormat::Terminal, vec![]),
+                harness.child.spec().cwd,
+                vec![],
+                false,
+            );
+            profile.display_name = Some(NAME.to_string());
+            manager.seed_agent_bypassing_uniqueness(profile.clone());
+            Self {
+                manager,
+                registry,
+                messaging,
+                base,
+                data_dir,
+                handle,
+                harness,
+                profile,
+                sender,
+                seen,
+            }
+        }
+
+        fn start(&self) -> AgentInfo {
+            self.manager
+                .spawn_agent(&self.profile, SpawnMode::Fresh)
+                .expect("spawn")
+                .into_started()
+                .expect("a new start")
+        }
+
+        /// Sends one letter; it must stay queued. Returns its id and the hint.
+        fn send_and_wait(&self, body: &str) -> (String, String) {
+            let v = handle_send(
+                &self.manager,
+                &self.registry,
+                &self.messaging,
+                Entrance::Cli,
+                ControlCommand {
+                    from: self.sender,
+                    to: vec![NAME.to_string()],
+                    body: body.to_string(),
+                    contract: Default::default(),
+                },
+            )
+            .to_json();
+            let row = &v["results"][0];
+            assert_eq!(row["status"], "pending", "{v}");
+            let text = |value: &serde_json::Value| value.as_str().expect("a text").to_string();
+            (text(&v["id"]), text(&row["hint"]))
+        }
+
+        fn wait_for_output(&self, marker: &str) {
+            let screen = || {
+                let chunks = self
+                    .manager
+                    .get_snapshot(self.profile.id)
+                    .unwrap_or_default();
+                let bytes: Vec<u8> = chunks.into_iter().flat_map(|chunk| chunk.data).collect();
+                String::from_utf8_lossy(&bytes).into_owned()
+            };
+            assert!(
+                wait_until(GUARD, || screen().contains(marker)),
+                "{marker:?} is not in {:?}",
+                screen()
+            );
+        }
+
+        fn starting(&self, epoch: u32) -> bool {
+            self.manager
+                .turns()
+                .get(self.profile.id, epoch)
+                .expect("the agent runs")
+                .starting
+        }
+
+        /// A drain that has run to its end while the terminal starts leaves `waiting` letters.
+        fn assert_held(&self, epoch: u32, waiting: usize) {
+            self.messaging.flush_for(self.profile.id);
+            assert!(self.starting(epoch));
+            assert_eq!(self.messaging.parked_len(self.profile.id), waiting);
+            assert!(self.seen.lock().unwrap().is_empty());
+        }
+
+        fn delivered(&self) -> Vec<String> {
+            let seen = self.seen.lock().unwrap();
+            assert!(seen.iter().all(|o| o.is_delivered()), "{seen:?}");
+            seen.iter().map(|o| o.msg_id.clone()).collect()
+        }
+
+        async fn end(self) {
+            self.manager.kill_agent(self.profile.id).ok();
+            let _ = wait_until(GUARD, || self.manager.list_agents().is_empty());
+            let _ = std::fs::remove_dir_all(&self.data_dir);
+            self.handle.shutdown().await;
+        }
+
+        async fn mcp_client(
+            &self,
+            token: &str,
+        ) -> rmcp::service::RunningService<rmcp::RoleClient, ()> {
+            use rmcp::transport::streamable_http_client::{
+                StreamableHttpClientTransport, StreamableHttpClientTransportConfig,
+            };
+            use rmcp::ServiceExt;
+            install_tls_provider();
+            let config = StreamableHttpClientTransportConfig::with_uri(self.handle.url.clone())
+                .auth_header(token);
+            ().serve(StreamableHttpClientTransport::from_config(config))
+                .await
+                .expect("the MCP handshake")
+        }
+    }
+
+    async fn ping(client: &rmcp::service::RunningService<rmcp::RoleClient, ()>) {
+        let mut params = rmcp::model::CallToolRequestParams::default();
+        params.name = "engram_ping".into();
+        client.call_tool(params).await.expect("engram_ping");
+    }
+
+    /// The child takes a step only for an Enter, so the later steps on the screen mean that each letter was submitted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_terminal_whose_sign_comes_late_gets_its_letters_after_it_each_with_its_enter() {
+        let scene = Scene::new(
+            "late-sign",
+            &[
+                "\x1b]0;tool\x07said-0",
+                "\x1b]0;✳ Task\x07said-1",
+                "said-2",
+                "said-3",
+            ],
+        )
+        .await;
+        let (asleep, _) = scene.send_and_wait("sent while it sleeps");
+        let info = scene.start();
+        let (starting, hint) = scene.send_and_wait("sent while it starts");
+        assert!(hint.contains("still starting"), "{hint}");
+        scene.wait_for_output("said-0");
+        scene.assert_held(info.epoch, 2);
+
+        scene
+            .manager
+            .write_stdin(info.id, NEXT, InputOrigin::User)
+            .expect("a person's Enter");
+        scene.wait_for_output("said-3");
+        assert!(!scene.starting(info.epoch));
+        assert!(wait_until(GUARD, || scene.delivered().len() == 2));
+        assert_eq!(scene.delivered(), [asleep.clone(), starting.clone()]);
+        for id in [asleep, starting] {
+            assert_eq!(
+                scene.messaging.ledger_statuses(&id),
+                vec![DeliveryStatus::Delivered]
+            );
+        }
+        scene.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_terminal_without_a_sign_gets_nothing_until_a_tool_call_with_its_own_token() {
+        let scene = Scene::new("no-sign", &["\x1b]0;tool\x07said-0", "said-1", "said-2"]).await;
+        let info = scene.start();
+        let (letter, _) = scene.send_and_wait("wait for it");
+        scene.wait_for_output("said-0");
+
+        let token = scene
+            .harness
+            .token
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("a token");
+        let own = scene.mcp_client(&token).await;
+        own.list_all_tools().await.expect("a listing");
+        for route in ["help", "agent", "commands", "send", "messages"] {
+            reqwest::Client::new()
+                .post(format!("{}/control/{route}", scene.base))
+                .header("Authorization", format!("Bearer {token}"))
+                .json(&serde_json::json!({ "verb": "list", "to": "nobody", "body": "x" }))
+                .send()
+                .await
+                .expect("http request");
+        }
+        let other = scene.mcp_client(SENDER_TOKEN).await;
+        ping(&other).await;
+        // Each request above has its answer, and the start ends before a tool call is answered.
+        scene.assert_held(info.epoch, 1);
+
+        ping(&own).await;
+        assert!(!scene.starting(info.epoch));
+        scene.wait_for_output("said-1");
+        assert!(wait_until(GUARD, || !scene.delivered().is_empty()));
+        assert_eq!(scene.delivered(), [letter]);
+        let _ = own.cancel().await;
+        let _ = other.cancel().await;
+        scene.end().await;
+    }
 }

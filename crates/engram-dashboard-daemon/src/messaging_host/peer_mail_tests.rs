@@ -97,7 +97,12 @@ impl Agents {
 }
 
 impl DeliveryPort for Agents {
-    fn inject(&self, to_id: PeerId, bytes: &[u8]) -> Result<InjectReceipt, String> {
+    fn inject(
+        &self,
+        to_id: PeerId,
+        _epoch: u32,
+        bytes: &[u8],
+    ) -> Result<InjectReceipt, InjectError> {
         let mut held = self.gate.lock().unwrap();
         while *held {
             held = self.gate_changed.wait(held).unwrap();

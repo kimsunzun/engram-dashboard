@@ -6,14 +6,14 @@
 //!
 //! ★Envelope = assembled at injection time (single wrap point, ADR-0096)★: parking stores the unwrapped body + sender name + `SendMeta` (`ParkPayload`);
 //! `wrap_message`/`wrap_notice` (`envelope.rs`) build it at injection so a flush uses the *current* format (colon/xml switch); immediate and late delivery must match.
-// ADR-0088, ADR-0096, ADR-0103, ADR-0104, ADR-0125, ADR-0142, ADR-0292, ADR-0309
+// ADR-0088, ADR-0096, ADR-0103, ADR-0104, ADR-0125, ADR-0142, ADR-0292, ADR-0309, ADR-0590
 
 use std::time::Instant;
 
 use super::parking::ParkPayload;
 use super::{
-    log_evicted_transitions, transition_or_collect_evicted, EvictedTransition, InjectReceipt,
-    LiveAgent, MessagingService,
+    log_evicted_transitions, transition_or_collect_evicted, EvictedTransition, InjectError,
+    InjectReceipt, LiveAgent, MessagingService,
 };
 use crate::busy::BusyReason;
 use crate::envelope::{
@@ -65,8 +65,10 @@ impl MessagingService {
     /// up again in the current roster just before drain. Absent (death, asleep) → skip; parking stays until the same id returns (new incarnation) or TTL. ★Do not look it up by
     /// name★ — a different agent that took the name after a rename/deletion would receive someone else's mail.
     ///
-    /// ★The gate is looked at exactly once per drain (C2 review fix 4, load-bearing)★: one check before the first injection — in a turn now → return the batch in original order
-    /// (that turn's MessageDone fires the trigger again); this blocks injection mid-turn (e.g. an appearance flush inside a priming turn). ★No mid-batch recheck★ (invariant):
+    /// ★The gate is looked at exactly once per drain (C2 review fix 4, load-bearing)★: one check before the first injection — in a turn or still starting → return the batch in
+    /// original order (the turn's end, or the end of the start, fires the trigger again); this blocks injection mid-turn (e.g. an appearance flush inside a priming turn).
+    /// ★The answer holds for the incarnation asked about only★ (ADR-0590): `inject` names its epoch, so a restart after the check, also between two items, refuses the write
+    /// instead of reaching a program that is starting; the rest goes back in order and step 6 rings. ★No mid-batch recheck★ (invariant):
     /// the first injection immediately triggers the recipient's input-time user echo (`Structured` = observed as turn progress), so a per-item look would stop the batch after 1 item
     /// (dribble injection, the rejected ADR-0104 alternative). The gate is safe because observation starts only from live output (restored history is not observed — agent
     /// `OutputCore::emit_batch_without_turn_observation`), so busy = a turn in progress whose end notice must come; a lost notice is woken fail-open by the `BUSY_MAX_TURN` cap sweep (busy.rs).
@@ -93,7 +95,7 @@ impl MessagingService {
 
         let now = Instant::now();
         let mut no_target_kept = 0usize;
-        let mut busy_skipped: Option<(u32, usize)> = None;
+        let mut busy_skipped: Option<(BusyReason, u32, usize)> = None;
         // Count backed off on the target axis — logged outside the lock.
         let mut target_deferred = 0usize;
         let mut evicted_transitions: Vec<EvictedTransition> = Vec::new();
@@ -155,7 +157,10 @@ impl MessagingService {
                 break 'drained Some((FlightTicket::default(), None));
             }
             if let Some(reason) = self.gate_busy_reason(&target) {
-                busy_skipped = Some((target.epoch, deliverable.len()));
+                // ★The fact is read here, in the lock span that puts the letters back, never from the roster snapshot (load-bearing)★: the host changes it before it
+                //   rings, so either this read sees "ready" or the letters are in the queue before the bell's drain looks.
+                // ADR-0590
+                busy_skipped = Some((reason, target.epoch, deliverable.len()));
                 st.mailbox.restore_ordered(recipient, deliverable);
                 report.gated = Some(reason);
                 break 'drained Some((FlightTicket::default(), None));
@@ -203,12 +208,13 @@ impl MessagingService {
                 "flush skip: no agent with that id is in the roster now (asleep·dead) — kept parked, the appearance flush opens it when the same id comes up again (ADR-0309)"
             );
         }
-        if let Some((epoch, parked)) = busy_skipped {
+        if let Some((reason, epoch, parked)) = busy_skipped {
             tracing::debug!(
                 recipient = %recipient,
                 epoch,
                 parked,
-                "flush skip: the recipient is in a turn — batch not started (kept parked, the turn-end notice retries)"
+                ?reason,
+                "flush skip: recipient takes no mail now — batch kept parked"
             );
         }
 
@@ -226,7 +232,7 @@ impl MessagingService {
                         &payload.meta.envelope_fields(&parked.msg_id),
                     ),
                 };
-                match self.port.inject(to_id, wrapped.as_bytes()) {
+                match self.port.inject(to_id, target.epoch, wrapped.as_bytes()) {
                     Ok(outcome) => {
                         // This item hit its terminal — detach it from the in-flight receipt now (F1); holding it would bounce normal inflow while a long batch runs.
                         let settled = flight.owed.split([parked.kind]);
@@ -253,11 +259,12 @@ impl MessagingService {
                         report.injected.push(parked.msg_id.clone());
                     }
                     Err(e) => {
-                        // ★Lossless on partial failure (load-bearing — ADR-0103/0104)★: the recipient died between drain and inject — return the remaining share including the failed part.
+                        // ★Lossless on partial failure (load-bearing — ADR-0103/0104)★: the recipient died or restarted between drain and inject — return the remaining share including the failed part.
                         //   `restore_ordered`, not `park`: ① cap bypass — a concurrent park may have refilled the queue to the cap, park would bounce `MailboxFull` and silently lose an
                         //   admitted message (ledger `pending`, not in the queue: ghost pending); restore_ordered does not count the cap (cap = inflow control, not retention).
                         //   ② admission-sequence merge — the older re-parked part must go ahead of concurrently parked newer items. `parked_at` keeps its value via clone (no TTL extension).
-                        //   Ledger is already pending, so no transition. Retry at the next appearance.
+                        //   Ledger is already pending, so no transition. Retry at the next appearance;
+                        //   after a restart step 6 rings, because the new incarnation's own bells can be over.
                         // ★Cutting the batch here is correct★: the recipient restarted or became unreachable, so the failed part and the remainder must be returned to pass the gate again
                         //   on the new incarnation (pushing on could inject mid-turn).
                         let remaining: Vec<ParkedMessage> = items[n..].to_vec();
@@ -270,29 +277,44 @@ impl MessagingService {
                             st.mailbox.restore_ordered(recipient, remaining);
                             st.mailbox.settle_in_flight(recipient, settled);
                         }
-                        // ★This spot is the only place that leaves a send's failure as an observation record (ADR-0088)★.
-                        self.observe_failure(
-                            &parked.msg_id,
-                            target,
-                            payload.from,
-                            payload.entrance,
-                            &wrapped,
-                            &e,
-                            payload.meta.reply_to.clone(),
-                        );
-                        tracing::warn!(
-                            recipient = %recipient,
-                            remaining = remaining_count,
-                            "inject failed/refused during message drain — re-parking the rest of the batch (lossless restore_ordered, ADR-0103/0104): {e}"
-                        );
-                        report.caller_inject_error = Some(e);
+                        match e {
+                            // Nothing was written, so it is no delivery attempt: no observation record and no failure for the sender.
+                            // ADR-0590
+                            InjectError::Replaced => {
+                                tracing::info!(
+                                    recipient = %recipient,
+                                    epoch = target.epoch,
+                                    remaining = remaining_count,
+                                    "recipient restarted during the drain; rest of the batch re-parked"
+                                );
+                                report.replaced = true;
+                            }
+                            // ★This spot is the only place that leaves a send's failure as an observation record (ADR-0088)★.
+                            InjectError::Failed(why) => {
+                                self.observe_failure(
+                                    &parked.msg_id,
+                                    target,
+                                    payload.from,
+                                    payload.entrance,
+                                    &wrapped,
+                                    &why,
+                                    payload.meta.reply_to.clone(),
+                                );
+                                tracing::warn!(
+                                    recipient = %recipient,
+                                    remaining = remaining_count,
+                                    "inject failed during message drain — re-parking the rest of the batch (lossless restore_ordered, ADR-0103/0104): {why}"
+                                );
+                                report.caller_inject_error = Some(why);
+                            }
+                        }
                         break;
                     }
                 }
             }
         }
 
-        // 6) Echo the deferred drain — wakes the caller that backed off at step 0 (`deferred_flush` comment).
+        // 6) Echo the deferred drain — wakes the caller that backed off at step 0 (`deferred_flush` comment) — and this recipient itself if it restarted under the batch.
         // ★Empty the receipt first★: the echoed flush hits step 0 again (on this thread in the inline fallback); our remaining receipt would defer it on the spot and the wake only
         //   shuttles as a marker — hence dropped explicitly rather than left to Drop. ★Release the target axis before echoing too★ (same reason); the ids it returns key the waiter lookup below.
         let released_targets = flight.release_targets();
@@ -311,6 +333,10 @@ impl MessagingService {
                         waiters.push(id);
                     }
                 }
+            }
+            // ADR-0590: the retry takes a new roster and asks the gate about the incarnation it finds, so each ring here stands for one real restart and they end with it.
+            if report.replaced && !waiters.contains(&recipient) {
+                waiters.push(recipient);
             }
             waiters
         };
@@ -427,10 +453,13 @@ pub(super) struct DrainReport {
     /// exactly what `ring_or_defer` would press (`handle_send` drains `drain_queue(recipient_id, _)`), so the winner's settlement reissues the identical press. ★Exception★: if the winner unwinds
     /// mid-injection the reissue does not happen — the backed-off side waits for the next doorbell or TTL (see `deferred_by_target` residue; production's hook ends it — ADR-0292).
     pub(super) retreated: bool,
-    /// If deferred by the idle gate, `Some(busy reason)` (turn-signal backend busy — in a turn, awaiting user input, stopped after an error), else `None`; `pending_hint` picks wording from it (ADR-0231).
+    /// If deferred by the gate, `Some(busy reason)` (still starting; for a turn-signal backend also in a turn, awaiting user input, stopped after an error), else `None`; `pending_hint` picks wording from it (ADR-0231).
     pub(super) gated: Option<BusyReason>,
     /// ★Injection failure reason★ — basis for the no-own-doorbell decision and the response reason wording.
     pub(super) caller_inject_error: Option<String>,
+    /// The recipient ran as another incarnation at the write; the letters are back in the queue. ★The caller need not press its own doorbell★: the drain has rung.
+    // ADR-0590
+    pub(super) replaced: bool,
 }
 
 /// ★The single-exit settlement guard of the in-flight receipt (F1, load-bearing)★ — lowers the cap denominator raised by `Mailbox::take_in_flight` **whichever path flush exits by**.

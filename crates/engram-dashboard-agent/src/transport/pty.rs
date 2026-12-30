@@ -18,7 +18,7 @@ use engram_dashboard_platform::pty::{
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 
 use crate::launch::escape_controls;
-use crate::mechanisms::working_report::{WorkingRule, WorkingWatch};
+use crate::mechanisms::working_report::{InputReadyRule, ReportWatch, WorkingRule};
 use crate::output_core::OutputCore;
 use crate::output_pause::PauseGate;
 use crate::transport::input_queue::{self, InputQueue};
@@ -70,7 +70,10 @@ pub struct PtyTransport {
     /// How the output says whether the program works; `None` = nothing reads it.
     // ADR-0579
     working_rule: Option<WorkingRule>,
-    /// What the output last said by that rule; `false` again before the pump announces the end. Only the pump writes it.
+    /// How the output says that the program takes input; `None` = nothing reads it.
+    // ADR-0590
+    input_ready_rule: Option<InputReadyRule>,
+    /// What the output last said by `working_rule`; `false` again before the pump announces the end. Only the pump writes it.
     working: Arc<AtomicBool>,
     /// Runs under the master lock, right before the watcher closes the terminal of a child that ended by itself.
     #[cfg(test)]
@@ -109,6 +112,7 @@ impl PtyTransport {
             reader: Mutex::new(Some(reader)),
             input_seen: Arc::new(AtomicBool::new(false)),
             working_rule: None,
+            input_ready_rule: None,
             working: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             on_natural_close: Arc::default(),
@@ -122,6 +126,15 @@ impl PtyTransport {
     // ADR-0579
     pub fn with_working_rule(mut self, rule: Option<WorkingRule>) -> Self {
         self.working_rule = rule;
+        self
+    }
+
+    /// Lets the pump read by `rule` that the program takes input ([`OutputCore::input_ready`]) — before `start()`.
+    /// ★The same value decides `SpawnParts::starts_unready`★: a launch that starts unready without this rule waits for the agent's first tool
+    ///   call, and a rule without it ends nothing.
+    // ADR-0590
+    pub fn with_input_ready_rule(mut self, rule: Option<InputReadyRule>) -> Self {
+        self.input_ready_rule = rule;
         self
     }
 }
@@ -475,12 +488,14 @@ fn run_pump(
     }
 }
 
-/// What the pump does with the bytes of each read: `watch` looks at them, then `core` gets the same ones.
+/// What the pump does with the bytes of each read: `watch` looks at them, `core` is told once that the program takes input, then it gets
+///   the same bytes.
 // ADR-0579
-fn deliver_to(mut watch: Option<WorkingWatch>, core: Arc<OutputCore>) -> impl FnMut(&[u8]) {
+// ADR-0590
+fn deliver_to(mut watch: Option<ReportWatch>, core: Arc<OutputCore>) -> impl FnMut(&[u8]) {
     move |bytes| {
-        if let Some(watch) = &mut watch {
-            watch.look(bytes);
+        if watch.as_mut().is_some_and(|watch| watch.look(bytes)) {
+            core.input_ready();
         }
         core.emit(OutputEvent::TerminalBytes(bytes.to_vec()));
     }
@@ -534,10 +549,11 @@ impl AgentTransport for PtyTransport {
         let pause_gate = core.pause_gate().clone();
         *sync::lock(&self.pause_gate) = Some(pause_gate.clone());
         let writer_stop = WriterStop(self.input.clone());
-        let watch = self
-            .working_rule
-            .clone()
-            .map(|rule| WorkingWatch::new(rule, self.working.clone()));
+        let watch = ReportWatch::new(
+            self.working_rule.clone(),
+            self.input_ready_rule.clone(),
+            self.working.clone(),
+        );
         let deliver = deliver_to(watch, core.clone());
         let working = self.working.clone();
 
@@ -624,7 +640,7 @@ impl AgentTransport for PtyTransport {
             //   (a §5 violation). Catch the body with contain; on panic make it a Failed transition via core.finish(Error), visible to user/LLM.
             //
             // UnwindSafe: the closure's captures (reader, child, shutdown, master_closed, pause_gate, and deliver with the core and this
-            //   agent's working watch) are unused after a panic except the core, whose finish runs outside the mark, and the thread ends
+            //   agent's report watch) are unused after a panic except the core, whose finish runs outside the mark, and the thread ends
             //   right after — no logical invariant breaks; `AssertUnwindSafe` says so (the `dyn Read` reader is not `UnwindSafe`).
             // ★The capture list is **specific to this agent** — the premise of the poison scope argument below★: **resources shared by
             //   several agents** (a global registry) must not go through this closure, or this thread's panic becomes another agent's re-panic.
@@ -2686,12 +2702,16 @@ mod working_flag {
             b"\x1b]0;unended",
         ]
         .concat();
-        for rule in [None, Some(WorkingRule::osc7501()), Some(sign_rule())] {
+        let ready = InputReadyRule::title_sign(vec![('\u{25D0}', '\u{25D3}')]).expect("a range");
+        for (rule, ready) in [
+            (None, None),
+            (Some(WorkingRule::osc7501()), None),
+            (Some(sign_rule()), Some(ready.clone())),
+            (None, Some(ready)),
+        ] {
             for size in [1, 7, 4096] {
                 let working = Arc::new(AtomicBool::new(false));
-                let watch = rule
-                    .clone()
-                    .map(|rule| WorkingWatch::new(rule, working.clone()));
+                let watch = ReportWatch::new(rule.clone(), ready.clone(), working.clone());
                 let core = core();
                 let viewer = Arc::new(Bytes(Mutex::default(), SinkId::new_v4()));
                 core.subscribe(viewer.clone());
@@ -2847,6 +2867,71 @@ mod working_flag {
                 "{end:?}: {seen:?}"
             );
         }
+    }
+
+    /// Counts the doorbell of the start.
+    #[derive(Default)]
+    struct Ready(Mutex<Vec<(AgentId, u32)>>);
+
+    impl StatusSink for Ready {
+        fn status_changed(&self, _id: AgentId, _status: AgentStatus, _epoch: u32) {}
+        fn agent_list_updated(&self, _agents: Vec<AgentInfo>) {}
+        fn input_ready(&self, id: AgentId, epoch: u32) {
+            self.0.lock().unwrap().push((id, epoch));
+        }
+    }
+
+    // ADR-0590
+    #[test]
+    fn a_real_terminal_starts_until_its_first_title_with_the_sign() {
+        let ready = "\x1b]0;\u{2733} Task\x07";
+        let steps = [
+            "\x1b]0;tool\x07said-0",
+            &format!("{ready}said-1"),
+            &format!("{ready}said-2"),
+        ];
+        let child = StepChild::new(&steps.map(str::as_bytes));
+        let (transport, _pid) = PtyTransport::open(&child.spec(), 80, 24).expect("open");
+        let rule = InputReadyRule::title_sign(vec![('\u{2733}', '\u{2733}')]).expect("a range");
+        let transport = transport.with_input_ready_rule(Some(rule));
+        let turns = Arc::new(crate::turn::TurnObservations::new());
+        let bell = Arc::new(Ready::default());
+        let id = uuid::Uuid::new_v4();
+        turns.register(id, 6);
+        turns.begin_starting(id, 6);
+        let core = Arc::new(OutputCore::new(
+            id,
+            6,
+            bell.clone(),
+            TurnWiring::new(turns.clone(), |_| None),
+        ));
+        transport.start(core.clone());
+        // The pump asks the watch before the ring gets the bytes, so the marker in the ring means that the title before it was judged.
+        let said = |marker: &str| {
+            assert!(
+                wait_until(GUARD, || {
+                    String::from_utf8_lossy(&core.terminal_tail(4096)).contains(marker)
+                }),
+                "{marker} never reached the pump"
+            );
+        };
+        let starting = || turns.get(id, 6).expect("registered").starting;
+        let next = || {
+            transport
+                .send_input(InputEvent::Raw(NEXT.to_vec()))
+                .expect("within the queue cap")
+        };
+        said("said-0");
+        assert!(starting(), "a title without the sign");
+        assert!(bell.0.lock().unwrap().is_empty());
+        next();
+        said("said-1");
+        assert!(!starting());
+        next();
+        said("said-2");
+        assert_eq!(*bell.0.lock().unwrap(), [(id, 6)], "only the first counts");
+        transport.shutdown();
+        core.join_pump(GUARD);
     }
 
     #[test]

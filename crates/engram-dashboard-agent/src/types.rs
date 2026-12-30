@@ -959,7 +959,8 @@ pub struct OutputCaps {
     ///   (ADR-0044). The frontend's `defaultRenderMode` picks the renderer by this one value (true=RichSlot / false=xterm, ADR-0002). Not
     ///   content interpretation (link-unrefined invariant) — just a hint that "this byte stream is not a terminal".
     ///   Also the mail turn-signal stand-in (daemon `messaging_host::to_live_agent`, ADR-0116 decision 7): true puts mail behind the idle gate, so the
-    ///   backend `turn_classifier` must emit turn ends or mail parks until `BUSY_MAX_TURN`; false delivers mail without the idle gate.
+    ///   backend `turn_classifier` must emit turn ends or mail parks until `BUSY_MAX_TURN`; false delivers mail without it, once the program takes input
+    ///   (ADR-0590).
     pub structured: bool,
     pub markdown: bool,
     pub tool_events: bool,
@@ -1197,7 +1198,7 @@ pub struct SubscribeReply {
 ///
 /// ★★What `Ok` means **depends on which verb it came from**★★ (both links — PTY · the ACP link — put input into **a bounded input
 ///   queue** that a dedicated writer pops and writes):
-///   - The `Ok` of `AgentSession::submit_input_observed` (= the mail delivery verb, `AgentManager::submit_stdin_observed`) = ★**it
+///   - The `Ok` of `AgentSession::submit_input_observed` (= the mail delivery verb, `AgentManager::submit_stdin_observed_if_epoch`) = ★**it
 ///   actually went out to the OS**★: that verb issues the receipt only after `AgentTransport::flush_input` confirms the landing — the
 ///   "send failure" vs "ignored by the model" split of ADR-0088 stands on it.
 ///   - The `Ok` of `AgentSession::write_input_observed` (keystroke streaming) = **the whole thing was accepted with its order settled**;
@@ -1226,11 +1227,20 @@ pub struct WriteOutcome {
     /// ★The epoch of the incarnation where the write actually landed (ADR-0088 Stage 1)★ — the executing session's own `self.epoch`,
     ///   filled by construction (as bytes_written: not an independent measurement). ★Needed★: for the delivery observation record to be
     ///   **self-sufficient** ("which incarnation was this message inserted
-    /// into"); only the epoch of the session **where the write actually landed**, not the one snapshotted at resolve time, settles the
-    ///   mid-flight epoch race (a restart between resolve↔write) from the record alone (the race is design-accepted — ADR-0086 §F5: mail
-    ///   targets the logical agent, so landing on a new incarnation is
-    /// correct). Success path only; it can diverge from resolve-time, and exists to observe that divergence.
+    ///   into") from the record alone. Success path only. For mail it equals the incarnation the caller asked for — another one refuses the
+    ///   write ([`SubmitOutcome::Replaced`]); a verb without an epoch writes to whichever incarnation stands now.
     pub epoch: u32,
+}
+
+/// What `AgentManager::submit_stdin_observed_if_epoch` did.
+// ADR-0590
+#[derive(Debug, Clone, Copy)]
+pub enum SubmitOutcome {
+    Submitted(WriteOutcome),
+    /// The agent is another incarnation now (`epoch`); nothing was written.
+    Replaced {
+        epoch: u32,
+    },
 }
 
 /// OutputSink send failure signal — triggers removal of that subscriber when drain detects it
@@ -1305,6 +1315,13 @@ pub trait StatusSink: Send + Sync + 'static {
     ///   relying on the name.
     // ADR-0231
     fn inputs_drained(&self, _id: AgentId, _epoch: u32) {}
+    /// This incarnation's program takes input now — the doorbell for mail that waited for its start. Default no-op.
+    ///
+    /// ★Same contract as [`Self::turn_ended`] (non-blocking · non-reentrant)★: the caller is the output pump or the thread that serves a tool
+    ///   call of the agent. ★It rings **after** the table says so★ — the receiver asks about busy again at once — and at most once per
+    ///   incarnation, so a decorator that drops it leaves that mail until the next letter or flush for that agent.
+    // ADR-0590
+    fn input_ready(&self, _id: AgentId, _epoch: u32) {}
 }
 
 #[cfg(test)]

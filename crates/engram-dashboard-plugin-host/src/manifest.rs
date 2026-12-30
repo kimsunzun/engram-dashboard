@@ -8,7 +8,7 @@ use std::fmt;
 use std::io::{self, Read};
 use std::path::{Component, Path};
 
-use engram_dashboard_agent::mechanisms::working_report::WorkingRule;
+use engram_dashboard_agent::mechanisms::working_report::{InputReadyRule, WorkingRule};
 use engram_dashboard_platform::fs::{self as pfs, is_reserved_device_name};
 use serde::Deserialize;
 
@@ -108,6 +108,10 @@ pub struct Terminal {
     /// How the terminal's output says whether the harness works. Absent = nothing reads it, and a stop of a terminal never asks.
     #[serde(default)]
     pub working_report: Option<WorkingReport>,
+    /// How the terminal's output says that a started harness takes input; mail waits until it does, or until the agent's first tool call.
+    ///   Absent = it takes input from its start.
+    #[serde(default)]
+    pub input_ready: Option<InputReady>,
 }
 
 /// A host mechanism by name, with vendor knowledge only in its parameters (ADR-0438 decision 6). The kind list freezes
@@ -142,6 +146,15 @@ pub enum WorkingReport {
     TitleSign { signs: Vec<SignRange> },
 }
 
+/// A host mechanism by name with the vendor's values, like [`WorkingReport`].
+// ADR-0590
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum InputReady {
+    /// It takes input from the first title on that starts with one of `signs` and a space.
+    TitleSign { signs: Vec<SignRange> },
+}
+
 /// Every character from `from` to `to`, both included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -155,11 +168,22 @@ impl WorkingReport {
     pub fn rule(&self) -> Result<WorkingRule, String> {
         match self {
             WorkingReport::Osc7501 {} => Ok(WorkingRule::osc7501()),
-            WorkingReport::TitleSign { signs } => {
-                WorkingRule::title_sign(signs.iter().map(|range| (range.from, range.to)).collect())
-            }
+            WorkingReport::TitleSign { signs } => WorkingRule::title_sign(char_ranges(signs)),
         }
     }
+}
+
+impl InputReady {
+    /// The agent's rule; `Err` as [`WorkingReport::rule`].
+    pub fn rule(&self) -> Result<InputReadyRule, String> {
+        match self {
+            InputReady::TitleSign { signs } => InputReadyRule::title_sign(char_ranges(signs)),
+        }
+    }
+}
+
+fn char_ranges(signs: &[SignRange]) -> Vec<(char, char)> {
+    signs.iter().map(|range| (range.from, range.to)).collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -406,6 +430,15 @@ fn check(manifest: &Manifest) -> Result<(), String> {
             report
                 .rule()
                 .map_err(|why| format!("harness {:?}: {why}", harness.id))?;
+        }
+        if let Some(ready) = harness
+            .terminal
+            .as_ref()
+            .and_then(|t| t.input_ready.as_ref())
+        {
+            ready
+                .rule()
+                .map_err(|why| format!("harness {:?}: input_ready: {why}", harness.id))?;
         }
         if let Some(chat) = &harness.chat {
             if chat.adapter.is_some() == chat.command.is_some() {
@@ -685,6 +718,47 @@ config_options = { mode = "bypassPermissions" }
         }
         let error = with("working_report = { kind = \"title-sign\", signs = [] }").unwrap_err();
         assert!(error.contains("harness \"a\""), "{error}");
+    }
+
+    // ADR-0590
+    #[test]
+    fn an_input_ready_sign_is_checked_at_parse() {
+        let with = |line: &str| {
+            parse_manifest(&format!(
+                "id = \"p\"\nversion = \"1\"\napi = \"0.1.0\"\n[[agent_harnesses]]\nid = \"a\"\nname = \"A\"\n[agent_harnesses.terminal]\n{line}\n"
+            ))
+        };
+        let read = |text: &str| {
+            let manifest = with(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            let terminal = manifest.agent_harnesses[0].terminal.clone();
+            terminal.expect("a terminal table").input_ready
+        };
+        assert_eq!(read(""), None);
+        assert_eq!(
+            read("input_ready = { kind = \"title-sign\", signs = [{ from = \"a\", to = \"c\" }, { from = \"*\", to = \"*\" }] }"),
+            Some(InputReady::TitleSign {
+                signs: vec![
+                    SignRange { from: 'a', to: 'c' },
+                    SignRange { from: '*', to: '*' }
+                ]
+            })
+        );
+        for bad in [
+            "input_ready = { kind = \"osc7501\" }",
+            "input_ready = { kind = \"title-sign\" }",
+            "input_ready = { kind = \"title-sign\", signs = [] }",
+            "input_ready = { kind = \"title-sign\", signs = [{ from = \"c\", to = \"a\" }] }",
+            "input_ready = { kind = \"title-sign\", signs = [{ from = \"ab\", to = \"c\" }] }",
+            "input_ready = { kind = \"title-sign\", signs = [{ from = \"a\", to = \"c\" }], after = 1 }",
+            "input_ready = true",
+        ] {
+            assert!(with(bad).is_err(), "{bad} parsed");
+        }
+        let error = with("input_ready = { kind = \"title-sign\", signs = [] }").unwrap_err();
+        assert!(
+            error.contains("harness \"a\"") && error.contains("input_ready"),
+            "{error}"
+        );
     }
 
     #[test]
