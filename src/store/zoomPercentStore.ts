@@ -1,5 +1,5 @@
 // Whether the zoom box shows (`components/layout/ZoomPercent.tsx`). Set by `commands/zoomCommands.ts` when a person's zoom command (a key, Ctrl+wheel, a
-//   button of the box) changed this window's zoom; nothing else sets it: a level an agent, a setting or a restore gave shows no box.
+//   button of the box) changed this window's zoom; nothing else sets it: a zoom an agent, a setting or a restore gave shows no box, it only changes the number in one that is up.
 // ADR-0589
 
 import { create } from 'zustand'

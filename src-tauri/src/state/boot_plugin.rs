@@ -26,7 +26,7 @@ use super::restore::{
 use super::saver::{self, CloseFlag, RequestOutcome, SaveOutcome, SaverClock, SaverHandle};
 use super::schema::Screen;
 use crate::data_layout::DataLayout;
-use crate::layout::zoom;
+use crate::layout::zoom::Zoom;
 use crate::layout::{LabelSource, LayoutState, ViewManager, MAIN_WINDOW_LABEL};
 use crate::settings::{SettingsService, ZOOM_DEFAULT};
 
@@ -128,7 +128,7 @@ impl Boot {
         model.set_language(crate::ui_language::effective(&self.settings));
         // ADR-0589: here for the same reason; it moves no restored window.
         model.start_default_zoom(
-            zoom::level_of_setting(self.settings.effective(ZOOM_DEFAULT)),
+            Zoom::of_setting(self.settings.effective(ZOOM_DEFAULT)),
             main_is_new,
         );
         let marker = boot::write_run_marker(
@@ -827,10 +827,10 @@ mod tests {
             .unwrap()
         };
         for (text, stored, main, default) in [
-            (None, "120", 1, 1),
-            (Some(saved(true)), "120", 0, 1),
-            (Some(saved(false)), "120", 1, 1),
-            (None, "110", 0, 0),
+            (None, "125", 125, 125),
+            (Some(saved(true)), "125", 100, 125),
+            (Some(saved(false)), "125", 125, 125),
+            (None, "120", 100, 100),
         ] {
             let run_dir = temp_dir("run");
             let state_dir = temp_dir("state");
@@ -847,10 +847,14 @@ mod tests {
             boot.run_steps(&run_dir, &state_dir);
 
             let mgr = layout.0.lock().unwrap();
-            assert_eq!(mgr.default_zoom(), default, "{stored}");
+            assert_eq!(mgr.default_zoom().percent(), default, "{stored}");
             for (label, window) in &mgr.windows {
-                let level = if label == MAIN_WINDOW_LABEL { main } else { 0 };
-                assert_eq!(window.attrs.zoom_level, level, "{label}, {stored}");
+                let percent = if label == MAIN_WINDOW_LABEL {
+                    main
+                } else {
+                    100
+                };
+                assert_eq!(window.attrs.zoom.percent(), percent, "{label}, {stored}");
             }
             assert_eq!(mgr.windows.len(), if restored { 2 } else { 1 });
             assert_eq!(
@@ -1595,20 +1599,14 @@ mod tests {
             _label: &str,
             _at: Option<(WindowBounds, Landing)>,
             _maximized: bool,
-            _zoom_level: i8,
+            _zoom: Zoom,
         ) -> Result<(), String> {
             Ok(())
         }
         fn visibility(&self, _label: &str) -> Option<bool> {
             Some(true)
         }
-        fn place_main(
-            &self,
-            _at: Option<(WindowBounds, Landing)>,
-            _maximized: bool,
-            _zoom_level: i8,
-        ) {
-        }
+        fn place_main(&self, _at: Option<(WindowBounds, Landing)>, _maximized: bool, _zoom: Zoom) {}
         fn set_shown(&self, _label: &str, _shown: bool) {}
         fn record_placement(&self, _label: &str) {}
         fn focus(&self, _label: &str) {}

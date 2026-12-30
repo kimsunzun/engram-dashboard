@@ -1,8 +1,9 @@
-//! The zoom of one window: its level, the factor it stands for, and the one way it is changed (the keys through invoke `zoom_window`, an LLM through the bus `window.setZoom`).
-//! The level lives in the window's entry ([`super::WindowAttrs::zoom_level`]) and goes with it into `state.json`. The OS window gets it from [`WindowControl::apply_zoom`], a new one as it is built.
-//! The default zoom (setting `zoom.default`) is where a reset goes and where a window that is not made from another one starts. The model holds its level ([`super::ViewManager::default_zoom`]); [`change_default_zoom`] alone changes it once the app is up. A window "follows the default" when it has the same level: nothing else marks it.
+//! The zoom of one window: a step of Chrome's list ([`Zoom`]) and the one way it is changed (the keys, the wheel and the zoom box through invoke `zoom_window`, an LLM through the bus `window.setZoom`).
+//! The zoom lives in the window's entry ([`super::WindowAttrs::zoom`]) and goes with it into `state.json`. The OS window gets it from [`WindowControl::apply_zoom`], a new one as it is built.
+//! The default zoom (setting `zoom.default`) is where a reset goes and where a window that is not made from another one starts. The model holds it ([`super::ViewManager::default_zoom`]); [`change_default_zoom`] alone changes it once the app is up. A window "follows the default" when it has the same step: nothing else marks it.
 // ADR-0578
 // ADR-0589
+// ADR-0596
 
 use ts_rs::TS;
 
@@ -10,44 +11,83 @@ use super::manager::LayoutError;
 use super::window_ctl::WindowControl;
 use super::LayoutState;
 
-/// 1.2^-3 = 58% to 1.2^6 = 299% (herdr-app: 0.5 to 3).
-const LEVELS: std::ops::RangeInclusive<i64> = -3..=6;
+/// The zoom of a page: one of the steps, in percent. The factor and every written form come from it.
+// ADR-0596
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+pub struct Zoom(u16);
 
-/// The level nearest to `level` that a window can have. Every level that comes from outside goes through here: the runtime's `set_zoom` reports no failure.
-pub fn clamp_level(level: i64) -> i8 {
-    level.clamp(*LEVELS.start(), *LEVELS.end()) as i8
+macro_rules! steps {
+    ($($percent:literal),+ $(,)?) => {
+        /// Every zoom there is, smallest first.
+        pub const STEPS: &'static [Zoom] = &[$(Zoom($percent)),+];
+        /// [`Self::STEPS`] as the setting `zoom.default` writes them.
+        pub const STEPS_WRITTEN: &'static [&'static str] = &[$(stringify!($percent)),+];
+    };
 }
 
-/// Window pixels per page pixel at `level` (VS Code: 20% a step).
-pub fn zoom_factor(level: i8) -> f64 {
-    1.2_f64.powi(i32::from(level))
+impl Zoom {
+    // Chrome `third_party/blink/common/page/page_zoom.cc`, whose 33% and 67% are a third and two thirds. The page has the same list (`src/commands/zoomSteps.ts`), held to this one by a test there.
+    steps![25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
+
+    /// `None` = no step has that percentage.
+    pub fn step(percent: i64) -> Option<Self> {
+        Self::STEPS
+            .iter()
+            .copied()
+            .find(|step| i64::from(step.0) == percent)
+    }
+
+    /// The step nearest to `percent`, the smaller one of two equally near.
+    pub fn nearest(percent: i64) -> Self {
+        Self::STEPS
+            .iter()
+            .copied()
+            .min_by_key(|step| i64::from(step.0).abs_diff(percent))
+            .unwrap_or_default()
+    }
+
+    /// The step a stored `zoom.default` names ("125"); anything else counts as 100%.
+    pub fn of_setting(stored: Option<String>) -> Self {
+        stored
+            .and_then(|text| Self::step(text.parse().ok()?))
+            .unwrap_or_default()
+    }
+
+    pub fn percent(self) -> u32 {
+        u32::from(self.0)
+    }
+
+    /// Window pixels per page pixel.
+    pub fn factor(self) -> f64 {
+        f64::from(self.0) / 100.0
+    }
+
+    /// The next step up; the largest one stays.
+    fn larger(self) -> Self {
+        let next = Self::STEPS.iter().find(|step| **step > self);
+        next.copied().unwrap_or(self)
+    }
+
+    /// The next step down; the smallest one stays.
+    fn smaller(self) -> Self {
+        let next = Self::STEPS.iter().rev().find(|step| **step < self);
+        next.copied().unwrap_or(self)
+    }
 }
 
-/// One window's zoom — `level` from -3 to 6 (0 = 100%), `percent` = the size of its page at that level, `default_level` = the default zoom, `changed` = whether this call changed the window's (never for a read).
+impl Default for Zoom {
+    fn default() -> Self {
+        Zoom(100)
+    }
+}
+
+/// One window's zoom — `percent` = the size of its page, one of the zoom steps, `default_percent` = the default zoom, `changed` = whether this call changed the window's (never for a read).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, TS)]
 #[ts(export)]
 pub struct WindowZoom {
-    pub level: i8,
     pub percent: u32,
-    pub default_level: i8,
+    pub default_percent: u32,
     pub changed: bool,
-}
-
-/// The size of a page at `level`, as a person reads it.
-fn percent(level: i8) -> u32 {
-    (zoom_factor(level) * 100.0).round() as u32
-}
-
-/// The level of a stored `zoom.default`, which is a step written as its percentage ("120"). Anything else counts as 100%.
-pub fn level_of_setting(stored: Option<String>) -> i8 {
-    stored
-        .and_then(|text| {
-            let size: u32 = text.parse().ok()?;
-            LEVELS
-                .map(|level| level as i8)
-                .find(|level| percent(*level) == size)
-        })
-        .unwrap_or(0)
 }
 
 /// One press of a zoom key.
@@ -61,11 +101,11 @@ pub enum ZoomStep {
 }
 
 impl ZoomStep {
-    fn from_level(self, level: i8, default: i8) -> i64 {
+    fn from(self, zoom: Zoom, default: Zoom) -> Zoom {
         match self {
-            ZoomStep::In => i64::from(level) + 1,
-            ZoomStep::Out => i64::from(level) - 1,
-            ZoomStep::Reset => i64::from(default),
+            ZoomStep::In => zoom.larger(),
+            ZoomStep::Out => zoom.smaller(),
+            ZoomStep::Reset => default,
         }
     }
 }
@@ -80,44 +120,42 @@ pub enum ZoomError {
 
 pub fn window_zoom(state: &LayoutState, label: &str) -> Result<WindowZoom, ZoomError> {
     let mgr = state.0.lock().map_err(|_| ZoomError::Poisoned)?;
-    let level = mgr.window_attrs(label)?.zoom_level;
     Ok(WindowZoom {
-        level,
-        percent: percent(level),
-        default_level: mgr.default_zoom(),
+        percent: mgr.window_attrs(label)?.zoom.percent(),
+        default_percent: mgr.default_zoom().percent(),
         changed: false,
     })
 }
 
-/// Sets the level of window `label` (clamped) and hands it to the OS window. The answer is the level the model holds now.
+/// Sets the zoom of window `label` and hands it to the OS window. The answer is the zoom the model holds now.
 pub fn set_window_zoom(
     state: &LayoutState,
     control: &dyn WindowControl,
     label: &str,
-    level: i64,
+    zoom: Zoom,
 ) -> Result<WindowZoom, ZoomError> {
-    change(state, control, label, |_, _| level)
+    change(state, control, label, |_, _| zoom)
 }
 
-/// One step from the level the window has now; at either end nothing changes.
+/// One step from the zoom the window has now; at either end nothing changes.
 pub fn step_window_zoom(
     state: &LayoutState,
     control: &dyn WindowControl,
     label: &str,
     step: ZoomStep,
 ) -> Result<WindowZoom, ZoomError> {
-    change(state, control, label, |level, default| {
-        step.from_level(level, default)
+    change(state, control, label, |zoom, default| {
+        step.from(zoom, default)
     })
 }
 
-/// Takes what `stored` answers as the default zoom and moves the windows that stand at the old one, hidden ones included; a window with another level keeps it.
+/// Takes what `stored` answers as the default zoom and moves the windows that stand at the old one, hidden ones included; a window with another zoom keeps it.
 /// `stored` reads the setting under the layout lock, so of two changes the later value stands whichever call runs last.
 // ADR-0589
 pub fn change_default_zoom(
     state: &LayoutState,
     control: &dyn WindowControl,
-    stored: impl FnOnce() -> i8,
+    stored: impl FnOnce() -> Zoom,
 ) -> Result<(), ZoomError> {
     let moved = {
         let mut mgr = state.0.lock().map_err(|_| ZoomError::Poisoned)?;
@@ -133,68 +171,94 @@ fn change(
     state: &LayoutState,
     control: &dyn WindowControl,
     label: &str,
-    to: impl FnOnce(i8, i8) -> i64,
+    to: impl FnOnce(Zoom, Zoom) -> Zoom,
 ) -> Result<WindowZoom, ZoomError> {
-    let zoom = {
+    let answer = {
         let mut mgr = state.0.lock().map_err(|_| ZoomError::Poisoned)?;
-        let before = mgr.window_attrs(label)?.zoom_level;
-        let default_level = mgr.default_zoom();
-        let level = clamp_level(to(before, default_level));
-        mgr.set_window_zoom(label, level)?;
+        let before = mgr.window_attrs(label)?.zoom;
+        let default = mgr.default_zoom();
+        let zoom = to(before, default);
+        mgr.set_window_zoom(label, zoom)?;
         WindowZoom {
-            level,
-            percent: percent(level),
-            default_level,
-            changed: level != before,
+            percent: zoom.percent(),
+            default_percent: default.percent(),
+            changed: zoom != before,
         }
     }; // ← layout lock dropped: the port takes it again
     control.apply_zoom(label);
-    Ok(zoom)
+    Ok(answer)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const PERCENTS: [u32; 17] = [
+        25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500,
+    ];
+
+    // ADR-0596
     #[test]
-    fn a_level_is_a_fifth_more_than_the_one_below_it() {
-        for (level, size) in [(-3, 58), (-2, 69), (-1, 83), (0, 100), (1, 120), (6, 299)] {
-            assert_eq!(percent(level), size);
+    fn the_steps_are_chromes_seventeen_and_each_is_its_factor() {
+        let percents: Vec<u32> = Zoom::STEPS.iter().map(|step| step.percent()).collect();
+        assert_eq!(percents, PERCENTS);
+        assert_eq!(Zoom::STEPS_WRITTEN, PERCENTS.map(|p| p.to_string()));
+        for (percent, factor) in [(25, 0.25), (33, 0.33), (67, 0.67), (100, 1.0), (500, 5.0)] {
+            assert_eq!(Zoom::step(percent).unwrap().factor(), factor);
         }
-        assert_eq!(zoom_factor(0), 1.0);
+        assert_eq!(Zoom::step(100), Some(Zoom::default()));
+        assert_eq!(Zoom::step(120), None);
     }
 
     #[test]
-    fn a_level_outside_the_range_becomes_the_nearest_end() {
-        for (given, level) in [
-            (i64::MIN, -3),
-            (-4, -3),
-            (-3, -3),
-            (6, 6),
-            (7, 6),
-            (i64::MAX, 6),
+    fn a_percentage_that_is_no_step_becomes_the_nearest_one() {
+        for (given, percent) in [
+            (i64::MIN, 25),
+            (0, 25),
+            (29, 25),
+            (30, 33),
+            (100, 100),
+            (120, 125),
+            (144, 150),
+            (450, 400),
+            (451, 500),
+            (i64::MAX, 500),
         ] {
-            assert_eq!(clamp_level(given), level, "{given}");
+            assert_eq!(Zoom::nearest(given).percent(), percent, "{given}");
         }
     }
 
     #[test]
-    fn a_step_goes_from_the_level_there_is() {
-        assert_eq!(ZoomStep::In.from_level(2, -1), 3);
-        assert_eq!(ZoomStep::Out.from_level(2, -1), 1);
-        assert_eq!(ZoomStep::Reset.from_level(2, -1), -1);
+    fn a_press_goes_to_the_neighbour_in_the_list_and_stays_at_the_ends() {
+        let default = Zoom::nearest(125);
+        let walk = |step: ZoomStep, start: u32| {
+            let mut seen = vec![start];
+            let mut zoom = Zoom::nearest(start.into());
+            for _ in 0..PERCENTS.len() {
+                zoom = step.from(zoom, default);
+                seen.push(zoom.percent());
+            }
+            seen
+        };
+        let up = walk(ZoomStep::In, 25);
+        assert_eq!((&up[..17], up[17]), (&PERCENTS[..], 500));
+        let mut down = walk(ZoomStep::Out, 500);
+        assert_eq!(down.pop(), Some(25));
+        down.reverse();
+        assert_eq!(down, PERCENTS);
+        assert_eq!(ZoomStep::Reset.from(Zoom::nearest(300), default), default);
     }
 
     #[test]
     fn a_stored_default_is_a_steps_percentage_and_anything_else_is_100_percent() {
-        for level in LEVELS.map(|level| level as i8) {
-            let stored = percent(level).to_string();
-            assert_eq!(level_of_setting(Some(stored)), level);
+        for (step, written) in Zoom::STEPS.iter().zip(Zoom::STEPS_WRITTEN) {
+            assert_eq!(Zoom::of_setting(Some((*written).to_owned())), *step);
         }
-        for bad in ["110", "120%", "1", ""] {
-            assert_eq!(level_of_setting(Some(bad.to_owned())), 0, "{bad:?}");
+        for bad in ["120", "125%", "1", "", "-25"] {
+            let zoom = Zoom::of_setting(Some(bad.to_owned()));
+            assert_eq!(zoom, Zoom::default(), "{bad:?}");
         }
-        assert_eq!(level_of_setting(None), 0);
+        assert_eq!(Zoom::of_setting(None), Zoom::default());
     }
 
     // The words the page sends (`src/commands/zoomCommands.ts`).
@@ -205,13 +269,12 @@ mod tests {
         assert_eq!(steps, [ZoomStep::In, ZoomStep::Out, ZoomStep::Reset]);
         assert_eq!(
             serde_json::to_value(WindowZoom {
-                level: 1,
-                percent: 120,
-                default_level: -1,
+                percent: 110,
+                default_percent: 90,
                 changed: true
             })
             .unwrap(),
-            serde_json::json!({ "level": 1, "percent": 120, "default_level": -1, "changed": true })
+            serde_json::json!({ "percent": 110, "default_percent": 90, "changed": true })
         );
     }
 }

@@ -2,7 +2,7 @@
 //!
 //! A window entry is created only after seeing that the OS window exists (the caller checks; if absent the ledger is untouched), so a late title job arriving after `Destroyed` forgot the entry does not revive it. Check and write are in the same main-thread job and `Destroyed` is handled on the main thread too, so forgetting cannot come between. A label is not reused within one run, so no tombstone is kept.
 //!
-//! The OS minimum size is applied only to normal-size windows — for maximized · minimized windows it is neither applied nor lifted. tao 0.35.3's `set_min_inner_size` re-applies the current size (`set_inner_size`) so the OS sees the new limit, which lowers the maximized flag and returns a maximized window to its original size with `SW_RESTORE` — a hidden window becomes visible and activated (tao `platform_impl/windows/window.rs` `set_min_inner_size` · `set_inner_size` → `window_state.rs` `apply_diff`, source reading). So reports arriving during maximize · minimize are recorded and applied when the window becomes normal size (`Resized` — [`ChromeBook::on_frame`]). The minimum is not lifted during maximize because the maximized rectangle is the work area (tao's frameless `WM_NCCALCSIZE`) and the reported minimum is usually smaller — about 300 px wide at 100 %, over 900 at zoom level 6 (ADR-0578), in a settings window 580 and over 1700, but cut to its work area (ADR-0587) (narrower work areas are measured by QA S8).
+//! The OS minimum size is applied only to normal-size windows — for maximized · minimized windows it is neither applied nor lifted. tao 0.35.3's `set_min_inner_size` re-applies the current size (`set_inner_size`) so the OS sees the new limit, which lowers the maximized flag and returns a maximized window to its original size with `SW_RESTORE` — a hidden window becomes visible and activated (tao `platform_impl/windows/window.rs` `set_min_inner_size` · `set_inner_size` → `window_state.rs` `apply_diff`, source reading). So reports arriving during maximize · minimize are recorded and applied when the window becomes normal size (`Resized` — [`ChromeBook::on_frame`]). The minimum is not lifted during maximize because the maximized rectangle is the work area (tao's frameless `WM_NCCALCSIZE`) and the reported minimum is usually smaller — about 325 px wide at 100 % zoom and 1625 at 500 % (ADR-0596), in a settings window 580 and 2900 (narrower work areas are measured by QA S8).
 //!
 //! A window in full screen is not at normal size either (ADR-0580): a minimum set on it would not hold after leaving, so it is recorded and applied by the `Resized` of leaving.
 //!
@@ -10,7 +10,7 @@
 //!
 //! Besides the opening, a minimum width larger than the one before (a zoom step, ADR-0578) widens and pulls in, before the OS minimum is applied: the OS would grow the window to the right only, out of the work area. If it is reported during maximize · minimize, the return to normal size does it. A larger height alone (a touch pointer) moves nothing — a settings window gets the height when it is widened, since both of its minimums grow together (ADR-0587) — and a window already wide enough stays where it is, off-screen parts included (`state::landing::fit_min_width`).
 //!
-//! A settings window's minimum goes on the OS cut to its work area ([`MinWindow::cut`]), and is cut again when the window gets to another one ([`cut_again`]); the ledger's `applied` stays the reported value. The larger minimum of a larger work area grows the window to the right and down: it is met while a person drags the window, whose next move would override a place set then (ADR-0587).
+//! A minimum goes on the OS cut to the work area of its window ([`MinWindow::cut`]), and is cut again when the window gets to another one ([`cut_again`]); the ledger's `applied` stays the reported value. The larger minimum of a larger work area grows the window to the right and down: it is met while a person drags the window, whose next move would override a place set then (ADR-0587).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -308,7 +308,7 @@ pub(crate) fn report_min(
 pub(crate) trait MinWindow {
     /// If the normal size is narrower than `min` (logical px), widen it to that width and pull it into the work area (`state::landing::fit_min_width`); a settings window in height as well (`fit_settings_min`). `Ok(true)` = moved · `Ok(false)` = nothing to widen.
     fn widen_to(&self, min: MinSize) -> Result<bool, String>;
-    /// `min` as it can go on the OS where the window is now: a settings window's is never larger than its work area, any other stays as it is.
+    /// `min` as it can go on the OS where the window is now: never larger than its work area.
     // ADR-0587
     fn cut(&self, min: MinSize) -> Result<MinSize, String>;
     /// Apply the OS minimum size — `min` = logical inner px, [`Self::cut`]; keeping the inner size from shrinking below it is the real implementation's job ([`os_min_size`]).

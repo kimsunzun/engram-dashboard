@@ -13,7 +13,7 @@ use tauri::{
 };
 
 use crate::layout::labels::is_popup_label;
-use crate::layout::zoom::zoom_factor;
+use crate::layout::zoom::Zoom;
 use crate::layout::{
     LayoutState, MoveFailed, MoveStep, WindowAttrs, WindowBounds, WindowPlace, WindowPlacement,
     MAIN_WINDOW_LABEL,
@@ -312,7 +312,7 @@ pub(crate) struct MainWindowFailed;
 struct StaticWindow {
     at: Option<(WindowBounds, Landing)>,
     maximized: bool,
-    zoom_level: i8,
+    zoom: Zoom,
 }
 
 /// `main` = the model's main field (`None` = unreadable — open as configured). A placement overlapping no monitor is discarded ([`land`]).
@@ -323,7 +323,7 @@ fn static_window(main: Option<WindowAttrs>, monitors: &[MonitorArea]) -> StaticW
             land(MAIN_WINDOW_LABEL, bounds, monitors, Fallback::DefaultPlace).map(|at| (bounds, at))
         }),
         maximized: main.maximized,
-        zoom_level: main.zoom_level,
+        zoom: main.zoom,
     }
 }
 
@@ -355,10 +355,10 @@ fn open_static(app: &AppHandle, env: &WebviewEnv, window: StaticWindow) -> Resul
     let StaticWindow {
         at,
         maximized,
-        zoom_level,
+        zoom,
     } = window;
     let built = build_static(app, env, MAIN_WINDOW_LABEL, at.map(first_place))?;
-    apply_zoom(&built, zoom_level);
+    apply_zoom(&built, zoom);
     // If the saved size is narrower than the minimum width, the first minimum-size report widens and pulls it in (TRD S26-window-chrome §7-7 · D14).
     crate::pc::chrome::mark_opening(app, MAIN_WINDOW_LABEL);
     place_main(app, &built.as_ref().window(), || {}, at, maximized);
@@ -431,7 +431,7 @@ fn open_popout(
         app,
         label,
         saved.map(first_place),
-        attrs.zoom_level,
+        attrs.zoom,
     )?;
     // If the saved size is narrower than the minimum width, the first minimum-size report widens and pulls it in (TRD S26-window-chrome §7-7 · D14).
     crate::pc::chrome::mark_opening(app, label);
@@ -468,17 +468,17 @@ pub(crate) fn first_place(
     )
 }
 
-/// Gives the window's page the zoom of `level` (`WindowAttrs::zoom_level`). Every path that brings up a window of the tab model calls it while the window is hidden: main ([`open_static`]), each built pop-out (`popout::build_window`), a prewarmed one taken into use (`popout::place_claimed`). The runtime answers `Ok` also when the engine refused.
+/// Gives the window's page `zoom` (`WindowAttrs::zoom`). Every path that brings up a window of the tab model calls it while the window is hidden: main ([`open_static`]), each built pop-out (`popout::build_window`), a prewarmed one taken into use (`popout::place_claimed`). The runtime answers `Ok` also when the engine refused.
 // ADR-0578
-pub(crate) fn apply_zoom(window: &WebviewWindow, level: i8) {
-    if let Err(e) = window.set_zoom(zoom_factor(level)) {
-        tracing::warn!(module = "state", label = window.label(), level, error = %e, "could not apply the window zoom");
+pub(crate) fn apply_zoom(window: &WebviewWindow, zoom: Zoom) {
+    if let Err(e) = window.set_zoom(zoom.factor()) {
+        tracing::warn!(module = "state", label = window.label(), percent = zoom.percent(), error = %e, "could not apply the window zoom");
     }
 }
 
 /// Queues one main-thread job: window `label` gets the level its entry in the model has when the job runs, then `then` is called — nothing if the window or its entry is missing. Do not call it holding any lock (on the main thread it runs on the spot).
 /// - Read inside the job, so of two level changes the later one stands whichever job runs last.
-/// - A path that brings up or places a window already in the model calls it after its own [`apply_zoom`], before the window is held or shown: a level set meanwhile found no window yet, or was overwritten by the level that path had copied before. A window that enters the model after its build needs none: its level cannot be set earlier, and a new one whose entry gets another level than it was built with is told by `WindowHost::apply_zoom`.
+/// - A path that brings up or places a window already in the model calls it after its own [`apply_zoom`], before the window is held or shown: a zoom set meanwhile found no window yet, or was overwritten by the one that path had copied before. A window that enters the model after its build needs none: its zoom cannot be set earlier, and a new one whose entry gets another zoom than it was built with is told by `WindowHost::apply_zoom`.
 // ADR-0578
 pub(crate) fn queue_model_zoom(
     app: &AppHandle,
@@ -497,7 +497,7 @@ pub(crate) fn queue_model_zoom(
         let Some(attrs) = attrs else {
             return;
         };
-        apply_zoom(&webview, attrs.zoom_level);
+        apply_zoom(&webview, attrs.zoom);
         then(&webview.as_ref().window(), attrs);
     });
     if let Err(e) = queued {
@@ -911,7 +911,7 @@ impl RestoreWindows for TauriRestoreWindows {
         label: &str,
         at: Option<(WindowBounds, Landing)>,
         maximized: bool,
-        zoom_level: i8,
+        zoom: Zoom,
     ) -> Result<(), String> {
         let deferred = if maximized {
             let deferred = self.app.try_state::<DeferredMaximize>();
@@ -936,7 +936,7 @@ impl RestoreWindows for TauriRestoreWindows {
             &self.app,
             label,
             at.map(first_place),
-            zoom_level,
+            zoom,
         ) {
             Ok(built) => built,
             Err(e) => {
@@ -976,9 +976,9 @@ impl RestoreWindows for TauriRestoreWindows {
         }))
     }
 
-    fn place_main(&self, at: Option<(WindowBounds, Landing)>, maximized: bool, zoom_level: i8) {
+    fn place_main(&self, at: Option<(WindowBounds, Landing)>, maximized: bool, zoom: Zoom) {
         if let Some(webview) = self.app.get_webview_window(MAIN_WINDOW_LABEL) {
-            apply_zoom(&webview, zoom_level);
+            apply_zoom(&webview, zoom);
         }
         if let Some(window) = self.window(MAIN_WINDOW_LABEL) {
             // If the copy's main width is narrower than the minimum width, widen and pull it in (TRD S26-window-chrome §7-7 · D14 · PRD AC34 「copy accept」): main is not rebuilt, so its page does not report again while its minimum stays (another zoom changes it) and the OS minimum size it already has grows a narrow placement keeping the left end fixed — so lift that minimum size before the placement; the opening mark after the placement widens and pulls in with the value it already holds, then applies again. Hand off the lift job before the placement setter — both take effect in the order handed to the main-thread queue (`crate::pc::chrome::lift_min`).
@@ -1293,7 +1293,8 @@ mod tests {
                 };
                 mgr.observe_window_placement("slot-popup-2", seen).unwrap();
             }
-            mgr.set_window_zoom("slot-popup-2", 5).unwrap();
+            mgr.set_window_zoom("slot-popup-2", Zoom::nearest(250))
+                .unwrap();
         }
 
         let mut opened = Vec::new();
@@ -1312,7 +1313,7 @@ mod tests {
         assert_eq!(labels, ["slot-popup-2", "slot-popup-10"]);
         assert_eq!(opened[0].1.bounds, Some(normal));
         assert!(opened[0].1.maximized);
-        assert_eq!(opened[0].1.zoom_level, 5);
+        assert_eq!(opened[0].1.zoom.percent(), 250);
         assert_eq!(opened[1].1, WindowAttrs::default());
     }
 
@@ -1614,7 +1615,7 @@ mod tests {
         let main = rect(1700.0, 100.0, 400.0, 300.0);
         let statics = static_window(
             Some(WindowAttrs {
-                zoom_level: 2,
+                zoom: Zoom::nearest(125),
                 ..attrs(Some(main), true)
             }),
             &[PRIMARY, RIGHT],
@@ -1624,7 +1625,7 @@ mod tests {
             StaticWindow {
                 at: landing(1700, 100, 1.5).map(|at| (main, at)),
                 maximized: true,
-                zoom_level: 2,
+                zoom: Zoom::nearest(125),
             }
         );
     }
@@ -1638,7 +1639,7 @@ mod tests {
             StaticWindow {
                 at: None,
                 maximized: false,
-                zoom_level: 0,
+                zoom: Zoom::default(),
             }
         );
     }
@@ -1650,7 +1651,7 @@ mod tests {
             StaticWindow {
                 at: None,
                 maximized: false,
-                zoom_level: 0,
+                zoom: Zoom::default(),
             }
         );
     }

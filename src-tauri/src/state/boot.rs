@@ -571,7 +571,7 @@ fn report_decode_warning(file: &str, warning: &DecodeWarning) {
             file,
             window_id = %window_id,
             raw = %raw,
-            "the window zoom level in the state file is unusable — opening at 100%"
+            "the window zoom in the state file is no zoom step — opening at 100%"
         ),
         DecodeWarning::NumberDropped { window_id, raw } => tracing::warn!(
             module = "state",
@@ -882,6 +882,7 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::*;
+    use crate::layout::zoom::Zoom;
     use crate::state::schema::{Bounds, TabStrip, WindowEntry, WindowKind};
 
     fn state_file(clean_exit: bool) -> StateFile {
@@ -920,7 +921,7 @@ mod tests {
                 h: 400.0,
             }),
             maximized: false,
-            zoom_level: 0,
+            zoom_percent: Zoom::default(),
         }
     }
 

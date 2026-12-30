@@ -61,7 +61,7 @@ use engram_dashboard_lib::layout::window_ctl::{
     Activation, Applied, HideOrigin, NoAnswer, OsWindowState, ShowAll, UnloadAll, WindowAction,
     WindowControl,
 };
-use engram_dashboard_lib::layout::zoom::{self, ZoomStep};
+use engram_dashboard_lib::layout::zoom::{self, Zoom, ZoomStep};
 use engram_dashboard_lib::layout::SpawnChoice;
 use engram_dashboard_lib::layout::{
     tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, MoveStep, SettingsTabId,
@@ -142,8 +142,8 @@ struct Windows {
     /// Order of the three prewarmed-window calls: `"claim:<label>"` · `"committed:<label>"` · `"release:<label>"`.
     spare_calls: Mutex<Vec<String>>,
     placed: Mutex<Vec<(String, WindowPlace, bool)>>,
-    /// The zoom level each window was opened with.
-    zoomed: Mutex<Vec<(String, i8)>>,
+    /// The zoom each window was opened with.
+    zoomed: Mutex<Vec<(String, Zoom)>>,
     /// Runs once before the next `open_at` — a write slipping between the two locks of new-window docking.
     on_open: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// No UI exists — the real port's `require_ui` refusal: `require_ui` · `open` · `open_at` · `move_window` refuse with [`NO_UI`] and `claim_spare` asks no pool.
@@ -184,7 +184,7 @@ impl WindowHost for Windows {
     }
 
     // Must come before entering the model: the bus `window.create` · `slot.popout` also open the window first (TRD S21-slot-docking §3-9 · ADR-0299). It takes no lock — the lock position is measured by `layout_apply.rs`, and waiting here would turn a defect into a hang.
-    fn open(&self, label: &str, zoom_level: i8) -> Result<(), String> {
+    fn open(&self, label: &str, zoom: Zoom) -> Result<(), String> {
         self.ui()?;
         if let Ok(mgr) = self.state.0.try_lock() {
             assert!(
@@ -193,10 +193,7 @@ impl WindowHost for Windows {
             );
         }
         self.opened.lock().unwrap().push(label.to_string());
-        self.zoomed
-            .lock()
-            .unwrap()
-            .push((label.to_string(), zoom_level));
+        self.zoomed.lock().unwrap().push((label.to_string(), zoom));
         Ok(())
     }
 
@@ -205,7 +202,7 @@ impl WindowHost for Windows {
         label: &str,
         at: &WindowPlace,
         activate: bool,
-        zoom_level: i8,
+        zoom: Zoom,
     ) -> Result<(), String> {
         self.ui()?;
         let meddle = self.on_open.lock().unwrap().take();
@@ -216,7 +213,7 @@ impl WindowHost for Windows {
             .lock()
             .unwrap()
             .push((label.to_string(), *at, activate));
-        self.open(label, zoom_level)
+        self.open(label, zoom)
     }
 
     fn close(&self, label: &str) {
@@ -1100,10 +1097,11 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 42: the `general` settings tab in the `settings.open` · `layout.setSlotContent` summaries (ADR-0548).
     // 43: `folder_unwritable` in the `restore.status` summary.
     // 44: `slot.expand` · `slot.collapse` · `expanded` in the area row and the `tab.list` row (ADR-0574).
-    // 45: `window.getZoom` · `window.setZoom` · `zoom_level` in the `window.list` row (ADR-0578).
+    // 45: `window.getZoom` · `window.setZoom` · `zoom` in the `window.list` row (ADR-0578).
     // 46: `window.enterFullScreen` · `window.exitFullScreen` · `fullscreen` in the `window.list` row (ADR-0580).
     // 47: `default_level` in the `window.getZoom` · `window.setZoom` answers (ADR-0589).
-    assert_eq!(CATALOG_VERSION, 47);
+    // 48: percentages in place of the zoom levels (ADR-0596).
+    assert_eq!(CATALOG_VERSION, 48);
     assert_eq!(COMMAND_SPECS.len(), 59);
     // ADR-0580
     assert_eq!(WindowEnterFullScreenArgs::SPEC.since, 46);
@@ -1321,6 +1319,32 @@ fn the_help_body_lists_every_slot_kind_and_every_settings_tab() {
         .collect();
     assert_eq!(help_list(&help, "[--settings_tab <"), tabs);
     assert_eq!(help_list(&help, "{tool} settings.open [--tab <"), tabs);
+}
+
+// ADR-0596
+#[test]
+fn every_text_that_lists_the_zoom_steps_lists_those_there_are() {
+    let help = help_text();
+    for (text, before, end) in [
+        (help.as_str(), "percent(one of ", ')'),
+        (help.as_str(), "one of the zoom steps: ", ';'),
+        (
+            WindowGetZoomArgs::SPEC.summary,
+            "one of the zoom steps ",
+            ';',
+        ),
+    ] {
+        let (_, rest) = text
+            .split_once(before)
+            .unwrap_or_else(|| panic!("no text has {before:?}"));
+        let list = rest.split(end).next().expect("an end");
+        let steps: Vec<i64> = list
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|percent| percent.parse().ok())
+            .collect();
+        let known: Vec<i64> = Zoom::STEPS.iter().map(|z| z.percent().into()).collect();
+        assert_eq!(steps, known, "{before:?}");
+    }
 }
 
 #[test]
@@ -1913,14 +1937,14 @@ async fn window_list_keeps_windows_and_adds_details_in_number_order() {
         .0
         .lock()
         .unwrap()
-        .set_window_zoom(created[1]["window"].as_str().unwrap(), -2)
+        .set_window_zoom(created[1]["window"].as_str().unwrap(), Zoom::nearest(67))
         .unwrap();
 
     let listed = call(&receiver, &queue, &world.mail, "window.list", json!({}))
         .await
         .outcome
         .expect("window list");
-    let row = |window: &serde_json::Value, number: u32, os: OsWindowState, zoom_level: i8| {
+    let row = |window: &serde_json::Value, number: u32, os: OsWindowState, zoom_percent: u32| {
         json!({
             "window_id": window["window_id"],
             "window": window["window"],
@@ -1931,17 +1955,17 @@ async fn window_list_keeps_windows_and_adds_details_in_number_order() {
             "maximized": os.maximized,
             "fullscreen": os.fullscreen,
             "focused": os.focused,
-            "zoom_level": zoom_level,
+            "zoom_percent": zoom_percent,
         })
     };
     let main = json!({ "window_id": "main", "window": MAIN_WINDOW_LABEL });
     assert_eq!(
         listed["details"],
         json!([
-            row(&main, 1, OsWindowState::default(), 0),
-            row(&created[0], 2, states[0], 0),
-            row(&created[1], 3, states[1], -2),
-            row(&created[2], 4, states[2], 0),
+            row(&main, 1, OsWindowState::default(), 100),
+            row(&created[0], 2, states[0], 100),
+            row(&created[1], 3, states[1], 67),
+            row(&created[2], 4, states[2], 100),
         ])
     );
     let mut windows: Vec<&str> = listed["windows"]
@@ -1987,7 +2011,10 @@ fn window_arg_calls(
             json!({ "window": window, "theme": "light" }),
         ),
         ("window.getZoom", json!({ "window": window })),
-        ("window.setZoom", json!({ "window": window, "level": 1 })),
+        (
+            "window.setZoom",
+            json!({ "window": window, "percent": 110 }),
+        ),
         (
             "slot.popout",
             json!({ "view_id": view, "slot_id": slot, "to_window": window }),
@@ -3144,31 +3171,33 @@ async fn a_refused_popout_gives_the_prewarmed_window_back() {
     assert!(world.windows.closed.lock().unwrap().is_empty());
 }
 
-// ── (B) Window zoom — window.getZoom · window.setZoom (ADR-0578) ──────────────
+// ── (B) Window zoom — window.getZoom · window.setZoom (ADR-0578 · ADR-0596) ──────────────
 
-fn zoom_level(world: &World, window: &str) -> i8 {
+fn percent_of(world: &World, window: &str) -> u32 {
     let mgr = world.state.0.lock().unwrap();
-    mgr.window_attrs(window).unwrap().zoom_level
+    mgr.window_attrs(window).unwrap().zoom.percent()
 }
 
 #[tokio::test]
-async fn window_set_zoom_writes_the_level_hands_it_to_the_window_and_get_zoom_reads_it() {
+async fn window_set_zoom_takes_the_nearest_step_hands_it_to_the_window_and_get_zoom_reads_it() {
     let (world, queue, receiver) = queued();
     let version = world.main_tabs().version;
-    for (given, level, percent) in [
-        (2, 2, 144),
-        (-3, -3, 58),
-        (0, 0, 100),
-        (99, 6, 299),
-        (-99, -3, 58),
+    for (given, percent) in [
+        (33, 33),
+        (100, 100),
+        (120, 125),
+        (460, 500),
+        (9999, 500),
+        (0, 25),
+        (-99, 25),
     ] {
         world.mail.clear();
         world.control.calls.lock().unwrap().clear();
-        let args = json!({ "window": MAIN_WINDOW_LABEL, "level": given });
+        let args = json!({ "window": MAIN_WINDOW_LABEL, "percent": given });
         let set = call(&receiver, &queue, &world.mail, "window.setZoom", args).await;
-        let want = json!({ "level": level, "percent": percent, "default_level": 0 });
+        let want = json!({ "percent": percent, "default_percent": 100 });
         assert_eq!(set.outcome.expect("success reply"), want, "{given}");
-        assert_eq!(i64::from(zoom_level(&world, MAIN_WINDOW_LABEL)), level);
+        assert_eq!(percent_of(&world, MAIN_WINDOW_LABEL), percent);
         assert_eq!(
             world.control.calls(),
             [format!("apply_zoom:{MAIN_WINDOW_LABEL}")]
@@ -3188,7 +3217,8 @@ async fn window_set_zoom_writes_the_level_hands_it_to_the_window_and_get_zoom_re
 }
 
 #[tokio::test]
-async fn window_set_zoom_refuses_a_level_that_is_no_integer_and_both_refuse_an_unknown_window() {
+async fn window_set_zoom_refuses_a_percentage_that_is_no_integer_and_both_refuse_an_unknown_window()
+{
     let (world, queue, receiver) = queued();
     for (name, args, code) in [
         (
@@ -3198,12 +3228,17 @@ async fn window_set_zoom_refuses_a_level_that_is_no_integer_and_both_refuse_an_u
         ),
         (
             "window.setZoom",
-            json!({ "window": MAIN_WINDOW_LABEL, "level": 1.5 }),
+            json!({ "window": MAIN_WINDOW_LABEL, "percent": 110.5 }),
             ErrorCode::InvalidArgument,
         ),
         (
             "window.setZoom",
-            json!({ "window": "slot-popup-9", "level": 1 }),
+            json!({ "window": MAIN_WINDOW_LABEL, "level": 1 }),
+            ErrorCode::InvalidArgument,
+        ),
+        (
+            "window.setZoom",
+            json!({ "window": "slot-popup-9", "percent": 110 }),
             ErrorCode::Conflict,
         ),
         (
@@ -3216,25 +3251,28 @@ async fn window_set_zoom_refuses_a_level_that_is_no_integer_and_both_refuse_an_u
         let err = error_of(call(&receiver, &queue, &world.mail, name, args.clone()).await);
         assert_eq!(err.code(), code, "{name} {args}");
     }
-    assert_eq!(zoom_level(&world, MAIN_WINDOW_LABEL), 0);
+    assert_eq!(percent_of(&world, MAIN_WINDOW_LABEL), 100);
     assert!(world.control.calls().is_empty());
 }
 
-/// The keys: one level a press from where the window is, and nothing past either end.
+/// The keys: one step a press from where the window is, and nothing past either end.
 #[test]
 fn a_zoom_key_steps_the_calling_window_and_stops_at_the_ends() {
     let (world, _ports) = World::build();
     let press = |step| {
         zoom::step_window_zoom(&world.state, &*world.control, MAIN_WINDOW_LABEL, step)
             .unwrap()
-            .level
+            .percent
     };
-    let up: Vec<i8> = (0..8).map(|_| press(ZoomStep::In)).collect();
-    assert_eq!(up, [1, 2, 3, 4, 5, 6, 6, 6]);
-    let down: Vec<i8> = (0..10).map(|_| press(ZoomStep::Out)).collect();
-    assert_eq!(down, [5, 4, 3, 2, 1, 0, -1, -2, -3, -3]);
-    assert_eq!(press(ZoomStep::Reset), 0);
-    assert_eq!(zoom_level(&world, MAIN_WINDOW_LABEL), 0);
+    let up: Vec<u32> = (0..10).map(|_| press(ZoomStep::In)).collect();
+    assert_eq!(up, [110, 125, 150, 175, 200, 250, 300, 400, 500, 500]);
+    let down: Vec<u32> = (0..17).map(|_| press(ZoomStep::Out)).collect();
+    assert_eq!(
+        down,
+        [400, 300, 250, 200, 175, 150, 125, 110, 100, 90, 80, 75, 67, 50, 33, 25, 25]
+    );
+    assert_eq!(press(ZoomStep::Reset), 100);
+    assert_eq!(percent_of(&world, MAIN_WINDOW_LABEL), 100);
     assert!(
         zoom::step_window_zoom(&world.state, &*world.control, "slot-popup-9", ZoomStep::In)
             .is_err()
@@ -3251,7 +3289,7 @@ fn a_zoom_key_says_whether_it_changed_the_zoom() {
             .changed
     };
     assert!(!press(ZoomStep::Reset), "at the default already");
-    for (step, steps) in [(ZoomStep::In, 6), (ZoomStep::Out, 9)] {
+    for (step, steps) in [(ZoomStep::In, 9), (ZoomStep::Out, 16)] {
         for n in 0..steps {
             assert!(press(step), "{step:?} {n}");
         }
@@ -3274,14 +3312,15 @@ fn a_changed_default_zoom_moves_the_windows_that_stand_at_the_old_one_and_a_rese
     let (world, _ports) = World::build();
     {
         let mut mgr = world.state.0.lock().unwrap();
-        for (label, level) in [(FOLLOWS, 0), (ZOOMED, 2), (AT_THE_NEW_ONE, 5)] {
+        for (label, percent) in [(FOLLOWS, 100), (ZOOMED, 150), (AT_THE_NEW_ONE, 125)] {
             mgr.create_window(label).unwrap();
-            mgr.set_window_zoom(label, level).unwrap();
+            mgr.set_window_zoom(label, Zoom::nearest(percent)).unwrap();
         }
     }
-    let change = |level| {
+    let change = |percent| {
         world.control.calls.lock().unwrap().clear();
-        zoom::change_default_zoom(&world.state, &*world.control, || level).unwrap();
+        let stored = || Zoom::nearest(percent);
+        zoom::change_default_zoom(&world.state, &*world.control, stored).unwrap();
         let mut told = world.control.calls();
         told.sort();
         told
@@ -3289,27 +3328,27 @@ fn a_changed_default_zoom_moves_the_windows_that_stand_at_the_old_one_and_a_rese
     let told = |labels: &[&str]| -> Vec<String> {
         labels.iter().map(|l| format!("apply_zoom:{l}")).collect()
     };
-    let levels = || {
-        [MAIN_WINDOW_LABEL, FOLLOWS, ZOOMED, AT_THE_NEW_ONE].map(|label| zoom_level(&world, label))
+    let percents = || {
+        [MAIN_WINDOW_LABEL, FOLLOWS, ZOOMED, AT_THE_NEW_ONE].map(|label| percent_of(&world, label))
     };
 
-    assert_eq!(change(5), told(&[MAIN_WINDOW_LABEL, FOLLOWS]));
-    assert_eq!(levels(), [5, 5, 2, 5]);
-    assert_eq!(change(5), told(&[]), "the same default again");
+    assert_eq!(change(125), told(&[MAIN_WINDOW_LABEL, FOLLOWS]));
+    assert_eq!(percents(), [125, 125, 150, 125]);
+    assert_eq!(change(125), told(&[]), "the same default again");
     assert_eq!(
-        change(-1),
+        change(90),
         told(&[MAIN_WINDOW_LABEL, FOLLOWS, AT_THE_NEW_ONE]),
         "a window at the default follows it, however it came there"
     );
-    assert_eq!(levels(), [-1, -1, 2, -1]);
+    assert_eq!(percents(), [90, 90, 150, 90]);
 
     let reset = |label| {
         zoom::step_window_zoom(&world.state, &*world.control, label, ZoomStep::Reset).unwrap()
     };
     let back = reset(ZOOMED);
     assert_eq!(
-        (back.level, back.percent, back.default_level, back.changed),
-        (-1, 83, -1, true)
+        (back.percent, back.default_percent, back.changed),
+        (90, 90, true)
     );
     assert!(!reset(ZOOMED).changed, "at the default");
 }
@@ -3323,7 +3362,7 @@ async fn a_tab_detached_by_command_opens_with_the_zoom_of_its_window() {
     for (name, args) in [
         (
             "window.setZoom",
-            json!({ "window": MAIN_WINDOW_LABEL, "level": -1 }),
+            json!({ "window": MAIN_WINDOW_LABEL, "percent": 90 }),
         ),
         ("tab.detach", json!({ "tab": tab })),
     ] {
@@ -3335,8 +3374,8 @@ async fn a_tab_detached_by_command_opens_with_the_zoom_of_its_window() {
     }
     let opened = world.windows.zoomed.lock().unwrap().clone();
     assert_eq!(opened.len(), 1);
-    assert_eq!(opened[0].1, -1);
-    assert_eq!(zoom_level(&world, &opened[0].0), -1);
+    assert_eq!(opened[0].1.percent(), 90);
+    assert_eq!(percent_of(&world, &opened[0].0), 90);
 }
 
 // ── (B) Window theme — window.getTheme · window.setTheme (TRD S21-storage §5-6) ──────────────
@@ -4323,7 +4362,7 @@ async fn a_bus_default_zoom_write_moves_the_window_and_takes_only_the_steps() {
         fn daemon_start_on_launch_changed(&self) {}
 
         fn zoom_default_changed(&self) {
-            let stored = || zoom::level_of_setting(self.settings.effective(ZOOM_DEFAULT));
+            let stored = || Zoom::of_setting(self.settings.effective(ZOOM_DEFAULT));
             zoom::change_default_zoom(&self.state, &*self.control, stored).unwrap();
         }
     }
@@ -4352,30 +4391,31 @@ async fn a_bus_default_zoom_write_moves_the_window_and_takes_only_the_steps() {
     };
 
     let schema = verb("settings.schema", json!({ "key": ZOOM_DEFAULT })).await;
-    let steps: Vec<String> = (-3..=6)
-        .map(|level| format!("{:.0}", zoom::zoom_factor(level) * 100.0))
+    let steps: Vec<String> = Zoom::STEPS
+        .iter()
+        .map(|step| step.percent().to_string())
         .collect();
     let row = schema.expect("success reply")["items"][0].clone();
     assert_eq!(row["choices"], json!(steps));
     assert_eq!(row["default"], "100");
 
-    let set = json!({ "key": ZOOM_DEFAULT, "value": "120" });
+    let set = json!({ "key": ZOOM_DEFAULT, "value": "125" });
     verb("settings.set", set).await.expect("success reply");
-    let at_120 = json!({ "level": 1, "percent": 120, "default_level": 1 });
-    assert_eq!(read().await, at_120);
+    let at_125 = json!({ "percent": 125, "default_percent": 125 });
+    assert_eq!(read().await, at_125);
 
-    for value in ["110", "120%"] {
+    for value in ["120", "125%"] {
         let set = json!({ "key": ZOOM_DEFAULT, "value": value });
         let refused = verb("settings.set", set).await.expect_err("refused");
         assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{value}");
     }
-    assert_eq!(read().await, at_120);
+    assert_eq!(read().await, at_125);
 
     let reset = json!({ "key": ZOOM_DEFAULT });
     verb("settings.reset", reset).await.expect("success reply");
     assert_eq!(
         read().await,
-        json!({ "level": 0, "percent": 100, "default_level": 0 })
+        json!({ "percent": 100, "default_percent": 100 })
     );
 }
 
@@ -4564,7 +4604,7 @@ impl RestoreWindows for RestoreScreen {
         label: &str,
         _at: Option<(WindowBounds, Landing)>,
         _maximized: bool,
-        _zoom_level: i8,
+        _zoom: Zoom,
     ) -> Result<(), String> {
         self.opened.lock().unwrap().push(label.to_string());
         Ok(())
@@ -4574,7 +4614,7 @@ impl RestoreWindows for RestoreScreen {
         Some(true)
     }
 
-    fn place_main(&self, _at: Option<(WindowBounds, Landing)>, _maximized: bool, _zoom_level: i8) {}
+    fn place_main(&self, _at: Option<(WindowBounds, Landing)>, _maximized: bool, _zoom: Zoom) {}
 
     fn set_shown(&self, _label: &str, _shown: bool) {}
 

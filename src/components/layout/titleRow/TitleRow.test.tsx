@@ -543,13 +543,13 @@ describe('TitleRow — minimum window size report', () => {
     render(rowWith(1, f.source))
     await act(async () => {})
     expect(minReports()).toEqual([])
-    f.set({ ...FRAME, zoom: 1.2 ** -1 })
+    f.set({ ...FRAME, zoom: 0.9 })
     await settle()
-    f.set({ ...FRAME, zoom: 1.2 })
+    f.set({ ...FRAME, zoom: 1.25 })
     await settle()
     expect(minReports()).toEqual([
-      { width: 271, height: 59 },
-      { width: 390, height: 84 },
+      { width: 293, height: 63 },
+      { width: 407, height: 88 },
     ])
   })
 
@@ -560,14 +560,14 @@ describe('TitleRow — minimum window size report', () => {
     render(rowWith(100, f.source))
     await settle()
     f.set({ ...FRAME, fullscreen: true })
-    f.set({ ...FRAME, fullscreen: true, zoom: 1.2 })
+    f.set({ ...FRAME, fullscreen: true, zoom: 1.25 })
     await settle()
     expect(minReports()).toEqual([{ width: 334, height: 70 }])
-    f.set({ ...FRAME, zoom: 1.2 })
+    f.set({ ...FRAME, zoom: 1.25 })
     await settle()
     expect(minReports()).toEqual([
       { width: 334, height: 70 },
-      { width: 401, height: 84 },
+      { width: 418, height: 88 },
     ])
   })
 

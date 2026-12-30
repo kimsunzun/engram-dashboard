@@ -142,7 +142,7 @@ When the dashboard first starts after a crash, it copies the previous screen asi
 Where <window> appears below (--window · --to_window), pass the window_id from window.list's details — it is the same window across restarts. Within the same run, label (a value of windows) is also accepted, and main is always main. The window number (the digit shown on the window · number) is not accepted — a new window reuses a closed window's number, so a bare number is INVALID_ARGUMENT. A missing window · closed window · label from an earlier run is CONFLICT.
 
   {tool} window.list
-      Open windows. windows = all labels. details = per window window_id · window(label) · number · main · visible · minimized · maximized · fullscreen(it is not maximized then) · focused(whether that window is the OS foreground window) · zoom_level(window.getZoom). number reuses the smallest free number, but a closing window keeps its number until its OS window is gone while no longer appearing in the list — for that moment a number missing from the list may not be free (with 1 · 2 · 3, if the closing 2 still exists, the new window gets 4)
+      Open windows. windows = all labels. details = per window window_id · window(label) · number · main · visible · minimized · maximized · fullscreen(it is not maximized then) · focused(whether that window is the OS foreground window) · zoom_percent(window.getZoom). number reuses the smallest free number, but a closing window keeps its number until its OS window is gone while no longer appearing in the list — for that moment a number missing from the list may not be free (with 1 · 2 · 3, if the closing 2 still exists, the new window gets 4)
   {tool} window.create
       A new window holding one empty tab. Returns window(label) · window_id · number
   {tool} window.close --window <window> [--if_empty true]
@@ -160,9 +160,9 @@ Where <window> appears below (--window · --to_window), pass the window_id from 
   {tool} window.exitFullScreen --window <window>
       Back to what the window was: maximized (it may then come to the front), or its place and size from before. Does nothing if it is not in full screen. A minimized or hidden one is CONFLICT — window.raise first
   {tool} window.getZoom --window <window>
-      level(-3 to 6, 0 = 100%, each level a fifth more than the one below) · percent(58 to 299) · default_level(the level of the default zoom, the setting zoom.default)
-  {tool} window.setZoom --window <window> --level <-3~6>
-      Makes everything in that window larger or smaller, terminals and the title row included; the default_level of window.getZoom = back to the default zoom. A level out of range becomes the nearest one. The window keeps its size, but grows if it is too small for its title row at that zoom, and the terminals it shows get fewer or more columns and rows. Reply as window.getZoom. It is saved with that window; a window made from one of its tabs or areas starts with the same zoom, any other new window at the default zoom
+      percent(one of 25 33 50 67 75 80 90 100 110 125 150 175 200 250 300 400 500) · default_percent(the default zoom, the setting zoom.default)
+  {tool} window.setZoom --window <window> --percent <25~500>
+      Makes everything in that window larger or smaller, terminals and the title row included; the default_percent of window.getZoom = back to the default zoom. A percentage that window.getZoom does not list becomes the nearest one it lists. The window keeps its size, but grows if it is too small for its title row at that zoom, and the terminals it shows get fewer or more columns and rows. Reply as window.getZoom. It is saved with that window; a window made from one of its tabs or areas starts with the same zoom, any other new window at the default zoom
   {tool} window.hideAll
       Hides all windows (to the tray). Same as window.close on main
   {tool} window.showAll
@@ -305,9 +305,9 @@ Arguments are accepted only in the --flag value form; --flag=value is refused. T
   {tool} window.toggleFullScreen
       What the key does: window.enterFullScreen, or window.exitFullScreen when the dashboard window the call reaches is in full screen already; refused in the same cases. For another window or the state you want, those two
   {tool} window.zoomIn
-      What the keys do: makes everything in the dashboard window the call reaches one level larger. Reply = level · percent · default_level · changed (false = it had that zoom already). For another window or a level you name, window.setZoom
+      What the keys do: makes everything in the dashboard window the call reaches one zoom step larger (the steps: window.getZoom). Reply = percent · default_percent · changed (false = it had that zoom already). For another window or a percentage you name, window.setZoom
   {tool} window.zoomOut
-      As window.zoomIn, one level smaller
+      As window.zoomIn, one zoom step smaller
   {tool} window.zoomReset
       As window.zoomIn, back to the default zoom (the setting zoom.default)
   {tool} referenceGraph.show [--agent <agent> | --item <path or name>] [--mode <select|focus>] [--search <text>] [--fit true]
@@ -339,7 +339,7 @@ The limits that the usage area (content Usage) draws can be read directly with t
 key is an exact key (theme.default) or a prefix ending in a dot (chat.style.). Among the keys (settings.schema lists every one):
 
   theme.default    the theme of windows with no per-window theme. One of dark · light · e-ink; default dark. Changing it changes those windows at once
-  zoom.default     the default zoom in percent, one of the zoom steps: 58 · 69 · 83 · 100 · 120 · 144 · 173 · 207 · 249 · 299; default 100. window.zoomReset goes to it and a new window starts at it, unless it is made from a tab or area of another. Changing it moves the windows that stand at the old default at once; a window with another zoom keeps it (window.setZoom)
+  zoom.default     the default zoom in percent, one of the zoom steps: 25 · 33 · 50 · 67 · 75 · 80 · 90 · 100 · 110 · 125 · 150 · 175 · 200 · 250 · 300 · 400 · 500; default 100. window.zoomReset goes to it and a new window starts at it, unless it is made from a tab or area of another. Changing it moves the windows that stand at the old default at once; a window with another zoom keeps it (window.setZoom)
   ui.language      the screen (UI) language. One of en · ko; default en. Changing it changes every window · the tray · tab names at once. Log and LLM-facing text does not change
   confirm.hidden   the confirmations hidden by "Do not ask me again" — every one of them, the tray Quit's "Don't ask again" included. An id-set of agent-stop (a person's Stop of an agent that works; one stopped by a program is never asked about) · app.quit (the tray's Quit, which stops the daemon and every agent too; Quit itself is the person's — no command quits the app) · detach-default (detaching built-in/presets/default.yaml from an agent) · mount-remove (removing a mount on the library screen) · terminal-paste (a person pasting several lines into a terminal whose program does not take a paste as one: hidden, they go in unasked); default "" (none hidden). settings.reset confirm.hidden brings every one back, the same as the agents tab's reset button
   chat.style.*     11 font size · line height · spacing values of the chat screen. Provisional names, so they change or go away when the chat screen is redone

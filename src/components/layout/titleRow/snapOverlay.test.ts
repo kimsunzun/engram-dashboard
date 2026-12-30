@@ -82,10 +82,10 @@ describe('useSnapOverlay', () => {
   })
 
   // ADR-0578 — measured: the device pixel ratio of a zoomed page holds the zoom already.
-  it.each([-3, -1, 0, 1, 6])('at zoom level %i the device pixel ratio alone makes the rectangle', async level => {
-    const scale = 1.25 * 1.2 ** level
+  it.each([25, 90, 100, 110, 500])('at zoom %i the device pixel ratio alone makes the rectangle', async percent => {
+    const scale = (1.25 * percent) / 100
     vi.stubGlobal('devicePixelRatio', scale)
-    const facts = vi.spyOn(windowFrame, 'current').mockReturnValue({ zoom: 1.2 ** level } as WindowFrame)
+    const facts = vi.spyOn(windowFrame, 'current').mockReturnValue({ zoom: percent / 100 } as WindowFrame)
     const f = fakeIpc()
     const b = button({ x: 800, y: 0, width: 46, height: 34 })
     renderHook(() => useSnapOverlay(true, b.ref, f.ipc))

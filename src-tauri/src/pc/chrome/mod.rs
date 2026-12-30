@@ -111,7 +111,7 @@ pub(crate) fn on_resized(window: &Window) {
     on_moved(window);
 }
 
-/// The window's place changed (`WindowEvent::Moved` — main thread): the minimum of a settings window is cut again if it is on another work area now (`book::cut_again`). Do not call it holding any lock.
+/// The window's place changed (`WindowEvent::Moved` — main thread): its minimum is cut again if it is on another work area now (`book::cut_again`). Do not call it holding any lock.
 /// A maximize onto another monitor passes here once at normal state, before its marker is set; what the size watch makes of that read is undone (`crate::layout::settings_window`). [unverified — GUI] the setter in between leaves the window maximized (same size, tao 0.35.3 source reading).
 // ADR-0587
 pub(crate) fn on_moved(window: &Window) {
@@ -227,19 +227,19 @@ fn is_settings_window(window: &Window) -> bool {
 
 impl book::MinWindow for Window {
     // Normal place = physical outer position · logical inner size (`state::landing` head). Work area = that of the monitor the window sits on (a hidden window uses the nearest) · scale = that window's scale (what unfolds a logical width to physical — as tao's size setter). Outer width − inner width = the invisible resize border that remains even with the OS frame removed (tao 0.35.3 `calculate_insets_for_dpi`).
-    // ADR-0587: a settings window grows in height too, to a minimum cut to its work area.
+    // ADR-0587: a settings window grows in height too.
     fn widen_to(&self, min: book::MinSize) -> Result<bool, String> {
         let Fitting {
             bounds,
             work,
             frame,
         } = fitting(self)?;
+        let min =
+            landing::min_in_work_area((f64::from(min.width), f64::from(min.height)), work, frame);
         let fitted = if is_settings_window(self) {
-            let min =
-                landing::settings_min((f64::from(min.width), f64::from(min.height)), work, frame);
             landing::fit_settings_min(bounds, min, work, frame)
         } else {
-            landing::fit_min_width(bounds, f64::from(min.width), work, frame.0)
+            landing::fit_min_width(bounds, min.0, work, frame.0)
         };
         if fitted == bounds {
             return Ok(false);
@@ -264,12 +264,9 @@ impl book::MinWindow for Window {
 
     // ADR-0587
     fn cut(&self, min: book::MinSize) -> Result<book::MinSize, String> {
-        if !is_settings_window(self) {
-            return Ok(min);
-        }
         let Fitting { work, frame, .. } = fitting(self)?;
         let (width, height) =
-            landing::settings_min((f64::from(min.width), f64::from(min.height)), work, frame);
+            landing::min_in_work_area((f64::from(min.width), f64::from(min.height)), work, frame);
         Ok(book::MinSize {
             width: width.floor() as u32,
             height: height.floor() as u32,

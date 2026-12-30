@@ -800,8 +800,8 @@ fn the_zoom_hook_fires_on_a_changing_set_and_reset_of_that_key_only() {
     let svc = service(&MemFiles::default());
     let heard = Heard::default();
 
-    set_and_notify(&svc, &heard, ZOOM_DEFAULT, "120").unwrap();
-    set_and_notify(&svc, &heard, ZOOM_DEFAULT, "120").unwrap();
+    set_and_notify(&svc, &heard, ZOOM_DEFAULT, "125").unwrap();
+    set_and_notify(&svc, &heard, ZOOM_DEFAULT, "125").unwrap();
     set_and_notify(&svc, &heard, "ui.language", "ko").unwrap();
     reset_and_notify(&svc, &heard, "zoom.").unwrap();
     reset_and_notify(&svc, &heard, ZOOM_DEFAULT).unwrap();

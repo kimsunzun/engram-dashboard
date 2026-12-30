@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::layout::manager::{ViewManager, WindowBounds, WindowLabel, WindowTabsSnapshot};
 use crate::layout::tab_name::window_title;
 use crate::layout::types::{ViewMeta, ViewSnapshot};
+use crate::layout::zoom::Zoom;
 
 /// Per-window tab bar notice payload (ADR-0057). The frontend reacts only when `label` matches its own window (§7-1) and discards stale notices by `version`. Field names are the wire contract; the frontend reads by these names.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -107,16 +108,16 @@ pub trait WindowHost: Send + Sync {
     /// Whether this app can have another window at all — the same answer for the whole run. Where it is false, `open` · `open_at` always refuse and `claim_spare` is `None`. Code that needs a new window asks this before it changes the model ([`new_window_label`](super::windows::new_window_label)).
     // ADR-0558
     fn can_open(&self) -> bool;
-    /// `zoom_level` = the level the window's page starts with. If the window's entry in the model gets another one, the caller calls [`Self::apply_zoom`].
+    /// `zoom` = what the window's page starts with. If the window's entry in the model gets another one, the caller calls [`Self::apply_zoom`].
     // ADR-0578
-    fn open(&self, label: &str, zoom_level: i8) -> Result<(), String>;
+    fn open(&self, label: &str, zoom: Zoom) -> Result<(), String>;
     /// Like [`Self::open`] but picks position · activation. `at.pos` absent or overlapping no monitor → the label's default position; `at.size` absent → the default popout size. `activate = false` = create without taking focus. `Err` = the window could not be created, or its picked position could not be applied and the window was reaped; either way no window is up and the caller ends without changing the model.
     fn open_at(
         &self,
         label: &str,
         at: &WindowPlace,
         activate: bool,
-        zoom_level: i8,
+        zoom: Zoom,
     ) -> Result<(), String>;
     /// Where a settings window of logical size `size` opens over window `over`, to be given to [`Self::open_at`] · [`Self::move_window`]; `normal` = the normal place `over` has in the model, used when it cannot be seen. Moves nothing. `None` = this host places none (the default), and the window opens as any other.
     // ADR-0587
@@ -139,7 +140,7 @@ pub trait WindowHost: Send + Sync {
     fn move_window(&self, label: &str, at: &WindowPlace) -> Result<(), MoveFailed>;
     /// Called once after a window opened with `open` · `open_at` enters the model; records its first position in the model (so even a never-dragged window opens there at the next boot). Also called once after reuse docking moves a window (`dock_tab`). Default = does nothing. (TRD S21-storage §6-3)
     fn record_placement(&self, _label: &str) {}
-    /// Gives the window the zoom level its entry in the model has, as `WindowControl::apply_zoom` — called before `record_placement` for a window whose entry got another level than it was opened with. Default = does nothing.
+    /// Gives the window the zoom its entry in the model has, as `WindowControl::apply_zoom` — called before `record_placement` for a window whose entry got another zoom than it was opened with. Default = does nothing.
     // ADR-0589
     fn apply_zoom(&self, _label: &str) {}
     /// Asked before opening a window with a new label: a hidden prewarm window handed over to this caller, or `None` (build a new one). `open` · `open_at` of that label then place that window instead of building (same `Err` contract, after reaping it); the window stays hidden outside the model meanwhile. ★Do not call from the main thread★: it waits for a prewarm window being built, and that build runs on the main thread. (TRD S21-slot-docking §3-9)

@@ -3,8 +3,10 @@
 //   too. A press beside it and typing close it and go where they were meant for.
 // - ★It has one size and one place in window px at every zoom★: it scales itself against the page, and stays where it came up although the title row grows
 //   above it, so that [+] is under the pointer for the next press.
+// - ★Its number is the zoom the window has★, whoever changed it, and each change starts its time again; only a person's own change brings it up.
 // ADR-0589
 // ADR-0595
+// ADR-0596
 
 import { Minus, Plus } from 'lucide-react'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
@@ -12,6 +14,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { settingsClient } from '../../api/settingsClient'
 import { fireAndForget } from '../../commands/dispatch'
 import { commandOfKey } from '../../commands/keybindings'
+import { LARGEST_ZOOM, SMALLEST_ZOOM } from '../../commands/zoomSteps'
 import { t } from '../../i18n'
 import { isTypingTarget } from '../../keymap/areas'
 import { isBareModifier } from '../../keymap/keyEvent'
@@ -21,22 +24,11 @@ import { LAYER } from '../ui/layers'
 import { belowTitleRow } from '../ui/modalStack'
 import { PopupFrame } from '../ui/PopupSurface'
 import { windowFrame, windowZoom } from './dock/windowFrame'
+import { ZOOM_BOX, ZOOM_BOX_EDGE, zoomBoxPlace } from './zoomBoxPlace'
 
 /** Chrome `zoom_bubble_view.cc`, `kBubbleCloseDelayDefault` and, once one of its buttons was pressed, `kBubbleCloseDelayLong`. */
 const SHOWN_MS = 1500
 const SHOWN_AFTER_PRESS_MS = 5000
-
-/** The ends of the zoom steps in percent (`src-tauri/src/layout/zoom.rs`). */
-const SMALLEST = 58
-const LARGEST = 299
-
-// Window px.
-/** From the window's right edge and from the title row (Chrome without its tool bar, for the side). */
-const EDGE = 20
-/** One width for every number and language. */
-const WIDTH = 176
-/** The box's height and 4 px under it: in a window too low for `EDGE` the box stands higher, over the title row if need be, so it is never cut off. */
-const ROOM = 42
 
 export function ZoomPercent() {
   const shown = useZoomPercentStore(s => s.shown)
@@ -53,18 +45,19 @@ function Box({ shown }: { shown: object }) {
   const box = useRef<HTMLDivElement>(null)
   const zoom = useSyncExternalStore(windowFrame.subscribe, windowZoom)
   const defaultZoom = useSyncExternalStore(settingsClient.subscribe, () => settingsClient.get('zoom.default') ?? '100')
-  const [top] = useState(() => belowTitleRow().top * windowZoom() + EDGE)
+  const [top] = useState(() => belowTitleRow().top * windowZoom() + ZOOM_BOX_EDGE)
+  // Window px; `null` until the pointer comes onto the box. From then on it keeps its left side: a window that a larger zoom widens (its minimum size, `minSizeReport.ts`)
+  //   would take a box that stands by the right one from under the pointer.
+  const [left, setLeft] = useState<number | null>(null)
   const [pointed, setPointed] = useState(false)
   const [time, setTime] = useState(SHOWN_MS)
   const percent = Math.round(zoom * 100)
-  /** Window px as the page writes them. */
-  const px = (length: number): string => `${length / zoom}px`
 
   useEffect(() => {
     if (pointed) return
     const timer = setTimeout(hide, time)
     return () => clearTimeout(timer)
-  }, [shown, pointed, time, hide])
+  }, [shown, percent, pointed, time, hide])
 
   useEffect(() => {
     const onPress = (e: PointerEvent): void => {
@@ -93,23 +86,26 @@ function Box({ shown }: { shown: object }) {
       ref={box}
       className="fixed"
       style={{
+        ...zoomBoxPlace(top, left, zoom),
         fontFamily: 'var(--font-ui)',
-        top: `clamp(0px, ${px(top)}, 100vh - ${px(ROOM)})`,
-        right: `clamp(0px, ${px(EDGE)}, 100vw - ${px(WIDTH)})`,
         zIndex: LAYER.zoomPercent,
       }}
       // Keeps the focus where it is.
       onMouseDown={e => e.preventDefault()}
-      onPointerEnter={() => setPointed(true)}
+      onPointerEnter={e => {
+        setPointed(true)
+        const at = e.currentTarget.getBoundingClientRect().left * windowZoom()
+        setLeft(before => before ?? at)
+      }}
       onPointerLeave={() => setPointed(false)}
     >
-      <PopupFrame className="flex items-center gap-1 p-1.5" style={{ width: WIDTH, zoom: 1 / zoom }}>
+      <PopupFrame className="flex items-center gap-1 p-1.5" style={{ width: ZOOM_BOX.width, zoom: 1 / zoom }}>
         {/* One text, so that a change is read whole. */}
         <span className="flex-1 text-center text-[13px] leading-5 font-medium tabular-nums">{`${percent}%`}</span>
-        <IconButton small tabIndex={-1} label={t('window.zoomOut')} disabled={percent <= SMALLEST} onClick={press('window.zoomOut')}>
+        <IconButton small tabIndex={-1} label={t('window.zoomOut')} disabled={percent <= SMALLEST_ZOOM} onClick={press('window.zoomOut')}>
           <Minus aria-hidden="true" />
         </IconButton>
-        <IconButton small tabIndex={-1} label={t('window.zoomIn')} disabled={percent >= LARGEST} onClick={press('window.zoomIn')}>
+        <IconButton small tabIndex={-1} label={t('window.zoomIn')} disabled={percent >= LARGEST_ZOOM} onClick={press('window.zoomIn')}>
           <Plus aria-hidden="true" />
         </IconButton>
         <Button small tabIndex={-1} disabled={String(percent) === defaultZoom} onClick={press('window.zoomReset')}>

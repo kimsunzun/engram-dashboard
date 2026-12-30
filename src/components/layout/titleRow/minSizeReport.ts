@@ -7,6 +7,7 @@
 import { invoke } from '@tauri-apps/api/core'
 
 import { retryAsync, RetryCancelledError } from '../../../util/retryInvoke'
+import { ZOOM_BOX } from '../zoomBoxPlace'
 
 export interface MinWindowSize {
   width: number
@@ -70,7 +71,11 @@ export function reportMinWindowSize(page: MinWindowSize, zoom: number | null): v
     st.chain = st.chain.then(() => first)
     return
   }
-  const size = { width: Math.ceil(page.width * zoom), height: Math.ceil(page.height * zoom) }
+  // ADR-0596: at 50% and below the title row needs less than the zoom box.
+  const size = {
+    width: Math.max(ZOOM_BOX.width, Math.ceil(page.width * zoom)),
+    height: Math.max(ZOOM_BOX.height, Math.ceil(page.height * zoom)),
+  }
   if (st.latest !== null && same(st.latest, size)) return
   st.latest = size
   const gen = ++st.gen

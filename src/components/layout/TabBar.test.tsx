@@ -1168,7 +1168,7 @@ describe('TabBar — tab drag (OS drag source)', () => {
   })
 
   // The row starts 12 page px in: new window 100 − 12 − `+` 40 = 48 page px for its one head. ADR-0578: the restored size and the grab point are window px.
-  it.each([1, 1.2, 0.5])('the grab point in a narrow new window counts the empty width before its first tab — zoom %f', async zoom => {
+  it.each([1, 1.25, 0.5])('the grab point in a narrow new window counts the empty width before its first tab — zoom %f', async zoom => {
     invokeMock.mockImplementation(async (cmd: string) => (cmd === 'window_frame' ? { ...FRAME, restored: { w: 100 * zoom, h: 700 }, zoom } : undefined))
     const bar = await mount('b')
     const dt = await startA(bar)
@@ -1198,8 +1198,8 @@ describe('TabBar — tab drag (OS drag source)', () => {
   })
 
   // ADR-0578 — `restored`, the insets and `screen.avail*` are window px; the viewport, the canvas and the pointer are page px.
-  it.each([-3, -1, 0, 1, 6])('a tab released from a window at zoom level %i — size, grabbed point and original size are window px', async level => {
-    const zoom = 1.2 ** level
+  it.each([25, 90, 100, 110, 300])('a tab released from a window at zoom %i — size, grabbed point and original size are window px', async percent => {
+    const zoom = percent / 100
     for (const restored of [FRAME.restored, null]) {
       cleanup()
       const facts = { ...FRAME, restored, zoom }

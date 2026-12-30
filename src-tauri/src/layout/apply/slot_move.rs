@@ -131,7 +131,7 @@ fn move_slot<T>(
 
     // ── phase B (unlocked): a new-window target builds the webview; an existing-window target only confirms existence ─────────────────
     if is_new_window {
-        if let Err(e) = host.open(&target_label, zoom.level) {
+        if let Err(e) = host.open(&target_label, zoom.step) {
             rollback_detached(state, subs, tmp_view);
             return Err(TargetError::Apply(e));
         }

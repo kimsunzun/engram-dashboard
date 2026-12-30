@@ -484,6 +484,7 @@ mod tests {
     use crate::layout::dock::DockSide;
     use crate::layout::labels::PopupCounter;
     use crate::layout::manager::{DockMove, DockTo, FocusPolicy};
+    use crate::layout::zoom::Zoom;
     use crate::layout::{ViewManager, ViewSnapshot, MAIN_WINDOW_LABEL};
 
     const MAIN: &str = MAIN_WINDOW_LABEL;
@@ -604,7 +605,7 @@ mod tests {
             true
         }
 
-        fn open(&self, _label: &str, _zoom_level: i8) -> Result<(), String> {
+        fn open(&self, _label: &str, _zoom: Zoom) -> Result<(), String> {
             Ok(())
         }
 
@@ -613,7 +614,7 @@ mod tests {
             label: &str,
             _at: &WindowPlace,
             _activate: bool,
-            _zoom_level: i8,
+            _zoom: Zoom,
         ) -> Result<(), String> {
             self.note(format!("open:{label}"));
             self.race(RaceAt::Open);

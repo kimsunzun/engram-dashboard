@@ -24,8 +24,8 @@ describe('showLaunchBlocked (ADR-0497)', () => {
   })
 
   // ADR-0578: the row is measured in page px, the shell places the window in window px.
-  it.each([-3, -1, 0, 1, 6])('sends the anchor times the zoom of the window at level %i', async level => {
-    const zoom = 1.2 ** level
+  it.each([25, 90, 100, 110, 500])('sends the anchor times the zoom of the window, %i percent', async percent => {
+    const zoom = percent / 100
     vi.spyOn(windowFrame, 'current').mockReturnValue({ zoom } as WindowFrame)
     invokeMock.mockResolvedValueOnce({ shown: 'Opened', reasons: [] })
     await showLaunchBlocked('a1', { x: 10, y: 20, w: 200, h: 28 })

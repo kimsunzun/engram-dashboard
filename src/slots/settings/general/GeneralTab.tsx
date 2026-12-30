@@ -5,6 +5,7 @@
 import { useEffect, useState } from 'react'
 
 import { settingsClient } from '../../../api/settingsClient'
+import { ZOOM_STEPS } from '../../../commands/zoomSteps'
 import ContextMenu from '../../../components/ui/ContextMenu'
 import { tagged, type Refusal } from '../../../components/ui/daemonWait'
 import { SelectButton } from '../../../components/ui/Field'
@@ -20,8 +21,7 @@ import { useSettingSend } from '../useSettingSend'
 const LANGUAGES: readonly Lang[] = ['en', 'ko']
 
 const ZOOM_SETTING_KEY = 'zoom.default'
-/** The choices of `zoom.default` in percent (`src-tauri/src/settings/registry.rs`). */
-const ZOOMS = ['58', '69', '83', '100', '120', '144', '173', '207', '249', '299'] as const
+const ZOOMS = ZOOM_STEPS.map(String)
 
 /** A language by its own name, so it is found by someone who does not read the current one. */
 function nameOf(lang: string): string {

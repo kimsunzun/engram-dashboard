@@ -7,6 +7,7 @@
 use super::apply::{self, SubscriptionSync, WindowHost};
 use super::manager::{WindowLabel, MAIN_WINDOW_LABEL};
 use super::window_arg::{self, WindowArgError};
+use super::zoom::Zoom;
 use super::LayoutState;
 
 /// State action applied to one window — closing is [`close`].
@@ -250,7 +251,7 @@ pub trait WindowControl: Send + Sync {
     // ADR-0460
     fn unload_all(&self) -> UnloadAll;
     fn state(&self, label: &str) -> Option<OsWindowState>;
-    /// Gives the OS window of `label` the zoom level the model holds when the job runs, and tells its page (`window:frame`). Handed to the main thread without waiting; with no OS window nothing happens — the window gets the level when it is built.
+    /// Gives the OS window of `label` the zoom the model holds when the job runs, and tells its page (`window:frame`). Handed to the main thread without waiting; with no OS window nothing happens — the window gets the zoom when it is built.
     // ADR-0578
     fn apply_zoom(&self, label: &str);
     /// Is it a window outside the model — a `label` not in the model whose popout OS window is open and not a prewarm pool window (TRD S26-window-chrome §6-2 「window outside the model」 — e.g. an old popout on the boot failure screen). The service checks the model first. Default false.
@@ -593,36 +594,29 @@ pub struct ListedWindow {
     pub window: WindowLabel,
     pub number: u32,
     pub main: bool,
-    pub zoom_level: i8,
+    pub zoom: Zoom,
     pub os: OsWindowState,
 }
 
 /// All windows in the model, in number order. Model rows are taken inside the lock and OS state read outside it and paired (snapshot); a row with no OS window has all states false. A closing window is not in the model, so it is not included. `Err` = lock poisoned.
 pub fn list(state: &LayoutState, control: &dyn WindowControl) -> Result<Vec<ListedWindow>, String> {
-    let mut rows: Vec<(WindowLabel, String, u32, i8)> = {
+    let mut rows: Vec<(WindowLabel, String, u32, Zoom)> = {
         let mgr = state.0.lock().map_err(|e| e.to_string())?;
         mgr.windows
             .iter()
-            .map(|(label, w)| {
-                (
-                    label.clone(),
-                    w.window_id.clone(),
-                    w.number,
-                    w.attrs.zoom_level,
-                )
-            })
+            .map(|(label, w)| (label.clone(), w.window_id.clone(), w.number, w.attrs.zoom))
             .collect()
     };
     rows.sort_by_key(|(_, _, number, _)| *number);
     Ok(rows
         .into_iter()
-        .map(|(label, window_id, number, zoom_level)| ListedWindow {
+        .map(|(label, window_id, number, zoom)| ListedWindow {
             os: control.state(&label).unwrap_or_default(),
             main: label == MAIN_WINDOW_LABEL,
             window_id,
             window: label,
             number,
-            zoom_level,
+            zoom,
         })
         .collect())
 }
@@ -1834,7 +1828,7 @@ mod tests {
             true
         }
 
-        fn open(&self, _label: &str, _zoom_level: i8) -> Result<(), String> {
+        fn open(&self, _label: &str, _zoom: Zoom) -> Result<(), String> {
             unreachable!("this test does not open windows")
         }
 
@@ -1843,7 +1837,7 @@ mod tests {
             _label: &str,
             _at: &WindowPlace,
             _activate: bool,
-            _zoom_level: i8,
+            _zoom: Zoom,
         ) -> Result<(), String> {
             unreachable!("this test does not open windows")
         }
@@ -2032,7 +2026,7 @@ mod tests {
             true
         }
 
-        fn open(&self, label: &str, _zoom_level: i8) -> Result<(), String> {
+        fn open(&self, label: &str, _zoom: Zoom) -> Result<(), String> {
             self.host.open_os(label);
             assert_eq!(
                 close(
@@ -2054,9 +2048,9 @@ mod tests {
             label: &str,
             _at: &WindowPlace,
             _activate: bool,
-            zoom_level: i8,
+            zoom: Zoom,
         ) -> Result<(), String> {
-            self.open(label, zoom_level)
+            self.open(label, zoom)
         }
 
         // The tombstone stands before the OS window is withdrawn — a commit that attaches while destroy is queued is also rejected.

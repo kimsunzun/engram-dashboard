@@ -20,6 +20,7 @@ use crate::layout::labels::PopupCounter;
 use crate::layout::window_ctl::{
     Activation, Applied, HideOrigin, OsWindowState, ShowAll, UnloadAll, WindowAction, WindowControl,
 };
+use crate::layout::zoom::Zoom;
 use crate::layout::{
     tree, AgentSpawner, LayoutEvents, LayoutState, MoveFailed, MoveStep, SlotContent, SpareClaim,
     SpawnRefusal, SpawnedAgent, ViewManager, ViewSnapshot, WindowHost, WindowPlace,
@@ -334,7 +335,7 @@ impl WindowHost for NoWindows {
     fn can_open(&self) -> bool {
         true
     }
-    fn open(&self, _label: &str, _zoom_level: i8) -> Result<(), String> {
+    fn open(&self, _label: &str, _zoom: Zoom) -> Result<(), String> {
         Err(NO_OS_WINDOW.to_string())
     }
     fn open_at(
@@ -342,7 +343,7 @@ impl WindowHost for NoWindows {
         _label: &str,
         _at: &WindowPlace,
         _activate: bool,
-        _zoom_level: i8,
+        _zoom: Zoom,
     ) -> Result<(), String> {
         Err(NO_OS_WINDOW.to_string())
     }
@@ -562,7 +563,7 @@ impl WindowHost for OpenWindows {
     fn can_open(&self) -> bool {
         true
     }
-    fn open(&self, _label: &str, _zoom_level: i8) -> Result<(), String> {
+    fn open(&self, _label: &str, _zoom: Zoom) -> Result<(), String> {
         Ok(())
     }
     fn open_at(
@@ -570,7 +571,7 @@ impl WindowHost for OpenWindows {
         _label: &str,
         _at: &WindowPlace,
         _activate: bool,
-        _zoom_level: i8,
+        _zoom: Zoom,
     ) -> Result<(), String> {
         Ok(())
     }

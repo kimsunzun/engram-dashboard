@@ -12,6 +12,7 @@ use super::schema::{
 };
 use crate::layout::manager::{RestoredWindow, ViewId, WindowLabel, WindowTabs};
 use crate::layout::tab_name::{self, effective_tab_name};
+use crate::layout::zoom::Zoom;
 use crate::layout::{
     tree, LabelSource, LayoutNode, SlotContent, TabName, View, ViewManager, WindowAttrs,
     WindowBounds, MAIN_WINDOW_LABEL,
@@ -99,7 +100,7 @@ fn window_entry(id: String, number: u32, kind: WindowKind, attrs: WindowAttrs) -
         theme,
         bounds,
         maximized,
-        zoom_level,
+        zoom,
     } = attrs;
     WindowEntry {
         id,
@@ -113,7 +114,7 @@ fn window_entry(id: String, number: u32, kind: WindowKind, attrs: WindowAttrs) -
             h: bounds.h(),
         }),
         maximized,
-        zoom_level,
+        zoom_percent: zoom,
     }
 }
 
@@ -414,7 +415,7 @@ impl Restorer {
             theme,
             bounds,
             maximized,
-            zoom_level,
+            zoom_percent: zoom,
         } = entry;
         match kind {
             WindowKind::Main(strip) => {
@@ -425,7 +426,7 @@ impl Restorer {
                     return self.warn(RestoreWarning::DuplicateWindow { id });
                 }
                 let staged = self.stage(&id, strip);
-                let attrs = self.attrs(&id, theme, bounds, maximized, zoom_level);
+                let attrs = self.attrs(&id, theme, bounds, maximized, zoom);
                 self.main = Some(self.commit(attrs, number, staged));
             }
             WindowKind::Popout(strip) => {
@@ -451,7 +452,7 @@ impl Restorer {
                     return self.warn(RestoreWarning::LabelTaken { id, label });
                 }
                 self.popout_ids.insert(uuid);
-                let attrs = self.attrs(&id, theme, bounds, maximized, zoom_level);
+                let attrs = self.attrs(&id, theme, bounds, maximized, zoom);
                 let pending = self.commit(attrs, number, staged);
                 self.popouts.push((label, id, pending));
             }
@@ -472,7 +473,7 @@ impl Restorer {
         theme: Option<UiTheme>,
         bounds: Option<Bounds>,
         maximized: bool,
-        zoom_level: i8,
+        zoom: Zoom,
     ) -> WindowAttrs {
         let bounds = bounds.and_then(|Bounds { x, y, w, h }| {
             let usable = WindowBounds::new(x, y, w, h);
@@ -487,7 +488,7 @@ impl Restorer {
             theme,
             bounds,
             maximized,
-            zoom_level,
+            zoom,
         }
     }
 
@@ -800,6 +801,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::{agent_name_seed, to_persisted, RestoreWarning, Restored, StateRevision};
+    use crate::layout::zoom::Zoom;
     use crate::layout::{
         tree, LabelSource, LayoutNode, SlotContent, SplitDir, TabName, ViewManager, WindowAttrs,
         WindowBounds, WindowPlacement, MAIN_WINDOW_LABEL,
@@ -1814,7 +1816,7 @@ mod tests {
             theme: None,
             bounds: Some(dto_bounds()),
             maximized: false,
-            zoom_level: 0,
+            zoom_percent: Zoom::default(),
         }
     }
 
@@ -1981,7 +1983,7 @@ mod tests {
         let mut main = main_entry(vec![]);
         main.theme = Some(UiTheme::Light);
         main.maximized = true;
-        main.zoom_level = 3;
+        main.zoom_percent = Zoom::nearest(150);
         let back = restore(vec![main]);
         assert_eq!(back.warnings, vec![RestoreWarning::MainWithoutTabs]);
         assert_eq!(
@@ -1990,7 +1992,7 @@ mod tests {
                 theme: Some(UiTheme::Light),
                 bounds: WindowBounds::new(0.0, 0.0, 800.0, 600.0),
                 maximized: true,
-                zoom_level: 3,
+                zoom: Zoom::nearest(150),
             })
         );
         let only = main_active(&back.layout);
@@ -2245,7 +2247,7 @@ mod tests {
                 theme: Some(UiTheme::Dark),
                 bounds: None,
                 maximized: true,
-                zoom_level: 0,
+                zoom: Zoom::default(),
             })
         );
         assert_eq!(
@@ -2260,21 +2262,26 @@ mod tests {
         let mut mgr = ViewManager::new();
         mgr.create_window("slot-popup-1").unwrap();
         mgr.create_window("slot-popup-2").unwrap();
-        mgr.set_window_zoom(MAIN_WINDOW_LABEL, 6).unwrap();
-        mgr.set_window_zoom("slot-popup-2", -3).unwrap();
-        // Pop-outs are saved, and get their new labels, in the order of their random ids — so each level is read with its window's number.
+        mgr.set_window_zoom(MAIN_WINDOW_LABEL, Zoom::nearest(500))
+            .unwrap();
+        mgr.set_window_zoom("slot-popup-2", Zoom::nearest(25))
+            .unwrap();
+        // Pop-outs are saved, and get their new labels, in the order of their random ids — so each zoom is read with its window's number.
         let saved = to_persisted(&mgr);
-        let mut levels: Vec<_> = saved.iter().map(|w| (w.number, w.zoom_level)).collect();
-        levels.sort_unstable();
-        assert_eq!(levels, [(Some(1), 6), (Some(2), 0), (Some(3), -3)]);
+        let mut percents: Vec<_> = saved
+            .iter()
+            .map(|w| (w.number, w.zoom_percent.percent()))
+            .collect();
+        percents.sort_unstable();
+        assert_eq!(percents, [(Some(1), 500), (Some(2), 100), (Some(3), 25)]);
         let back = restore(saved).layout;
-        let mut levels: Vec<_> = back
+        let mut percents: Vec<_> = back
             .windows
             .values()
-            .map(|w| (w.number, w.attrs.zoom_level))
+            .map(|w| (w.number, w.attrs.zoom.percent()))
             .collect();
-        levels.sort_unstable();
-        assert_eq!(levels, [(1, 6), (2, 0), (3, -3)]);
+        percents.sort_unstable();
+        assert_eq!(percents, [(1, 500), (2, 100), (3, 25)]);
     }
 
     #[test]

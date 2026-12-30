@@ -300,8 +300,8 @@ fn open_settings_popout(
     let (label, claim) = new_window_label(host, labels).map_err(OpenSettingsError::NotApplied)?;
     // ADR-0587: the size does not grow with the default zoom; where the page's minimum does not fit it, the first report of that widens the window (`crate::pc::chrome`).
     let opened = match host.place_over(Some(over), normal, size) {
-        Some(at) => host.open_at(&label, &at, true, zoom.level),
-        None => host.open(&label, zoom.level),
+        Some(at) => host.open_at(&label, &at, true, zoom.step),
+        None => host.open(&label, zoom.step),
     };
     opened.map_err(OpenSettingsError::NotApplied)?;
     let inserted = settings_lock(state).and_then(|mut mgr| {

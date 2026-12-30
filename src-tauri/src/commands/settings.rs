@@ -12,7 +12,8 @@ use tauri::{AppHandle, Emitter, Manager, State, Window};
 
 use crate::commands::layout::TauriEvents;
 use crate::layout::window_ctl::WindowControl;
-use crate::layout::{zoom, LayoutState};
+use crate::layout::zoom::{self, Zoom};
+use crate::layout::LayoutState;
 use crate::settings::{
     hide_confirm_and_notify, reset_and_notify, set_and_notify, ResetOutcome, SetOutcome,
     SettingsEvents, SettingsSchema, SettingsService, SettingsSnapshot, ZOOM_DEFAULT,
@@ -216,7 +217,7 @@ impl SettingsEvents for TauriSettingsEvents {
             );
             return;
         };
-        let stored = || zoom::level_of_setting(settings.effective(ZOOM_DEFAULT));
+        let stored = || Zoom::of_setting(settings.effective(ZOOM_DEFAULT));
         if let Err(e) = zoom::change_default_zoom(&layout, &**control, stored) {
             tracing::warn!(
                 module = "settings",

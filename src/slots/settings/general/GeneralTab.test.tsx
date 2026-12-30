@@ -25,13 +25,10 @@ vi.mock('../../../api/settingsClient', async importOriginal => {
 vi.mock('../../../api/clientFactory', () => ({ agentClient: {} }))
 
 import { settingsClient } from '../../../api/settingsClient'
-import registrySource from '../../../../src-tauri/src/settings/registry.rs?raw'
-import '../../../commands/zoomCommands'
 import { setLanguage } from '../../../i18n'
 import { en } from '../../../i18n/en'
 import { ko } from '../../../i18n/ko'
 import { installLanguageApplier } from '../../../i18n/languageSetting'
-import { __resetDefaultKeybindingsForTest } from '../../../keymap/rows'
 import { pressButton } from '../../../components/ui/testing/pressButton'
 import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
 import LeavePrompt from '../LeavePrompt'
@@ -165,23 +162,22 @@ describe('GeneralTab: the default zoom', () => {
   }
   const at = (value: string) => act(() => ipc.handler!({ rev: ++rev, items: [{ key: 'zoom.default', value }] }))
 
-  it('lists the ten steps with the one in use, and writes the chosen one once', async () => {
+  it('lists the zoom steps with the one in use, and writes the chosen one once', async () => {
     at('100')
     render(<GeneralTab />)
     expect(zoom().textContent).toBe('100%')
     fireEvent.click(zoom())
     const items = screen.getAllByRole('menuitemcheckbox')
-    const choices = /key: "zoom\.default",\s*kind: Kind::Choice\(&\[([^\]]*)\]/.exec(registrySource)?.[1].match(/\d+/g)
-    expect(items.map(item => item.textContent?.replace(/\D/g, ''))).toEqual(choices)
-    expect(items.map(item => item.textContent)).toEqual(['58%', '69%', '83%', '✓100%', '120%', '144%', '173%', '207%', '249%', '299%'])
-    expect(items.map(item => item.getAttribute('aria-checked')).indexOf('true')).toBe(3)
+    const percents = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500]
+    expect(items.map(item => item.textContent)).toEqual(percents.map(percent => (percent === 100 ? '✓100%' : `${percent}%`)))
+    expect(items.map(item => item.getAttribute('aria-checked')).indexOf('true')).toBe(percents.indexOf(100))
     ipc.invoke.mockClear()
-    ipc.invoke.mockImplementationOnce(async () => ({ rev: ++rev, key: 'zoom.default', value: '120', changed: true }))
-    await act(async () => void fireEvent.click(items[4]))
-    expect(ipc.invoke.mock.calls).toEqual([['settings_set', { key: 'zoom.default', value: '120' }]])
-    expect(zoom().textContent).toBe('120%')
-    at('83')
-    expect(zoom().textContent).toBe('83%')
+    ipc.invoke.mockImplementationOnce(async () => ({ rev: ++rev, key: 'zoom.default', value: '125', changed: true }))
+    await act(async () => void fireEvent.click(items[percents.indexOf(125)]))
+    expect(ipc.invoke.mock.calls).toEqual([['settings_set', { key: 'zoom.default', value: '125' }]])
+    expect(zoom().textContent).toBe('125%')
+    at('90')
+    expect(zoom().textContent).toBe('90%')
   })
 
   it('a refused change shows why at its own row and keeps the zoom in use', async () => {
@@ -192,7 +188,7 @@ describe('GeneralTab: the default zoom', () => {
       ipc.invoke.mockImplementationOnce(async () => {
         throw 'disk full'
       })
-      await chooseZoom('144%')
+      await chooseZoom('150%')
       expect(screen.getByTestId('settings-default-zoom-error').textContent).toBe(en.settings.setFailed.replace('{error}', 'disk full'))
       expect(screen.queryByTestId('settings-language-error')).toBeNull()
       expect(zoom().textContent).toBe('100%')
@@ -201,13 +197,11 @@ describe('GeneralTab: the default zoom', () => {
     }
   })
 
-  it('names the key that goes back to it in both languages', () => {
+  it('has its name and VS Code\'s line in both languages', () => {
     render(<GeneralTab />)
-    expect(line()).toContain(en.settings.defaultZoom)
-    expect(line()).toContain('until you press Ctrl+0')
+    expect(line()).toContain('Default zoomAdjust the default zoom level for all windows')
     act(() => setLanguage('ko'))
-    expect(line()).toContain(ko.settings.defaultZoom)
-    expect(line()).toContain('Ctrl+0을 누르면') // hangul-ok: the Korean UI table
+    expect(line()).toContain('기본 확대/축소모든 창의 기본 확대/축소 수준을 조정합니다') // hangul-ok: the Korean UI table
   })
 
   it('is not there on a phone, whose window cannot be zoomed', () => {
@@ -219,13 +213,5 @@ describe('GeneralTab: the default zoom', () => {
     } finally {
       delete document.documentElement.dataset.device
     }
-  })
-
-  // The last one: it takes the default keys away.
-  it('names no key when none goes back to it', () => {
-    __resetDefaultKeybindingsForTest()
-    render(<GeneralTab />)
-    expect(line()).toContain(en.settings.defaultZoomLineNoKey)
-    expect(line()).not.toContain('Ctrl')
   })
 })

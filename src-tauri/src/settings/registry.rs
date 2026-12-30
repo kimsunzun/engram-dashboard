@@ -1,5 +1,7 @@
 //! Settings schema table — the canonical source of key · kind · default · description, plus the rules turning input into a canonical string (TRD §5-2). Adding one setting = one line in [`SETTINGS`]. It does not know the file (`store`).
 
+use crate::layout::zoom::Zoom;
+
 pub(super) enum Kind {
     Choice(&'static [&'static str]),
     /// CSS length. The range is separate per unit — a single numeric range regardless of unit would let `48rem` pass. `px` is always accepted, and only keys where `rem` is `Some` accept rem·em with the same range. Both ends inclusive.
@@ -80,12 +82,10 @@ pub(super) const SETTINGS: &[SettingDef] = &[
         default: "dark",
         desc: "theme of windows without a per-window override",
     },
-    // ADR-0589 — the steps of `layout::zoom` as a person reads them; values and default are an LLM-facing contract once shipped
+    // ADR-0589 — values and default are an LLM-facing contract once shipped
     SettingDef {
         key: "zoom.default",
-        kind: Kind::Choice(&[
-            "58", "69", "83", "100", "120", "144", "173", "207", "249", "299",
-        ]),
+        kind: Kind::Choice(Zoom::STEPS_WRITTEN),
         default: "100",
         desc: "default zoom in percent: Ctrl+0 (window.zoomReset) goes to it and a new window starts at it, one made from a tab or area of another window excepted; a change moves every window that stands at the old default, a window with another zoom keeps it",
     },

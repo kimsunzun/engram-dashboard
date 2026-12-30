@@ -10,6 +10,7 @@ use crate::layout::window_ctl::{
     Activation, Applied, HideOrigin, NoAnswer, OsWindowState, ShowAll, UnloadAll, WindowAction,
     WindowControl,
 };
+use crate::layout::zoom::Zoom;
 use crate::layout::{SpareClaim, WindowBounds, WindowHost, MAIN_WINDOW_LABEL};
 use crate::state::landing::{Landing, MonitorArea};
 use crate::state::restore::RestoreWindows;
@@ -40,7 +41,7 @@ impl WindowHost for OneWindow {
         false
     }
 
-    fn open(&self, _label: &str, _zoom_level: i8) -> Result<(), String> {
+    fn open(&self, _label: &str, _zoom: Zoom) -> Result<(), String> {
         Err(ONE_WINDOW.to_owned())
     }
 
@@ -49,7 +50,7 @@ impl WindowHost for OneWindow {
         _label: &str,
         _at: &WindowPlace,
         _activate: bool,
-        _zoom_level: i8,
+        _zoom: Zoom,
     ) -> Result<(), String> {
         Err(ONE_WINDOW.to_owned())
     }
@@ -167,7 +168,7 @@ impl RestoreWindows for OneWindowRestore {
         _label: &str,
         _at: Option<(WindowBounds, Landing)>,
         _maximized: bool,
-        _zoom_level: i8,
+        _zoom: Zoom,
     ) -> Result<(), String> {
         Err(ONE_WINDOW.to_owned())
     }
@@ -176,7 +177,7 @@ impl RestoreWindows for OneWindowRestore {
         (label == MAIN_WINDOW_LABEL).then_some(true)
     }
 
-    fn place_main(&self, _at: Option<(WindowBounds, Landing)>, _maximized: bool, _zoom_level: i8) {}
+    fn place_main(&self, _at: Option<(WindowBounds, Landing)>, _maximized: bool, _zoom: Zoom) {}
 
     fn set_shown(&self, _label: &str, _shown: bool) {}
 
@@ -205,11 +206,11 @@ mod tests {
         };
         assert!(!OneWindow.can_open());
         assert_eq!(
-            OneWindow.open("slot-popup-1", 0),
+            OneWindow.open("slot-popup-1", Zoom::default()),
             Err(ONE_WINDOW.to_owned())
         );
         assert_eq!(
-            OneWindow.open_at("slot-popup-1", &place, true, 0),
+            OneWindow.open_at("slot-popup-1", &place, true, Zoom::default()),
             Err(ONE_WINDOW.to_owned())
         );
         assert_eq!(OneWindow.claim_spare(), None);
@@ -217,7 +218,7 @@ mod tests {
         assert!(!OneWindow.is_open("slot-popup-1"));
         assert_eq!(NoBlockWindows.require_ui(), Err(ONE_WINDOW.to_owned()));
         assert_eq!(
-            OneWindowRestore.open_hidden("slot-popup-1", None, false, 0),
+            OneWindowRestore.open_hidden("slot-popup-1", None, false, Zoom::default()),
             Err(ONE_WINDOW.to_owned())
         );
     }

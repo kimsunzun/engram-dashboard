@@ -47,7 +47,7 @@ use engram_dashboard_lib::layout::window_ctl::{
     self, Activation, Applied, CloseOutcome, HideOrigin, OsWindowState, ShowAll, UnloadAll,
     WindowAction, WindowControl,
 };
-use engram_dashboard_lib::layout::zoom;
+use engram_dashboard_lib::layout::zoom::{self, Zoom};
 use engram_dashboard_lib::layout::{
     tree, LayoutError, LayoutNode, LayoutState, SlotContent, SpatialToken, SplitDir,
     SplitRatioOutcome, UiMetrics, ViewManager, ViewSnapshot, WindowBounds, WindowPlacement,
@@ -190,8 +190,8 @@ struct Host {
     /// Runs once at the next `is_open` — a write slipping into phase B of a move into an existing window.
     during_is_open: Mutex<Option<DuringOpen>>,
     opened_at: Mutex<Vec<(String, WindowPlace, bool)>>,
-    /// The zoom level given with each `open` · `open_at`.
-    zoomed: Mutex<Vec<i8>>,
+    /// The percentage given with each `open` · `open_at`.
+    zoomed: Mutex<Vec<u32>>,
     moves: Mutex<Vec<(String, WindowPlace)>>,
     steps: Mutex<Vec<MoveStep>>,
     fail_steps: Mutex<Vec<MoveStep>>,
@@ -330,11 +330,11 @@ impl WindowHost for Host {
     }
 
     // Must come before entering the model: all three new-window places open the window first (TRD S21-slot-docking §3-9 · ADR-0299).
-    fn open(&self, label: &str, zoom_level: i8) -> Result<(), String> {
+    fn open(&self, label: &str, zoom: Zoom) -> Result<(), String> {
         self.probe.assert_outside("WindowHost::open");
         self.ui("open")?;
         self.windows("open")?;
-        self.zoomed.lock().unwrap().push(zoom_level);
+        self.zoomed.lock().unwrap().push(zoom.percent());
         self.opening("open", label)
     }
 
@@ -343,12 +343,12 @@ impl WindowHost for Host {
         label: &str,
         at: &WindowPlace,
         activate: bool,
-        zoom_level: i8,
+        zoom: Zoom,
     ) -> Result<(), String> {
         self.probe.assert_outside("WindowHost::open_at");
         self.ui("open_at")?;
         self.windows("open_at")?;
-        self.zoomed.lock().unwrap().push(zoom_level);
+        self.zoomed.lock().unwrap().push(zoom.percent());
         self.opened_at
             .lock()
             .unwrap()
@@ -736,7 +736,9 @@ fn the_fake_window_host_keeps_the_port_contract() {
     );
     assert_eq!(w.host.moves.lock().unwrap().len(), 2);
 
-    w.host.open_at("slot-popup-99", &at, false, 0).unwrap();
+    w.host
+        .open_at("slot-popup-99", &at, false, Zoom::default())
+        .unwrap();
     assert!(
         w.host.is_open("slot-popup-99"),
         "open_at also counts as an opened window"
@@ -2220,15 +2222,15 @@ fn a_placed_settings_window_opens_at_the_default_zoom_in_its_own_size() {
         pos: Some((-40, 7)),
         size: Some(SETTINGS_WINDOW_SIZE),
     };
-    for (default, meanwhile) in [(0, None), (-3, None), (3, None), (1, Some(3))] {
+    for (default, meanwhile) in [(100, None), (25, None), (500, None), (110, Some(150))] {
         let case = format!("default {default}, then {meanwhile:?}");
         let w = World::new();
         let raises = Raises::new(&w.state);
         change_default_zoom(&w.state, default);
         *w.host.over.lock().unwrap() = Some(place);
-        if let Some(level) = meanwhile {
+        if let Some(percent) = meanwhile {
             *w.host.during_open.lock().unwrap() = Some(Box::new(move |state: &LayoutState| {
-                change_default_zoom(state, level)
+                change_default_zoom(state, percent)
             }));
         }
 
@@ -2250,7 +2252,7 @@ fn a_placed_settings_window_opens_at_the_default_zoom_in_its_own_size() {
             "{case}"
         );
         assert_eq!(*w.host.zoomed.lock().unwrap(), [default], "{case}");
-        assert_eq!(w.zoom_level(&label), meanwhile.unwrap_or(default), "{case}");
+        assert_eq!(w.percent(&label), meanwhile.unwrap_or(default), "{case}");
         let settled: Vec<String> = w
             .journal
             .take()
@@ -2265,11 +2267,11 @@ fn a_placed_settings_window_opens_at_the_default_zoom_in_its_own_size() {
             .collect();
         assert_eq!(settled, expected, "{case}");
 
-        // As `placement::sized_by_shell` does around the minimum the page reports at level 3.
+        // As `placement::sized_by_shell` does around the minimum the page reports at 175%.
         w.see_window(&label, rect_at(10.0, 10.0, 970.0, 750.0), false);
         let shell_sizing = |on| w.state.0.lock().unwrap().set_shell_sizing(&label, on);
         assert!(shell_sizing(true));
-        w.see_window(&label, rect_at(10.0, 10.0, 1003.0, 830.0), false);
+        w.see_window(&label, rect_at(10.0, 10.0, 1015.0, 840.0), false);
         shell_sizing(false);
         let new_size = || w.state.0.lock().unwrap().new_settings_window_size();
         assert_eq!(new_size(), SETTINGS_WINDOW_SIZE, "{case}");
@@ -2435,7 +2437,7 @@ fn two_calls_at_once_open_one_settings_window() {
             self.came.notify_all();
             true
         }
-        fn open(&self, label: &str, _zoom_level: i8) -> Result<(), String> {
+        fn open(&self, label: &str, _zoom: Zoom) -> Result<(), String> {
             self.opened.lock().unwrap().push(label.to_string());
             let calls = self.calls.lock().unwrap();
             let hang_guard = std::time::Duration::from_secs(20);
@@ -2446,7 +2448,7 @@ fn two_calls_at_once_open_one_settings_window() {
             assert!(!waited.timed_out(), "the second call never came");
             Ok(())
         }
-        fn open_at(&self, _: &str, _: &WindowPlace, _: bool, _: i8) -> Result<(), String> {
+        fn open_at(&self, _: &str, _: &WindowPlace, _: bool, _: Zoom) -> Result<(), String> {
             unreachable!("place_over answers None")
         }
         fn close(&self, _label: &str) {
@@ -5379,30 +5381,30 @@ impl WindowControl for Zooms {
     }
 }
 
-fn change_default_zoom(state: &LayoutState, level: i8) {
+fn change_default_zoom(state: &LayoutState, percent: u32) {
     let stored = || {
         // Of two hooks that run in the wrong order the one that reads last wins only if it reads under the lock.
         assert!(
             state.0.try_lock().is_err(),
             "the setting is read under the layout lock"
         );
-        level
+        Zoom::nearest(percent.into())
     };
     zoom::change_default_zoom(state, &Zooms(Probe::new(state)), stored).unwrap();
 }
 
 impl World {
-    fn zoom_level(&self, label: &str) -> i8 {
+    fn percent(&self, label: &str) -> u32 {
         let mgr = self.state.0.lock().unwrap();
-        mgr.window_attrs(label).unwrap().zoom_level
+        mgr.window_attrs(label).unwrap().zoom.percent()
     }
 }
 
-// ADR-0578 · ADR-0589: the OS window opens with the level its entry in the model gets.
+// ADR-0578 · ADR-0589: the OS window opens with the zoom its entry in the model gets.
 #[test]
 fn a_window_made_of_another_ones_tab_or_slot_starts_with_its_zoom_and_any_other_at_the_default() {
-    for (prewarmed, default) in [(false, 0), (true, 0), (false, 2), (true, 2)] {
-        for level in [-3, -1, 0, 1, 6] {
+    for (prewarmed, default) in [(false, 100), (true, 100), (false, 125), (true, 125)] {
+        for percent in [25, 90, 100, 110, 500] {
             let w = World::new();
             change_default_zoom(&w.state, default);
             let (from, tabs) = w.popup_with(3);
@@ -5410,7 +5412,7 @@ fn a_window_made_of_another_ones_tab_or_slot_starts_with_its_zoom_and_any_other_
                 .0
                 .lock()
                 .unwrap()
-                .set_window_zoom(&from, level)
+                .set_window_zoom(&from, Zoom::nearest(percent.into()))
                 .unwrap();
             let slot = w.slots(tabs[0])[0];
             w.host.zoomed.lock().unwrap().clear();
@@ -5439,14 +5441,14 @@ fn a_window_made_of_another_ones_tab_or_slot_starts_with_its_zoom_and_any_other_
             let raises = Raises::new(&w.state);
             let settings = w.open_settings(&raises, None).unwrap().window.window;
 
-            let made = [&torn, &popped, &plain, &settings].map(|label| w.zoom_level(label));
+            let made = [&torn, &popped, &plain, &settings].map(|label| w.percent(label));
             assert_eq!(
                 made,
-                [level, level, default, default],
+                [percent, percent, default, default],
                 "prewarmed {prewarmed}"
             );
             assert_eq!(*w.host.zoomed.lock().unwrap(), made);
-            assert_eq!(w.zoom_level(&from), level);
+            assert_eq!(w.percent(&from), percent);
         }
     }
 }
@@ -5455,21 +5457,21 @@ fn a_window_made_of_another_ones_tab_or_slot_starts_with_its_zoom_and_any_other_
 // ADR-0589
 #[test]
 fn a_default_zoom_that_changes_while_a_window_opens_takes_the_new_window_along() {
-    for source_at in [1, 4] {
+    for source_at in [110, 175] {
         for place in ["tab", "slot", "empty", "settings"] {
             let w = World::new();
-            change_default_zoom(&w.state, 1);
+            change_default_zoom(&w.state, 110);
             let (from, tabs) = w.popup_with(3);
             w.state
                 .0
                 .lock()
                 .unwrap()
-                .set_window_zoom(&from, source_at)
+                .set_window_zoom(&from, Zoom::nearest(source_at))
                 .unwrap();
             let slot = w.slots(tabs[0])[0];
             w.host.zoomed.lock().unwrap().clear();
             *w.host.during_open.lock().unwrap() = Some(Box::new(|state: &LayoutState| {
-                change_default_zoom(state, 3)
+                change_default_zoom(state, 150)
             }));
 
             let made = match place {
@@ -5496,23 +5498,23 @@ fn a_default_zoom_that_changes_while_a_window_opens_takes_the_new_window_along()
                 }
             };
 
-            let keeps = source_at == 4 && ["tab", "slot"].contains(&place);
-            let (opened, level) = if keeps { (4, 4) } else { (1, 3) };
+            let keeps = source_at == 175 && ["tab", "slot"].contains(&place);
+            let (opened, percent) = if keeps { (175, 175) } else { (110, 150) };
             let case = format!("{place}, source at {source_at}");
             assert_eq!(*w.host.zoomed.lock().unwrap(), [opened], "{case}");
-            assert_eq!(w.zoom_level(&made), level, "{case}");
+            assert_eq!(w.percent(&made), percent, "{case}");
             let told = w
                 .journal
                 .0
                 .lock()
                 .unwrap()
                 .contains(&format!("zoom:{made}"));
-            assert_eq!(told, !keeps, "{case}: the OS window gets the new level");
+            assert_eq!(told, !keeps, "{case}: the OS window gets the new zoom");
         }
     }
 }
 
-// The window is built between two locks: a zoom step of the source meanwhile must not leave the new one with two levels.
+// The window is built between two locks: a zoom step of the source meanwhile must not leave the new one with two zooms.
 #[test]
 fn a_zoom_step_of_the_source_while_the_new_window_opens_is_not_the_new_windows() {
     let w = World::new();
@@ -5521,11 +5523,12 @@ fn a_zoom_step_of_the_source_while_the_new_window_opens_is_not_the_new_windows()
         .0
         .lock()
         .unwrap()
-        .set_window_zoom(MAIN_WINDOW_LABEL, 2)
+        .set_window_zoom(MAIN_WINDOW_LABEL, Zoom::nearest(125))
         .unwrap();
     *w.host.during_open.lock().unwrap() = Some(Box::new(|state: &LayoutState| {
         let mut mgr = state.0.lock().unwrap();
-        mgr.set_window_zoom(MAIN_WINDOW_LABEL, 5).unwrap();
+        mgr.set_window_zoom(MAIN_WINDOW_LABEL, Zoom::nearest(200))
+            .unwrap();
     }));
 
     let out = w
@@ -5533,9 +5536,10 @@ fn a_zoom_step_of_the_source_while_the_new_window_opens_is_not_the_new_windows()
         .unwrap();
 
     let mgr = w.state.0.lock().unwrap();
-    assert_eq!(mgr.window_attrs(&out.window).unwrap().zoom_level, 2);
-    assert_eq!(*w.host.zoomed.lock().unwrap(), [2]);
-    assert_eq!(mgr.window_attrs(MAIN_WINDOW_LABEL).unwrap().zoom_level, 5);
+    let percent = |label| mgr.window_attrs(label).unwrap().zoom.percent();
+    assert_eq!(percent(&out.window), 125);
+    assert_eq!(*w.host.zoomed.lock().unwrap(), [125]);
+    assert_eq!(percent(MAIN_WINDOW_LABEL), 200);
 }
 
 #[test]
@@ -7233,9 +7237,10 @@ fn a_seam_dock_without_a_share_takes_the_mouse_formula_or_half_when_unmeasured()
 // ADR-0578: each canvas is in its own page's pixels — a tab as wide on the screen takes the same share, whatever the zoom of either window.
 #[test]
 fn the_default_share_compares_two_windows_of_different_zoom_in_window_pixels() {
-    let page = |window_px: f64, level: i8| (window_px / 1.2_f64.powi(level.into())).round() as u32;
-    for to in [-3, -1, 0, 1, 6] {
-        for from in [-3, -1, 0, 1, 6] {
+    let page = |window_px: f64, zoom: Zoom| (window_px / zoom.factor()).round() as u32;
+    let zooms = [25, 90, 100, 110, 500].map(Zoom::nearest);
+    for to in zooms {
+        for from in zooms {
             let w = World::new();
             let target_tab = w.main_active();
             let (label, tabs) = w.popup_with(2);
@@ -7265,7 +7270,7 @@ fn the_default_share_compares_two_windows_of_different_zoom_in_window_pixels() {
             .unwrap();
 
             let share = apply::list_splits(&w.state, target_tab).unwrap()[0].ratio;
-            assert!((share - 0.3).abs() < 0.002, "{from} into {to}: {share}");
+            assert!((share - 0.3).abs() < 0.002, "{from:?} into {to:?}: {share}");
         }
     }
 }

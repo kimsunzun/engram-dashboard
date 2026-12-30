@@ -5,6 +5,7 @@ use super::ports::{
 };
 use crate::layout::manager::{ViewId, ViewManager, WindowLabel};
 use crate::layout::types::ViewSnapshot;
+use crate::layout::zoom::Zoom;
 use crate::layout::LayoutState;
 
 // ── The handover part of the four new-window places ─────────────
@@ -39,34 +40,34 @@ pub(super) fn withdraw_new_window(host: &dyn WindowHost, label: &str, claim: Opt
 // ADR-0589
 #[derive(Clone, Copy)]
 pub(super) struct FirstZoom {
-    pub(super) level: i8,
+    pub(super) step: Zoom,
     at_default: bool,
 }
 
 impl FirstZoom {
     pub(super) fn default_of(mgr: &ViewManager) -> Self {
         Self {
-            level: mgr.default_zoom(),
+            step: mgr.default_zoom(),
             at_default: true,
         }
     }
 
     // ADR-0578: a window made from a tab or slot of another starts with that window's zoom.
     pub(super) fn of_window_with(mgr: &ViewManager, view: ViewId) -> Self {
-        let level = mgr.zoom_level_of(view);
+        let step = mgr.zoom_of(view);
         Self {
-            level,
-            at_default: level == mgr.default_zoom(),
+            step,
+            at_default: step == mgr.default_zoom(),
         }
     }
 
-    // Called in the lock that put the window into the model (which gave it the default). `true` = its entry has another level than it was opened with ([`settle_new_window`]).
+    // Called in the lock that put the window into the model (which gave it the default). `true` = its entry has another zoom than it was opened with ([`settle_new_window`]).
     pub(super) fn enter(self, mgr: &mut ViewManager, label: &str) -> bool {
         if self.at_default {
-            return mgr.default_zoom() != self.level;
+            return mgr.default_zoom() != self.step;
         }
         // The window went into the model just before.
-        let _ = mgr.set_window_zoom(label, self.level);
+        let _ = mgr.set_window_zoom(label, self.step);
         false
     }
 }
@@ -155,7 +156,7 @@ pub fn create_window(
 ) -> Result<NewWindow, String> {
     let zoom = FirstZoom::default_of(&*state.0.lock().map_err(|e| e.to_string())?);
     let (label, claim) = new_window_label(host, labels)?;
-    host.open(&label, zoom.level)?;
+    host.open(&label, zoom.step)?;
 
     let inserted = state
         .0

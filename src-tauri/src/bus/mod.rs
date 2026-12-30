@@ -101,13 +101,15 @@ pub(crate) use window_verbs::show_all_reply;
 // Generation 46: `window.enterFullScreen` · `window.exitFullScreen` join; the `window.list` row gains `fullscreen` (ADR-0580).
 // Generation 47: the `window.getZoom` · `window.setZoom` answers gain `default_level`; their summaries and the `settings.set` one name the
 //   default zoom, `zoom.default` (ADR-0589).
+// Generation 48: the zoom is a percentage and no level: `window.setZoom` takes `percent`, the answers of both have `percent` · `default_percent`
+//   and the `window.list` row `zoom_percent` (ADR-0596).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 47;
+    catalog_version: 48;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content) · `expanded` = one area fills the tab (slot.expand).
     struct TabRow {
@@ -186,7 +188,7 @@ declare_commands! {
 
     /// One window — window_id = the same window across restarts (the value to pass as the window argument) · window = label (only within that run) · number = the visible
     /// window number (reused — not accepted as a window argument) · main = whether it is the main window · visible · minimized · maximized · fullscreen = the OS
-    /// state at that moment (a window in full screen is not maximized) · focused = whether that window is the OS foreground window. A window whose OS window could not be read has all five false. zoom_level = its zoom (window.getZoom).
+    /// state at that moment (a window in full screen is not maximized) · focused = whether that window is the OS foreground window. A window whose OS window could not be read has all five false. zoom_percent = its zoom (window.getZoom).
     struct WindowRow {
         window_id: String,
         window: String,
@@ -197,7 +199,7 @@ declare_commands! {
         maximized: bool,
         fullscreen: bool,
         focused: bool,
-        zoom_level: i32,
+        zoom_percent: u32,
     }
 
     /// The outcome of window.close — Closed = closed the popout · HiddenAll = it is main, so instead of closing, all windows were hidden · Kept =
@@ -574,36 +576,34 @@ declare_commands! {
         effective: String,
     } errors [CONFLICT];
 
-    // ADR-0578 · ADR-0589
-    /// Reads the zoom of one window's page. level = -3 to 6, 0 = 100%, each level a fifth more than the one below; percent = the size at that
-    /// level (58 to 299); default_level = the level of the default zoom (the setting zoom.default). window is the same as window.getTheme (window_id or a label within the same run · numbers are not accepted). A missing
-    /// window = CONFLICT.
+    // ADR-0578 · ADR-0589 · ADR-0596
+    /// Reads the zoom of one window's page. percent = one of the zoom steps 25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500;
+    /// default_percent = the default zoom (the setting zoom.default). window is the same as window.getTheme (window_id or a label within the same run · numbers
+    /// are not accepted). A missing window = CONFLICT.
     #[effect(Read)]
     #[since(45)]
     "window.getZoom" => args WindowGetZoomArgs {
         window: String,
     } -> ok WindowGetZoomOk {
-        level: i32,
         percent: u32,
-        default_level: i32,
+        default_percent: u32,
     } errors [CONFLICT];
 
-    // ADR-0578 · ADR-0589
-    /// Makes everything in one window larger or smaller, terminals and the title row included — level as in window.getZoom (its default_level = back to the default zoom); a
-    /// level out of range becomes the nearest one. The window keeps its size, but grows if it is too small for its title row at that zoom. The
+    // ADR-0578 · ADR-0589 · ADR-0596
+    /// Makes everything in one window larger or smaller, terminals and the title row included — percent as in window.getZoom (its default_percent = back to the default zoom); one
+    /// that is no zoom step becomes the nearest step, one out of range the nearest end. The window keeps its size, but grows if it is too small for its title row at that zoom. The
     /// terminals it shows get fewer or more columns and rows. It is saved with that window and survives restarts; a window made from one of its
     /// tabs or areas starts with the same zoom, any other new window at the default zoom. window is the same as window.getTheme (window_id or a label within the
     /// same run · numbers are not accepted).
-    /// Answer = level · percent · default_level after the write (a window not up yet receives it when it comes up). A missing window = CONFLICT.
+    /// Answer = percent · default_percent after the write (a window not up yet receives it when it comes up). A missing window = CONFLICT.
     #[effect(Write)]
     #[since(45)]
     "window.setZoom" => args WindowSetZoomArgs {
         window: String,
-        level: i32,
+        percent: i32,
     } -> ok WindowSetZoomOk {
-        level: i32,
         percent: u32,
-        default_level: i32,
+        default_percent: u32,
     } errors [CONFLICT];
 
     // ADR-0307

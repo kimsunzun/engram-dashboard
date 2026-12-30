@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const wiring = vi.hoisted(() => ({
   installUiSettings: vi.fn(() => () => {}),
   installKeybindings: vi.fn(() => () => {}),
+  installZoomWheel: vi.fn(() => () => {}),
   installViewCommandBridge: vi.fn(() => () => {}),
   installNativeScrollActivity: vi.fn(() => () => {}),
   attachDaemonAtBoot: vi.fn(async () => {}),
@@ -18,7 +19,8 @@ const wiring = vi.hoisted(() => ({
 }))
 
 vi.mock('./theme/uiSettings', () => ({ installUiSettings: wiring.installUiSettings }))
-vi.mock('./commands/keybindings', () => ({ installKeybindings: wiring.installKeybindings }))
+vi.mock('./commands/keybindings', () => ({ installKeybindings: wiring.installKeybindings, commandOfKey: () => null }))
+vi.mock('./commands/zoomWheel', () => ({ installZoomWheel: wiring.installZoomWheel }))
 vi.mock('./commands/viewCommandBridge', () => ({ installViewCommandBridge: wiring.installViewCommandBridge }))
 vi.mock('./components/ui/nativeScrollActivity', () => ({
   installNativeScrollActivity: wiring.installNativeScrollActivity,
@@ -77,6 +79,8 @@ describe('App — boot wiring', () => {
       await waitFor(() => expect(wiring.initEventBus).toHaveBeenCalled())
       expect(wiring.installPhoneLink).toHaveBeenCalled()
       expect(wiring.installNetworkCheck).toHaveBeenCalled()
+      // Its window cannot be zoomed.
+      expect(wiring.installZoomWheel).not.toHaveBeenCalled()
     } finally {
       delete document.documentElement.dataset.device
     }
@@ -102,16 +106,16 @@ describe('App — boot wiring', () => {
   })
 })
 
-// ADR-0373: a language switch re-renders the tree from `App`.
 // ADR-0589
-it.each(['#/', '#/popup'])('a window at %s shows the percentage of a zoom key', async hash => {
+it.each(['#/', '#/popup'])('a window at %s shows the zoom box', async hash => {
   window.location.hash = hash
   render(<App />)
-  act(() => useZoomPercentStore.getState().show(120))
-  expect(screen.getByText('120%')).toBeTruthy()
+  act(() => useZoomPercentStore.getState().show())
+  expect(screen.getByText('100%')).toBeTruthy()
   act(() => useZoomPercentStore.getState().hide())
 })
 
+// ADR-0373: a language switch re-renders the tree from `App`.
 describe('App — language switch', () => {
   afterEach(() => {
     act(() => {

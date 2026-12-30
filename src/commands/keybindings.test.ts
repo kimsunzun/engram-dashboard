@@ -7,7 +7,7 @@ import { fakeKeybindingsClient } from '../api/testing/fakeKeybindingsClient'
 import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
 import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../keymap/rows'
 import { __resetRegistryForTest, register, type RunContext } from './registry'
-import { handleKeydown, heldKeyIsUnbound, installKeybindings, pauseKeybindings } from './keybindings'
+import { commandOfKey, handleKeydown, heldKeyIsUnbound, installKeybindings, pauseKeybindings } from './keybindings'
 import { useThemeStore } from '../store/themeStore'
 
 let dispose: (() => void) | null = null
@@ -562,6 +562,37 @@ describe('a key the browser answers itself', () => {
     fire(document.body)
     fire(document.body, k)
     expect(heldKeyIsUnbound()).toBe(false)
+  })
+})
+
+describe('commandOfKey', () => {
+  const keyOn = (target: Element, init: KeyboardEventInit) => {
+    const e = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+    let command: string | null = null
+    target.addEventListener('keydown', () => (command = commandOfKey(e)), { once: true })
+    target.dispatchEvent(e)
+    return { command, prevented: e.defaultPrevented }
+  }
+
+  // Only the rows are wanted: with the listener up the key would run its command.
+  beforeEach(() => {
+    install()
+    dispose?.()
+  })
+
+  it('names the command a key stands for where it was pressed, runs nothing and takes no key', () => {
+    const run = vi.fn()
+    register({ id: 'tab.next', title: () => 'next', run })
+    const field = document.body.appendChild(document.createElement('input'))
+    expect(keyOn(field, { key: 'Tab', code: 'Tab', ctrlKey: true })).toEqual({ command: 'tab.next', prevented: false })
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('is null for a key that no row has, a modifier alone and a key of the IME', () => {
+    register({ id: 'tab.next', title: () => 'next', run: () => {} })
+    expect(keyOn(document.body, { key: 'k', code: 'KeyK' }).command).toBeNull()
+    expect(keyOn(document.body, { key: 'Control', code: 'ControlLeft', ctrlKey: true }).command).toBeNull()
+    expect(keyOn(document.body, { key: 'Tab', code: 'Tab', ctrlKey: true, isComposing: true }).command).toBeNull()
   })
 })
 

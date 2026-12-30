@@ -55,6 +55,7 @@ use super::types::{
     LayoutNode, SlotContent, SlotGeneration, SplitDir, SplitRatioOutcome, TabName, UiMetrics, View,
     ViewMeta, ViewSnapshot,
 };
+use super::zoom::Zoom;
 use crate::ui_text::Lang;
 use crate::ui_theme::UiTheme;
 
@@ -191,9 +192,9 @@ pub struct WindowAttrs {
     pub bounds: Option<WindowBounds>,
     /// Restore places it with `bounds` and then maximizes (user decision F8).
     pub maximized: bool,
-    /// The zoom of the window's page, always a level [`super::zoom::clamp_level`] gives. The page alone converts by it: every size and position in the shell is in window pixels, but what a page measures of itself for itself (`WindowTabs::canvas` · `metrics`) is in page pixels, so two windows' canvases compare only after each is multiplied by its own factor (`target::seam_share`). The OS window must have the same level: each place that builds one or takes a prewarmed one sets it.
+    /// The zoom of the window's page. The page alone converts by it: every size and position in the shell is in window pixels, but what a page measures of itself for itself (`WindowTabs::canvas` · `metrics`) is in page pixels, so two windows' canvases compare only after each is multiplied by its own factor (`target::seam_share`). The OS window must have the same zoom: each place that builds one or takes a prewarmed one sets it.
     // ADR-0578
-    pub zoom_level: i8,
+    pub zoom: Zoom,
 }
 
 impl WindowAttrs {
@@ -238,9 +239,9 @@ impl WindowAttrs {
     }
 
     /// `true` if changed.
-    pub(crate) fn set_zoom_level(&mut self, level: i8) -> bool {
-        let changed = self.zoom_level != level;
-        self.zoom_level = level;
+    pub(crate) fn set_zoom(&mut self, zoom: Zoom) -> bool {
+        let changed = self.zoom != zoom;
+        self.zoom = zoom;
         changed
     }
 }
@@ -378,9 +379,9 @@ pub struct ViewManager {
     // The language automatic tab names (and so OS window titles) are made in. Not saved; it is the effective `ui.language` setting, set before the boot model is swapped in and changed only through `set_language`; `adopt_restored` keeps it.
     // ADR-0373
     lang: Lang,
-    // The level of the default zoom: that of a window that is not made from another one, and where a reset goes. Not saved; it is the setting `zoom.default`, set on the boot model (`start_default_zoom`) and changed only through `super::zoom::change_default_zoom`; `adopt_restored` keeps it.
+    // The default zoom: that of a window that is not made from another one, and where a reset goes. Not saved; it is the setting `zoom.default`, set on the boot model (`start_default_zoom`) and changed only through `super::zoom::change_default_zoom`; `adopt_restored` keeps it.
     // ADR-0589
-    default_zoom: i8,
+    default_zoom: Zoom,
     // The Reference Graph viewers' registrations and pending requests (`referenceGraph.show`), not saved; pruned on every change (`bump_version`). Rules: `super::reference_graph`.
     pub(super) graph_viewers: GraphViewers,
     // Find-and-focus: when each live slot was last focused or touched, bound to its content; not saved; pruned on every change. Rules: `super::find_focus`.
@@ -482,7 +483,7 @@ impl ViewManager {
             roster_asked: 0,
             roster_applied: 0,
             lang: Lang::default(),
-            default_zoom: 0,
+            default_zoom: Zoom::default(),
             graph_viewers: GraphViewers::default(),
             recency: Recency::default(),
             content_generations: HashMap::new(),
@@ -519,7 +520,7 @@ impl ViewManager {
     fn insert_new_popout(&mut self, label: &str, view: ViewId) {
         let number = numbering::smallest_free(self.held_numbers());
         let mut entry = WindowTabs::new_popout(number, view);
-        entry.attrs.zoom_level = self.default_zoom;
+        entry.attrs.zoom = self.default_zoom;
         self.insert_window_entry(label.to_string(), entry);
     }
 
@@ -1908,50 +1909,49 @@ impl ViewManager {
         self.update_attrs(label, |attrs| attrs.set_theme(theme))
     }
 
-    /// `level` = a clamped one. It does not reach the OS window ([`super::zoom::set_window_zoom`] does both).
-    pub fn set_window_zoom(&mut self, label: &str, level: i8) -> Result<(), LayoutError> {
-        self.update_attrs(label, |attrs| attrs.set_zoom_level(level))
+    /// It does not reach the OS window ([`super::zoom::set_window_zoom`] does both).
+    pub fn set_window_zoom(&mut self, label: &str, zoom: Zoom) -> Result<(), LayoutError> {
+        self.update_attrs(label, |attrs| attrs.set_zoom(zoom))
     }
 
-    /// The zoom level of the window that has `view` as a tab; the default for a tab in none.
-    pub(crate) fn zoom_level_of(&self, view: ViewId) -> i8 {
-        self.tab_window(view).map_or(self.default_zoom, |label| {
-            self.windows[label].attrs.zoom_level
-        })
+    /// The zoom of the window that has `view` as a tab; the default for a tab in none.
+    pub(crate) fn zoom_of(&self, view: ViewId) -> Zoom {
+        self.tab_window(view)
+            .map_or(self.default_zoom, |label| self.windows[label].attrs.zoom)
     }
 
-    /// The level of the default zoom (setting `zoom.default`).
+    /// The default zoom (setting `zoom.default`).
     // ADR-0589
-    pub fn default_zoom(&self) -> i8 {
+    pub fn default_zoom(&self) -> Zoom {
         self.default_zoom
     }
 
     /// Gives a model that nobody has seen yet its default zoom. No window moves; with `main_is_new` (there was no saved entry of it) main starts there.
     // ADR-0589
-    pub(crate) fn start_default_zoom(&mut self, level: i8, main_is_new: bool) {
-        self.default_zoom = level;
+    pub(crate) fn start_default_zoom(&mut self, zoom: Zoom, main_is_new: bool) {
+        self.default_zoom = zoom;
         if main_is_new {
             // Main is always in the model (invariant 4).
-            let _ = self.set_window_zoom(MAIN_WINDOW_LABEL, level);
+            let _ = self.set_window_zoom(MAIN_WINDOW_LABEL, zoom);
         }
     }
 
     /// Changes the default zoom and moves every window that stands at the old one. Answers the windows that moved: their OS windows are the caller's job ([`super::zoom::change_default_zoom`]).
     // ADR-0589
-    pub(super) fn set_default_zoom(&mut self, level: i8) -> Vec<WindowLabel> {
-        let old = std::mem::replace(&mut self.default_zoom, level);
-        if old == level {
+    pub(super) fn set_default_zoom(&mut self, zoom: Zoom) -> Vec<WindowLabel> {
+        let old = std::mem::replace(&mut self.default_zoom, zoom);
+        if old == zoom {
             return Vec::new();
         }
         let moved: Vec<WindowLabel> = self
             .windows
             .iter()
-            .filter(|(_, window)| window.attrs.zoom_level == old)
+            .filter(|(_, window)| window.attrs.zoom == old)
             .map(|(label, _)| label.clone())
             .collect();
         for label in &moved {
             // The label was just read from the model.
-            let _ = self.set_window_zoom(label, level);
+            let _ = self.set_window_zoom(label, zoom);
         }
         moved
     }
@@ -3058,16 +3058,21 @@ mod tests {
     #[test]
     fn adopt_restored_keeps_the_live_default_zoom_and_the_copys_zooms() {
         let mut live = ViewManager::new();
-        live.start_default_zoom(2, true);
+        live.start_default_zoom(Zoom::nearest(125), true);
         let mut restored = ViewManager::new();
         restored.create_window("slot-popup-1").unwrap();
-        restored.set_window_zoom("slot-popup-1", 4).unwrap();
+        restored
+            .set_window_zoom("slot-popup-1", Zoom::nearest(200))
+            .unwrap();
 
         live.adopt_restored(restored).unwrap();
 
-        assert_eq!(live.default_zoom(), 2);
-        let level = |label| live.window_attrs(label).unwrap().zoom_level;
-        assert_eq!((level(MAIN_WINDOW_LABEL), level("slot-popup-1")), (0, 4));
+        assert_eq!(live.default_zoom().percent(), 125);
+        let percent = |label| live.window_attrs(label).unwrap().zoom.percent();
+        assert_eq!(
+            (percent(MAIN_WINDOW_LABEL), percent("slot-popup-1")),
+            (100, 200)
+        );
     }
 
     // An agent slot outside the focus is not the tab name — even if that name changes, that window is not a changed window.
@@ -4136,7 +4141,7 @@ mod tests {
                 theme: Some(UiTheme::Light),
                 bounds: Some(bounds(80.0)),
                 maximized: false,
-                zoom_level: 0,
+                zoom: Zoom::default(),
             })
         );
 
@@ -4152,10 +4157,14 @@ mod tests {
         assert_eq!(mgr.window_attrs(MAIN_WINDOW_LABEL).unwrap().theme, None);
         // ADR-0578
         for _ in 0..2 {
-            mgr.set_window_zoom(MAIN_WINDOW_LABEL, 2).unwrap();
+            mgr.set_window_zoom(MAIN_WINDOW_LABEL, Zoom::nearest(125))
+                .unwrap();
             assert_eq!(mgr.attrs_rev(), 4);
         }
-        assert_eq!(mgr.window_attrs(MAIN_WINDOW_LABEL).unwrap().zoom_level, 2);
+        assert_eq!(
+            mgr.window_attrs(MAIN_WINDOW_LABEL).unwrap().zoom.percent(),
+            125
+        );
         assert_eq!(mgr.version, version);
     }
 
@@ -4168,7 +4177,7 @@ mod tests {
                 Err(LayoutError::WindowNotFound(label.into()))
             );
             assert_eq!(
-                mgr.set_window_zoom(label, 1),
+                mgr.set_window_zoom(label, Zoom::nearest(110)),
                 Err(LayoutError::WindowNotFound(label.into()))
             );
             assert_eq!(
@@ -4740,7 +4749,7 @@ mod tests {
                 theme: Some(UiTheme::Dark),
                 bounds: Some(bounds(1.0)),
                 maximized: true,
-                zoom_level: -1,
+                zoom: Zoom::nearest(90),
             },
             tabs,
             active,

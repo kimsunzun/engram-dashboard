@@ -26,7 +26,7 @@ const PULLED: WindowFrame = {
   insets: { t: 31, r: 8, b: 8, l: 8 },
   focused: true,
   caption: CAPTION,
-  zoom: 1.2,
+  zoom: 1.25,
 }
 const PUSHED: WindowFrame = {
   restored: { w: 1000, h: 700 },
@@ -35,7 +35,7 @@ const PUSHED: WindowFrame = {
   insets: { t: 31, r: 8, b: 8, l: 8 },
   focused: false,
   caption: CAPTION,
-  zoom: 1.2,
+  zoom: 1.25,
 }
 
 function fakeIpc() {

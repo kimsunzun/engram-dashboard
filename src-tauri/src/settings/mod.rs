@@ -29,7 +29,7 @@ pub const THEME_DEFAULT: &str = "theme.default";
 // ADR-0372
 pub const UI_LANGUAGE: &str = "ui.language";
 
-/// The default zoom, one of the zoom steps written as its percentage — when this key changes the shell moves the windows that stand at the old one ([`SettingsEvents::zoom_default_changed`]).
+/// The default zoom, one of the zoom steps in percent — when this key changes the shell moves the windows that stand at the old one ([`SettingsEvents::zoom_default_changed`]).
 // ADR-0589
 pub const ZOOM_DEFAULT: &str = "zoom.default";
 

@@ -388,7 +388,7 @@ fn open_new_window<E: From<DockError> + Display>(
 ) -> Result<DockOutcome, E> {
     let (label, claim) = new_window_label(host, labels).map_err(DockError::WindowOpen)?;
     let activate = ask.focus == FocusPolicy::Reveal;
-    if let Err(e) = host.open_at(&label, place, activate, zoom.level) {
+    if let Err(e) = host.open_at(&label, place, activate, zoom.step) {
         tracing::warn!(label = %label, "could not open the docking new window — model unchanged: {e}");
         return Err(DockError::WindowOpen(e).into());
     }

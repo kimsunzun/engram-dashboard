@@ -311,8 +311,8 @@ describe('drawing — the canvas previews only on a valid band', () => {
   })
 
   // ADR-0578: the drag says the original size in window px, whatever the zoom of the window it left; this page's canvas and bands stay page px.
-  it.each([-3, -1, 0, 1, 6])('at zoom level %i a tab takes the share it has on the screen, and the canvas is measured as it is', level => {
-    const zoom = 1.2 ** level
+  it.each([25, 90, 100, 110, 500])('at zoom %i a tab takes the share it has on the screen, and the canvas is measured as it is', percent => {
+    const zoom = percent / 100
     // 2000 × 1000 on the screen.
     const canvas = { left: 0, top: 28, width: 2000 / zoom, height: 1000 / zoom }
     const h = harness({ canvas, zoom })

@@ -10,7 +10,6 @@ use ts_rs::TS;
 
 use crate::layout::bands::SizeCss;
 use crate::layout::geometry::Insets;
-use crate::layout::zoom::zoom_factor;
 use crate::layout::WindowAttrs;
 
 /// Window fact — shell → that window's event `window:frame` (only when the value changes) · the answer of `window_frame`, pulled at mount.
@@ -97,7 +96,7 @@ pub fn window_frame(seen: &FrameSeen, insets: Insets) -> WindowFrame {
         insets,
         focused: seen.focused,
         caption: seen.caption,
-        zoom: zoom_factor(seen.attrs.zoom_level),
+        zoom: seen.attrs.zoom.factor(),
     }
 }
 
@@ -198,6 +197,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::layout::zoom::Zoom;
     use crate::layout::{WindowBounds, MAIN_WINDOW_LABEL};
     use crate::tab_drop::plan::SourceFrame;
     use crate::tab_drop::source_frame;
@@ -279,7 +279,7 @@ mod tests {
             theme: None,
             bounds: WindowBounds::new(100.0, 50.0, 800.0, 600.0),
             maximized,
-            zoom_level: 0,
+            zoom: Zoom::default(),
         }
     }
 
@@ -418,10 +418,10 @@ mod tests {
     fn a_zoom_step_goes_out_with_the_factor_and_leaves_the_window_pixels_alone() {
         let book = FrameBook::default();
         let plain = window_frame(&seen(false, Some(GEOM)), frame_insets(&GEOM).unwrap());
-        for (level, zoom) in [(-3, 0.5787), (-1, 0.8333), (0, 1.0), (1, 1.2), (6, 2.9860)] {
+        for (percent, factor) in [(25, 0.25), (67, 0.67), (100, 1.0), (110, 1.1), (500, 5.0)] {
             let zoomed = FrameSeen {
                 attrs: WindowAttrs {
-                    zoom_level: level,
+                    zoom: Zoom::nearest(percent),
                     ..attrs(false)
                 },
                 ..seen(false, Some(GEOM))
@@ -430,12 +430,8 @@ mod tests {
             for _ in 0..2 {
                 push_frame(&book, MAIN, zoomed, |f| sent.push(*f));
             }
-            assert_eq!(sent.len(), 1, "level {level} goes out once");
-            assert!(
-                (sent[0].zoom - zoom).abs() < 1e-4,
-                "{level}: {}",
-                sent[0].zoom
-            );
+            assert_eq!(sent.len(), 1, "{percent}% goes out once");
+            assert_eq!(sent[0].zoom, factor, "{percent}%");
             assert_eq!(
                 WindowFrame {
                     zoom: plain.zoom,

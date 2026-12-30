@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::layout::library_view::SavedPanels;
+use crate::layout::zoom::Zoom;
 use crate::layout::{SlotContent, SplitDir};
 use crate::ui_theme::UiTheme;
 
@@ -87,9 +88,9 @@ pub struct WindowEntry {
     /// `None` = this window's normal position was never seen (`null` in the file); restore opens it at the default position.
     pub bounds: Option<Bounds>,
     pub maximized: bool,
-    /// `WindowAttrs::zoom_level`. A write is always a value; a read folds an absent field · a non-integer to 0 and clamps the rest (`codec`).
-    // ADR-0578
-    pub zoom_level: i8,
+    /// `WindowAttrs::zoom` in percent. A write is always a value; a read folds an absent field · anything that is no zoom step to 100 (`codec`).
+    // ADR-0596
+    pub zoom_percent: Zoom,
 }
 
 /// In the file the `"kind"` string and the tab fields (`active_tab` · `tabs`) lie flat in the window entry. A `kind` this version does not know (including `"tree"` of the tree window ADR-0225 removed) makes the read skip only that window (`codec`).

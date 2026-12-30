@@ -206,7 +206,7 @@ pub(crate) fn resolve_place(
     land(label, bounds, monitors, fallback).map(|landing| (bounds, landing))
 }
 
-/// Widen and pull in (TRD S26-window-chrome §7-7 · D14) — when the window is opened and when its minimum width grows (`pc::chrome::book`): if the normal placement `bounds` is narrower than the minimum width `min_w` the web reported (logical inner px), widen it to that width; if the widened window's visible right edge goes past the right of the work area `work` (the work area of the monitor the window sits on — physical px · `scale` = that window's scale factor), pull it into the work area; if the work area is narrower than the window, put the visible left edge at its left end (R20). `frame` = outer width − inner width (physical px — a window with the OS frame removed keeps an invisible resize border). Visible edge = inward from the outer edge by one side of that border (`frame` / 2 — tao 0.35.3 puts the same thickness on left and right · `calculate_insets_for_dpi`), so with outer edges aligned the visible window sits that far (about 8 px at 100 %) from the work-area edge.
+/// Widen and pull in (TRD S26-window-chrome §7-7 · D14) — when the window is opened and when its minimum width grows (`pc::chrome::book`): if the normal placement `bounds` is narrower than the minimum width `min_w` the web reported (logical inner px), widen it to that width; if the widened window's visible right edge goes past the right of the work area `work` (the work area of the monitor the window sits on — physical px · `scale` = that window's scale factor), pull it into the work area; if the work area is narrower than the window, put the visible left edge at its left end (R20). The caller cuts `min_w` to the work area first ([`min_in_work_area`]). `frame` = outer width − inner width (physical px — a window with the OS frame removed keeps an invisible resize border). Visible edge = inward from the outer edge by one side of that border (`frame` / 2 — tao 0.35.3 puts the same thickness on left and right · `calculate_insets_for_dpi`), so with outer edges aligned the visible window sits that far (about 8 px at 100 %) from the work-area edge.
 /// With nothing to widen it returns as is — even a placement straddling off-screen is not moved (not widen-and-pull's job). Height · vertical position are left alone. A scale factor that is not a finite positive number only widens, no pull.
 // ADR-0303
 pub(crate) fn fit_min_width(
@@ -235,7 +235,7 @@ fn pull_x(x: f64, w: f64, work: MonitorArea, side: f64) -> f64 {
     x.min(max_x).max(min_x)
 }
 
-// ── The settings window (rules: ADR-0587) ──
+// ── Whole in the work area: the settings window, and the minimum of every window (rules: ADR-0587) ──
 //
 // `work` = the work area it goes to, with that monitor's scale; `frame` = [`Desk::frame`] in physical px there.
 
@@ -274,8 +274,12 @@ fn whole_in(bounds: WindowBounds, work: MonitorArea, frame: (f64, f64)) -> Windo
     .unwrap_or(bounds)
 }
 
-/// The minimum of a settings window, cut to its work area: a larger one would keep the window from ever being whole.
-pub(crate) fn settings_min(min: (f64, f64), work: MonitorArea, frame: (f64, f64)) -> (f64, f64) {
+/// The minimum of a window, cut to its work area: a larger one would keep the window from ever being whole.
+pub(crate) fn min_in_work_area(
+    min: (f64, f64),
+    work: MonitorArea,
+    frame: (f64, f64),
+) -> (f64, f64) {
     if !work.usable() {
         return min;
     }
@@ -283,7 +287,7 @@ pub(crate) fn settings_min(min: (f64, f64), work: MonitorArea, frame: (f64, f64)
     (min.0.min(max_w), min.1.min(max_h))
 }
 
-/// [`fit_min_width`] for a settings window: grows it to `min` ([`settings_min`]'s) in both directions, and a window that grew is whole in the work area. One that is large enough is not touched.
+/// [`fit_min_width`] for a settings window: grows it to `min` ([`min_in_work_area`]'s) in both directions, and a window that grew is whole in the work area. One that is large enough is not touched.
 pub(crate) fn fit_settings_min(
     bounds: WindowBounds,
     min: (f64, f64),
@@ -637,6 +641,20 @@ pub(crate) mod tests {
         );
     }
 
+    // ADR-0596: at 500% the title row alone asks for more than a monitor of 1280 px is wide.
+    #[test]
+    fn a_minimum_wider_than_the_work_area_is_cut_so_the_widened_window_is_whole() {
+        let work = monitor(0, 0, 1920, 1008, 1.5);
+        let frame = (24.0, 14.0);
+        let min = min_in_work_area((1625.0, 350.0), work, frame);
+        assert_eq!(min, (1280.0, 350.0));
+        assert_eq!(
+            fit_min_width(rect(300.0, 100.0, 1000.0, 500.0), min.0, work, frame.0),
+            rect(-12.0, 100.0, 1280.0, 500.0),
+            "both visible edges on those of the work area"
+        );
+    }
+
     #[test]
     fn a_window_left_of_the_work_area_is_pulled_to_the_visible_left_edge() {
         assert_eq!(
@@ -934,7 +952,7 @@ pub(crate) mod tests {
     #[test]
     fn a_settings_window_under_its_minimum_grows_both_ways_and_is_pulled_in() {
         let frame = (16.0, 9.0);
-        let min = settings_min((580.0, 480.0), WORK, frame);
+        let min = min_in_work_area((580.0, 480.0), WORK, frame);
         assert_eq!(min, (580.0, 480.0));
         assert_eq!(
             fit_settings_min(rect(1700.0, 900.0, 325.0, 300.0), min, WORK, frame),
@@ -949,7 +967,7 @@ pub(crate) mod tests {
         assert_eq!(fit_settings_min(off, min, WORK, frame), off);
 
         let tiny = monitor(0, 0, 500, 400, 1.0);
-        let min = settings_min((580.0, 480.0), tiny, frame);
+        let min = min_in_work_area((580.0, 480.0), tiny, frame);
         assert_eq!(min, (500.0, 399.0));
         assert_eq!(
             fit_settings_min(rect(40.0, 40.0, 325.0, 300.0), min, tiny, frame),
@@ -968,7 +986,7 @@ pub(crate) mod tests {
             let placed = place_settings_window(Asking::Nowhere, (100.0, 100.0), &desk).unwrap();
             let work = desk.displays[0].work;
             let frame = desk.frame_at(work.scale);
-            let min = settings_min(SETTINGS_WINDOW_MIN, work, frame);
+            let min = min_in_work_area(SETTINGS_WINDOW_MIN, work, frame);
             assert_eq!(fit_settings_min(placed, min, work, frame), placed);
         }
     }

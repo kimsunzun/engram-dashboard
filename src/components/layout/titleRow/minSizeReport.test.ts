@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const invokeMock = vi.hoisted(() => vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => undefined))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (cmd: string, args?: unknown) => invokeMock(cmd, args) }))
 
+import { ZOOM_BOX } from '../zoomBoxPlace'
 import {
   __resetMinSizeReportForTest,
   MIN_SIZE_ATTEMPT_TIMEOUT_MS,
@@ -278,25 +279,32 @@ describe('reportMinWindowSize', () => {
 // ADR-0578 — the shell takes window px.
 describe('the window zoom', () => {
   it.each([
-    [-3, { width: 189, height: 41 }],
-    [-1, { width: 271, height: 59 }],
-    [0, { width: 325, height: 70 }],
-    [1, { width: 390, height: 84 }],
-    [6, { width: 971, height: 210 }],
-  ])('level %i: the size goes out times the factor, rounded up', async (level, want) => {
-    report({ width: 325, height: 70 }, 1.2 ** level)
+    [67, { width: 218, height: 47 }],
+    [90, { width: 293, height: 63 }],
+    [100, { width: 325, height: 70 }],
+    [125, { width: 407, height: 88 }],
+    [500, { width: 1625, height: 350 }],
+  ])('zoom %i: the size goes out times the factor, rounded up', async (percent, want) => {
+    report({ width: 325, height: 70 }, percent / 100)
     await flush()
     expect(sent()).toEqual([want])
   })
 
+  // ADR-0596
+  it.each([25, 33, 50])('zoom %i: never less than the zoom box takes', async percent => {
+    report({ width: 325, height: 70 }, percent / 100)
+    await flush()
+    expect(sent()).toEqual([ZOOM_BOX])
+  })
+
   it('the same page size goes out again after a zoom step', async () => {
-    for (const zoom of [1, 1.2, 1.2, 1]) {
+    for (const zoom of [1, 1.25, 1.25, 1]) {
       report({ width: 300, height: 60 }, zoom)
       await flush()
     }
     expect(sent()).toEqual([
       { width: 300, height: 60 },
-      { width: 360, height: 72 },
+      { width: 375, height: 75 },
       { width: 300, height: 60 },
     ])
   })
@@ -309,9 +317,9 @@ describe('the window zoom', () => {
     await flush()
     expect([sent(), settled]).toEqual([[], false])
     const answer = holdNext()
-    report({ width: 310, height: 60 }, 1.2)
+    report({ width: 312, height: 60 }, 1.25)
     await flush()
-    expect([sent(), settled]).toEqual([[{ width: 372, height: 72 }], false])
+    expect([sent(), settled]).toEqual([[{ width: 390, height: 75 }], false])
     await answer()
     expect(settled).toBe(true)
   })

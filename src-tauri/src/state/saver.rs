@@ -787,6 +787,7 @@ impl<S: SnapshotSource, F: StateFiles, C: SaverClock> Saver<S, F, C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::zoom::Zoom;
     use crate::state::schema::{Bounds, TabStrip, WindowEntry, WindowKind};
     use std::sync::atomic::{AtomicU64, AtomicUsize};
     use std::sync::Mutex;
@@ -840,7 +841,7 @@ mod tests {
                     h: 600.0,
                 }),
                 maximized: false,
-                zoom_level: 0,
+                zoom_percent: Zoom::default(),
             }]))
         }
     }
