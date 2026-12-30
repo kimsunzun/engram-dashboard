@@ -23,6 +23,7 @@ import { isNoAnswer, reasonCode } from '../../lib/refusalCode'
 import { invalidateLibrary, putAgentPresetsView, refreshAgentPresets } from '../../slots/library/libraryQueries'
 import { installLibraryViewStore, refreshLibraryViewStates } from '../../slots/library/libraryViewStore'
 import { useConfirm } from '../ui/ConfirmDialog'
+import { useCloseHold } from '../window/lightWindow'
 import { sendRelink, usePresetAdding, type AgentAttach, type PresetAdding, type PresetAddingInput, type RelinkSent } from './AddItemsPopover'
 import { BUILT_IN_DEFAULT } from './agentTarget'
 import type { AgentTargetEdits } from './AgentTargetEditor'
@@ -190,6 +191,8 @@ export function useAgentPresetEdits({
     queue.current = done.catch(() => undefined)
     return done
   }
+  // ADR-0591: a light window waits for what is queued, and stays open when a line about it has to be read.
+  const hold = useCloseHold()
   const confirm = useConfirm()
   // The add routes' result line goes at the next edit (`usePresetAdding`, below).
   const dismissResult = useRef<() => void>(() => {})
@@ -235,9 +238,16 @@ export function useAgentPresetEdits({
    * Queues one edit after the ones before it. Its answer is put into the cache; a failure reads the agent (and, after a stale root
    * generation, the library status) again and resolves its `failLine` — or, once the edit was sent and got no answer, that it may
    * have been made — written on the editor's line too unless `quiet`. `press`
-   * false = a press that moves nothing (`reorder` judges it), which leaves the lines as they are.
+   * false = a press that moves nothing (`reorder` judges it), which leaves the lines as they are. `partly` = the answer has a line
+   * to read though the edit went through.
    */
-  const send = <T,>(step: Step<T>, failLine: (e: unknown) => string, quiet = false, press = true): Promise<Sent<T>> => {
+  const send = <T,>(
+    step: Step<T>,
+    failLine: (e: unknown) => string,
+    quiet = false,
+    press = true,
+    partly: (value: T) => boolean = () => false,
+  ): Promise<Sent<T>> => {
     if (press) pressed()
     const run = async (): Promise<Sent<T>> => {
       let view = now.current
@@ -269,7 +279,9 @@ export function useAgentPresetEdits({
         return { ok: false, line }
       }
     }
-    return enqueue(run)
+    const sent = enqueue(run)
+    hold(sent.then(s => (s.ok ? !partly(s.value) : s.line === null)))
+    return sent
   }
 
   // The add routes show the outcome on their own result line (`usePresetAdding`). `after` is read when the attach's turn comes and
@@ -293,6 +305,8 @@ export function useAgentPresetEdits({
       },
       e => t('agentPresetsEdit.attachFailed', { why: editWhy(e) }),
       true,
+      true,
+      ({ skipped }) => skipped !== null,
     )
     return sent.ok ? sent.value : sent.line === null ? { applied: 0, skipped: null } : { failed: sent.line }
   }
@@ -405,7 +419,7 @@ export function useAgentPresetEdits({
       //   (`stale`).
       relink: (from, to, mounts) => {
         pressed()
-        return enqueue(async () => {
+        const relinked = enqueue(async () => {
           let sent: RelinkSent
           try {
             sent = await sendRelink(from, to, mounts)
@@ -425,6 +439,8 @@ export function useAgentPresetEdits({
           }
           return sent
         })
+        hold(relinked.then(() => true, () => false))
+        return relinked
       },
     },
   })

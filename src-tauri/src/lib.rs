@@ -15,11 +15,13 @@ mod file_hooks;
 mod fnv1a;
 // The user's keybindings file — stored, checked against the disk and broadcast; rows are the frontend's (ADR-0528).
 pub mod keybindings;
-// The launch-block window — the reasons of the last refused screen launch per agent, the show decision and the window ledger.
+// The launch-block window — the reasons of the last refused screen launch per agent, the show decision and what its window shows.
 pub mod launch_block;
 pub mod layout;
 // How the shell reads a library path — one rule for the library screens' state and the preset drafts.
 mod library_path;
+// The small windows with one content — one per key, their ledger, their close and their place (ADR-0591).
+pub mod light_window;
 // The parts only a phone has (ADR-0551).
 #[cfg(mobile)]
 mod mobile;
@@ -55,6 +57,8 @@ pub mod view_commands;
 mod webview_env;
 // What a webview is told about its own window — the window facts (ADR-0296) and its role.
 pub mod window_facts;
+// The first sizes of windows, by name.
+pub mod window_size;
 
 /// Runs the app until the process ends.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

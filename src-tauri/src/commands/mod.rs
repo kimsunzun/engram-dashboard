@@ -3,7 +3,7 @@ pub mod daemon_link;
 // ADR-0528: `keybindings_get` · `keybindings_write` and the `keybindings:changed` notification.
 pub mod keybindings;
 pub mod layout;
-// The daemon reads of the launch-block window's show decision (`crate::launch_block`).
+// The daemon reads of the launch-block window's show decision, and the push of what it shows (`crate::launch_block`).
 pub mod launch_block;
 // ADR-0428: the library view-state notices, the find-and-focus report (`slot_focus_report` · `view_states`) and the library
 //   screen's one invoke onto the shell table (`library_screen_command`).

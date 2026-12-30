@@ -19,6 +19,7 @@ use crate::layout::apply::{self, ShowSlotError, SlotShown, TargetError};
 use crate::layout::find_focus::Wanted;
 use crate::layout::library_view;
 use crate::layout::{LayoutState, SlotContent};
+use crate::light_window::Asker;
 
 /// The handler of `agentPresets.showBlocked` — async (daemon reads), so not [`blocking_handler`]; the body runs inside the
 /// future, as in [`SpawnInto`].
@@ -39,7 +40,7 @@ impl CommandHandler for ShowBlocked {
 }
 
 // ADR-0302 decision 5: an LLM's show request never takes the foreground (`focus` false); no anchor — the bus has no row rectangle,
-//   so the window opens at its default place.
+//   so the window opens over the middle of main.
 async fn verb_show_blocked(
     ports: &ShellPorts,
     args: AgentPresetsShowBlockedArgs,
@@ -47,7 +48,7 @@ async fn verb_show_blocked(
     let agent = agent_arg("agent", &args.agent)?;
     let shown = ports
         .launch_blocks
-        .show(&agent.to_string(), None, false)
+        .show(&agent.to_string(), &Asker::default())
         .await
         .map_err(show_blocked_error)?;
     Ok(AgentPresetsShowBlockedOk {

@@ -288,7 +288,7 @@ pub(crate) fn build_spare_window(app: &AppHandle, label: &str) -> Result<Webview
     build_window(app, label, None, false, 0)
 }
 
-pub(crate) const POPOUT_DEFAULT_SIZE: (f64, f64) = (720.0, 500.0);
+pub(crate) const POPOUT_DEFAULT_SIZE: (f64, f64) = crate::window_size::WindowSize::Normal.logical();
 
 // A docking new window (window port `open_at`): if `at` straddles a monitor, give the builder the first place and re-apply it exactly after building (position first — reason at the head of [`placement::place`] · [`build_runtime_window`]); otherwise the label's staircase place; absent or unusable size → default. `activate` = built receiving focus (else raise-only show — `first_paint::hold_built`); `opened` = when the window port began opening.
 // TRD S21-slot-docking §3-9 「`open_at` (handed-over label)」 · 「fallback」
@@ -383,7 +383,7 @@ fn build_window(
 /// (title, size, place, focus, frame — it runs after the finish, so it may override the frame the finish chose), always
 /// hidden. `Err` from `configure` builds nothing.
 // Always built hidden — do not give the builder `visible(true)` (head of `crate::pc::windows::first_paint` — first-frame bleed-through).
-// ADR-0460 decision 2: the one builder of every runtime window (fresh pop-outs, spares, restore `open_hidden`, restored pop-outs, launch-block windows) — a new builder that bypasses it escapes the re-check ([`keep_if_ui`]) and can keep Close windows from reaching `Absent`.
+// ADR-0460 decision 2: the one builder of every runtime window (fresh pop-outs, spares, restore `open_hidden`, restored pop-outs, light windows) — a new builder that bypasses it escapes the re-check ([`keep_if_ui`]) and can keep Close windows from reaching `Absent`.
 // ADR-0283
 pub(crate) fn build_runtime_webview<'a>(
     app: &'a AppHandle,

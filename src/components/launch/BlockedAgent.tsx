@@ -95,7 +95,7 @@ function useAnsweredSince(agentId: string, since: number): boolean {
 export function ShellReasons({ reasons }: { reasons: BlockView['reasons'] }) {
   if (reasons.length === 0) return null
   return (
-    // The problem list's cap: past it the lines scroll, so the editor below keeps its room in the fixed-size window.
+    // The problem list's cap: past it the lines scroll, so the editor below keeps its room.
     <ul
       data-launch-blocked-reasons=""
       style={{ margin: 0, paddingLeft: 18, flexShrink: 0, maxHeight: PROBLEM_LIST_MAX_HEIGHT, overflowY: 'auto' }}

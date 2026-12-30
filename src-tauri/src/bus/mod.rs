@@ -1497,7 +1497,7 @@ pub struct ShellPorts {
     /// The library view-state notices (`library-view:updated` · `library-views:selection` · `library-views:collapse` · `agent-presets:collapse`)
     /// — same events as the Tauri focus report path.
     pub view_events: Arc<dyn ViewStateEvents>,
-    /// The launch-block window's show decision and window ledger — **the same instance** as the human path (`show_launch_blocked`)
+    /// The launch-block window's show decision — **the same instance** as the human path (`show_launch_blocked`)
     /// and the `Destroyed` arm.
     pub launch_blocks: Arc<LaunchBlocks>,
 }

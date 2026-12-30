@@ -17,8 +17,9 @@ function read(path: string): string {
 
 /** What a phone's shell does not have. */
 const PC_ONLY: Record<string, string> = {
-  close_launch_blocked: 'the window of refused starts is never opened',
+  close_light_window: 'no light window is ever opened',
   launch_blocked_view: 'the window of refused starts is never opened',
+  light_window_view: 'no light window is ever opened',
   discover_daemon: 'called only for a daemon on this machine',
   draft_quit_cancel: 'the quit question is not mounted',
   draft_quit_held: 'the quit question is not mounted',
@@ -27,6 +28,7 @@ const PC_ONLY: Record<string, string> = {
   os_reveal: 'no caller',
   read_daemon_info: 'called only for a daemon on this machine',
   report_max_button_rect: 'no window buttons are drawn',
+  settle_light_window_close: 'no light window is ever opened',
 }
 
 /** What only a phone's shell has. */

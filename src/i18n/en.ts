@@ -771,8 +771,13 @@ export const en = {
     blockUnknown: 'refused ({code})',
   },
   // The launch-block window (`src/pages/LaunchBlockedPage.tsx`) — its reasons are `launch.*` lines.
+  // The small windows with one content (`pages/LightWindowPage.tsx`).
+  lightWindow: {
+    readFailed: 'Could not read what this window shows.',
+  },
   launchBlocked: {
     title: 'Launch blocked',
+    windowTitle: 'Launch blocked - {agent}',
     close: 'Close',
     readFailed: 'Could not read why the launch was blocked.',
   },

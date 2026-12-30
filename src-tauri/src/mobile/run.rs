@@ -12,7 +12,7 @@ use tauri::{AppHandle, Manager, RunEvent, WebviewWindowBuilder, WindowEvent, Wry
 
 use super::answers::DEVICE_SCRIPT;
 use super::starts::Starts;
-use super::window::{NoBlockWindows, OneWindow, OneWindowRestore, PhoneWindow, Shown};
+use super::window::{NoLightWindows, OneWindow, OneWindowRestore, PhoneWindow, Shown};
 use crate::data_layout::DataLayout;
 use crate::layout::MAIN_WINDOW_LABEL;
 use crate::preset_drafts::PresetDrafts;
@@ -93,7 +93,7 @@ fn start(
             link: |rt: &tokio::runtime::Handle, _| phone_link.parts(rt),
             windows: Arc::new(OneWindow),
             window_control: Arc::new(PhoneWindow { shown }),
-            block_windows: Arc::new(NoBlockWindows),
+            light_windows: Arc::new(NoLightWindows),
             // Nothing quits a phone app from inside, so no quit is ever held.
             held_quit: crate::commands::preset_drafts::HeldQuit {
                 go_on: Arc::new(|| {}),

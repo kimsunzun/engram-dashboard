@@ -19,7 +19,7 @@ vi.mock('../api/clientFactory', () => ({
 }))
 
 // Models Tauri's targets: a listener registered with `target` hears only emits to that label; one without hears every emit.
-const LABEL = 'launch-blocked-1'
+const LABEL = 'light-0a1b2c3d-1'
 const shell = vi.hoisted(() => ({
   invoke: vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => undefined),
   listeners: [] as { event: string; target?: string; handler: (e: { payload: unknown }) => void }[],
@@ -49,7 +49,7 @@ import { __resetRegistryForTest } from '../commands/registry'
 import { PROBLEM_LIST_MAX_HEIGHT } from '../components/preset/ProblemList'
 import { resetAgentPresetsCollapseForTest } from '../slots/agent-presets/agentPresetsCollapse'
 import { clearLibraryQueriesForTest } from '../slots/library/libraryQueries'
-import LaunchBlockedPage from './LaunchBlockedPage'
+import LightWindowPage from './LightWindowPage'
 
 const AGENT = 'bbbbbbbb-0000-4000-8000-000000000002'
 const OTHER = 'cccccccc-0000-4000-8000-000000000003'
@@ -100,8 +100,11 @@ const ATTACHED_VIEW: PresetGetOk = {
   agents: 1,
 }
 
-function emitTo(label: string, payload: unknown): void {
-  for (const l of shell.listeners.filter(l => l.event === 'launch-blocked:updated' && (l.target === undefined || l.target === label))) {
+/** What the shell says the window is. */
+const LIGHT_VIEW = { key: { kind: 'launch-blocked', agent: AGENT }, closing: null }
+
+function emitTo(label: string, payload: unknown, event = 'launch-blocked:updated'): void {
+  for (const l of shell.listeners.filter(l => l.event === event && (l.target === undefined || l.target === label))) {
     l.handler({ payload })
   }
 }
@@ -120,7 +123,7 @@ async function advance() {
 }
 
 async function mount() {
-  const rendered = render(<LaunchBlockedPage />)
+  const rendered = render(<LightWindowPage />)
   await advance()
   return rendered
 }
@@ -148,6 +151,7 @@ beforeEach(() => {
   shell.listeners.length = 0
   shell.invoke.mockReset()
   shell.invoke.mockImplementation(async (cmd, args) => {
+    if (cmd === 'light_window_view') return LIGHT_VIEW
     if (cmd === 'launch_blocked_view') return view
     if (cmd === 'view_states') {
       return {
@@ -181,7 +185,11 @@ describe('LaunchBlockedPage — boot', () => {
     daemon.attach.mockImplementation(() => new Promise<void>(resolve => (attached = resolve)))
     let viewReply: (v: unknown) => void = () => {}
     shell.invoke.mockImplementation(async (cmd: string) =>
-      cmd === 'launch_blocked_view' ? new Promise(resolve => (viewReply = resolve)) : undefined,
+      cmd === 'light_window_view'
+        ? LIGHT_VIEW
+        : cmd === 'launch_blocked_view'
+          ? new Promise(resolve => (viewReply = resolve))
+          : undefined,
     )
     await mount()
     expect(daemon.attach).toHaveBeenCalled()
@@ -202,11 +210,12 @@ describe('LaunchBlockedPage — boot', () => {
     expect(screen.getByRole('region', { name: 'Presets of reviewer' })).toBeTruthy()
     expect(calls('agent.presets')).toEqual([['agent.presets', { target: AGENT }]])
     expect(calls('agent.launchBlocks')).toEqual([['agent.launchBlocks', { target: AGENT }]])
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Launch blocked')
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Launch blocked - reviewer')
   })
 
   it('says so when its view cannot be read, shows no editor and still reports its first paint', async () => {
     shell.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'light_window_view') return LIGHT_VIEW
       if (cmd === 'launch_blocked_view') throw new Error('not a block window')
       return undefined
     })
@@ -219,8 +228,8 @@ describe('LaunchBlockedPage — boot', () => {
 
   // The problem list cuts its lines at the window's width, and here that cut the reason, which stands last.
   it('lets every line of the editor\'s problem list wrap', async () => {
-    const { container } = await mount()
-    const classes = (container.firstElementChild as HTMLElement).className.split(' ')
+    await mount()
+    const classes = document.querySelector('.launch-blocked')!.className.split(' ')
     expect(classes).toEqual(
       expect.arrayContaining(['[&_[data-problem-list]_:is(p,button)]:whitespace-normal', '[&_[data-problem-list]_:is(p,button)]:wrap-anywhere']),
     )
@@ -230,9 +239,9 @@ describe('LaunchBlockedPage — boot', () => {
   it("draws its text in the theme's text colour, the × included", async () => {
     const { container } = await mount()
     expect((container.firstElementChild as HTMLElement).style.color).toBe('var(--text)')
-    // The shared icon button names its own colour (`uiParts.css`), so nothing here may be inline.
-    expect(screen.getByRole('button', { name: 'Close' }).className.split(' ')).toContain('ui-icon-button')
-    expect(screen.getByRole('button', { name: 'Close' }).style.color).toBe('')
+    // The window button names its own colour by class, so nothing here may be inline.
+    expect(screen.getByRole('button', { name: 'Close window' }).className.split(' ')).toContain('text-[color:var(--caption-fg)]')
+    expect(screen.getByRole('button', { name: 'Close window' }).style.color).toBe('')
     expect(screen.getByRole('heading', { level: 1 }).style.color, 'inherits the root colour').toBe('')
   })
 })
@@ -351,7 +360,7 @@ describe('LaunchBlockedPage — the agent it shows', () => {
     await mount()
     expect(calls('agent.presets')).toHaveLength(1)
     act(() => {
-      emitTo('launch-blocked-2', { ...view, revision: 9, agent_id: OTHER })
+      emitTo('light-0a1b2c3d-2', { ...view, revision: 9, agent_id: OTHER })
       emitTo(LABEL, { ...view, revision: 3 })
       emitTo(LABEL, { ...view, revision: 2, agent_id: OTHER })
     })
@@ -364,7 +373,9 @@ describe('LaunchBlockedPage — the agent it shows', () => {
   it('reads after its listener is registered and keeps a push newer than the late read', async () => {
     let answer: (v: unknown) => void = () => {}
     shell.invoke.mockImplementation((cmd: string) =>
-      cmd === 'launch_blocked_view' ? new Promise(resolve => (answer = resolve)) : Promise.resolve(undefined),
+      cmd === 'launch_blocked_view'
+        ? new Promise(resolve => (answer = resolve))
+        : Promise.resolve(cmd === 'light_window_view' ? LIGHT_VIEW : undefined),
     )
     await mount()
     expect(shellCalls('launch_blocked_view')).toHaveLength(1)
@@ -424,7 +435,7 @@ describe("LaunchBlockedPage — the editor's no-card mode", () => {
 })
 
 describe('LaunchBlockedPage — closing', () => {
-  const closes = () => shellCalls('close_launch_blocked').length
+  const closes = () => shellCalls('close_light_window').length
 
   it("the editor's root takes the focus when it first shows — no re-read for it — and Esc there closes the window", async () => {
     await mount()
@@ -449,6 +460,7 @@ describe('LaunchBlockedPage — closing', () => {
 
   it("the page's root holds the focus when the view cannot be read", async () => {
     shell.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'light_window_view') return LIGHT_VIEW
       if (cmd === 'launch_blocked_view') throw new Error('not a block window')
       return undefined
     })
@@ -460,7 +472,7 @@ describe('LaunchBlockedPage — closing', () => {
 
   it('closes through the shell with × and with Esc; another key does not', async () => {
     await mount()
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Close window' }))
     fireEvent.keyDown(window, { key: 'Escape' })
     fireEvent.keyDown(window, { key: 'Enter' })
     expect(closes()).toBe(2)
@@ -489,6 +501,112 @@ describe('LaunchBlockedPage — closing', () => {
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(closes()).toBe(0)
+  })
+
+  // ADR-0591 decision 7: these run the real edits of the editor in the window.
+  describe('waits for what was sent', () => {
+    const ask = (n: number) => act(() => emitTo(LABEL, { ask: n }, 'light-window:close'))
+    const settled = () => shellCalls('settle_light_window_close').map(([, args]) => args)
+
+    /** Holds the daemon's answer to `name`. */
+    function holdBack(name: string) {
+      const answer = daemon.busCommand.getMockImplementation()!
+      let reply: { resolve: (v: unknown) => void; reject: (e: unknown) => void } | null = null
+      daemon.busCommand.mockImplementation((n, args) =>
+        n === name ? new Promise((resolve, reject) => (reply = { resolve, reject })) : answer(n, args),
+      )
+      return {
+        resolve: async (v: unknown) => {
+          await act(async () => reply!.resolve(v))
+          await advance()
+        },
+        reject: async (e: unknown) => {
+          await act(async () => reply!.reject(e))
+          await advance()
+        },
+      }
+    }
+
+    it('closes at once with nothing on its way; another window is not asked', async () => {
+      await mount()
+      act(() => emitTo('light-0a1b2c3d-2', { ask: 1 }, 'light-window:close'))
+      await advance()
+      expect(settled()).toEqual([])
+      ask(2)
+      await advance()
+      expect(settled()).toEqual([{ ask: 2, close: true }])
+    })
+
+    it('a preset on its way out: the window closes after the answer', async () => {
+      await mount()
+      const detach = holdBack('agent.detachPreset')
+      fireEvent.click(within(row('review.yaml')).getByRole('button', { name: 'Remove review.yaml' }))
+      await advance()
+      expect(calls('agent.detachPreset')).toHaveLength(1)
+      ask(1)
+      await advance()
+      expect(settled()).toEqual([])
+      await detach.resolve({ ...agentView(AGENT, 'reviewer'), presets: [] })
+      expect(settled()).toEqual([{ ask: 1, close: true }])
+    })
+
+    it('an edit that fails keeps the window open with its line; the next close asks again', async () => {
+      await mount()
+      const detach = holdBack('agent.detachPreset')
+      fireEvent.click(within(row('review.yaml')).getByRole('button', { name: 'Remove review.yaml' }))
+      await advance()
+      ask(1)
+      await detach.reject(new Error('disk full'))
+      expect(settled()).toEqual([{ ask: 1, close: false }])
+      expect(document.body.textContent).toContain('disk full')
+      ask(2)
+      await advance()
+      expect(settled()).toEqual([
+        { ask: 1, close: false },
+        { ask: 2, close: true },
+      ])
+    })
+
+    it.each([
+      ['goes through', true],
+      ['fails', false],
+    ])('a working-folder change that %s', async (_how, done) => {
+      await mount()
+      const change = holdBack('agent.setWorkspace')
+      const field = screen.getByDisplayValue(/D:.work/)
+      fireEvent.change(field, { target: { value: 'D:/other' } })
+      fireEvent.keyDown(field, { key: 'Enter' })
+      await advance()
+      expect(calls('agent.setWorkspace')).toHaveLength(1)
+      ask(1)
+      await advance()
+      expect(settled()).toEqual([])
+      if (done) await change.resolve({})
+      else await change.reject(new Error('no such folder'))
+      expect(settled()).toEqual([{ ask: 1, close: done }])
+    })
+
+    it('a folder typed and not sent holds nothing, and Esc in the field gives the typing up first', async () => {
+      await mount()
+      const field = screen.getByDisplayValue(/D:.work/)
+      field.focus()
+      fireEvent.change(field, { target: { value: 'D:/oth' } })
+      fireEvent.keyDown(field, { key: 'Escape' })
+      expect(closes()).toBe(0)
+      fireEvent.change(field, { target: { value: 'D:/oth' } })
+      ask(1)
+      await advance()
+      expect(settled()).toEqual([{ ask: 1, close: true }])
+    })
+
+    it('a close asked before the page listened stands in its view', async () => {
+      const answer = shell.invoke.getMockImplementation()!
+      shell.invoke.mockImplementation(async (cmd, args) =>
+        cmd === 'light_window_view' ? { ...LIGHT_VIEW, closing: { ask: 7 } } : answer(cmd, args),
+      )
+      await mount()
+      expect(settled()).toEqual([{ ask: 7, close: true }])
+    })
   })
 
   it('a press outside the editor, or the window losing its focus, leaves it open', async () => {

@@ -1,6 +1,7 @@
 //! The launch-block window's shell side: the reasons the shell keeps from each agent's last refused launch
 //! made on the screen, the decision of the explicit show request `agentPresets.showBlocked` (bus) · `show_launch_blocked`
-//! (the webview's human path), and the one-window-per-agent ledger of the block windows.
+//! (the webview's human path), and what each block window shows. The window itself is a light window (`crate::light_window`): one
+//! per agent, opened, brought forward and closed there.
 //!
 //! - **Who writes the reasons**: only the webview's activation carrier (`commands::agent::forward_daemon_command`) through
 //!   [`LaunchBlockedReasons::observe`]. An LLM's or the CLI's launch (`agent.spawn` on the daemon bus, the shell bus
@@ -10,17 +11,11 @@
 //!   and the `shell` agent-list port when the daemon shows the agent running — a refusal of a launch sent before that is
 //!   dropped, not kept ([`LaunchBlockedReasons::observe`]).
 //! - **Nothing opens by itself**: a refused launch only records; a window opens only on an explicit show request.
-//! - **At most one window per agent**: the show requests of one agent run one at a time ([`LaunchBlocks::show`]), so a
-//!   second request finds the first one's window and reuses it. The entry leaves on × · Esc and on the window's `Destroyed`
-//!   ([`LaunchBlocks::forget_window`]), when a reuse finds its window gone ([`BlockWindowHost::raise`] answers `false` — a fresh
-//!   window replaces it), on a [`BlockedShown::NoWindow`] answer (the window is closed), or when its build fails.
 //! - **Reasons are codes + args** (PRD R49): the rows go to the window and to the caller as the daemon sent them — the
 //!   shell reads none of their fields (ADR-0270 — it does not know the agent crate's row type).
 // ADR-0446 · ADR-0348
 
 use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use engram_dashboard_base::sync;
@@ -28,23 +23,10 @@ use engram_dashboard_protocol::{AgentCommand, AgentEvent};
 use serde_json::Value;
 
 use crate::daemon_client::protocol_state::CommandFailure;
-
-/// The label prefix of every block window — the `Destroyed` arm and the close invoke recognise a block window by it, and
-/// `capabilities/launch-blocked.json` grants these windows their IPC by the same glob (change them together).
-pub const BLOCK_LABEL_PREFIX: &str = "launch-blocked-";
-
-/// The page of a block window (`src/pages/LaunchBlockedPage.tsx`, picked in `src/main.tsx` before the app root).
-pub const BLOCK_WINDOW_URL: &str = "index.html#/launch-blocked";
+use crate::light_window::{Asker, LightShown, LightTurn, LightWindowKey, LightWindows, PortFuture};
 
 /// The event a reused block window receives with its new [`BlockView`] (`LaunchBlockedPage.tsx` listens to it).
 pub const EVT_BLOCK_VIEW: &str = "launch-blocked:updated";
-
-/// The logical size of a block window — room for the agent's preset editor (problem list, working folder, presets).
-pub const BLOCK_WINDOW_SIZE: (f64, f64) = (420.0, 520.0);
-
-pub fn is_block_label(label: &str) -> bool {
-    label.starts_with(BLOCK_LABEL_PREFIX)
-}
 
 // ── Reasons of the last refused screen launch ────────────────────────────────────────────────
 
@@ -189,8 +171,6 @@ impl LaunchBlockedReasons {
 
 // ── Ports ──────────────────────────────────────────────────────────────────────────────────
 
-pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
 /// A daemon read failed — the daemon's own `code` + `args` (`Refused`), or no daemon answer that reads (`Unreachable` ·
 /// `Unreadable`).
 #[derive(Debug, Clone, PartialEq)]
@@ -230,59 +210,8 @@ pub trait BlockedSource: Send + Sync {
     ) -> PortFuture<'a, Result<Attachments, SourceRefusal>>;
 }
 
-/// The row a request is anchored to — its rectangle in window px of the calling window's client area
-/// (`getBoundingClientRect` of the agent tree row times the window's zoom, ADR-0578).
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
-#[ts(export)]
-pub struct BlockAnchor {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
-
-impl BlockAnchor {
-    /// Outside input (the webview): four finite numbers, the size not negative.
-    pub fn checked(self) -> Result<Self, String> {
-        let finite = [self.x, self.y, self.w, self.h]
-            .iter()
-            .all(|v| v.is_finite());
-        if finite && self.w >= 0.0 && self.h >= 0.0 {
-            Ok(self)
-        } else {
-            Err(format!(
-                "anchor must be four finite numbers with a size not below 0, got {self:?}"
-            ))
-        }
-    }
-}
-
-/// One block window to build.
-#[derive(Debug, Clone, PartialEq)]
-pub struct OpenBlockWindow {
-    pub label: String,
-    pub agent_name: String,
-    /// The anchor and the label of the window it is measured in; `None` = the default place (centred on main).
-    pub anchor: Option<(String, BlockAnchor)>,
-    /// `true` = a person asked (activated when shown); `false` = an LLM asked — shown without taking the foreground
-    /// (ADR-0302 decision 5).
-    pub focus: bool,
-}
-
-/// The OS-window side. Real one = `pc::windows::block_window::TauriBlockWindows`.
-pub trait BlockWindowHost: Send + Sync {
-    /// ADR-0447: `Err` = no UI (its text is the refusal).
-    fn require_ui(&self) -> Result<(), String>;
-    /// Builds the window hidden and holds it for its first paint. `Err` = no window was left behind.
-    fn open(&self, request: &OpenBlockWindow) -> Result<(), String>;
-    /// Brings block window `label` forward (`focus` as in [`OpenBlockWindow::focus`]) if it is still open — the OS window
-    /// exists and the ledger still holds `label` — and answers whether it did. The check and the raise run where × · Esc
-    /// and `Destroyed` run (the main thread), so no close falls between them; `false` = nothing raised — the window is gone, or
-    /// the main thread could not be reached (the event loop ended), in which case it may still exist.
-    fn raise<'a>(&'a self, label: &'a str, focus: bool) -> PortFuture<'a, bool>;
-    /// Destroys block window `label`; a gone label does nothing.
-    fn close(&self, label: &str);
-    /// Hands an open block window its new content.
+/// Hands an open block window its new content ([`EVT_BLOCK_VIEW`]). Real one = `commands::launch_block::TauriBlockViewPush`.
+pub trait BlockViewPush: Send + Sync {
     fn refresh(&self, label: &str, view: &BlockView);
 }
 
@@ -292,7 +221,7 @@ pub trait BlockWindowHost: Send + Sync {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, ts_rs::TS)]
 #[ts(export)]
 pub struct BlockView {
-    /// Rises with every change of this window's view (taken under the ledger lock) — the page keeps the highest it has seen,
+    /// Rises with every change of a view (taken under the views lock) — the page keeps the highest it has seen,
     /// so a late read or two pushes sent in reverse order never show an older list.
     #[ts(type = "number")]
     pub revision: u64,
@@ -427,46 +356,38 @@ impl From<Shown> for ShowBlockedAnswer {
     }
 }
 
-struct BlockEntry {
-    label: String,
-    view: BlockView,
-}
-
 #[derive(Default)]
-struct Ledger {
-    /// agent id → its block window.
-    entries: HashMap<String, BlockEntry>,
+struct Views {
+    /// agent id → what its window shows. Stays after the window closed; the next show writes it anew.
+    by_agent: HashMap<String, BlockView>,
     /// The last [`BlockView::revision`] handed out.
     revision: u64,
-    /// The last label number handed out — labels are never reused within a run.
-    labels: u64,
 }
 
-/// The show decision and the block-window ledger — one per shell, shared by the bus table (`ShellPorts::launch_blocks`),
-/// the webview invokes and the `Destroyed` arm.
+/// The show decision and what the block windows show — one per shell, shared by the bus table (`ShellPorts::launch_blocks`) and
+/// the webview invokes.
 pub struct LaunchBlocks {
     reasons: Arc<LaunchBlockedReasons>,
     source: Arc<dyn BlockedSource>,
-    host: Arc<dyn BlockWindowHost>,
-    /// agent id → its show turn ([`Self::show`]). Never pruned — one small entry per distinct id ever asked about (the bus
-    /// accepts any UUID, so an id that is not a real agent leaves one too).
-    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    windows: Arc<LightWindows>,
+    push: Arc<dyn BlockViewPush>,
     /// A leaf lock: no port is called and nothing is awaited under it.
-    ledger: Mutex<Ledger>,
+    views: Mutex<Views>,
 }
 
 impl LaunchBlocks {
     pub fn new(
         reasons: Arc<LaunchBlockedReasons>,
         source: Arc<dyn BlockedSource>,
-        host: Arc<dyn BlockWindowHost>,
+        windows: Arc<LightWindows>,
+        push: Arc<dyn BlockViewPush>,
     ) -> Self {
         Self {
             reasons,
             source,
-            host,
-            turns: Mutex::default(),
-            ledger: Mutex::default(),
+            windows,
+            push,
+            views: Mutex::default(),
         }
     }
 
@@ -474,34 +395,27 @@ impl LaunchBlocks {
     /// (the daemon's dry run `agent.launchBlocks` — an open window's list is refreshed, never re-shown from what was kept); else
     /// those of its last refused screen launch when the shell holds them; else the dry run. No reason →
     /// [`BlockedShown::NotBlocked`] (an open window's list is emptied); no library preset attached → [`BlockedShown::NoWindow`]
-    /// (an open window is closed); else its block window opens, or the open one is reused with these reasons. Takes no reasons
+    /// (an open window is asked to close); else its block window opens, or the open one is reused with these reasons. Takes no reasons
     /// from its caller.
     ///
     /// The requests of one agent run one at a time, each whole — from reading whether its window is open to opening or reusing
-    /// it — so no other show changes that agent's window or list meanwhile; only its close (× · Esc, `Destroyed`) can, and the
-    /// reuse answers `Reused` only for a window [`BlockWindowHost::raise`] found still open. Requests of different agents run
-    /// side by side.
-    ///
-    /// Never call it on the main thread or block the main thread on it: the reuse awaits a closure posted to the main thread
-    /// (`pc::windows::block_window::TauriBlockWindows::raise`), which would then never run.
+    /// it ([`LightWindows::turn`]). Never on the main thread ([`LightTurn::show`]).
     // ADR-0497
-    pub async fn show(
-        &self,
-        agent: &str,
-        anchor: Option<(String, BlockAnchor)>,
-        focus: bool,
-    ) -> Result<Shown, ShowRefusal> {
+    pub async fn show(&self, agent: &str, asker: &Asker) -> Result<Shown, ShowRefusal> {
         // ADR-0447: asked before any daemon read, so a refusal changes nothing.
-        self.host.require_ui().map_err(ShowRefusal::NoUi)?;
-        let turn = Arc::clone(sync::lock(&self.turns).entry(agent.to_owned()).or_default());
-        let _turn = turn.lock().await;
-        let open = sync::lock(&self.ledger).entries.contains_key(agent);
-        let held = if open { None } else { self.reasons.held(agent) };
+        self.windows.require_ui().map_err(ShowRefusal::NoUi)?;
+        let turn = self
+            .windows
+            .turn(LightWindowKey::LaunchBlocked(agent.to_owned()))
+            .await;
+        let held = if turn.label().is_some() {
+            None
+        } else {
+            self.reasons.held(agent)
+        };
         let reasons = self.or_dry_run(agent, held).await?;
         if reasons.is_empty() {
-            if let Some((label, view)) = self.replace_view(agent, None, &reasons) {
-                self.host.refresh(&label, &view);
-            }
+            self.refresh_open(&turn, agent, None, &reasons);
             return Ok(Shown {
                 shown: BlockedShown::NotBlocked,
                 reasons,
@@ -516,31 +430,28 @@ impl LaunchBlocks {
         //   agent is about its working folder or command line, and its agent tree row shows it. An emptied window would say
         //   nothing blocks it.
         if attached.presets.is_empty() {
-            let label = sync::lock(&self.ledger)
-                .entries
-                .remove(agent)
-                .map(|entry| entry.label);
-            if let Some(label) = label {
-                self.host.close(&label);
-            }
+            turn.close();
             return Ok(Shown {
                 shown: BlockedShown::NoWindow,
                 reasons,
             });
         }
         // ADR-0447: the daemon reads took time — the UI may have gone meanwhile.
-        self.host.require_ui().map_err(ShowRefusal::NoUi)?;
-        if let Some((label, view)) = self.replace_view(agent, Some(&attached.name), &reasons) {
-            self.host.refresh(&label, &view);
-            if self.host.raise(&label, focus).await {
-                return Ok(Shown {
-                    shown: BlockedShown::Reused,
-                    reasons,
-                });
-            }
-            self.forget_window(&label);
+        self.windows.require_ui().map_err(ShowRefusal::NoUi)?;
+        if !self.refresh_open(&turn, agent, Some(&attached.name), &reasons) {
+            // Before the build: the page reads it as soon as it loads.
+            self.write_view(agent, Some(&attached.name), &reasons);
         }
-        self.open(agent, attached.name, reasons, anchor, focus)
+        match turn.show(&attached.name, asker).await {
+            Ok(shown) => Ok(Shown {
+                shown: match shown {
+                    LightShown::Opened => BlockedShown::Opened,
+                    LightShown::Reused => BlockedShown::Reused,
+                },
+                reasons,
+            }),
+            Err(why) => Err(ShowRefusal::NotOpened(why)),
+        }
     }
 
     /// The decision of [`Self::show`] for an app with one window, whose page shows the reasons in a dialog of its own: [`BlockedShown::Opened`]
@@ -583,97 +494,60 @@ impl LaunchBlocks {
         }
     }
 
-    /// Gives `agent`'s open window `reasons` (and `agent_name` when given) under a new revision — its label and new view, or
-    /// `None` when it has no window open.
-    fn replace_view(
+    /// Gives `agent`'s open window `reasons` (and `agent_name` when given) — `false` when it has no window open.
+    fn refresh_open(
         &self,
+        turn: &LightTurn<'_>,
         agent: &str,
         agent_name: Option<&str>,
         reasons: &[Value],
-    ) -> Option<(String, BlockView)> {
-        let mut guard = sync::lock(&self.ledger);
-        let ledger = &mut *guard;
-        let entry = ledger.entries.get_mut(agent)?;
-        ledger.revision += 1;
-        entry.view.revision = ledger.revision;
-        entry.view.reasons = reasons.to_vec();
-        if let Some(name) = agent_name {
-            entry.view.agent_name = name.to_owned();
-        }
-        Some((entry.label.clone(), entry.view.clone()))
+    ) -> bool {
+        let Some(label) = turn.label() else {
+            return false;
+        };
+        let view = self.write_view(agent, agent_name, reasons);
+        self.push.refresh(&label, &view);
+        true
     }
 
-    /// Opens `agent`'s block window. The entry goes in before the build — the page reads its view (`launch_blocked_view`)
-    /// as soon as it loads, which may be before `open` returns — and leaves if the build fails.
-    fn open(
-        &self,
-        agent: &str,
-        agent_name: String,
-        reasons: Vec<Value>,
-        anchor: Option<(String, BlockAnchor)>,
-        focus: bool,
-    ) -> Result<Shown, ShowRefusal> {
-        let label = {
-            let mut guard = sync::lock(&self.ledger);
-            let ledger = &mut *guard;
-            ledger.revision += 1;
-            ledger.labels += 1;
-            let label = format!("{BLOCK_LABEL_PREFIX}{}", ledger.labels);
-            ledger.entries.insert(
-                agent.to_owned(),
-                BlockEntry {
-                    label: label.clone(),
-                    view: BlockView {
-                        revision: ledger.revision,
-                        agent_id: agent.to_owned(),
-                        agent_name: agent_name.clone(),
-                        reasons: reasons.clone(),
-                    },
-                },
-            );
-            label
-        };
-        let request = OpenBlockWindow {
-            label: label.clone(),
-            agent_name,
-            anchor,
-            focus,
-        };
-        if let Err(why) = self.host.open(&request) {
-            self.forget_window(&label);
-            return Err(ShowRefusal::NotOpened(why));
+    /// Writes what `agent`'s window shows, under a new revision; no `agent_name` keeps the one there.
+    fn write_view(&self, agent: &str, agent_name: Option<&str>, reasons: &[Value]) -> BlockView {
+        let mut guard = sync::lock(&self.views);
+        let views = &mut *guard;
+        views.revision += 1;
+        let view = views
+            .by_agent
+            .entry(agent.to_owned())
+            .or_insert_with(|| BlockView {
+                revision: 0,
+                agent_id: agent.to_owned(),
+                agent_name: String::new(),
+                reasons: Vec::new(),
+            });
+        view.revision = views.revision;
+        view.reasons = reasons.to_vec();
+        if let Some(name) = agent_name {
+            view.agent_name = name.to_owned();
         }
-        Ok(Shown {
-            shown: BlockedShown::Opened,
-            reasons,
-        })
+        view.clone()
     }
 
     /// The content of block window `label` — `None` for a label that is not an open block window.
     pub fn view_of(&self, label: &str) -> Option<BlockView> {
-        sync::lock(&self.ledger)
-            .entries
-            .values()
-            .find(|entry| entry.label == label)
-            .map(|entry| entry.view.clone())
-    }
-
-    /// Drops the entry of block window `label` — its close was asked (`close_launch_blocked`: the OS destroy only posts, so a
-    /// show in that gap must open a fresh window, not reuse the dying one), it is gone (`Destroyed`, or found gone by
-    /// [`BlockWindowHost::raise`]), or its build failed. A later show of that agent opens a new window under a new label.
-    pub fn forget_window(&self, label: &str) {
-        sync::lock(&self.ledger)
-            .entries
-            .retain(|_, entry| entry.label != label);
+        let LightWindowKey::LaunchBlocked(agent) = self.windows.view_of(label)?.key;
+        sync::lock(&self.views).by_agent.get(&agent).cloned()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::light_window::testing::FakeHost;
+    use crate::light_window::{BlockAnchor, LightWindowHost, OpenLightWindow};
     use engram_dashboard_protocol::{AgentId, RequestId};
     use serde_json::json;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::future::Future;
+    use std::sync::atomic::Ordering;
 
     fn row(code: &str) -> Value {
         json!({ "kind": "broken", "item": "team/a.yaml", "via": [], "code": code, "args": {} })
@@ -870,65 +744,50 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Host {
-        no_ui: AtomicBool,
-        fail_open: AtomicBool,
-        /// `raise` finds the window gone — × · Esc or `Destroyed` came first.
-        gone_on_raise: AtomicBool,
-        opened: Mutex<Vec<OpenBlockWindow>>,
-        raised: Mutex<Vec<(String, bool)>>,
-        refreshed: Mutex<Vec<(String, BlockView)>>,
-        closed: Mutex<Vec<String>>,
+    struct Pushed(Mutex<Vec<(String, BlockView)>>);
+
+    impl BlockViewPush for Pushed {
+        fn refresh(&self, label: &str, view: &BlockView) {
+            sync::lock(&self.0).push((label.to_owned(), view.clone()));
+        }
     }
 
-    impl BlockWindowHost for Host {
-        fn require_ui(&self) -> Result<(), String> {
-            if self.no_ui.load(Ordering::SeqCst) {
-                Err("no UI".into())
-            } else {
-                Ok(())
-            }
-        }
-        fn open(&self, request: &OpenBlockWindow) -> Result<(), String> {
-            if self.fail_open.load(Ordering::SeqCst) {
-                return Err("build failed".into());
-            }
-            sync::lock(&self.opened).push(request.clone());
-            Ok(())
-        }
-        fn raise<'a>(&'a self, label: &'a str, focus: bool) -> PortFuture<'a, bool> {
-            sync::lock(&self.raised).push((label.to_owned(), focus));
-            let raised = !self.gone_on_raise.load(Ordering::SeqCst);
-            Box::pin(async move { raised })
-        }
-        fn close(&self, label: &str) {
-            sync::lock(&self.closed).push(label.to_owned());
-        }
-        fn refresh(&self, label: &str, view: &BlockView) {
-            sync::lock(&self.refreshed).push((label.to_owned(), view.clone()));
+    fn asked(focus: bool) -> Asker {
+        Asker {
+            focus,
+            ..Asker::default()
         }
     }
 
     struct World {
         reasons: Arc<LaunchBlockedReasons>,
         source: Arc<Source>,
-        host: Arc<Host>,
+        host: Arc<FakeHost>,
+        pushed: Arc<Pushed>,
+        windows: Arc<LightWindows>,
         blocks: LaunchBlocks,
     }
 
     fn world() -> World {
         let reasons = Arc::new(LaunchBlockedReasons::default());
         let source = Arc::new(Source::default());
-        let host = Arc::new(Host::default());
+        let host = Arc::new(FakeHost::default());
+        let pushed = Arc::new(Pushed::default());
+        let windows = Arc::new(LightWindows::new(
+            Arc::clone(&host) as Arc<dyn LightWindowHost>
+        ));
         let blocks = LaunchBlocks::new(
             Arc::clone(&reasons),
             Arc::clone(&source) as Arc<dyn BlockedSource>,
-            Arc::clone(&host) as Arc<dyn BlockWindowHost>,
+            Arc::clone(&windows),
+            Arc::clone(&pushed) as Arc<dyn BlockViewPush>,
         );
         World {
             reasons,
             source,
             host,
+            pushed,
+            windows,
             blocks,
         }
     }
@@ -949,7 +808,7 @@ mod tests {
         fn asked(&self) -> Vec<String> {
             sync::lock(&self.source.asked).clone()
         }
-        fn opened(&self) -> Vec<OpenBlockWindow> {
+        fn opened(&self) -> Vec<OpenLightWindow> {
             sync::lock(&self.host.opened).clone()
         }
     }
@@ -968,7 +827,7 @@ mod tests {
         w.hold("a", vec![row("yaml-syntax")]);
         sync::lock(&w.source.dry).insert("a".into(), vec![row("other")]);
 
-        let shown = run(w.blocks.show("a", None, true)).unwrap();
+        let shown = run(w.blocks.show("a", &asked(true))).unwrap();
 
         assert_eq!(shown.shown, BlockedShown::Opened);
         assert_eq!(shown.reasons, vec![row("yaml-syntax")]);
@@ -979,9 +838,9 @@ mod tests {
         );
         let opened = w.opened();
         assert_eq!(opened.len(), 1);
-        assert_eq!(opened[0].agent_name, "name-of-a");
+        assert_eq!(opened[0].name, "name-of-a");
         assert!(opened[0].focus);
-        assert!(is_block_label(&opened[0].label));
+        assert_eq!(opened[0].key, LightWindowKey::LaunchBlocked("a".into()));
         let view = w.blocks.view_of(&opened[0].label).unwrap();
         assert_eq!(
             (
@@ -999,7 +858,7 @@ mod tests {
         w.attach("a");
         sync::lock(&w.source.dry).insert("a".into(), vec![row("command-line-too-long")]);
 
-        let shown = run(w.blocks.show("a", None, false)).unwrap();
+        let shown = run(w.blocks.show("a", &asked(false))).unwrap();
 
         assert_eq!(shown.shown, BlockedShown::Opened);
         assert_eq!(shown.reasons, vec![row("command-line-too-long")]);
@@ -1015,7 +874,7 @@ mod tests {
         let w = world();
         w.attach("a");
 
-        let shown = run(w.blocks.show("a", None, true)).unwrap();
+        let shown = run(w.blocks.show("a", &asked(true))).unwrap();
 
         assert_eq!(shown.shown, BlockedShown::NotBlocked);
         assert!(shown.reasons.is_empty());
@@ -1056,7 +915,7 @@ mod tests {
         let w = world();
         w.hold("a", vec![row("working-folder-missing")]);
 
-        let shown = run(w.blocks.show("a", None, true)).unwrap();
+        let shown = run(w.blocks.show("a", &asked(true))).unwrap();
 
         assert_eq!(shown.shown, BlockedShown::NoWindow);
         assert_eq!(shown.reasons, vec![row("working-folder-missing")]);
@@ -1072,7 +931,7 @@ mod tests {
         w.host.no_ui.store(true, Ordering::SeqCst);
 
         assert_eq!(
-            run(w.blocks.show("a", None, true)),
+            run(w.blocks.show("a", &asked(true))),
             Err(ShowRefusal::NoUi("no UI".into()))
         );
         assert!(w.asked().is_empty());
@@ -1091,7 +950,7 @@ mod tests {
         *sync::lock(&w.source.refuse) = Some(refusal.clone());
 
         assert_eq!(
-            run(w.blocks.show("a", None, true)),
+            run(w.blocks.show("a", &asked(true))),
             Err(ShowRefusal::Source(refusal))
         );
         assert!(w.opened().is_empty());
@@ -1103,11 +962,11 @@ mod tests {
         let w = world();
         w.attach("a");
         w.hold("a", vec![row("one")]);
-        run(w.blocks.show("a", None, true)).unwrap();
+        run(w.blocks.show("a", &asked(true))).unwrap();
         let first_revision = w.blocks.view_of(&w.opened()[0].label).unwrap().revision;
         sync::lock(&w.source.dry).insert("a".into(), vec![row("two")]);
 
-        let shown = run(w.blocks.show("a", None, false)).unwrap();
+        let shown = run(w.blocks.show("a", &asked(false))).unwrap();
         assert!(
             w.asked().contains(&"launchBlocks a".to_owned()),
             "the open window asks the current verdict"
@@ -1121,7 +980,7 @@ mod tests {
             sync::lock(&w.host.raised).clone(),
             vec![(label.clone(), false)]
         );
-        let refreshed = sync::lock(&w.host.refreshed).clone();
+        let refreshed = sync::lock(&w.pushed.0).clone();
         assert_eq!(refreshed.len(), 1);
         assert_eq!(refreshed[0].0, label);
         assert_eq!(refreshed[0].1.reasons, vec![row("two")]);
@@ -1137,17 +996,17 @@ mod tests {
         let w = world();
         w.attach("a");
         w.hold("a", vec![row("one")]);
-        run(w.blocks.show("a", None, true)).unwrap();
+        run(w.blocks.show("a", &asked(true))).unwrap();
         let label = w.opened()[0].label.clone();
 
-        let shown = run(w.blocks.show("a", None, true)).unwrap();
+        let shown = run(w.blocks.show("a", &asked(true))).unwrap();
 
         assert_eq!(shown.shown, BlockedShown::NotBlocked);
         assert_eq!(
             w.blocks.view_of(&label).unwrap().reasons,
             Vec::<Value>::new()
         );
-        let refreshed = sync::lock(&w.host.refreshed).clone();
+        let refreshed = sync::lock(&w.pushed.0).clone();
         assert_eq!(refreshed.len(), 1);
         assert!(refreshed[0].1.reasons.is_empty());
         assert!(
@@ -1190,7 +1049,7 @@ mod tests {
             w.attach(agent);
             w.hold(agent, vec![row("x")]);
             assert_eq!(
-                run(w.blocks.show(agent, None, true)).unwrap().shown,
+                run(w.blocks.show(agent, &asked(true))).unwrap().shown,
                 BlockedShown::Opened
             );
         }
@@ -1204,14 +1063,14 @@ mod tests {
         let w = world();
         w.attach("a");
         w.hold("a", vec![row("x")]);
-        run(w.blocks.show("a", None, true)).unwrap();
+        run(w.blocks.show("a", &asked(true))).unwrap();
         let first = w.opened()[0].label.clone();
 
-        w.blocks.forget_window(&first);
+        w.windows.forget(&first);
 
         assert_eq!(w.blocks.view_of(&first), None);
         assert_eq!(
-            run(w.blocks.show("a", None, true)).unwrap().shown,
+            run(w.blocks.show("a", &asked(true))).unwrap().shown,
             BlockedShown::Opened
         );
         let opened = w.opened();
@@ -1227,13 +1086,13 @@ mod tests {
         w.host.fail_open.store(true, Ordering::SeqCst);
 
         assert_eq!(
-            run(w.blocks.show("a", None, true)),
+            run(w.blocks.show("a", &asked(true))),
             Err(ShowRefusal::NotOpened("build failed".into()))
         );
 
         w.host.fail_open.store(false, Ordering::SeqCst);
         assert_eq!(
-            run(w.blocks.show("a", None, true)).unwrap().shown,
+            run(w.blocks.show("a", &asked(true))).unwrap().shown,
             BlockedShown::Opened,
             "the failed build's entry would have made this a reuse of a window that never opened"
         );
@@ -1250,7 +1109,12 @@ mod tests {
             w: 200.0,
             h: 24.0,
         };
-        run(w.blocks.show("a", Some(("main".into(), anchor)), true)).unwrap();
+        let asker = Asker {
+            window: Some("main".into()),
+            anchor: Some(anchor),
+            focus: true,
+        };
+        run(w.blocks.show("a", &asker)).unwrap();
         assert_eq!(w.opened()[0].anchor, Some(("main".into(), anchor)));
     }
 
@@ -1340,21 +1204,26 @@ mod tests {
         let w = world();
         w.attach("a");
         w.hold("a", vec![row("one")]);
-        run(w.blocks.show("a", None, true)).unwrap();
+        run(w.blocks.show("a", &asked(true))).unwrap();
         let label = w.opened()[0].label.clone();
         sync::lock(&w.source.presets).remove("a");
         sync::lock(&w.source.dry).insert("a".into(), vec![row("folder")]);
 
-        let shown = run(w.blocks.show("a", None, true)).unwrap();
+        let shown = run(w.blocks.show("a", &asked(true))).unwrap();
 
         assert_eq!(shown.shown, BlockedShown::NoWindow);
         assert_eq!(shown.reasons, vec![row("folder")]);
-        assert_eq!(w.blocks.view_of(&label), None, "its entry left");
-        assert_eq!(sync::lock(&w.host.closed).clone(), vec![label]);
-        assert!(
-            sync::lock(&w.host.refreshed).is_empty(),
-            "closed, not emptied"
+        let closing = w.windows.view_of(&label).unwrap().closing;
+        assert!(closing.is_some(), "it closes when its page has settled");
+        assert_eq!(
+            sync::lock(&w.host.asked_close).clone(),
+            vec![(label.clone(), closing.unwrap())]
         );
+        assert!(sync::lock(&w.pushed.0).is_empty(), "closed, not emptied");
+
+        w.windows.settle_close(&label, closing.unwrap().ask, true);
+        assert_eq!(w.blocks.view_of(&label), None, "its entry left");
+        assert_eq!(sync::lock(&w.host.destroyed).clone(), vec![label]);
     }
 
     // × · Esc or `Destroyed` after the show read the open window and before its raise: no `Reused` for a gone window.
@@ -1363,12 +1232,12 @@ mod tests {
         let w = world();
         w.attach("a");
         w.hold("a", vec![row("one")]);
-        run(w.blocks.show("a", None, true)).unwrap();
+        run(w.blocks.show("a", &asked(true))).unwrap();
         let first = w.opened()[0].label.clone();
         w.host.gone_on_raise.store(true, Ordering::SeqCst);
         sync::lock(&w.source.dry).insert("a".into(), vec![row("two")]);
 
-        let shown = run(w.blocks.show("a", None, true)).unwrap();
+        let shown = run(w.blocks.show("a", &asked(true))).unwrap();
 
         assert_eq!(shown.shown, BlockedShown::Opened);
         assert_eq!(shown.reasons, vec![row("two")]);
@@ -1377,8 +1246,10 @@ mod tests {
             .into_iter()
             .map(|request| request.label)
             .collect();
-        let second = format!("{BLOCK_LABEL_PREFIX}2");
-        assert_eq!(labels, vec![first.clone(), second.clone()]);
+        assert_eq!(labels.len(), 2);
+        let second = labels[1].clone();
+        assert_eq!(labels[0], first);
+        assert_ne!(second, first, "a label is never reused");
         assert_eq!(
             sync::lock(&w.host.raised).clone(),
             vec![(first.clone(), true)]
@@ -1436,23 +1307,32 @@ mod tests {
     struct GatedWorld {
         reasons: Arc<LaunchBlockedReasons>,
         source: Arc<GatedSource>,
-        host: Arc<Host>,
+        host: Arc<FakeHost>,
+        pushed: Arc<Pushed>,
+        windows: Arc<LightWindows>,
         blocks: Arc<LaunchBlocks>,
     }
 
     fn gated_world() -> GatedWorld {
         let reasons = Arc::new(LaunchBlockedReasons::default());
         let source = Arc::new(GatedSource::default());
-        let host = Arc::new(Host::default());
+        let host = Arc::new(FakeHost::default());
+        let pushed = Arc::new(Pushed::default());
+        let windows = Arc::new(LightWindows::new(
+            Arc::clone(&host) as Arc<dyn LightWindowHost>
+        ));
         let blocks = Arc::new(LaunchBlocks::new(
             Arc::clone(&reasons),
             Arc::clone(&source) as Arc<dyn BlockedSource>,
-            Arc::clone(&host) as Arc<dyn BlockWindowHost>,
+            Arc::clone(&windows),
+            Arc::clone(&pushed) as Arc<dyn BlockViewPush>,
         ));
         GatedWorld {
             reasons,
             source,
             host,
+            pushed,
+            windows,
             blocks,
         }
     }
@@ -1476,7 +1356,7 @@ mod tests {
             focus: bool,
         ) -> tokio::task::JoinHandle<Result<Shown, ShowRefusal>> {
             let blocks = Arc::clone(&self.blocks);
-            tokio::spawn(async move { blocks.show(agent, None, focus).await })
+            tokio::spawn(async move { blocks.show(agent, &asked(focus)).await })
         }
     }
 
@@ -1504,7 +1384,9 @@ mod tests {
             // The first holds its turn and waits in its attachments read (held reasons — no dry run).
             w.source.entered.notified().await;
             let second = w.spawn_show("a", false);
-            let turn = Arc::clone(&sync::lock(&w.blocks.turns)["a"]);
+            let turn = w
+                .windows
+                .turn_handle(&LightWindowKey::LaunchBlocked("a".into()));
             // The map, the first, this test and the second: the second has its turn handle and waits on it.
             settle("the second waits for the first's turn", || {
                 Arc::strong_count(&turn) == 4
@@ -1531,7 +1413,7 @@ mod tests {
             vec![row("two")],
             "the panel shows what the second answered"
         );
-        let refreshed = sync::lock(&w.host.refreshed).clone();
+        let refreshed = sync::lock(&w.pushed.0).clone();
         assert_eq!(refreshed.last().unwrap().1.reasons, vec![row("two")]);
         assert_eq!(
             sync::lock(&w.host.raised).clone(),
@@ -1558,7 +1440,7 @@ mod tests {
                 // Hang guard only: a show of b held behind a's turn would never end.
                 let other = tokio::time::timeout(
                     std::time::Duration::from_secs(10),
-                    w.blocks.show("b", None, true),
+                    w.blocks.show("b", &asked(true)),
                 )
                 .await
                 .expect("b's show is not held up by a's")

@@ -46,8 +46,8 @@ use engram_dashboard_lib::daemon_client::protocol_state::{
     command_request_id, decls_from_wire, envelope_from_wire, event_reply_request_id,
 };
 use engram_dashboard_lib::launch_block::{
-    Attachments, BlockView, BlockWindowHost, BlockedSource, DryRun, LaunchBlockedReasons,
-    LaunchBlocks, LaunchSeen, OpenBlockWindow, PortFuture, SourceRefusal,
+    Attachments, BlockView, BlockViewPush, BlockedSource, DryRun, LaunchBlockedReasons,
+    LaunchBlocks, LaunchSeen, SourceRefusal,
 };
 use engram_dashboard_lib::layout::apply;
 use engram_dashboard_lib::layout::geometry::Insets;
@@ -68,6 +68,9 @@ use engram_dashboard_lib::layout::{
     SlotContent, SpareClaim, SpawnRefusal, SpawnedAgent, SplitDir, SplitRatioApplied,
     SplitRatioOutcome, SubscriptionSync, UiMetrics, ViewManager, ViewSnapshot, WindowBounds,
     WindowHost, WindowPlace, WindowTabsPayload, MAIN_WINDOW_LABEL,
+};
+use engram_dashboard_lib::light_window::{
+    CloseAsk, LedgerStep, LightWindowHost, LightWindows, OpenLightWindow, PortFuture,
 };
 use engram_dashboard_lib::settings::{
     SettingItem, SettingsEvents, SettingsService, SettingsSnapshot, THEME_DEFAULT, ZOOM_DEFAULT,
@@ -404,7 +407,7 @@ struct BlockPorts {
     dry: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
     presets: Mutex<BTreeMap<String, Vec<String>>>,
     asked: Mutex<Vec<String>>,
-    opened: Mutex<Vec<OpenBlockWindow>>,
+    opened: Mutex<Vec<OpenLightWindow>>,
     raised: Mutex<Vec<(String, bool)>>,
 }
 
@@ -466,20 +469,33 @@ impl BlockedSource for BlockPorts {
     }
 }
 
-impl BlockWindowHost for BlockPorts {
+impl BlockViewPush for BlockPorts {
+    fn refresh(&self, _label: &str, _view: &BlockView) {}
+}
+
+impl LightWindowHost for BlockPorts {
     fn require_ui(&self) -> Result<(), String> {
         WindowHost::require_ui(self.windows.as_ref())
     }
-    fn open(&self, request: &OpenBlockWindow) -> Result<(), String> {
+    fn zoom_level(&self, _window: &str) -> i8 {
+        0
+    }
+    fn owner_state(&self, _owner: &str) -> Option<OsWindowState> {
+        None
+    }
+    fn raise_owner(&self, _owner: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn open(&self, request: &OpenLightWindow) -> Result<(), String> {
         self.opened.lock().unwrap().push(request.clone());
         Ok(())
     }
-    fn raise<'a>(&'a self, label: &'a str, focus: bool) -> PortFuture<'a, bool> {
+    fn raise<'a>(&'a self, label: &'a str, focus: bool, _held: LedgerStep) -> PortFuture<'a, bool> {
         self.raised.lock().unwrap().push((label.to_owned(), focus));
         Box::pin(async { true })
     }
-    fn close(&self, _label: &str) {}
-    fn refresh(&self, _label: &str, _view: &BlockView) {}
+    fn ask_close(&self, _label: &str, _ask: CloseAsk) {}
+    fn destroy(&self, _label: &str, _leaves: LedgerStep) {}
 }
 
 /// Window-side stand-in of the theme push — fixed window list, records what was sent; `refuse` = windows that cannot receive.
@@ -827,7 +843,10 @@ impl World {
             launch_blocks: Arc::new(LaunchBlocks::new(
                 Arc::clone(&launch_reasons),
                 Arc::clone(&blocks) as Arc<dyn BlockedSource>,
-                Arc::clone(&blocks) as Arc<dyn BlockWindowHost>,
+                Arc::new(LightWindows::new(
+                    Arc::clone(&blocks) as Arc<dyn LightWindowHost>
+                )),
+                Arc::clone(&blocks) as Arc<dyn BlockViewPush>,
             )),
         };
         (

@@ -7,6 +7,8 @@ pub mod discovery;
 pub mod first_paint;
 // The launch-block window's invokes (`crate::launch_block`).
 pub mod launch_block;
+// The light windows' own invokes (`crate::light_window`).
+pub mod light_window;
 // ADR-0492: the webview's local OS requests — folder picker, open and reveal of a library file (not bus commands).
 pub mod local_os;
 // Invokes `show_main_ui` · `hide_main_ui` (TRD S26-window-chrome §6-4).

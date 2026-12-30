@@ -1,7 +1,7 @@
 // TRD S26-window-chrome §7-4: three window buttons (minimize · maximize/restore · third). ★Pressing calls the registry `window.*` command, never the Tauri window API★ (AC10 — `src/__tests__/noWindowControl.test.ts`); a human press and the LLM drive the same command (CLAUDE.md 「LLM-우선 제어」). The third = `window.close` — main: the shell hides all windows; popout: closes (TRD §5-4). // hangul-ok
 // With the snap layout overlay on (TRD §8-4 — shell feature `snap-overlay`, off by default) the maximize button rectangle is reported to the shell, and since the OS child window covering that spot takes the cursor, hover is drawn from the value the shell returns (`data-snap-hover`, `snapOverlay.ts`). In that build a mouse press is passed to the OS by the overlay (same path as a double press on the title row) and a keyboard press is received by this button.
 
-import { useRef, type CSSProperties, type ReactNode, type Ref } from 'react'
+import { useRef, type CSSProperties, type MouseEvent, type ReactNode, type Ref } from 'react'
 import { Copy, EyeOff, Minus, Square, X } from 'lucide-react'
 
 import { fireAndForget } from '../../../commands/dispatch'
@@ -53,7 +53,8 @@ export default function CaptionButtons({ label, main, maximized, snapOverlay = f
   )
 }
 
-function CaptionButton({
+/** One window button. A light window's frame uses it for its × (`components/window/LightWindowFrame.tsx`). */
+export function CaptionButton({
   ref,
   testId,
   name,
@@ -69,7 +70,7 @@ function CaptionButton({
   closesWindow?: boolean
   /** Snap overlay hover (maximize button only) — `undefined` = the attribute is not attached. */
   snapHover?: boolean
-  onPress: () => void
+  onPress: (e: MouseEvent<HTMLButtonElement>) => void
   children: ReactNode
 }) {
   return (
@@ -92,9 +93,9 @@ function CaptionButton({
 }
 
 // Glyph size = the spike value — not compared with the Windows 11 glyphs (untested · S11).
-const GLYPH = 14
+export const GLYPH = 14
 const GLYPH_BOX = 12
-const GLYPH_STROKE = 1.5
+export const GLYPH_STROKE = 1.5
 
 // ★Keep class names as whole strings★ — Tailwind scans source text, so joined fragments generate no classes. No color · hover background in inline style — inline beats the hover class and the hover disappears. The focus border is drawn inside (the rightmost button touches the window edge and an outer border is clipped). `data-snap-hover` hover is on the maximize button only.
 const BUTTON_CLASS =

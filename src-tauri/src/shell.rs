@@ -13,10 +13,11 @@ use crate::commands::preset_drafts::HeldQuit;
 use crate::daemon_client::{DaemonClient, LinkParts};
 use crate::data_layout::DataLayout;
 use crate::keybindings::KeybindingsService;
-use crate::launch_block::{BlockWindowHost, LaunchBlockedReasons};
+use crate::launch_block::LaunchBlockedReasons;
 use crate::layout::labels::PopupCounter;
 use crate::layout::window_ctl::WindowControl;
 use crate::layout::{LayoutState, WindowHost};
+use crate::light_window::{LightWindowHost, LightWindows};
 use crate::output_router::OutputRouter;
 use crate::settings::SettingsService;
 use crate::shell_surface::ShellSurface;
@@ -78,7 +79,7 @@ pub(crate) struct ConnectParts<L> {
     pub(crate) link: L,
     pub(crate) windows: Arc<dyn WindowHost>,
     pub(crate) window_control: Arc<dyn WindowControl>,
-    pub(crate) block_windows: Arc<dyn BlockWindowHost>,
+    pub(crate) light_windows: Arc<dyn LightWindowHost>,
     pub(crate) held_quit: HeldQuit,
 }
 
@@ -191,7 +192,7 @@ impl Shell {
             link,
             windows,
             window_control,
-            block_windows,
+            light_windows,
             held_quit,
         } = parts;
 
@@ -222,6 +223,9 @@ impl Shell {
         // ADR-0551
         app.manage(windows.clone());
         app.manage(window_control.clone());
+        // One ledger for the kinds, the pages' invokes and the `Destroyed` arm (ADR-0591).
+        let light_windows = Arc::new(LightWindows::new(light_windows));
+        app.manage(light_windows.clone());
 
         // ── DaemonClient (single authority of the daemon WS connection) registration ──────────
         // A client owning a dedicated multithreaded runtime (setup is outside a tokio context — `daemon_client::client_runtime`).
@@ -242,14 +246,17 @@ impl Shell {
                         app: app.clone(),
                     }),
                 ));
-                // The launch-block windows — one instance for the bus table, the webview invokes and the `Destroyed` arm; its reasons
-                //   store is the one `forward_daemon_command` writes.
+                // The launch-block windows — one instance for the bus table and the webview invokes; its reasons store is the one
+                //   `forward_daemon_command` writes.
                 let launch_blocks = Arc::new(crate::launch_block::LaunchBlocks::new(
                     self.launch_reasons.clone(),
                     Arc::new(crate::commands::launch_block::DaemonBlockedSource {
                         client: client.clone(),
                     }),
-                    block_windows,
+                    light_windows,
+                    Arc::new(crate::commands::launch_block::TauriBlockViewPush {
+                        app: app.clone(),
+                    }),
                 ));
                 app.manage(launch_blocks.clone());
                 // ADR-0525: the preset edit drafts — one store for every window's invokes, the app's quit and the `Destroyed` arm;

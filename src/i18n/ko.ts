@@ -693,8 +693,12 @@ export const ko = {
     codexWorkingFolderUnsafe: 'codex 터미널 모드는 이 작업 폴더에서 시작할 수 없음',
     blockUnknown: '거부됨({code})',
   },
+  lightWindow: {
+    readFailed: '이 창에 보여 줄 내용을 읽지 못했습니다.',
+  },
   launchBlocked: {
     title: '실행 막힘',
+    windowTitle: '실행 막힘 - {agent}',
     close: '닫기',
     readFailed: '실행이 막힌 이유를 읽지 못했습니다.',
   },

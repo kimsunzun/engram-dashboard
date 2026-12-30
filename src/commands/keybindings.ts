@@ -131,7 +131,7 @@ function consume(e: KeyboardEvent): true {
 let installed = 0
 
 /**
- * Whether the keymap runs in this window. The launch-block window installs none (`pages/LaunchBlockedPage.tsx`), so a widget whose
+ * Whether the keymap runs in this window. A light window installs none (`pages/LightWindowPage.tsx`), so a widget whose
  * keys are keymap rows answers them itself there — and only there, else an unbound key would still act.
  */
 export function isKeymapInstalled(): boolean {

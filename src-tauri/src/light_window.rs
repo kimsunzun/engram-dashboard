@@ -1,0 +1,633 @@
+//! The light windows: small windows of the app's own with a title, a close button and one content, no tabs — the ledger of the open
+//! ones ([`LightWindows`]), the port to the OS windows ([`LightWindowHost`]) and where one is placed ([`place_light_window`]). What a window
+//! shows is its kind's own part (`crate::launch_block`).
+//!
+//! - **One per key**: the shows of one key run one at a time ([`LightWindows::turn`]), so a second show finds the first one's window and
+//!   brings it forward. The entry goes in before the build and leaves when the build fails, when a show finds the window gone, when the
+//!   window is destroyed, and in the main-thread step that destroys it after a close.
+//! - **A close goes through the page**: the first request marks the entry and asks the page, which waits for the edits it sent and
+//!   settles ([`LightWindows::settle_close`]). A second request destroys without waiting. A show meanwhile ends the close.
+//! - A light window is not in the layout model: it is not saved, not restored, and Close windows destroys it for good.
+// ADR-0591 · ADR-0497
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+
+use engram_dashboard_base::sync;
+
+use crate::layout::labels::run_marker;
+use crate::layout::window_ctl::OsWindowState;
+use crate::layout::zoom::zoom_factor;
+use crate::layout::MAIN_WINDOW_LABEL;
+use crate::state::landing::MonitorArea;
+use crate::window_size::WindowSize;
+
+/// The label prefix of every light window; `capabilities/light-window.json` grants their IPC by the same glob (change them together).
+/// The kind is in the ledger, not in the label.
+pub const LIGHT_LABEL_PREFIX: &str = "light-";
+
+/// The page of every light window (`src/pages/LightWindowPage.tsx`, picked in `src/main.tsx` before the app root).
+pub const LIGHT_WINDOW_URL: &str = "index.html#/light-window";
+
+/// Shell → one light window: close once the edits you sent are done ([`CloseAsk`]).
+pub const EVT_LIGHT_CLOSE: &str = "light-window:close";
+
+/// The smallest logical size: the title and the close button stay reachable. Our own value, no convention behind it.
+pub const LIGHT_WINDOW_MIN: (u32, u32) = (320, 240);
+
+pub fn is_light_label(label: &str) -> bool {
+    label.starts_with(LIGHT_LABEL_PREFIX)
+}
+
+// ADR-0302 decision 9: a label is an argument on the bus, so one of an earlier run must not name a window of this one.
+fn light_label(n: u64) -> String {
+    format!("{LIGHT_LABEL_PREFIX}{}-{n}", run_marker())
+}
+
+/// What a light window is one of: its kind and, where there is one per agent, the agent's id. A new kind is a variant here with its first
+/// size, its OS title (`pc::windows::light_window`) and its content (`LightWindowPage.tsx`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, ts_rs::TS)]
+#[serde(tag = "kind", content = "agent", rename_all = "kebab-case")]
+#[ts(export)]
+pub enum LightWindowKey {
+    LaunchBlocked(String),
+}
+
+impl LightWindowKey {
+    pub fn first_size(&self) -> WindowSize {
+        match self {
+            LightWindowKey::LaunchBlocked(_) => WindowSize::Narrow,
+        }
+    }
+}
+
+/// The rectangle a request was made on, kept free by the window — in window px of the calling window's client area
+/// (`getBoundingClientRect` times the window's zoom, ADR-0578).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export)]
+pub struct BlockAnchor {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl BlockAnchor {
+    /// Outside input (the webview): four finite numbers, the size not negative.
+    pub fn checked(self) -> Result<Self, String> {
+        let finite = [self.x, self.y, self.w, self.h]
+            .iter()
+            .all(|v| v.is_finite());
+        if finite && self.w >= 0.0 && self.h >= 0.0 {
+            Ok(self)
+        } else {
+            Err(format!(
+                "anchor must be four finite numbers with a size not below 0, got {self:?}"
+            ))
+        }
+    }
+}
+
+/// Who asks for a window, and from where.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Asker {
+    /// The window it was asked in; `None` = an LLM, which counts as main.
+    pub window: Option<String>,
+    /// What was pressed in `window`.
+    pub anchor: Option<BlockAnchor>,
+    /// `true` = a person asked: the window is activated. `false` = an LLM asked: it comes up without taking the foreground.
+    // ADR-0302 decision 5
+    pub focus: bool,
+}
+
+/// One light window to build.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenLightWindow {
+    pub label: String,
+    pub key: LightWindowKey,
+    /// What the OS title names beside the kind — the agent's name.
+    pub name: String,
+    /// The tab window that owns it.
+    pub owner: String,
+    /// The anchor and the label of the window it is measured in; `None` = the middle of the owner.
+    pub anchor: Option<(String, BlockAnchor)>,
+    /// `WindowAttrs::zoom_level` of the window that asked.
+    pub zoom_level: i8,
+    pub focus: bool,
+}
+
+/// The payload of [`EVT_LIGHT_CLOSE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct CloseAsk {
+    /// Handed back when the page settles, so a late answer to an earlier request settles nothing.
+    #[ts(type = "number")]
+    pub ask: u64,
+}
+
+/// What a light window's page reads about itself (`light_window_view`).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct LightWindowView {
+    pub key: LightWindowKey,
+    /// A close asked before the page listened for [`EVT_LIGHT_CLOSE`].
+    pub closing: Option<CloseAsk>,
+}
+
+/// How a show ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LightShown {
+    Opened,
+    /// It was open and was brought forward where it stands.
+    Reused,
+}
+
+/// What a request to close did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseRequest {
+    /// The ledger holds no such window.
+    Unknown,
+    /// The page was asked and closes when its edits are done.
+    Asked,
+    /// The second request: the window is destroyed without waiting.
+    Destroyed,
+}
+
+pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// A question to the ledger that the host asks on the main thread, in the same step as its OS call.
+pub type LedgerStep = Box<dyn FnOnce() -> bool + Send>;
+
+/// The OS-window side. Real one = `pc::windows::light_window::TauriLightWindows`.
+pub trait LightWindowHost: Send + Sync {
+    /// ADR-0447: `Err` = no UI (its text is the refusal).
+    fn require_ui(&self) -> Result<(), String>;
+    /// `WindowAttrs::zoom_level` of a tab window; 0 = not in the model.
+    fn zoom_level(&self, window: &str) -> i8;
+    fn owner_state(&self, owner: &str) -> Option<OsWindowState>;
+    /// `WindowAction::Raise` on a tab window: it takes no foreground from another app.
+    fn raise_owner(&self, owner: &str) -> Result<(), String>;
+    /// Builds the window hidden and holds it for its first paint. `Err` = no window was left behind.
+    fn open(&self, request: &OpenLightWindow) -> Result<(), String>;
+    /// On the main thread, in one step: if `held` and the OS window exists, brings it forward and answers `true`. Closes and
+    /// `Destroyed` run on the main thread too, so none falls between the check and the raise. `false` also when the main thread could not
+    /// be reached (the event loop ended), in which case the window may still exist.
+    fn raise<'a>(&'a self, label: &'a str, focus: bool, held: LedgerStep) -> PortFuture<'a, bool>;
+    /// Sends [`EVT_LIGHT_CLOSE`] to the window.
+    fn ask_close(&self, label: &str, ask: CloseAsk);
+    /// On the main thread, in one step: if `leaves`, destroys the window.
+    // ADR-0497 decision 2: a destroy only posts, so the entry must be gone before a show can look for it.
+    fn destroy(&self, label: &str, leaves: LedgerStep);
+}
+
+struct Entry {
+    label: String,
+    owner: String,
+    zoom_level: i8,
+    /// The close the page is waiting to settle.
+    closing: Option<u64>,
+}
+
+#[derive(Default)]
+struct Ledger {
+    entries: HashMap<LightWindowKey, Entry>,
+    /// The last label number handed out — labels are never reused.
+    labels: u64,
+    /// The last [`CloseAsk::ask`] handed out.
+    asks: u64,
+}
+
+impl Ledger {
+    fn by_label(&self, label: &str) -> Option<(&LightWindowKey, &Entry)> {
+        self.entries.iter().find(|(_, entry)| entry.label == label)
+    }
+
+    fn by_label_mut(&mut self, label: &str) -> Option<&mut Entry> {
+        self.entries.values_mut().find(|entry| entry.label == label)
+    }
+
+    fn forget(&mut self, label: &str) {
+        self.entries.retain(|_, entry| entry.label != label);
+    }
+}
+
+/// Every open light window — one per shell, shared by the kinds, the webview invokes and the `Destroyed` arm.
+pub struct LightWindows {
+    host: Arc<dyn LightWindowHost>,
+    /// The show turn of each key. Never pruned — one small entry per key ever asked for (the bus accepts any UUID as an agent).
+    turns: Mutex<HashMap<LightWindowKey, Arc<tokio::sync::Mutex<()>>>>,
+    /// A leaf lock: no port is called and nothing is awaited under it.
+    ledger: Arc<Mutex<Ledger>>,
+}
+
+impl LightWindows {
+    pub fn new(host: Arc<dyn LightWindowHost>) -> Self {
+        Self {
+            host,
+            turns: Mutex::default(),
+            ledger: Arc::default(),
+        }
+    }
+
+    /// The lock behind [`Self::turn`], for a test to see who waits for it.
+    #[cfg(test)]
+    pub(crate) fn turn_handle(&self, key: &LightWindowKey) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(&sync::lock(&self.turns)[key])
+    }
+
+    /// ADR-0447: `Err` = no UI.
+    pub fn require_ui(&self) -> Result<(), String> {
+        self.host.require_ui()
+    }
+
+    /// Waits for the show turn of `key`. Until it is dropped no other show changes that window; only its close can. Turns of different keys
+    /// run side by side.
+    // ADR-0497
+    pub async fn turn(&self, key: LightWindowKey) -> LightTurn<'_> {
+        let turn = Arc::clone(sync::lock(&self.turns).entry(key.clone()).or_default());
+        LightTurn {
+            windows: self,
+            key,
+            _turn: turn.lock_owned().await,
+        }
+    }
+
+    /// `None` = not an open light window.
+    pub fn view_of(&self, label: &str) -> Option<LightWindowView> {
+        let ledger = sync::lock(&self.ledger);
+        ledger.by_label(label).map(|(key, entry)| LightWindowView {
+            key: key.clone(),
+            closing: entry.closing.map(|ask| CloseAsk { ask }),
+        })
+    }
+
+    /// Asks window `label` to close — the one way for ×, Esc and every command (module head).
+    pub fn request_close(&self, label: &str) -> CloseRequest {
+        let (ask, second) = {
+            let mut guard = sync::lock(&self.ledger);
+            let ledger = &mut *guard;
+            let next = ledger.asks + 1;
+            let Some(entry) = ledger.by_label_mut(label) else {
+                return CloseRequest::Unknown;
+            };
+            match entry.closing {
+                Some(ask) => (ask, true),
+                None => {
+                    entry.closing = Some(next);
+                    ledger.asks = next;
+                    (next, false)
+                }
+            }
+        };
+        if second {
+            self.destroy(label, ask);
+            CloseRequest::Destroyed
+        } else {
+            self.host.ask_close(label, CloseAsk { ask });
+            CloseRequest::Asked
+        }
+    }
+
+    /// The page's answer to close `ask`: `close` = everything it sent is done; `false` = something failed and the window stays open with its
+    /// line. An answer to a close that a show ended does nothing.
+    pub fn settle_close(&self, label: &str, ask: u64, close: bool) {
+        if close {
+            self.destroy(label, ask);
+        } else if let Some(entry) = sync::lock(&self.ledger).by_label_mut(label) {
+            if entry.closing == Some(ask) {
+                entry.closing = None;
+            }
+        }
+    }
+
+    /// Drops the entry of window `label`: it is gone.
+    pub fn forget(&self, label: &str) {
+        sync::lock(&self.ledger).forget(label);
+    }
+
+    fn destroy(&self, label: &str, ask: u64) {
+        let ledger = Arc::clone(&self.ledger);
+        let own = label.to_owned();
+        self.host.destroy(
+            label,
+            Box::new(move || {
+                let mut ledger = sync::lock(&ledger);
+                let leaves = ledger
+                    .by_label(&own)
+                    .is_some_and(|(_, entry)| entry.closing == Some(ask));
+                if leaves {
+                    ledger.forget(&own);
+                }
+                leaves
+            }),
+        );
+    }
+
+    /// A tab window owns what is asked for in it; a light window passes its own owner and zoom on.
+    // ADR-0591 decision 6
+    fn owner_and_zoom(&self, window: Option<&str>) -> (String, i8) {
+        let window = window.unwrap_or(MAIN_WINDOW_LABEL);
+        if is_light_label(window) {
+            if let Some((_, entry)) = sync::lock(&self.ledger).by_label(window) {
+                return (entry.owner.clone(), entry.zoom_level);
+            }
+        }
+        let owner = if is_light_label(window) {
+            MAIN_WINDOW_LABEL
+        } else {
+            window
+        };
+        (owner.to_owned(), self.host.zoom_level(owner))
+    }
+
+    /// Brings the owner back when it is minimized or hidden: a window it owns would stay hidden with it, or stand alone. A failure is
+    /// logged and the window comes up all the same.
+    fn bring_owner(&self, owner: &str) {
+        if !self.host.owner_state(owner).is_some_and(out_of_sight) {
+            return;
+        }
+        if let Err(e) = self.host.raise_owner(owner) {
+            tracing::warn!(owner, error = %e, "light window: could not bring its owner back");
+        }
+    }
+}
+
+/// Minimized, or hidden with no first paint on its way.
+fn out_of_sight(state: OsWindowState) -> bool {
+    state.minimized || !(state.visible || state.awaiting_first_paint)
+}
+
+/// The show turn of one key ([`LightWindows::turn`]).
+pub struct LightTurn<'a> {
+    windows: &'a LightWindows,
+    key: LightWindowKey,
+    _turn: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl LightTurn<'_> {
+    /// The label of the key's window; `None` = not open. A closing window is still open.
+    pub fn label(&self) -> Option<String> {
+        sync::lock(&self.windows.ledger)
+            .entries
+            .get(&self.key)
+            .map(|entry| entry.label.clone())
+    }
+
+    /// Opens the window, or brings the open one forward where it stands — with the owner it has, whoever asks. `Err` = it could not be
+    /// built and nothing is left open. `name` = [`OpenLightWindow::name`].
+    ///
+    /// Never call it on the main thread or block the main thread on it: the raise awaits a closure posted there.
+    // ADR-0497
+    pub async fn show(&self, name: &str, asker: &Asker) -> Result<LightShown, String> {
+        let windows = self.windows;
+        let open = sync::lock(&windows.ledger)
+            .entries
+            .get_mut(&self.key)
+            .map(|entry| {
+                entry.closing = None;
+                (entry.label.clone(), entry.owner.clone())
+            });
+        if let Some((label, owner)) = open {
+            windows.bring_owner(&owner);
+            let ledger = Arc::clone(&windows.ledger);
+            let own = label.clone();
+            let held = Box::new(move || sync::lock(&ledger).by_label(&own).is_some());
+            if windows.host.raise(&label, asker.focus, held).await {
+                return Ok(LightShown::Reused);
+            }
+            windows.forget(&label);
+        }
+        self.open(name, asker).map(|()| LightShown::Opened)
+    }
+
+    // The entry goes in before the build: the page reads its view as soon as it loads, which may be before `open` returns.
+    fn open(&self, name: &str, asker: &Asker) -> Result<(), String> {
+        let windows = self.windows;
+        let (owner, zoom_level) = windows.owner_and_zoom(asker.window.as_deref());
+        windows.bring_owner(&owner);
+        let label = {
+            let mut ledger = sync::lock(&windows.ledger);
+            ledger.labels += 1;
+            let label = light_label(ledger.labels);
+            ledger.entries.insert(
+                self.key.clone(),
+                Entry {
+                    label: label.clone(),
+                    owner: owner.clone(),
+                    zoom_level,
+                    closing: None,
+                },
+            );
+            label
+        };
+        let request = OpenLightWindow {
+            label: label.clone(),
+            key: self.key.clone(),
+            name: name.to_owned(),
+            owner,
+            anchor: asker.window.clone().zip(asker.anchor),
+            zoom_level,
+            focus: asker.focus,
+        };
+        windows
+            .host
+            .open(&request)
+            .inspect_err(|_| windows.forget(&label))
+    }
+
+    /// Asks the key's window to close, if it is open ([`LightWindows::request_close`]).
+    pub fn close(&self) {
+        if let Some(label) = self.label() {
+            self.windows.request_close(&label);
+        }
+    }
+}
+
+// ── Placement ──────────────────────────────────────────────────────────────────────────────
+
+/// The logical px between what was pressed and the window.
+const ANCHOR_GAP: f64 = 4.0;
+
+/// The share of the free height that stands above a centred window (ui-conventions C61).
+const ABOVE_MIDDLE: f64 = 0.45;
+
+/// One monitor: all of it, and the part the taskbar leaves free. Physical px.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Screen {
+    pub monitor: MonitorArea,
+    pub work: MonitorArea,
+}
+
+/// A window's client area in physical px and its scale factor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClientFrame {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    pub scale: f64,
+}
+
+/// Where a light window goes: the top left of what is seen of it in physical px, and its logical inner size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightPlace {
+    pub x: i32,
+    pub y: i32,
+    pub w: f64,
+    pub h: f64,
+}
+
+fn usable(m: &MonitorArea) -> bool {
+    m.scale.is_finite() && m.scale > 0.0 && m.w > 0 && m.h > 0
+}
+
+fn holds(m: &MonitorArea, (x, y): (f64, f64)) -> bool {
+    x >= f64::from(m.x)
+        && x < f64::from(m.x) + f64::from(m.w)
+        && y >= f64::from(m.y)
+        && y < f64::from(m.y) + f64::from(m.h)
+}
+
+fn usable_screen(s: &&Screen) -> bool {
+    usable(&s.monitor) && usable(&s.work)
+}
+
+/// The usable screen whose monitor holds `point`, else the one nearest to it.
+fn nearest(screens: &[Screen], point: (f64, f64)) -> Option<Screen> {
+    let distance = |s: &Screen| {
+        let m = s.monitor;
+        let dx = (f64::from(m.x) - point.0)
+            .max(point.0 - (f64::from(m.x) + f64::from(m.w)))
+            .max(0.0);
+        let dy = (f64::from(m.y) - point.1)
+            .max(point.1 - (f64::from(m.y) + f64::from(m.h)))
+            .max(0.0);
+        dx * dx + dy * dy
+    };
+    let usable = screens.iter().filter(usable_screen);
+    usable
+        .clone()
+        .find(|s| holds(&s.monitor, point))
+        .or_else(|| usable.min_by(|a, b| distance(a).total_cmp(&distance(b))))
+        .copied()
+}
+
+/// Where a light window of first size `size` goes, always whole in a work area; `None` = no usable monitor known, and the
+/// builder's own place stands. `frame` = the window `anchor` is measured in, or the owner without one.
+/// - The size grows with the zoom and is cut to the work area.
+/// - With an anchor: on the monitor that holds it (else the nearest), right of it with the tops level; left of it when the whole width does
+///   not fit on the right; with room on neither side over the middle of `frame`. The height never decides the side.
+/// - Without an anchor: over the middle of `frame`.
+/// - With no usable `frame` — not given, minimized (Windows reads about (-32000, -32000) and 0×0 then) or held by no monitor: in the middle of
+///   `primary` (else the first usable screen), and the anchor is dropped.
+/// The anchor unfolds with the frame's scale, the window with its monitor's.
+// ADR-0591 decision 3
+pub fn place_light_window(
+    anchor: Option<BlockAnchor>,
+    frame: Option<ClientFrame>,
+    screens: &[Screen],
+    primary: Option<Screen>,
+    size: WindowSize,
+    zoom_level: i8,
+) -> Option<LightPlace> {
+    let frame = frame.filter(|f| {
+        f.w > 0
+            && f.h > 0
+            && f.scale.is_finite()
+            && f.scale > 0.0
+            && screens
+                .iter()
+                .any(|s| usable_screen(&s) && holds(&s.monitor, centre(f)))
+    });
+    let pressed = frame.and_then(|f| {
+        anchor.map(|a| Pressed {
+            left: f64::from(f.x) + a.x * f.scale,
+            right: f64::from(f.x) + (a.x + a.w) * f.scale,
+            top: f64::from(f.y) + a.y * f.scale,
+            height: a.h * f.scale,
+            gap: ANCHOR_GAP * f.scale,
+        })
+    });
+    let screen = match (&pressed, &frame) {
+        (Some(p), _) => nearest(screens, ((p.left + p.right) / 2.0, p.top + p.height / 2.0)),
+        (None, Some(f)) => nearest(screens, centre(f)),
+        (None, None) => primary
+            .filter(|s| usable_screen(&s))
+            .or_else(|| screens.iter().find(usable_screen).copied()),
+    }?;
+    let work = Px::of(&screen.work);
+    let scale = screen.work.scale;
+    let zoom = zoom_factor(zoom_level);
+    let (first_w, first_h) = size.logical();
+    let w = (first_w * zoom * scale).min(work.w);
+    let h = (first_h * zoom * scale).min(work.h);
+    let beside = pressed.and_then(|p| {
+        if p.right + p.gap + w <= work.x + work.w {
+            Some((p.right + p.gap, p.top))
+        } else if p.left - p.gap - w >= work.x {
+            Some((p.left - p.gap - w, p.top))
+        } else {
+            None
+        }
+    });
+    let (x, y) = beside.unwrap_or_else(|| {
+        let over = frame.map_or(work, |f| Px {
+            x: f64::from(f.x),
+            y: f64::from(f.y),
+            w: f64::from(f.w),
+            h: f64::from(f.h),
+        });
+        (
+            over.x + (over.w - w) / 2.0,
+            over.y + (over.h - h) * ABOVE_MIDDLE,
+        )
+    });
+    Some(LightPlace {
+        x: x.min(work.x + work.w - w).max(work.x).round() as i32,
+        y: y.min(work.y + work.h - h).max(work.y).round() as i32,
+        w: w / scale,
+        h: h / scale,
+    })
+}
+
+/// What was pressed, in physical px.
+struct Pressed {
+    left: f64,
+    right: f64,
+    top: f64,
+    height: f64,
+    gap: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Px {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+impl Px {
+    fn of(area: &MonitorArea) -> Self {
+        Px {
+            x: f64::from(area.x),
+            y: f64::from(area.y),
+            w: f64::from(area.w),
+            h: f64::from(area.h),
+        }
+    }
+}
+
+fn centre(f: &ClientFrame) -> (f64, f64) {
+    (
+        f64::from(f.x) + f64::from(f.w) / 2.0,
+        f64::from(f.y) + f64::from(f.h) / 2.0,
+    )
+}
+
+#[cfg(test)]
+pub(crate) mod testing;
+#[cfg(test)]
+mod tests;
