@@ -475,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn a_light_window_may_send_only_what_its_agent_editor_sends() {
+    fn a_light_window_may_send_only_a_reveal_a_slot_focus_and_an_area_fold() {
         let mut sent: Vec<&str> = INTENDED
             .into_iter()
             .filter(|name| check_screen_window("light-1", name).is_ok())

@@ -591,34 +591,21 @@ pub struct LightPlace {
     pub h: f64,
 }
 
-fn holds(area: PhysicalRect, (x, y): (f64, f64)) -> bool {
-    x >= area.x && x < area.x + area.w && y >= area.y && y < area.y + area.h
-}
-
-/// The usable display whose monitor holds `point`, else the one nearest to it.
-fn nearest(displays: &[Display], point: (f64, f64)) -> Option<Display> {
-    let distance = |d: &Display| {
-        let m = d.monitor.rect();
-        let dx = (m.x - point.0).max(point.0 - (m.x + m.w)).max(0.0);
-        let dy = (m.y - point.1).max(point.1 - (m.y + m.h)).max(0.0);
-        dx * dx + dy * dy
-    };
-    let usable = displays.iter().filter(|d| d.work.usable());
-    usable
-        .clone()
-        .find(|d| holds(d.monitor.rect(), point))
-        .or_else(|| usable.min_by(|a, b| distance(a).total_cmp(&distance(b))))
-        .copied()
+/// The usable display `rect` lies on most; `None` = on none. A rectangle without an extent counts as one px.
+fn display_under(desk: &Desk, rect: PhysicalRect) -> Option<Display> {
+    desk.under(rect.x, rect.y, |_| (rect.w.max(1.0), rect.h.max(1.0)))
+        .filter(|d| d.work.usable())
 }
 
 /// Where a light window of first size `size` goes, always whole in a work area; `None` = no usable monitor known, and the
 /// builder's own place stands. `frame` = the window `anchor` is measured in, or the owner without one.
 /// - The size grows with the zoom and is cut to the work area.
-/// - With an anchor: on the monitor that holds it (else the nearest), right of it with the tops level; left of it when the whole width does
-///   not fit on the right; with room on neither side over the middle of `frame`. The height never decides the side.
+/// - It lands on the monitor that shows most of the anchor, else of `frame`: either can hang off the screens.
+/// - With an anchor: right of it with the tops level; left of it when the whole width does not fit on the right; with room on neither side
+///   over the middle of `frame`. The height never decides the side.
 /// - Without an anchor: over the middle of `frame`.
-/// - With no usable `frame` — not given, minimized (Windows reads about (-32000, -32000) and 0×0 then) or held by no monitor: in the middle of
-///   the primary one ([`Desk::primary`]), and the anchor is dropped.
+/// - With no usable `frame` — not given or minimized (Windows reads about (-32000, -32000) and 0×0 then) — or with nothing of it or the anchor on
+///   any monitor: in the middle of the primary one ([`Desk::primary`]), and both are dropped.
 /// The anchor unfolds with the frame's scale, the window with its monitor's.
 // ADR-0591 decision 3
 pub fn place_light_window(
@@ -628,58 +615,49 @@ pub fn place_light_window(
     size: WindowSize,
     zoom_level: i8,
 ) -> Option<LightPlace> {
-    let frame = frame.filter(|f| {
-        f.w > 0
-            && f.h > 0
-            && f.scale.is_finite()
-            && f.scale > 0.0
-            && desk
-                .displays
-                .iter()
-                .any(|d| d.work.usable() && holds(d.monitor.rect(), centre(f)))
+    let frame = frame.filter(|f| f.w > 0 && f.h > 0 && f.scale.is_finite() && f.scale > 0.0);
+    let asking = frame.map(|f| PhysicalRect {
+        x: f64::from(f.x),
+        y: f64::from(f.y),
+        w: f64::from(f.w),
+        h: f64::from(f.h),
     });
-    let pressed = frame.and_then(|f| {
-        anchor.map(|a| Pressed {
-            left: f64::from(f.x) + a.x * f.scale,
-            right: f64::from(f.x) + (a.x + a.w) * f.scale,
-            top: f64::from(f.y) + a.y * f.scale,
-            height: a.h * f.scale,
-            gap: ANCHOR_GAP * f.scale,
-        })
+    let pressed = frame.zip(anchor).map(|(f, a)| Pressed {
+        rect: PhysicalRect {
+            x: f64::from(f.x) + a.x * f.scale,
+            y: f64::from(f.y) + a.y * f.scale,
+            w: a.w * f.scale,
+            h: a.h * f.scale,
+        },
+        gap: ANCHOR_GAP * f.scale,
     });
-    let area = match (&pressed, &frame) {
-        (Some(p), _) => nearest(
-            &desk.displays,
-            ((p.left + p.right) / 2.0, p.top + p.height / 2.0),
-        ),
-        (None, Some(f)) => nearest(&desk.displays, centre(f)),
-        (None, None) => desk.primary(),
-    }?
-    .work;
+    let seen_on = pressed
+        .as_ref()
+        .and_then(|p| display_under(desk, p.rect))
+        .or_else(|| asking.and_then(|rect| display_under(desk, rect)));
+    let (display, pressed, asking) = match seen_on {
+        Some(display) => (display, pressed, asking),
+        None => (desk.primary()?, None, None),
+    };
+    let area = display.work;
     let work = area.rect();
     let scale = area.scale;
     let zoom = zoom_factor(zoom_level);
     let (first_w, first_h) = size.logical();
     let w = (first_w * zoom * scale).min(work.w);
     let h = (first_h * zoom * scale).min(work.h);
-    let beside = pressed.and_then(|p| {
-        if p.right + p.gap + w <= work.x + work.w {
-            Some((p.right + p.gap, p.top))
-        } else if p.left - p.gap - w >= work.x {
-            Some((p.left - p.gap - w, p.top))
+    let beside = pressed.and_then(|Pressed { rect, gap }| {
+        let right = rect.x + rect.w + gap;
+        let left = rect.x - gap - w;
+        if right + w <= work.x + work.w {
+            Some((right, rect.y))
+        } else if left >= work.x {
+            Some((left, rect.y))
         } else {
             None
         }
     });
-    let (x, y) = beside.unwrap_or_else(|| {
-        let over = frame.map_or(work, |f| PhysicalRect {
-            x: f64::from(f.x),
-            y: f64::from(f.y),
-            w: f64::from(f.w),
-            h: f64::from(f.h),
-        });
-        over_middle(over, (w, h))
-    });
+    let (x, y) = beside.unwrap_or_else(|| over_middle(asking.unwrap_or(work), (w, h)));
     Some(LightPlace {
         x: x.min(work.x + work.w - w).max(work.x).round() as i32,
         y: y.min(work.y + work.h - h).max(work.y).round() as i32,
@@ -690,18 +668,8 @@ pub fn place_light_window(
 
 /// What was pressed, in physical px.
 struct Pressed {
-    left: f64,
-    right: f64,
-    top: f64,
-    height: f64,
+    rect: PhysicalRect,
     gap: f64,
-}
-
-fn centre(f: &ClientFrame) -> (f64, f64) {
-    (
-        f64::from(f.x) + f64::from(f.w) / 2.0,
-        f64::from(f.y) + f64::from(f.h) / 2.0,
-    )
 }
 
 #[cfg(test)]

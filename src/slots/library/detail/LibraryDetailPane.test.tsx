@@ -469,7 +469,7 @@ describe('LibraryDetailPane — the status line for refused or empty actions', (
     await advance(READ_SETTLE_MS)
     fireEvent.click(screen.getByRole('button', { name: 'reviewer' }))
     await advance(0)
-    expect(screen.getByRole('status').textContent).toBe('No preset slot is open for this agent.')
+    expect(screen.getByRole('status').textContent).toBe('No open place found for this agent.')
   })
 
   it("a refused reveal, agent link or toggle write shows its reason", async () => {
@@ -491,7 +491,7 @@ describe('LibraryDetailPane — the status line for refused or empty actions', (
     expect(screen.getByRole('status').textContent).toBe('This preset could not be shown: its path goes through a link')
     fireEvent.click(screen.getByRole('button', { name: 'reviewer' }))
     await advance(0)
-    expect(screen.getByRole('status').textContent).toBe('This agent’s preset slot could not be shown: it is no longer there')
+    expect(screen.getByRole('status').textContent).toBe('This agent could not be shown: it is no longer there')
     fireEvent.click(screen.getByRole('button', { name: 'Presets 1' }))
     await advance(0)
     expect(screen.getByRole('status').textContent).toBe(
@@ -927,6 +927,6 @@ describe('LibraryDetailPane — round 1: graph NOT_FOUND and the agent-link rule
     answer = { selected: false }
     fireEvent.click(screen.getByRole('button', { name: 'reviewer' }))
     await advance(0)
-    expect(screen.getByRole('status').textContent).toBe('No preset slot is open for this agent.')
+    expect(screen.getByRole('status').textContent).toBe('No open place found for this agent.')
   })
 })

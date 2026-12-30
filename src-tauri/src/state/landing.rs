@@ -78,7 +78,12 @@ impl Desk {
     }
 
     /// The display a rectangle lies on most ([`most_on`]).
-    fn under(&self, x: f64, y: f64, size: impl Fn(f64) -> (f64, f64)) -> Option<Display> {
+    pub(crate) fn under(
+        &self,
+        x: f64,
+        y: f64,
+        size: impl Fn(f64) -> (f64, f64),
+    ) -> Option<Display> {
         most_on((x, y), size, self.displays.iter().map(|d| d.monitor))
             .and_then(|(i, _)| self.displays.get(i))
             .copied()

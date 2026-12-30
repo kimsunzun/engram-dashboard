@@ -2,6 +2,7 @@
 //   close button or Esc of its own.
 // - Esc closes the window unless a control inside used it (it stops the key: a menu, a search popover, a typed folder, a dialog). A press elsewhere or a lost
 //   focus closes nothing.
+// - A right-click brings up WebView2's own menu (with Reload) only on text to type in or to copy; a menu of the content opens as elsewhere.
 // - The keys never start on <body>: the content's root holds the focus until something in it takes it.
 // - The page runs outside the app root, so nothing above sets the text colour, and no keymap is installed.
 // ADR-0591
@@ -53,6 +54,15 @@ export default function LightWindowFrame({ title, contentRef, className, childre
     return () => window.removeEventListener('keydown', onKey)
   }, [close])
 
+  // Of the window and in the capture phase: a popover is a portal outside the root, and what is in it can stop the event on its way.
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => {
+      if (!isOnText(e)) e.preventDefault()
+    }
+    window.addEventListener('contextmenu', onContextMenu, true)
+    return () => window.removeEventListener('contextmenu', onContextMenu, true)
+  }, [])
+
   return (
     <div data-light-window="" style={FRAME}>
       <div
@@ -84,6 +94,18 @@ export default function LightWindowFrame({ title, contentRef, className, childre
         {children}
       </div>
     </div>
+  )
+}
+
+const TEXT_FIELD = 'input:not([type="checkbox"], [type="radio"]), textarea'
+
+/** On a text field or on the selected text, where the browser's menu cuts, copies and pastes. */
+function isOnText({ target, clientX, clientY }: MouseEvent): boolean {
+  if (target instanceof HTMLElement && (target.matches(TEXT_FIELD) || target.isContentEditable)) return true
+  const selection = document.getSelection()
+  if (selection === null || selection.isCollapsed || selection.rangeCount === 0) return false
+  return Array.from(selection.getRangeAt(0).getClientRects()).some(
+    r => clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom,
   )
 }
 

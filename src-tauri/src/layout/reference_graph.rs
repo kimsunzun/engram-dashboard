@@ -226,7 +226,8 @@ impl ViewManager {
     }
 
     /// The Reference Graph slot touched last; every model change drops a slot's touch when it stops holding a Reference Graph.
-    pub fn last_touched_graph(&self) -> Option<Uuid> {
+    #[cfg(test)]
+    fn last_touched_graph(&self) -> Option<Uuid> {
         self.last_touched(FocusKind::ReferenceGraph)
     }
 

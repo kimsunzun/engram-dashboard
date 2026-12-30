@@ -601,8 +601,8 @@ function GraphView({ viewerId }: { viewerId: string }) {
 
   /**
    * Opens node `id`'s menu at `at` (a right-click's point, or the node's rectangle from the keyboard) when it has a location;
-   * `false` = it has none (a Missing or Unknown node, a folder entry), so the right-click goes on to the slot's own menu. The node
-   * takes the focus first, so closing the menu puts it back there.
+   * `false` = it has none (a Missing or Unknown node, a folder entry), so the right-click goes on: in a slot to the slot's
+   * own menu, in the graph window to nothing. The node takes the focus first, so closing the menu puts it back there.
    */
   const openNodeMenu = (id: string, at: ContextMenuPlace, from: HTMLElement | null): boolean => {
     const row = graphRef.current?.nodes.get(id)
@@ -634,7 +634,7 @@ function GraphView({ viewerId }: { viewerId: string }) {
       return
     }
     showAgentLink(location.agentId).then(
-      outcome => setNote(outcome === 'none' ? t('libraryDetail.noPresetSlot') : null),
+      outcome => setNote(outcome === 'none' ? t('libraryDetail.agentNotFound') : null),
       (e: unknown) => setNote(t('graphLinks.agentFailed', { name, why: why(e) })),
     )
   }
@@ -676,6 +676,13 @@ function GraphView({ viewerId }: { viewerId: string }) {
             placeholder={t('referenceGraph.searchPlaceholder')}
             value={view.query}
             onChange={onSearch}
+            // The browser clears the text on Esc without using the key up: the graph window would close with it.
+            onKeyDown={e => {
+              if (e.key !== 'Escape' || e.nativeEvent.isComposing || view.query === '') return
+              e.preventDefault()
+              e.stopPropagation()
+              onSearch('')
+            }}
           />
         </div>
         {TOGGLE_KINDS.map(kind => (
@@ -740,7 +747,7 @@ function GraphView({ viewerId }: { viewerId: string }) {
             const from = (event.target as HTMLElement).closest<HTMLElement>('.react-flow__node')
             if (!openNodeMenu(node.id, { x: event.clientX, y: event.clientY }, from)) return
             event.preventDefault()
-            // The node menu replaces the slot's own (`LayoutLeaf`) here.
+            // In a slot the node menu replaces the slot's own (`LayoutLeaf`) here.
             event.stopPropagation()
           }}
           onPaneClick={() => dispatch({ type: 'paneClick' })}
@@ -799,7 +806,7 @@ function GraphView({ viewerId }: { viewerId: string }) {
       )}
       {menu !== null && (
         // The menu renders through a portal, but its events still bubble up the React tree: a right-click in it must not reach
-        //   the slot's own menu.
+        //   the menu of a slot around it.
         <div style={{ display: 'contents' }} onContextMenu={stopContextMenu}>
           <ContextMenu
             {...menu.at}

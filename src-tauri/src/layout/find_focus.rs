@@ -225,7 +225,8 @@ impl ViewManager {
     }
 
     /// The slot of `kind` touched last, if one was touched since it got its content.
-    pub fn last_touched(&self, kind: FocusKind) -> Option<Uuid> {
+    #[cfg(test)]
+    pub(super) fn last_touched(&self, kind: FocusKind) -> Option<Uuid> {
         self.recency_order(&Wanted::kind(kind), None)
             .into_iter()
             .next()

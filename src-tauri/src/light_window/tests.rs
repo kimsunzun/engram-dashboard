@@ -584,7 +584,7 @@ fn the_anchor_uses_the_frames_scale_and_the_size_the_landing_monitors() {
 
 // A minimized window reads about (-32000, -32000) and 0×0: treated as no frame — the middle of the primary monitor, on screen.
 #[test]
-fn a_minimized_or_unheld_frame_puts_the_window_in_the_middle_of_the_primary_monitor() {
+fn a_minimized_or_unseen_frame_puts_the_window_in_the_middle_of_the_primary_monitor() {
     let primary = bare(1920, 0, 2560, 1440, 1.0);
     let screens = Desk {
         primary: 1,
@@ -600,12 +600,13 @@ fn a_minimized_or_unheld_frame_puts_the_window_in_the_middle_of_the_primary_moni
     };
     let anchor = Some(row_at(10.0, 10.0, 100.0));
     assert_eq!(place(anchor, Some(minimized), &screens), middle);
-    let unheld = ClientFrame {
+    let unseen = ClientFrame {
         x: -32000,
         y: -32000,
         ..FRAME
     };
-    assert_eq!(place(None, Some(unheld), &screens), middle);
+    assert_eq!(place(None, Some(unseen), &screens), middle);
+    assert_eq!(place(anchor, Some(unseen), &screens), middle);
     assert_eq!(place(None, None, &screens), middle);
     // No primary known reads as the first one (`placement::desk`).
     assert_eq!(
@@ -615,8 +616,75 @@ fn a_minimized_or_unheld_frame_puts_the_window_in_the_middle_of_the_primary_moni
     assert_eq!(place(None, None, &Desk::default()), None);
 }
 
+/// A window on the second monitor that hangs off its right edge: its middle, at 4000, is on no monitor.
+const HANGING: ClientFrame = ClientFrame {
+    x: 3000,
+    w: 2000,
+    ..FRAME
+};
+
+fn two_screens() -> Desk {
+    desk([screen(), bare(1920, 0, 1920, 1080, 1.0)])
+}
+
 #[test]
-fn a_huge_but_finite_anchor_is_clamped_into_the_nearest_monitor() {
+fn a_row_in_sight_places_the_window_beside_it_though_the_middle_of_its_window_is_off_every_screen()
+{
+    let at = place(
+        Some(row_at(0.0, 100.0, 250.0)),
+        Some(HANGING),
+        &two_screens(),
+    );
+    assert_eq!(at, Some((3000 + 250 + 4, 50 + 100)));
+}
+
+// The graph window: what is kept free is the whole window that asked.
+#[test]
+fn a_whole_window_that_hangs_off_the_screen_counts_by_the_part_in_sight() {
+    let whole = |frame: ClientFrame| BlockAnchor {
+        x: 0.0,
+        y: 0.0,
+        w: f64::from(frame.w),
+        h: f64::from(frame.h),
+    };
+    let at = |frame| {
+        place_light_window(
+            Some(whole(frame)),
+            Some(frame),
+            &two_screens(),
+            WindowSize::Large,
+            0,
+        )
+        .map(|at| (at.x, at.y))
+    };
+    assert_eq!(at(HANGING), Some((3000 - 4 - 970, 50)));
+    // Off the left edge of the first one, its middle at -200.
+    let left = ClientFrame {
+        x: -1200,
+        w: 2000,
+        ..FRAME
+    };
+    assert_eq!(at(left), Some((800 + 4, 50)));
+}
+
+#[test]
+fn a_frame_partly_off_the_screen_keeps_the_window_on_the_monitor_that_shows_it() {
+    let at = place(None, Some(HANGING), &two_screens());
+    assert_eq!(at, Some((3840 - 420, 50 + 126)));
+}
+
+#[test]
+fn a_row_out_of_sight_leaves_the_choice_to_the_frame() {
+    let at = place(
+        Some(row_at(1500.0, 100.0, 250.0)),
+        Some(HANGING),
+        &two_screens(),
+    );
+    assert_eq!(at, Some((3840 - 420, 150)));
+}
+
+#[test]
+fn a_huge_but_finite_anchor_is_clamped_into_the_monitor_of_its_window() {
     let at = place(
         Some(row_at(1.0e7, 1.0e7, 10.0)),
         Some(FRAME),

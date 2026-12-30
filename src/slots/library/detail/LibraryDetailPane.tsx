@@ -4,9 +4,9 @@
 //   filling the rest and scrolling alone. The toggles' open set is the one Library 1–4 share (`libraryView.setCollapse`).
 // Nothing selected = the dimmed guidance line; a folder = name and location only (it is no item, so nothing is read); several =
 //   "N items selected", with counts per kind only when every path's kind is known (`selectionCounts`). The body is read through
-//   the guards in `useDetailRead`. A refused action or an agent with no open preset slot shows in one status line.
+//   the guards in `useDetailRead`. A refused action or an agent shown nowhere is told in one status line.
 // A preset name goes to that preset (`libraryView.reveal` — its place in the tree, selected); an agent name follows the agent-link
-//   rule (`showAgentLink`, SD17): its open preset slot, else its agent tree row, else the status line says neither is there. The
+//   rule (`showAgentLink`, SD17): its open preset window, else its preset slot, else its agent tree row, else the status line says it is found nowhere. The
 //   header's Graph button (icon + label at its right end, an item only — OD6)
 //   shows the item in the reference graph (`showInReferenceGraph` = `referenceGraph.show {item}`); a failure shows in the status line.
 // `ItemDetail` is also the preset editor's row card (`DetailFlyout`, PRD R15 — one component): its links come in as callbacks,
@@ -259,7 +259,7 @@ function ItemView({
   const goToAgent = (agentId: string) => {
     setNote(null)
     links.showAgent(agentId).then(
-      found => setNote(found ? null : t('libraryDetail.noPresetSlot')),
+      found => setNote(found ? null : t('libraryDetail.agentNotFound')),
       (e: unknown) => setNote(t('libraryDetail.focusFailed', { why: failureWhy(e) })),
     )
   }

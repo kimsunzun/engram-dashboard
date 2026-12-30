@@ -1073,9 +1073,9 @@ export const en = {
     fileFailed: 'This file could not be read: {why}',
     openFailed: 'This file could not be opened: {why}',
     revealFailed: 'This preset could not be shown: {why}',
-    focusFailed: 'This agent’s preset slot could not be shown: {why}',
+    focusFailed: 'This agent could not be shown: {why}',
     toggleFailed: 'This list could not be opened or closed: {why}',
-    noPresetSlot: 'No preset slot is open for this agent.',
+    agentNotFound: 'No open place found for this agent.', // Neither its preset window, its preset slot nor its agent tree row.
     whyNotFound: 'it is no longer there',
     whyOutsideSkillFolder: 'the file is not inside its skill folder',
     whyOutsideMount: 'the file lies outside its library folder',

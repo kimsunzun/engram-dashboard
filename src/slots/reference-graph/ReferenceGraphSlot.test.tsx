@@ -665,7 +665,7 @@ describe('ReferenceGraphSlot — a node\'s "Go to location" (OD6 · Q8)', () => 
     fireEvent.contextMenu(wrapper('agent:alpha'))
     fireEvent.click(goTo()!)
     await waitFor(() => expect(screenCmd.agentPlace).toHaveBeenCalledWith('alpha'))
-    expect((await screen.findByRole('status')).textContent).toContain('No preset slot is open for this agent.')
+    expect((await screen.findByRole('status')).textContent).toContain('No open place found for this agent.')
     expect(screenCmd.run).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByRole('status')).toBeNull()

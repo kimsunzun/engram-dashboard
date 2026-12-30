@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: async () => undefined }))
@@ -111,6 +112,40 @@ describe('LightWindowFrame', () => {
     fireEvent.pointerDown(document.body)
     fireEvent.blur(window)
     expect(close).not.toHaveBeenCalled()
+  })
+
+  // WebView2's own menu offers Reload; `fireEvent` answers false when the default was prevented.
+  it("keeps the browser's menu off everything but text fields and selected text, in a popover outside the root too", () => {
+    const own = vi.fn()
+    render(
+      <Window>
+        <span>plain</span>
+        <input aria-label="field" />
+        <textarea aria-label="area" />
+        <input type="checkbox" aria-label="check" />
+        <div data-testid="row" onContextMenu={own} />
+        {createPortal(<div data-testid="popover" onContextMenu={e => e.stopPropagation()} />, document.body)}
+      </Window>,
+    )
+    const plain = screen.getByText('plain')
+    for (const el of [plain, content()!, screen.getByTestId('light-title-row'), screen.getByLabelText('check'), screen.getByTestId('popover')])
+      expect(fireEvent.contextMenu(el, { clientX: 15, clientY: 15 })).toBe(false)
+    fireEvent.contextMenu(screen.getByTestId('row'))
+    expect(own, "the content's own menu still opens").toHaveBeenCalledTimes(1)
+    for (const name of ['field', 'area']) expect(fireEvent.contextMenu(screen.getByLabelText(name))).toBe(true)
+
+    // jsdom lays nothing out: the selected text stands at 10..50 by 10..20.
+    const rects = [new DOMRect(10, 10, 40, 10)] as unknown as DOMRectList
+    Range.prototype.getClientRects = () => rects
+    try {
+      document.getSelection()!.selectAllChildren(plain)
+      expect(fireEvent.contextMenu(plain, { clientX: 15, clientY: 15 })).toBe(true)
+      expect(fireEvent.contextMenu(plain, { clientX: 90, clientY: 15 }), 'beside it').toBe(false)
+      document.getSelection()!.removeAllRanges()
+      expect(fireEvent.contextMenu(plain, { clientX: 15, clientY: 15 })).toBe(false)
+    } finally {
+      delete (Range.prototype as Partial<Range>).getClientRects
+    }
   })
 
   // ADR-0540
