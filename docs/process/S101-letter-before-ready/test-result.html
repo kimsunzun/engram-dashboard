@@ -1,5 +1,9 @@
 <!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="qa-id" content="1068ace7edc55a48">
+<meta name="qa-work" content="시작 중인 claude에 온 메일이 준비될 때까지 기다렸다가 전달되게 수정">
+<meta name="qa-folder" content="engram-dashboard-wt2">
+<meta name="qa-time" content="2026-12-29T21:13:02.711Z">
 <title>테스트 결과: 에이전트 시작과 메일</title>
 <style>
 [hidden]{display:none!important}*{box-sizing:border-box}
@@ -252,7 +256,21 @@ I:\demo\projA</span></div></figure>
 </main>
 <div class="bar"><span id="cnt"></span><button type="button" class="go" id="copy">결과 복사</button></div>
 <script>
-const C=[...document.querySelectorAll('.it')],V=C.map(()=>null),cnt=()=>document.getElementById('cnt').textContent='답변 '+V.filter(x=>x!==null).length+' / '+C.length;
-C.forEach((c,i)=>{const b=[...c.querySelectorAll('.act button')];b.forEach((x,k)=>{x.setAttribute('aria-pressed','false');x.onclick=()=>{V[i]=V[i]===k?null:k;b.forEach((y,q)=>y.setAttribute('aria-pressed',String(V[i]===q)));c.className='it'+(V[i]===null?'':V[i]===0?' ok':' bad');cnt()}})});cnt();
-document.getElementById('copy').onclick=async e=>{const t=C.map((c,i)=>{const m=c.querySelector('input').value.trim();return c.querySelector('h2').textContent+': '+(V[i]===null?'답변 없음':c.querySelectorAll('.act button')[V[i]].textContent)+(m?' - '+m:'')}).join('\n');let ok=false;try{await navigator.clipboard.writeText(t);ok=true}catch(_){const a=document.createElement('textarea');a.value=t;document.body.append(a);a.select();ok=document.execCommand('copy');a.remove()}e.target.textContent=ok?'복사됨':'복사 실패';setTimeout(()=>e.target.textContent='결과 복사',2000)};
+// Keep this script unchanged in every page: engram-qa/scripts/result-list.mjs puts it into the page and reads what it stores.
+const C=[...document.querySelectorAll('.it')],B=c=>[...c.querySelectorAll('.act button')],M=c=>c.querySelector('.act input');
+const ID=document.querySelector('meta[name="qa-id"]')?.content;
+const hash=s=>{let a=5381,b=52711;for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);a=a*33^c|0;b=b*31+c|0}return (a>>>0).toString(36)+(b>>>0).toString(36)};
+const store={get(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}},set(k,v){try{v?localStorage.setItem(k,JSON.stringify(v)):localStorage.removeItem(k)}catch{}}};
+// An item is stored under its own content, so an item a re-run changed starts unanswered and the others keep their answer.
+const K=C.map(c=>'qa-item:'+hash(document.title+c.innerHTML)),V=C.map(()=>null);
+const show=()=>{C.forEach((c,i)=>{B(c).forEach((b,k)=>b.setAttribute('aria-pressed',String(V[i]===k)));c.className='it'+(V[i]===null?'':V[i]===0?' ok':' bad')});
+document.getElementById('cnt').textContent='답변 '+V.filter(x=>x!==null).length+' / '+C.length};
+const load=()=>{C.forEach((c,i)=>{const s=store.get(K[i]);V[i]=s&&B(c)[s.v]?s.v:null;if(document.activeElement!==M(c))M(c).value=s?.m||''});show()};
+// For the list: closed = 「확인」 or 「보류」; 「문제 있음」 and 「수정」 stay open. Counted from the store, since the page can be open in two tabs.
+const sum=()=>{if(!ID)return;const t=C.map((c,i)=>B(c)[store.get(K[i])?.v]?.textContent);
+store.set('qa-page:'+ID,{total:C.length,closed:t.filter(x=>x==='확인'||x==='보류').length,fix:t.filter(x=>x==='문제 있음'||x==='수정').length})};
+const save=i=>{const m=M(C[i]).value;store.set(K[i],V[i]===null&&!m?null:{v:V[i],m});sum()};
+C.forEach((c,i)=>{B(c).forEach((b,k)=>b.onclick=()=>{V[i]=V[i]===k?null:k;show();save(i);if(ID)store.set('qa-done:'+ID,null)});M(c).oninput=()=>save(i)});
+load();sum();addEventListener('storage',load);
+document.getElementById('copy').onclick=async e=>{const t=[document.title,'원본: '+decodeURIComponent(location.pathname).replace(/^\/(?=[A-Za-z]:)/,'')].concat(C.map((c,i)=>{const m=M(c).value.trim();return c.querySelector('h2').textContent+': '+(V[i]===null?'답변 없음':B(c)[V[i]].textContent)+(m?' - '+m:'')})).join('\n');let ok=false;try{await navigator.clipboard.writeText(t);ok=true}catch{const a=document.createElement('textarea');a.value=t;document.body.append(a);a.select();ok=document.execCommand('copy');a.remove()}e.target.textContent=ok?'복사됨':'복사 실패';setTimeout(()=>e.target.textContent='결과 복사',2000)};
 </script></body></html>
