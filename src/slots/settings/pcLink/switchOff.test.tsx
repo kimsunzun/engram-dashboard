@@ -96,16 +96,24 @@ describe('what is off', () => {
     vi.restoreAllMocks()
   })
 
-  it('in a row of the list Copy ID and Remove… work, Edit… does not; Remove… removes', async () => {
+  it('in a row of the list Edit…, Copy ID and Remove… work; Edit… saves a name, Remove… removes', async () => {
     await mount(page())
     await click(el('pc-more'))
     const items = [...document.querySelectorAll<HTMLElement>('[data-pc-menu-item]')]
     expect(items.map(item => [item.dataset.pcMenuItem, item.hasAttribute('data-pc-menu-disabled')])).toEqual([
-      ['edit', true],
+      ['edit', false],
       ['copy-id', false],
       ['remove', false],
     ])
-    await click(items[2])
+    await click(items[0])
+    await act(async () => {
+      vi.advanceTimersByTime(MODAL_GUARD_MS)
+    })
+    fireEvent.change(el('pc-edit-name'), { target: { value: 'attic' } })
+    await click(el('pc-edit-save'))
+    expect(daemon.sent(client.peerCommand, 'peer.edit')).toEqual([{ id: PC_ID, new_name: 'attic' }])
+    await click(el('pc-more'))
+    await click(document.querySelector<HTMLElement>('[data-pc-menu-item="remove"]')!)
     await act(async () => {
       vi.advanceTimersByTime(MODAL_GUARD_MS)
     })

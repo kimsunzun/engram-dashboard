@@ -145,14 +145,14 @@ function PcRow({
       }
       error={!oneLine && pc.warning !== null && <Outside>{pc.warning}</Outside>}
       control={
-        // Copy ID works while the page is blocked, Remove also while the switch is off.
+        // Copy ID works while the page is blocked, all of them while the switch is off: they are about stored data (ui-rules R55).
         <StaysOn>
           <RowMenu
             testId="pc-more"
             label={t('ui.moreActionsFor', { name: pc.name })}
             markerPrefix="pc-menu"
             items={[
-              { id: 'edit', label: t('pcLink.edit'), disabled: blocked || switchOff, onSelect: onEdit },
+              { id: 'edit', label: t('pcLink.edit'), disabled: blocked, onSelect: onEdit },
               { id: 'copy-id', label: t('pcLink.copyId'), onSelect: onCopyId },
               { id: 'remove', label: t('pcLink.removeItem'), danger: true, separatorBefore: true, disabled: removal.off || blocked, onSelect: removal.ask },
             ]}
