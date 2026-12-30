@@ -19,6 +19,7 @@ import { en } from '../../../i18n/en'
 import { SettingsPanelHost } from '../SettingsPanelHost'
 import PcConnectionTab from './PcConnectionTab'
 import { click, daemon, isOff, pc, PC_ID, push, state as ready, type } from './testing/dialogFixtures'
+import { focusCalls, WITHOUT_SCROLL } from './testing/focusCalls'
 
 const NOW = Date.UTC(2026, 11, 7, 12, 0, 0)
 
@@ -76,9 +77,9 @@ describe('what is off', () => {
   ])('with phone access %s: Other PCs and PCs nearby, and the methods only when neither uses them — values readable, one line for each group', async (_name, phone_access, methods, note) => {
     await mount(page({ phone_access }))
     expect(offOf(['pc-add', ...METHODS])).toEqual(['pc-add', ...methods])
-    expect(offOf(['pc-switch', 'pc-name', 'pc-id-copy', 'pc-new-key', 'phone-access', 'pc-asking-review'])).toEqual([])
+    expect(offOf(['pc-switch', 'pc-name', 'pc-id-copy', 'pc-new-key', 'phone-access', 'pc-knock-ignore'])).toEqual([])
     expect(value('pc-relay-value')).toBe('https://relay.example.com')
-    expect([text('pc-others-why'), text('pc-nearby-list'), text('pc-methods-note')]).toEqual([en.pcLink.othersOff, en.pcLink.nearbySwitchOff, note])
+    expect([text('pc-others-why'), text('pc-nearby-none'), text('pc-methods-note')]).toEqual([en.pcLink.othersOff, en.pcLink.nearbySwitchOff, note])
     push(on({ phone_access }))
     expect(offOf(['pc-add', 'pc-nearby-add', ...METHODS])).toEqual([])
     expect([text('pc-others-why'), text('pc-methods-note')]).toEqual(['', en.pcLink.methodsNote])
@@ -96,16 +97,24 @@ describe('what is off', () => {
     vi.restoreAllMocks()
   })
 
-  it('in a row of the list Copy ID and Remove… work, Edit… does not; Remove… removes', async () => {
+  it('in a row of the list Edit…, Copy ID and Remove… work; Edit… saves a name, Remove… removes', async () => {
     await mount(page())
     await click(el('pc-more'))
     const items = [...document.querySelectorAll<HTMLElement>('[data-pc-menu-item]')]
     expect(items.map(item => [item.dataset.pcMenuItem, item.hasAttribute('data-pc-menu-disabled')])).toEqual([
-      ['edit', true],
+      ['edit', false],
       ['copy-id', false],
       ['remove', false],
     ])
-    await click(items[2])
+    await click(items[0])
+    await act(async () => {
+      vi.advanceTimersByTime(MODAL_GUARD_MS)
+    })
+    fireEvent.change(el('pc-edit-name'), { target: { value: 'attic' } })
+    await click(el('pc-edit-save'))
+    expect(daemon.sent(client.peerCommand, 'peer.edit')).toEqual([{ id: PC_ID, new_name: 'attic' }])
+    await click(el('pc-more'))
+    await click(document.querySelector<HTMLElement>('[data-pc-menu-item="remove"]')!)
     await act(async () => {
       vi.advanceTimersByTime(MODAL_GUARD_MS)
     })
@@ -113,20 +122,20 @@ describe('what is off', () => {
     expect(daemon.sent(client.peerCommand, 'peer.remove')).toEqual([{ id: PC_ID }])
   })
 
-  it('a PC that asks can be ignored, not added, and the list says why; a phone can be added', async () => {
+  it('a PC that asks can be ignored, not added, and one line under them says why; a phone can be added', async () => {
     const base = page()
     await mount({ ...base, knocks: [...base.knocks, { id: 'e'.repeat(64), name: null, kind: 'phone', count: 1, last_at_ms: NOW }] })
-    await click(el('pc-asking-review'))
     expect(offOf(['pc-knock-add', 'pc-knock-ignore', 'phone-knock-add', 'phone-knock-ignore'])).toEqual(['pc-knock-add'])
-    expect(text('pc-asking-off')).toBe(en.pcLink.othersOff)
+    expect(text('pc-knocks-why')).toBe(en.pcLink.knocksOff)
     push(on())
     expect(offOf(['pc-knock-add'])).toEqual([])
-    expect(screen.queryByTestId('pc-asking-off')).toBeNull()
+    // The place of the line stays (ui-rules R56).
+    expect(text('pc-knocks-why')).toBe('')
   })
 
   it('a block says it once for the whole page: none of these lines', async () => {
     await mount(page({ state: 'list_changed_outside' }))
-    expect([text('pc-others-why'), text('pc-nearby-list'), text('pc-methods-note')]).toEqual(['', en.pcLink.nearbyBlocked, ''])
+    expect([text('pc-others-why'), text('pc-nearby-none'), text('pc-methods-note')]).toEqual(['', en.pcLink.nearbyBlocked, ''])
   })
 })
 
@@ -221,14 +230,20 @@ describe('a method whose typed value has not landed', () => {
 
 describe('a warning about a PC', () => {
   const doubled = { pcs: [pc('online', { warning: 'two copies' })] }
-  const said = () => document.querySelector(`[data-pc="${PC_ID}"] .truncate`)!.textContent
-  it('stands after its state, and not while the switch is off or the page is blocked', async () => {
+  const said = () => text('pc-state')
+  const dot = () => el('pc-state').querySelector<HTMLElement>('.ui-state-dot')!.style.color
+  // The daemon keeps the warning while it runs, and links nothing while the state blocks.
+  it.each<[string, PeerState]>([
+    ['the switch is off', page(doubled)],
+    ['the page is blocked', on({ ...doubled, state: 'list_changed_outside', endpoint: 'off' })],
+    ['every connection method is off', on({ ...doubled, endpoint: 'off' }, { lan: false, relay_on: false, direct: false, lookup_on: false })],
+  ])('stands after its state in its colour, and neither while %s', async (_name, unlinked) => {
     await mount(on(doubled))
     expect(said()).toBe(`${en.pcLink.stateConnected} · two copies`)
-    push(page(doubled))
+    expect(dot()).toBe('var(--status-blocked)')
+    push(unlinked)
     expect(said()).toBe(en.pcLink.stateConnected)
-    push(on({ ...doubled, state: 'list_changed_outside' }))
-    expect(said()).toBe(en.pcLink.stateConnected)
+    expect(dot()).toBe('var(--status-running)')
   })
 })
 
@@ -240,7 +255,8 @@ describe('a nearby PC that goes with the focus on its [Add]', () => {
   ])('%s', async (_name, next, heir) => {
     await mount(on())
     act(() => el('pc-nearby-add').focus())
-    push(next)
+    // It went by itself, so the page does not scroll to where the focus is now.
+    expect(focusCalls(() => push(next))).toEqual(WITHOUT_SCROLL)
     expect(document.activeElement).toBe(heir())
   })
 })

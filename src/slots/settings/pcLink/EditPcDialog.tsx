@@ -1,8 +1,8 @@
 // ADR-0463: the edit dialog of one listed PC (PRD R6a) — its name, its direct address, its ID and, while it is linked, how the link runs (both
 //   read-only); [Cancel] and [Save] at the right. Removing a PC is its row's Remove… (`PcConnectionTab.tsx`), never this dialog's — one
 //   dialog at a time (ADR-0518 d2).
-// ★It says the PC's state and the daemon's warning about it whole★: the row has one line for both, and no warning while the switch is off or the page
-//   is blocked (ADR-0586 decision 9).
+// ★It says the PC's state and the daemon's warning about it whole★: in the row the warning has only what is left of one line (ui-rules R56). Neither says
+//   one while no PC can link (`warningAbout`).
 // ★The address field is always there★ (ui-rules R37): unavailable, with the reason, while External direct is off. The address the link runs on
 //   shows under it, said to be found automatically unless it is the one typed in. ★The route is what the daemon says now★ (R36): a link can start
 //   over the relay and turn direct while the dialog is open; nothing said = nothing shown.
@@ -29,7 +29,7 @@ import { SendButton } from '../../../components/ui/SendButton'
 import { t } from '../../../i18n'
 import { usePeerStore } from '../../../store/peerStore'
 import { pcNameError } from './pcName'
-import { DialogLine, groupId, Outside, peerCall, refusedAt, Sentence, type Notice } from './peerUi'
+import { DialogLine, groupId, Outside, peerCall, refusedAt, Sentence, warningAbout, type Notice } from './peerUi'
 import { PcState } from './rowParts'
 import { useDialogSubmit } from './useDialogSubmit'
 
@@ -72,6 +72,7 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
   const lastName = useRef(pc?.name ?? '')
   if (pc !== null) lastName.current = pc.name
   const direct = state.network?.direct === true
+  const warning = pc === null ? null : warningAbout(pc, state)
   const name = useDraft(pc?.name ?? null)
   const address = useDraft(pc === null ? null : (pc.address ?? ''))
   const [readFailed, setReadFailed] = useState(false)
@@ -197,9 +198,9 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
       {pc !== null && (
         <ReadOnlyValue label={t('pcLink.pcState')} testId="pc-edit-state">
           <PcState pc={pc} />
-          {pc.warning !== null && (
+          {warning !== null && (
             <div>
-              <Outside>{pc.warning}</Outside>
+              <Outside>{warning}</Outside>
             </div>
           )}
         </ReadOnlyValue>

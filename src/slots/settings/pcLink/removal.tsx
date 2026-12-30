@@ -109,7 +109,7 @@ export function RemovableRows<E extends Removable>({
     if (!focusLost.current) return
     focusLost.current = false
     const heir = heirOf(page, what)
-    if (heir && heir.closest('[inert]') === null) heir.focus()
+    if (heir && heir.closest('[inert]') === null) heir.focus({ preventScroll: true })
   })
   const asked = useRef<string | null>(null)
   if (asking !== null) asked.current = asking.id

@@ -67,12 +67,22 @@ describe('saving', () => {
     expect(screen.getByTestId('pc-edit-address-help').textContent).toBe(t('pcLink.addressHelp'))
   })
 
-  // ADR-0586 decision 9: the row has one line for both.
+  // ui-rules R56: in the row the warning has what is left of one line.
   it('says the state of the PC and the whole warning about it', async () => {
     await edit(state({ pcs: [pc('refused')] }))
     expect(screen.getByTestId('pc-edit-state').textContent).toBe(t('pcLink.stateRequested', { name: 'office' }))
     push(state({ pcs: [pc('duplicate_identity', { warning: 'two running copies of it' })] }))
     expect(screen.getByTestId('pc-edit-state').textContent).toBe(`${t('peers.onlineDuplicateIdentity')}two running copies of it`)
+  })
+
+  // The daemon keeps a warning while it runs.
+  it.each([
+    ['the switch is off', { enabled: false }],
+    ['every connection method is off', { lan: false, relay_on: false, direct: false, lookup_on: false }],
+  ])('says no warning while %s: no PC links then', async (_name, network) => {
+    const s = state({ endpoint: 'off', pcs: [pc('offline', { warning: 'two running copies of it' })] })
+    await edit({ ...s, network: { ...s.network!, ...network } })
+    expect(screen.getByTestId('pc-edit-state').textContent).toBe(t('pcLink.stateDisconnected'))
   })
 
   // ui-rules R36 · R37

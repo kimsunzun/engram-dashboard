@@ -34,8 +34,6 @@ export function idCopyBeside(el: Element | null): (() => HTMLElement | null) | n
 }
 export const STATE_LINE = 'pc-state-line'
 export const ID_COPY = 'pc-id-copy'
-/** The button that opens the list of those that ask to connect. */
-export const ASKING_REVIEW = 'pc-asking-review'
 
 /** What a list says when it has no row, dimmed one step — or as the rest of its group, when that is off. */
 export function EmptyRow({ children }: { children: ReactNode }) {
@@ -53,7 +51,8 @@ export function StateDot({ online }: { online: string }) {
   )
 }
 
-/** Goes on an element of a row: calls `lost` as that element goes, with its row or alone, while the focus is inside the row — before the browser drops that focus. */
+/** Goes on an element of a row: calls `lost` as that element goes, with its row or alone, while the focus is inside the row — before the browser drops that focus.
+ *  ★Who hands that focus on does it with `preventScroll`★: the row may have gone by itself, and then the page does not move (ui-rules R56). */
 export function useLostFocus(lost: () => void): RefObject<HTMLSpanElement | null> {
   const inRow = useRef<HTMLSpanElement>(null)
   const latest = useRef(lost)
