@@ -1,8 +1,8 @@
 // The box after a person's zoom, "120%" [-] [+] [Reset], for a moment at the window's top right. Once per window (`App`).
 // - ★It is in nobody's way★: it takes no focus, not from a press on it either, and is no popup of the keymap, so a terminal goes on getting the keys, Esc
 //   too. A press beside it and typing close it and go where they were meant for.
-// - ★It has one size and one place in window px at every zoom★: it scales itself against the page, and stays where it came up although the title row grows
-//   above it, so that [+] is under the pointer for the next press.
+// - ★It has one size in window px at every zoom, and [+] is under the pointer for the next press★: it scales itself against the page, stays where it came up
+//   although the title row grows above it, and from the moment the pointer is on it keeps its place on the screen (`held`).
 // - ★Its number is the zoom the window has★, whoever changed it, and each change starts its time again; only a person's own change brings it up.
 // ADR-0589
 // ADR-0595
@@ -40,15 +40,19 @@ export function ZoomPercent() {
   )
 }
 
+/** Where this window stands on the screen. Window px at every zoom (measured, ADR-0578). */
+const windowOrigin = (): { x: number; y: number } => ({ x: window.screenX, y: window.screenY })
+
 function Box({ shown }: { shown: object }) {
   const hide = useZoomPercentStore(s => s.hide)
   const box = useRef<HTMLDivElement>(null)
   const zoom = useSyncExternalStore(windowFrame.subscribe, windowZoom)
   const defaultZoom = useSyncExternalStore(settingsClient.subscribe, () => settingsClient.get('zoom.default') ?? '100')
   const [top] = useState(() => belowTitleRow().top * windowZoom() + ZOOM_BOX_EDGE)
-  // Window px; `null` until the pointer comes onto the box. From then on it keeps its left side: a window that a larger zoom widens (its minimum size, `minSizeReport.ts`)
-  //   would take a box that stands by the right one from under the pointer.
-  const [left, setLeft] = useState<number | null>(null)
+  // Its place on the screen, in window px; `null` until the pointer comes onto the box. A larger zoom raises the window's minimum size (`minSizeReport.ts`): the shell
+  //   widens the window, and at an edge of the screen moves it too, a settings window also upwards (`fit_min_width`, `fit_settings_min` of `landing.rs`).
+  const [held, setHeld] = useState<{ x: number; y: number } | null>(null)
+  const [origin, setOrigin] = useState(windowOrigin)
   const [pointed, setPointed] = useState(false)
   const [time, setTime] = useState(SHOWN_MS)
   const percent = Math.round(zoom * 100)
@@ -58,6 +62,21 @@ function Box({ shown }: { shown: object }) {
     const timer = setTimeout(hide, time)
     return () => clearTimeout(timer)
   }, [shown, percent, pointed, time, hide])
+
+  // The page is not told of a move of its window, and the shell moves first and sizes after (`move_steps`), so no event says that the new place can be read. Hence each
+  //   frame while the place is held, a few seconds: whenever the move comes, the next frame has it.
+  const holds = held !== null
+  useEffect(() => {
+    if (!holds) return
+    let frame = 0
+    const read = (): void => {
+      const now = windowOrigin()
+      setOrigin(before => (before.x === now.x && before.y === now.y ? before : now))
+      frame = requestAnimationFrame(read)
+    }
+    read()
+    return () => cancelAnimationFrame(frame)
+  }, [holds])
 
   useEffect(() => {
     const onPress = (e: PointerEvent): void => {
@@ -86,7 +105,7 @@ function Box({ shown }: { shown: object }) {
       ref={box}
       className="fixed"
       style={{
-        ...zoomBoxPlace(top, left, zoom),
+        ...(held === null ? zoomBoxPlace(top, null, zoom) : zoomBoxPlace(held.y - origin.y, held.x - origin.x, zoom)),
         fontFamily: 'var(--font-ui)',
         zIndex: LAYER.zoomPercent,
       }}
@@ -94,8 +113,11 @@ function Box({ shown }: { shown: object }) {
       onMouseDown={e => e.preventDefault()}
       onPointerEnter={e => {
         setPointed(true)
-        const at = e.currentTarget.getBoundingClientRect().left * windowZoom()
-        setLeft(before => before ?? at)
+        if (held !== null) return
+        const at = e.currentTarget.getBoundingClientRect()
+        const from = windowOrigin()
+        setOrigin(from)
+        setHeld({ x: from.x + at.left * windowZoom(), y: from.y + at.top * windowZoom() })
       }}
       onPointerLeave={() => setPointed(false)}
     >

@@ -56,7 +56,7 @@ const goesAfter = (ms: number) => {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] })
   percent = 100
   defaultZoom = '100'
   invoke.mockClear()
@@ -74,6 +74,7 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   document.documentElement.style.removeProperty(TITLE_ROW_HEIGHT_VAR)
 })
 
@@ -274,19 +275,60 @@ describe('its place', () => {
     }
   })
 
-  // The window can grow to the right with its minimum size.
-  it('keeps its left side once the pointer is on it', () => {
+  /** The shell moves the window there; the page gets no event for it. */
+  const moveWindow = (x: number, y: number) => {
+    vi.stubGlobal('screenX', x)
+    vi.stubGlobal('screenY', y)
+  }
+  /** At 200 %, in a window at 1000, 300 on the screen, the pointer comes onto the box at 804, 60 in the window. */
+  const pointAtBox = () => {
+    moveWindow(1000, 300)
     render(<ZoomPercent />)
     zoomTo(200)
     show()
-    const rect = vi.spyOn(place(), 'getBoundingClientRect').mockReturnValue({ left: 402 } as DOMRect)
+    const rect = vi.spyOn(place(), 'getBoundingClientRect').mockReturnValue({ left: 402, top: 30 } as DOMRect)
     fireEvent.pointerEnter(place())
+    return rect
+  }
+
+  // The window can grow to the right with its minimum size.
+  it('keeps its left side once the pointer is on it', () => {
+    const rect = pointAtBox()
     fireEvent.pointerLeave(place())
-    rect.mockReturnValue({ left: 7 } as DOMRect)
+    rect.mockReturnValue({ left: 7, top: 7 } as DOMRect)
     fireEvent.pointerEnter(place())
     for (const step of ZOOM_STEPS) {
       zoomTo(step)
-      expect(standsAt(), `${step}%`).toEqual({ top: 'clamp(0px, 20px, 100vh - 42px)', left: 'clamp(0px, 804px, 100vw - 176px)' })
+      expect(standsAt(), `${step}%`).toEqual({ top: 'clamp(0px, 60px, 100vh - 42px)', left: 'clamp(0px, 804px, 100vw - 176px)' })
     }
+  })
+
+  // An ordinary window at the right edge of the screen moves left as it widens; a settings window at the lower edge moves up as it grows.
+  it.each([
+    ['sideways', 800, 300, { top: 'clamp(0px, 60px, 100vh - 42px)', left: 'clamp(0px, 1004px, 100vw - 176px)' }],
+    ['upwards', 1000, 244, { top: 'clamp(0px, 116px, 100vh - 42px)', left: 'clamp(0px, 804px, 100vw - 176px)' }],
+  ])('stays under the pointer when a larger zoom moves the window %s', (_name, x, y, there) => {
+    pointAtBox()
+    zoomTo(250)
+    moveWindow(x, y)
+    act(() => vi.advanceTimersToNextFrame())
+    expect(standsAt()).toEqual(there)
+  })
+
+  // A finger is off the box between two presses.
+  it('stays where it was pressed also when the window moves after the pointer left it', () => {
+    pointAtBox()
+    fireEvent.pointerLeave(place())
+    moveWindow(800, 244)
+    zoomTo(250)
+    act(() => vi.advanceTimersToNextFrame())
+    expect(standsAt()).toEqual({ top: 'clamp(0px, 116px, 100vh - 42px)', left: 'clamp(0px, 1004px, 100vw - 176px)' })
+  })
+
+  it('reads the place of the window no longer than it shows', () => {
+    pointAtBox()
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+    act(() => useZoomPercentStore.getState().hide())
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
