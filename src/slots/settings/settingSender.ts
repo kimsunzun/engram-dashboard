@@ -6,7 +6,8 @@
 // ★A state that came while a send was out is newer than its answer★: the submitted value is not put over it.
 // ★A send can see that it is no longer wanted★ (`superseded`) and give up before anything goes out ([`NOT_SENT`]) — for one that first waits for
 //   something else.
-// ★A refusal or no answer★: a typed value stays, with the problem beside it; any other value (a switch) goes back to the daemon's state. After no
+// ★A refusal or no answer★: a typed value stays, with the problem beside it; any other value (a switch) goes back to the daemon's state (where its problem
+//   is said: `useSettingSend`). After no
 //   answer the state is read again first — a value found there has landed and is no problem. A value the daemon's state comes to hold is
 //   not refused any more.
 // ★A control that is off holds nothing of its own★ (`Host.off`): what was typed or refused goes, a send that comes back refused leaves nothing, and a leave

@@ -9,6 +9,7 @@ import { clearKeyFailures } from '../keymap/keyFailures'
 import { clearCreateFailures } from '../lib/createFailures'
 import { dropLaunchNotices } from '../lib/launchNoticeQueue'
 import { dropLibraryReads } from '../slots/library/libraryQueries'
+import { clearDaemonSettingFailures } from '../slots/settings/settingFailures'
 import { useAgentStore } from './agentStore'
 import { useHarnessStore } from './harnessStore'
 import { useInterruptStore } from './interruptStore'
@@ -20,6 +21,7 @@ export function dropDaemonCopies(): void {
   for (const store of [useHarnessStore, useInterruptStore, usePeerStore, useRuntimeStore, useUsageStore]) store.getState().daemonReplaced()
   clearCreateFailures()
   clearKeyFailures()
+  clearDaemonSettingFailures()
   dropLaunchNotices()
   dropLibraryReads()
   // Last: its number remounts the views, which read the stores above.

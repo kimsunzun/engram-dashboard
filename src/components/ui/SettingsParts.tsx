@@ -79,7 +79,11 @@ export interface SettingsRowProps extends Omit<HTMLAttributes<HTMLDivElement>, '
   control?: WithIds
   /** Under the description, inside the row: the field that belongs to the row's switch, a notice line. */
   children?: WithIds
-  /** The last change was refused or got no answer. */
+  /**
+   * What is wrong here and stays so: another field has to be corrected first, the value cannot be read. Not a change that could not be saved: `useSettingSend`
+   * says it in a band.
+   */
+  // ADR-0598
   error?: ReactNode
   /** As [`SettingsGroupProps.off`], for this row alone. */
   off?: boolean

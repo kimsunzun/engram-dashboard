@@ -26,7 +26,7 @@ import { usePeerStore } from '../../../store/peerStore'
 import { usePhoneLinkStore } from '../../../store/phoneLinkStore'
 import { OtherPcsSection } from '../pcLink/otherPcs'
 import { PcDialogHost, type PcDialogRequest } from '../pcLink/PcDialogs'
-import { CopyButton, CopyFailed, groupId, NoticeLine, Outside, peerCall, ProblemText, Sentence, type Notice } from '../pcLink/peerUi'
+import { CopyButton, CopyFailed, groupId, NoticeLine, Outside, peerCall, Sentence, type Notice } from '../pcLink/peerUi'
 import { sectionOf, StateDot, useLostFocus } from '../pcLink/rowParts'
 import { BusySwitch, ServerField } from '../pcLink/settingControls'
 import type { SettingValue } from '../settingSender'
@@ -283,14 +283,13 @@ function MethodsSection({ methods }: { methods: PhoneLinkMethods }) {
     },
     noAnswerLabel: 'pcLink.noAnswerMethods',
   } as const
-  const lan = useSettingSend<Methods>(options)
-  const relay = useSettingSend<Methods>(options)
+  const lan = useSettingSend<Methods>({ ...options, setting: { id: 'phone.lan', name: () => t('pcLink.methodLan'), keptBy: 'shell' } })
+  const relay = useSettingSend<Methods>({ ...options, setting: { id: 'phone.relay', name: () => t('pcLink.methodRelay'), keptBy: 'shell' } })
   return (
     <SettingsGroup title={t('pcLink.methods')} testId="phone-methods" note={t('phone.methodsNote')}>
       <SettingsRow
         name={t('pcLink.methodLan')}
         description={t('phone.descLan')}
-        error={lan.problem !== null && <ProblemText problem={lan.problem} noAnswer="pcLink.noAnswerMethods" />}
         control={ids => (
           <BusySwitch
             control={lan}
@@ -305,10 +304,6 @@ function MethodsSection({ methods }: { methods: PhoneLinkMethods }) {
       <SettingsRow
         name={t('pcLink.methodRelay')}
         description={t('phone.descRelay')}
-        // A problem of the address is under its field.
-        error={
-          relay.problem !== null && !relay.problem.fields.includes('relay') && <ProblemText problem={relay.problem} noAnswer="pcLink.noAnswerMethods" />
-        }
         control={ids => (
           <BusySwitch
             control={relay}

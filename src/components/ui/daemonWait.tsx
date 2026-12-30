@@ -48,9 +48,9 @@ export type WaitOutcome = 'ok' | 'failed' | 'noAnswer'
  * What an admitted run settles with in its [`WaitScope`] — what a leave waiting on [`WaitScope.inFlight`] reads and shows, worded at
  * render. `refusal` = a failure's [`Refusal`]; `label` = the key of the caller's line for the outcome ([`RunLabels`]) — its no-answer
  * line on `noAnswer`, its not-found line on a `NOT_FOUND` failure, none on any other failure; `failureLine` = the caller's on a failure
- * without a `label`.
+ * without a `label`; `onSaid` = the caller's, for the reader that shows the outcome.
  */
-export type RunResult = { outcome: WaitOutcome; refusal?: Refusal; label?: PlainKey; failureLine?: FailureLine }
+export type RunResult = { outcome: WaitOutcome; refusal?: Refusal; label?: PlainKey; failureLine?: FailureLine; onSaid?: () => void }
 
 /** Words a refusal in the current language — called at each render, so a language switch re-words it (ADR-0373). */
 export type FailureLine = (refusal: Refusal) => string
@@ -59,8 +59,10 @@ export type FailureLine = (refusal: Refusal) => string
 export interface RunLabels {
   noAnswerLabel?: PlainKey
   notFoundLabel?: PlainKey
-  /** The line the control itself shows for a failure; without it the reader words the refusal by its `tag`. */
+  /** The line of this control for a failure; without it the reader words the refusal by its `tag`. */
   failureLine?: FailureLine
+  /** Called when a leave shows what the run came to, so that the control does not say it too. */
+  onSaid?: () => void
 }
 
 function messageOf(e: unknown): string {
@@ -104,10 +106,11 @@ function logRefusal(refusal: Refusal): void {
 /** What a settled run reads as in its scope — the label set by outcome. */
 function runResult(result: Exclude<WaitResult<unknown>, { busy: true }>, labels: RunLabels | undefined): RunResult {
   if ('ok' in result) return { outcome: 'ok' }
-  if ('noAnswer' in result) return labels?.noAnswerLabel === undefined ? { outcome: 'noAnswer' } : { outcome: 'noAnswer', label: labels.noAnswerLabel }
+  const said = labels?.onSaid === undefined ? {} : { onSaid: labels.onSaid }
+  if ('noAnswer' in result) return { outcome: 'noAnswer', ...(labels?.noAnswerLabel !== undefined && { label: labels.noAnswerLabel }), ...said }
   const refusal = result.failed.refusal
-  if (refusal.code === 'NOT_FOUND' && labels?.notFoundLabel !== undefined) return { outcome: 'failed', refusal, label: labels.notFoundLabel }
-  return labels?.failureLine === undefined ? { outcome: 'failed', refusal } : { outcome: 'failed', refusal, failureLine: labels.failureLine }
+  if (refusal.code === 'NOT_FOUND' && labels?.notFoundLabel !== undefined) return { outcome: 'failed', refusal, label: labels.notFoundLabel, ...said }
+  return { outcome: 'failed', refusal, ...(labels?.failureLine !== undefined && { failureLine: labels.failureLine }), ...said }
 }
 
 /**

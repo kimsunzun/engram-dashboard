@@ -84,6 +84,8 @@ function Prompt({ leave, label }: { leave: AskedLeave; label: string }) {
         leave.settle(true)
         return
       }
+      // The one the prompt words; it only counts the others.
+      failures[0]?.result.onSaid?.()
       setPhase({ kind: 'ask', failures: failures.map(run => run.result) })
       showTabOf(label, at)
     })

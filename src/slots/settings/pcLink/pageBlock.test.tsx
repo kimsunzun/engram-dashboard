@@ -16,8 +16,10 @@ vi.mock('../../../api/clientFactory', () => ({ agentClient: client }))
 
 import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
+import { FailureNotices } from '../../../components/layout/FailureNotices'
 import { en } from '../../../i18n/en'
 import { registrationOf } from '../leaveCheck'
+import { __resetSettingFailuresForTest } from '../settingFailures'
 import { SettingsPanelHost } from '../SettingsPanelHost'
 import ApprovalPopup from './ApprovalPopup'
 import { useOpenedQuestion } from './openedQuestion'
@@ -73,6 +75,7 @@ async function mount(s: PeerState) {
         <PcConnectionTab />
       </SettingsPanelHost>
       <ApprovalPopup />
+      <FailureNotices />
     </>,
   )
   await act(async () => {})
@@ -99,6 +102,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  __resetSettingFailuresForTest()
   window.location.hash = ''
   vi.useRealTimers()
 })
@@ -260,6 +264,22 @@ describe('a refusal `blocked`', () => {
     expect(screen.queryByTestId('pc-relay-value-error')).toBeNull()
   })
 
+  // ADR-0598
+  it('one of a switch is said in a band, which goes for good once the line says it', async () => {
+    daemon.answers['peer.setNetwork'] = blockedBy('key_transient')
+    await mount(page())
+    await click(screen.getByTestId('pc-method-lan'))
+    const band = () => document.querySelector('[data-setting-failure]')
+    expect(band()!.firstElementChild!.textContent).toBe(`${en.pcLink.methodLan}: ${en.pcLink.refusedSetting} ${en.peers.stateKeyTransient}`)
+    push(page({ state: 'key_transient', retrying: true }))
+    expect(band()).not.toBeNull()
+    await advance(SHOW_AFTER_MS)
+    expect(line()).not.toBeNull()
+    expect(band()).toBeNull()
+    push(page())
+    expect(band()).toBeNull()
+  })
+
   it.each([
     ['a switch', 'peer.setNetwork', 'pc-method-direct'],
     ['[Ignore]', 'peer.ignore', 'pc-knock-ignore'],
@@ -272,7 +292,7 @@ describe('a refusal `blocked`', () => {
     push(changed())
     await act(async () => answer.resolve(undefined as never))
     push(page())
-    expect(document.querySelectorAll('.ui-settings-error, .ui-field-error')).toHaveLength(0)
+    expect(document.querySelectorAll('.ui-settings-error, .ui-field-error, [data-setting-failure]')).toHaveLength(0)
     expect(document.body.textContent).not.toContain(en.peers.stateListChangedOutside)
   })
 })

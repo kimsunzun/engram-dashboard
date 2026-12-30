@@ -13,7 +13,7 @@ import type { Rect } from '../../../components/ui/floatingPlacement'
 import { useOpenerPress } from '../../../components/ui/openerPress'
 import { SettingsGroup, SettingsPage, SettingsRow } from '../../../components/ui/SettingsParts'
 import { isPhone } from '../../../device/phone'
-import { t, type Lang } from '../../../i18n'
+import { t, type Lang, type PlainKey } from '../../../i18n'
 import { LANGUAGE_SETTING_KEY } from '../../../i18n/languageSetting'
 import { useLanguage } from '../../../i18n/react'
 import { useSettingSend } from '../useSettingSend'
@@ -28,14 +28,14 @@ function nameOf(lang: string): string {
   return new Intl.DisplayNames([lang], { type: 'language' }).of(lang) ?? lang
 }
 
-/** The line of a setting that was not written — in the row and in the leave prompt. */
+/** The line of a setting that was not written — in the band and in the leave prompt. */
 const failureLine = (refusal: Refusal): string => t('settings.setFailed', { error: refusal.detail })
 
 interface ChoiceRowProps {
   settingKey: string
   /** Names the row in its test ids, its list and the log. */
   id: string
-  name: string
+  name: PlainKey
   description: string
   choices: readonly string[]
   labelOf: (value: string) => string
@@ -54,6 +54,7 @@ function ChoiceRow({ settingKey, id, name, description, choices, labelOf }: Choi
     [settingKey],
   )
   const setting = useSettingSend<{ value: string }>({
+    setting: { id: settingKey, name: () => t(name), keptBy: 'shell' },
     saved: saved.value === undefined ? null : { value: saved.value },
     source: saved,
     // What is in force now, not what was asked for: the client keeps the newest of the answer and the notices (another window's change).
@@ -66,14 +67,12 @@ function ChoiceRow({ settingKey, id, name, description, choices, labelOf }: Choi
   const [list, setList] = useState<Rect | null>(null)
   const opener = useOpenerPress(list !== null)
   const shown = setting.shown('value')
-  const refusal = setting.problem?.refusal
   return (
     <>
       <SettingsRow
         testId={`settings-${id}`}
-        name={name}
+        name={t(name)}
         description={description}
-        error={refusal && failureLine(refusal)}
         control={ids => (
           <SelectButton
             testId={`settings-${id}-select`}
@@ -118,7 +117,7 @@ export default function GeneralTab() {
         <ChoiceRow
           settingKey={LANGUAGE_SETTING_KEY}
           id="language"
-          name={t('settings.language')}
+          name="settings.language"
           description={t('settings.languageLine')}
           choices={LANGUAGES}
           labelOf={nameOf}
@@ -128,7 +127,7 @@ export default function GeneralTab() {
           <ChoiceRow
             settingKey={ZOOM_SETTING_KEY}
             id="default-zoom"
-            name={t('settings.defaultZoom')}
+            name="settings.defaultZoom"
             description={t('settings.defaultZoomLine')}
             choices={ZOOMS}
             labelOf={value => `${value}%`}

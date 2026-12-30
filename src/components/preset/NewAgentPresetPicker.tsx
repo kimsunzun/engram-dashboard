@@ -7,8 +7,9 @@
 // The value is the daemon's: read with `agent.newAgentPreset` (and again on `library-changed` — a relink, rename or delete can
 //   re-point or reset it) and written with `agent.setNewAgentPreset`, the same commands the LLM calls, by the send rules of every settings
 //   control (ADR-0548, `useSettingSend`): while a write is out the button stays usable — a newer choice goes next — with a spinner beside it
-//   after a second (settings-ui-conventions rule 6). A failed write shows in the row (failure reporting rule a) and the button goes back to
-//   the daemon's value; one with no answer is read again first, and says the setting may have changed when the value read is not the one asked for.
+//   after a second (settings-ui-conventions rule 6). A write that failed is said in a band by that hook and the button goes back to
+//   the daemon's value; one with no answer is read again first, and says the setting may have changed when the value read is not the one asked for. The row says
+//   only that the value could not be read.
 // It carries its own `LibraryQueryProvider`: the Settings slot is not a library screen.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
@@ -53,7 +54,7 @@ function label(preset: string | null): string {
   return escapeControls(lastPart(preset).replace(/\.ya?ml$/i, ''))
 }
 
-/** The line of a write that was refused — in the row and in the leave prompt. `failureText` reads a rejection, so the refusal is made one again. */
+/** The line of a write that was refused — in the band and in the leave prompt. `failureText` reads a rejection, so the refusal is made one again. */
 function failureLine({ code, detail, args }: Refusal): string {
   return t('presetEditorC.pickerSetFailed', { why: failureText(code === undefined ? detail : new BusCommandError({ code, message: detail, args })) })
 }
@@ -92,7 +93,7 @@ function Picker() {
   const writing = useRef(false)
   /** A read waits for that. */
   const waiting = useRef(false)
-  /** `keep` = when the read fails the value shown stays — a read around a write, whose own outcome is on screen. */
+  /** `keep` = when the read fails the value shown stays — a read around a write, whose own outcome is what counts. */
   const read = useCallback(
     async (keep: boolean): Promise<{ preset: string | null } | null> => {
       const n = ++sent.current
@@ -108,6 +109,7 @@ function Picker() {
     [take],
   )
   const setting = useSettingSend<{ preset: string | null }>({
+    setting: { id: 'agent.newAgentPreset', name: () => t('settings.newAgentPreset'), keptBy: 'daemon' },
     saved: useMemo(() => (value.status === 'ready' ? { preset: value.preset } : null), [value]),
     source: value,
     send: async patch => {
@@ -146,7 +148,6 @@ function Picker() {
     setting.set({ preset })
   }
   const current = setting.shown('preset')
-  const { problem } = setting
 
   return (
     <>
@@ -154,13 +155,7 @@ function Picker() {
         testId="settings-new-agent-preset"
         name={t('settings.newAgentPreset')}
         description={t('presetEditorC.pickerHint')}
-        error={
-          problem !== null
-            ? problem.refusal === undefined
-              ? t('pcLink.noAnswerSwitch')
-              : failureLine(problem.refusal)
-            : value.status === 'failed' && t('presetEditorC.pickerReadFailed', { why: value.why })
-        }
+        error={value.status === 'failed' && t('presetEditorC.pickerReadFailed', { why: value.why })}
         control={ids => (
           <>
             {setting.showing && <Spinner />}

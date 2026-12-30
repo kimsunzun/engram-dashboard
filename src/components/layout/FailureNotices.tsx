@@ -6,8 +6,8 @@ import NoticeBand from './NoticeBand'
 
 export function FailureNotices() {
   useLanguage()
-  return useFailureBands().map(({ id, severity, role, words, dismissLabel, lines, dismiss, mark }) => (
-    <NoticeBand key={id} severity={severity} role={role} {...mark} dismissLabel={dismissLabel()} onDismiss={dismiss}>
+  return useFailureBands().map(({ id, severity, role, words, dismissLabel, lines, hideAfter, dismiss, mark }) => (
+    <NoticeBand key={id} severity={severity} role={role} {...mark} dismissLabel={dismissLabel()} hideAfter={hideAfter} onDismiss={dismiss}>
       {lines ? <span className="whitespace-pre-line">{words()}</span> : words()}
     </NoticeBand>
   ))

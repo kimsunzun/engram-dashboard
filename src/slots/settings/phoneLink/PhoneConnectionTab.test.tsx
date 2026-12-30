@@ -36,6 +36,7 @@ const control = vi.hoisted(() => ({ start: vi.fn(async () => undefined as unknow
 vi.mock('../../../api/clientFactory', () => ({ agentClient: client, getDaemonControl: () => control }))
 
 import '../../../commands/peerCommands' // side-effect: peers.* registration
+import { FailureNotices } from '../../../components/layout/FailureNotices'
 import { en } from '../../../i18n/en'
 import { registerPhoneLinkCommands } from '../../../commands/phoneLinkCommands'
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
@@ -47,6 +48,7 @@ import { hasNoPc, usePhoneLinkStore } from '../../../store/phoneLinkStore'
 import { groupId } from '../pcLink/peerUi'
 import { advance, click, daemon, isOff, pc, state, type } from '../pcLink/testing/dialogFixtures'
 import { focusCalls, WITHOUT_SCROLL } from '../pcLink/testing/focusCalls'
+import { __resetSettingFailuresForTest } from '../settingFailures'
 import { SettingsPanelHost } from '../SettingsPanelHost'
 import { NoPcAdded } from './NoPcAdded'
 import PhoneConnectionTab from './PhoneConnectionTab'
@@ -71,6 +73,7 @@ async function mount(link: Partial<PhoneLinkState> = {}) {
         </SettingsPanelHost>
       </div>
       <PhoneLinkDialogHost />
+      <FailureNotices />
     </>,
   )
   await act(async () => {})
@@ -106,6 +109,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  __resetSettingFailuresForTest()
   vi.useRealTimers()
 })
 
@@ -421,13 +425,30 @@ describe('the methods', () => {
     ])
   })
 
-  it('a refused one goes back, with the reason in its row', async () => {
-    await mount()
+  it.each([
+    ['lan', 'phone.lan', 'Local network'],
+    ['relay', 'phone.relay', 'Relay server'],
+  ])('%s switched off and refused goes back, with the reason in a band and not in its row', async (id, setting, name) => {
+    await mount({ methods: { lan: true, relay_on: true, relay: 'default' } })
     refuse('could not be written')
     vi.spyOn(console, 'warn').mockImplementation(() => {})
-    await click(el('phone-method-lan'))
-    expect(el('phone-method-lan').getAttribute('aria-checked')).toBe('true')
-    expect(el('phone-methods').textContent).toContain('Couldn’t change the setting. could not be written')
+    await click(el(`phone-method-${id}`))
+    expect(el(`phone-method-${id}`).getAttribute('aria-checked')).toBe('true')
+    const line = 'Couldn’t change the setting. could not be written'
+    expect(document.querySelector(`[data-setting-failure="${setting}"]`)!.firstElementChild!.textContent).toBe(`${name}: ${line}`)
+    expect(el('phone-methods').textContent).not.toContain(line)
+    vi.restoreAllMocks()
+  })
+
+  // ADR-0598: the shell does not tell a wrong address from a failed save.
+  it('the relay turned on with its address and refused says so under the address, in no band', async () => {
+    await mount({ methods: { lan: true, relay_on: false, relay: 'default' } })
+    type(el('phone-relay-value'), 'https://r.example')
+    refuse('could not be written')
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await click(el('phone-method-relay'))
+    expect(el('phone-relay-value-error').textContent).toBe('Couldn’t change the setting. could not be written')
+    expect(document.querySelector('[data-setting-failure]')).toBeNull()
     vi.restoreAllMocks()
   })
 })

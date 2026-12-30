@@ -42,6 +42,7 @@ import { keyFailures, reportKeyFailure } from '../keymap/keyFailures'
 import { createFailures, reportCreateFailure } from '../lib/createFailures'
 import { queueLaunchNotices, useLaunchNoticeQueue } from '../lib/launchNoticeQueue'
 import { fetchPresetPreviewFolder } from '../slots/library/libraryQueries'
+import { reportSettingFailure, settingFailures } from '../slots/settings/settingFailures'
 import { useAgentStore } from './agentStore'
 import { initEventBus } from './eventBus'
 import { useHarnessStore } from './harnessStore'
@@ -77,6 +78,7 @@ describe('dropDaemonCopies', () => {
     useInterruptStore.getState().begin('a', Promise.resolve())
     reportCreateFailure(new Error('no reply'))
     reportKeyFailure({ key: null, commandId: 'agent.kill', message: null })
+    for (const keptBy of ['daemon', 'shell'] as const) reportSettingFailure({ setting: { id: keptBy, name: () => '', keptBy }, noAnswer: false, words: () => '' })
     expect([useInterruptStore.getState().pending, createFailures(), keyFailures()].map(held => Object.keys(held).length)).toEqual([1, 1, 1])
     // A library read that is still out: a second one of the same key would wait for it.
     h.answers.bus = () => new Promise(() => {})
@@ -97,6 +99,8 @@ describe('dropDaemonCopies', () => {
     expect(useInterruptStore.getState().pending).toEqual({})
     expect(createFailures()).toEqual([])
     expect(keyFailures()).toEqual([])
+    // What the phone itself keeps is not the daemon's.
+    expect(settingFailures().map(failure => failure.setting.id)).toEqual(['shell'])
     let read: unknown
     h.answers.bus = async () => 'new'
     void fetchPresetPreviewFolder('C:/x').then(answer => (read = answer))

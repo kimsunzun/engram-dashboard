@@ -2,7 +2,7 @@
 
 Rules every settings tab in this app follows, so the same kind of UI question is settled without asking the user again (CLAUDE.md 「Conventions first」: when the same kind of UI question comes up a second time, write a `docs/conventions/<area>-ui-conventions.md` rule and follow it from then on).
 
-- **Status:** decided (S37 follow-ups · 2026-12-13; rules 2 – 5 and 7 replaced 2026-12-27 by ADR-0548, which ended the card with [Save] and [Discard] of ADR-0512). First user: the PC connection tab (`src/slots/settings/pcLink/PcConnectionTab.tsx`). An "Open" item has a default in use but is not yet decided by the user — follow the default, do not treat it as settled.
+- **Status:** decided (S37 follow-ups · 2026-12-13; rules 2 – 5 and 7 replaced 2026-12-27 by ADR-0548, which ended the card with [Save] and [Discard] of ADR-0512; rule 5 again 2026-12-31 by ADR-0598). First user: the PC connection tab (`src/slots/settings/pcLink/PcConnectionTab.tsx`). An "Open" item has a default in use but is not yet decided by the user — follow the default, do not treat it as settled.
 - **Supporting research:** `docs/research/settings-instant-switch-vs-apply-field-2026-12-09.md` · `docs/research/pc-link-followups-conventions-2026-12-10.md` · `docs/research/settings-mixed-apply-scope-2026-12-11.md`
 - **Source confidence:** a web page read through a fetch tool that summarises is marked *(page)*; a source not re-opened in the original is marked *(likely, not re-checked)*. Unmarked repo paths and source files were read in the original.
 - **This document is edited in place.** The reason a rule changed and the alternatives dropped go into an ADR or a research report.
@@ -35,11 +35,17 @@ Never a checkbox on a settings page: a checkbox says that the value waits for an
 
 Basis: KDE HIG "Switches take effect the moment they're clicked. CheckBoxes only take effect when the user clicks 'OK' or 'Apply'." (https://develop.kde.org/hig/getting_input/ *(page)*) · Microsoft Fluent toggles "Use a checkbox when the user has to perform extra steps for changes to be effective" (https://learn.microsoft.com/en-us/windows/apps/design/controls/toggles *(page)*). Research 2026-12-09 finding 1.
 
-### 5. A refusal shows at its control
+### 5. A failed change is said once: of a typed value at its field, of anything else in a band
 
-After a refusal or no answer a typed value stays in its field with the error under it — until a block of the page drops it (rule 3) — and a switch goes back to the daemon's state with the error under its row. What the value has to be stands in place of the field's help line; any other outcome of a press has a line of its own under the control. A failure that came by itself (the connection does not start) is no refusal: it takes the row's second line, so the page does not move (`ui-rules.md` R56). After no answer the state is read again before anything is said. Nothing marks a value as "changed" and nothing says "saved": what the control shows is what is set.
+- **A typed value** stays in its field after a refusal or no answer, with the error under it, whatever went wrong — it must not look saved — until a block of the page drops it (rule 3). What the value has to be stands in place of the field's help line. A method turned on together with its field counts as typed.
+- **A switch, a choice from a list or [Reset]** goes back to the old value, and a band at the top of its window says why, with the name of the setting ("Language: Could not change the setting: …"). It goes by its ✕, or by itself after 15 s; the time stands still while the pointer or the focus is on the band or the window is in the background, and then starts again in full (`ui-rules.md` R60). A second failure of the same setting takes its place, other settings stack. It goes early when the setting comes to have the value, when a newer value goes out, or when a block of the page takes over, and it stays when the page closes. A failure the leave prompt says (rule 7) gets no band.
+- **What stays in the row, because it is no failed save:** a line that names another field to correct or to check first (rule 2), a value that could not be read, and "off, but not saved" of the phone switch. A failure that came by itself (the connection does not start) takes the row's second line, so the page does not move (`ui-rules.md` R56).
+- After no answer the state is read again before anything is said; the band is then a warning, not an error, since the change may have been made.
+- Nothing marks a value as "changed" and nothing says "saved": what the control shows is what is set.
 
-Basis: ADR-0548 decision 2, ADR-0586 decision 4, ADR-0592; rule 6 for the words after no answer.
+`useSettingSend` (rule 3) does all of this; a new control only names its setting. The band is a notice only: closing it leaves the control's own record of the failure, which the switch above the methods reads (rule 2).
+
+Basis: ADR-0598 (user 2026-12-31 「옵션에서 뭐 넣었는데 에러문구 고정박는건 아무리 생각해봐도 이상함.」; VS Code, Microsoft's "Don't use in-place errors for settings that are immediately committed", `docs/research/setting-save-failure-2026-12-31.md`) · ADR-0548 decision 2, ADR-0586 decision 4, ADR-0592; rule 6 for the words after no answer.
 
 ### 6. Waiting for the daemon: off at once, "<Verb>ing…" after 1 s, bounded by the deadline
 

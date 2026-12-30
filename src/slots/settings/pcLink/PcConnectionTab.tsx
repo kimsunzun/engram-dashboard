@@ -15,7 +15,9 @@
 //   arrives only while the shell subscribes (`daemon_client::peer_watch`).
 // ADR-0586: ★a state that blocks the whole page is said once★ (`pageBlock.ts`), in the line at the top of This PC with the button that ends it. While that
 //   line shows, everything the daemon refuses is off with its values readable (`PageBlockContext` tells the sections and the dialogs), a setting shows the
-//   saved value again, and a refusal `blocked` is not drawn. Without it every refusal is drawn at its control.
+//   saved value again, and a refusal `blocked` is not drawn. Without it every refusal is said.
+// ★Where it is said★ (ADR-0598): of a typed value, one that turns its method on included, at its field; of a switch in a band of the window
+//   (`useSettingSend`), but for what names another field to correct first: that stands in the switch's row and follows the field.
 // ★No question is answered here★ (ADR-0586 decision 2): the line's button opens Engram's own question in the approval popup's dialog
 //   (`ApprovalPopup.tsx`), which each window has once. An agent's request is asked by main's alone.
 // ★Every button works on the first press★ (ADR-0547): no control of the page is held; what keeps a stray press from saying yes is in `peerUi.tsx`.
@@ -45,9 +47,10 @@ import { useDialogReturn } from '../../../components/ui/useDialogReturn'
 import { t, type StringKey } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
+import type { BandSetting } from '../settingFailures'
 import { NOT_SENT, type SettingProblem, type SettingValue } from '../settingSender'
 import { useSettingSend, type SettingSend } from '../useSettingSend'
-import type { CardKey, Method } from './cardFields'
+import { cardFieldLabel, type CardKey, type Method } from './cardFields'
 import { KnocksSection } from './knocks'
 import { OtherPcsSection } from './otherPcs'
 import { systemQuestion, useOpenedQuestion } from './openedQuestion'
@@ -63,6 +66,7 @@ import {
   groupId,
   HeldBackText,
   HOLD_MS,
+  namesAnotherField,
   NO_REGENERATE,
   NoticeLine,
   notSavedField,
@@ -241,6 +245,7 @@ function useNetworkControls(state: PeerState | null, off: boolean) {
     reread: rereadNetwork,
     off,
   }
+  const setting = (id: string, name: () => string): BandSetting => ({ id: `pc.${id}`, name, keptBy: 'daemon' })
   const call = async (op: PeerOp, patch: Partial<Network>): Promise<void> => {
     await peerCall(op, () => runAsHuman('peers.setNetwork', patch))
   }
@@ -278,15 +283,17 @@ function useNetworkControls(state: PeerState | null, off: boolean) {
   // Before the methods: a leave sends the typed values in the order of these hooks, the Name first.
   const name = useSettingSend<Network>({
     ...base,
+    setting: setting('lan_name', () => t('pcLink.name')),
     refuses: (field, value) => field === 'lan_name' && typeof value === 'string' && pcNameError(value.trim()) !== null,
     send: (patch, superseded) => callAfterTurnOn('lanName', patch, superseded),
     noAnswerLabel: 'pcLink.noAnswerName',
   })
+  const methodSetting = (id: MethodId) => setting(id, () => cardFieldLabel(METHODS[id].on))
   const methods: Methods = {
-    lan: useSettingSend<Network>({ ...method, send: sendLan }),
-    relay: useSettingSend<Network>(method),
-    direct: useSettingSend<Network>(method),
-    lookup: useSettingSend<Network>(method),
+    lan: useSettingSend<Network>({ ...method, setting: methodSetting('lan'), send: sendLan, saidInRow: namesAnotherField }),
+    relay: useSettingSend<Network>({ ...method, setting: methodSetting('relay') }),
+    direct: useSettingSend<Network>({ ...method, setting: methodSetting('direct') }),
+    lookup: useSettingSend<Network>({ ...method, setting: methodSetting('lookup') }),
   }
   // ADR-0548 decision 3: a switch goes on only with what the screen shows of the methods and the Name, once all of it landed. `send` is called with
   //   nothing waiting in between, so nothing can change before it.
@@ -318,6 +325,8 @@ function useNetworkControls(state: PeerState | null, off: boolean) {
   }
   const master = useSettingSend<Network>({
     ...base,
+    setting: setting('enabled', () => t('pcLink.switch')),
+    saidInRow: namesAnotherField,
     send: (patch, superseded) =>
       patch.enabled === true
         ? turnOn('pcs', 'networkSwitch', superseded, () => call('networkSwitch', turningOn({ methods, name })))
@@ -331,6 +340,8 @@ function useNetworkControls(state: PeerState | null, off: boolean) {
     if ((answer as { saved?: unknown } | null)?.saved === false) setAccessNotSaved(true)
   }
   const phones = useSettingSend<PhoneAccess>({
+    setting: setting('phone_access', () => t('phones.access')),
+    saidInRow: namesAnotherField,
     saved: useMemo(() => (state === null ? null : accessOf(state)), [state]),
     source: state,
     send: (patch, superseded) =>
@@ -640,6 +651,7 @@ function LinkSwitch<F extends Record<string, SettingValue>>({
       }
       error={
         problem !== null &&
+        namesAnotherField(problem) &&
         (heldNow !== null ? (
           <HeldBackText field={heldNow} refused={refused(heldNow)} />
         ) : (
@@ -834,13 +846,12 @@ function MethodRow({
   off: boolean
   name: string
   description: ReactNode
-  /** Instead of the control's own problem. */
+  /** What holds its switch back. A failed change is said elsewhere: of the value under its field, of the switch in a band. */
   error?: ReactNode
   /** The value's field. */
   children?: ReactNode
 }) {
   const { on, value }: MethodSpec = METHODS[id]
-  const { problem } = control
   // A value typed here and not the daemon's keeps the row usable, or nothing could correct it. So does the focus in its field: what is typed can pass by
   //   the saved value, or the switch go off elsewhere, and a field that turns off no longer sends when it is left.
   const [typing, setTyping] = useState(false)
@@ -855,10 +866,7 @@ function MethodRow({
       onBlur={() => setTyping(false)}
       name={name}
       description={description}
-      // A problem of the value is under its field.
-      error={
-        error ?? (problem !== null && (value === undefined || !problem.fields.includes(value)) && <ProblemText problem={problem} noAnswer="pcLink.noAnswerMethods" />)
-      }
+      error={error}
       control={ids =>
         !known ? (
           <SwitchPlace />
@@ -917,7 +925,7 @@ function MethodsSection({ network, controls, switchOff }: { network: PeerStateNe
         control={methods.lan}
         name={t('pcLink.methodLan')}
         description={t('pcLink.descLan')}
-        error={lanHeld ? nameHolds && <HeldBackText field="lan_name" refused={isRefused({ methods, name }, 'lan_name')} /> : undefined}
+        error={lanHeld && nameHolds && <HeldBackText field="lan_name" refused={isRefused({ methods, name }, 'lan_name')} />}
       />
       <MethodRow
         {...row('relay')}

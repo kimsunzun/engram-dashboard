@@ -12,6 +12,7 @@ import { setLanguage, t } from '../../i18n'
 import { __resetKeyFailuresForTest, reportKeyFailure } from '../../keymap/keyFailures'
 import { clearCreateFailures, reportCreateFailure } from '../../lib/createFailures'
 import { blockReasonText } from '../../lib/launchText'
+import { __resetSettingFailuresForTest, reportSettingFailure } from '../../slots/settings/settingFailures'
 import NoticeOverlay from './NoticeOverlay'
 
 afterEach(() => {
@@ -19,8 +20,12 @@ afterEach(() => {
   clearCreateFailures()
   clearTabMoveFailure()
   __resetKeyFailuresForTest()
+  __resetSettingFailuresForTest()
   setLanguage('en')
 })
+
+const reportSetting = () =>
+  reportSettingFailure({ setting: { id: 'x', name: () => 'X', keptBy: 'shell' }, noAnswer: false, words: () => 'X: why' })
 
 const reasons = [
   { kind: 'broken', item: 'team/p.yaml', via: [], code: 'preset-cycle', args: {} },
@@ -88,15 +93,39 @@ describe('the band of a refused tab move', () => {
   })
 })
 
-it('the bands stand in the order create, tab move, command, whichever came first; closing one leaves the others', () => {
+// ADR-0598: only the band of a setting has a time.
+it('the bands of the other sources stay until their ✕, however long they show in a window in front', () => {
+  vi.useFakeTimers()
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  try {
+    render(<NoticeOverlay>{null}</NoticeOverlay>)
+    act(() => {
+      reportSetting()
+      reportKeyFailure({ key: null, commandId: 'x', message: 'm' })
+      reportTabMoveFailure('why')
+      reportCreateFailure(new Error('one'))
+    })
+    expect(screen.getAllByRole('alert')).toHaveLength(4)
+    act(() => void vi.advanceTimersByTime(3_600_000))
+    expect(screen.getAllByRole('alert')).toHaveLength(3)
+    expect(document.querySelector('[data-setting-failure]')).toBeNull()
+  } finally {
+    focus.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
+it('the bands stand in the order create, tab move, command, setting, whichever came first; closing one leaves the others', () => {
   render(<NoticeOverlay>{null}</NoticeOverlay>)
   act(() => {
+    reportSetting()
     reportKeyFailure({ key: null, commandId: 'x', message: 'm' })
     reportTabMoveFailure('why')
     reportCreateFailure(new Error('one'))
   })
-  const marks = () => screen.getAllByRole('alert').map(band => ['data-create-failure', 'data-tab-move-failure', 'data-key-failure'].find(mark => band.hasAttribute(mark)))
-  expect(marks()).toEqual(['data-create-failure', 'data-tab-move-failure', 'data-key-failure'])
+  const MARKS = ['data-create-failure', 'data-tab-move-failure', 'data-key-failure', 'data-setting-failure']
+  const marks = () => screen.getAllByRole('alert').map(band => MARKS.find(mark => band.hasAttribute(mark)))
+  expect(marks()).toEqual(MARKS)
   fireEvent.click(screen.getByRole('button', { name: t('touch.dismissTabMoveFailed') }))
-  expect(marks()).toEqual(['data-create-failure', 'data-key-failure'])
+  expect(marks()).toEqual(['data-create-failure', 'data-key-failure', 'data-setting-failure'])
 })

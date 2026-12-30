@@ -388,6 +388,18 @@ export function refusedMethodValue(refusal: Refusal | undefined): CardKey | null
   return typeof field === 'string' && isCardKey(field) ? field : null
 }
 
+/** The field elsewhere on the page that a link switch is refused for, stored or typed: the daemon found its value wrong. `null` = it is refused for something else. */
+function switchRefusedFor(refusal: Refusal): HoldingField | null {
+  const field = refusal.tag !== undefined && SWITCH_OPS.has(refusal.tag) && reasonOf(refusal) === 'bad_value' ? refusal.args?.field : undefined
+  return field === 'lan_name' || (typeof field === 'string' && isCardKey(field)) ? field : null
+}
+
+/** The refusal of a switch names another field to correct or to check first: no failed save, so its own row says it as long as it holds. */
+// ADR-0598 decision 3
+export function namesAnotherField({ refusal }: SettingProblem): boolean {
+  return refusal !== undefined && (notSavedField(refusal) !== null || switchRefusedFor(refusal) !== null)
+}
+
 /** As [`refusedValue`], for a PC name: the daemon does not say which part of the rule it breaks, the page's own check may. */
 export function refusedName(problem: SettingProblem | null, field: string, text: string): string | null {
   const words = refusedValue(problem, field)
@@ -397,7 +409,7 @@ export function refusedName(problem: SettingProblem | null, field: string, text:
 /** The page's own sentence for a refusal whose reason the daemon typed; `null` = it has none. */
 // ADR-0586 decision 4: no English detail, but for a save that failed: its cause lies outside Engram.
 function ownWords(refusal: Refusal): ReactNode {
-  const { tag, args } = refusal
+  const { args } = refusal
   const reason = reasonOf(refusal)
   switch (reason) {
     case 'blocked':
@@ -419,7 +431,8 @@ function ownWords(refusal: Refusal): ReactNode {
   const value = valueRefusal(refusal)
   if (value === null) return null
   if (reason !== 'bad_value') return value.words
-  if (tag !== undefined && SWITCH_OPS.has(tag) && (value.field === 'lan_name' || isCardKey(value.field))) return <HeldBackText field={value.field} refused />
+  const elsewhere = switchRefusedFor(refusal)
+  if (elsewhere !== null) return <HeldBackText field={elsewhere} refused />
   return `${t(headOf(refusal))} ${value.words}`
 }
 

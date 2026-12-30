@@ -450,6 +450,7 @@ export const ko = {
     noneHidden: '숨긴 확인 창 없음',
     resetFailed: '초기화하지 못했습니다: {error}',
     setFailed: '설정을 바꾸지 못했습니다: {error}',
+    dismissFailed: '설정 알림 닫기',
   },
   pcLink: {
     switch: '다른 PC와 연결',

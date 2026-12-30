@@ -41,6 +41,7 @@ vi.mock('./PcDialogs', () => ({
 }))
 
 import '../../../commands/peerCommands' // side-effect: peers.* registration
+import { FailureNotices } from '../../../components/layout/FailureNotices'
 import { setLanguage, t } from '../../../i18n'
 import { en } from '../../../i18n/en'
 import { ko } from '../../../i18n/ko'
@@ -48,6 +49,7 @@ import { usePeerStore } from '../../../store/peerStore'
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
+import { __resetSettingFailuresForTest, SETTING_FAILURE_HIDE_MS } from '../settingFailures'
 import { SettingsPanelHost } from '../SettingsPanelHost'
 import LeavePrompt from '../LeavePrompt'
 import PcConnectionTab from './PcConnectionTab'
@@ -136,11 +138,14 @@ const Panel = () => (
 
 async function mount(s: PeerState) {
   client.peerCommand.mockImplementation(async (name: string) => (name === 'peer.list' ? s : {}))
-  // The settings slot's panel scrolls the tab.
+  // The settings slot's panel scrolls the tab; the window's bands stand beside it.
   render(
-    <div data-testid="panel" style={{ overflow: 'auto' }}>
-      <Panel />
-    </div>,
+    <>
+      <FailureNotices />
+      <div data-testid="panel" style={{ overflow: 'auto' }}>
+        <Panel />
+      </div>
+    </>,
   )
   await act(async () => {})
 }
@@ -199,6 +204,11 @@ async function advance(ms: number) {
 }
 
 const method = (id: string) => screen.getByTestId(`pc-method-${id}`)
+/** The band of a setting that could not be saved, and what it says. */
+const bandOf = (id: string) => document.querySelector(`[data-setting-failure="pc.${id}"]`)
+const bandText = (id: string) => bandOf(id)?.firstElementChild?.textContent ?? null
+/** What stands in the row of a method, its field's problem included. */
+const rowError = (id: string) => document.querySelector(`[data-method="${id}"] [role="alert"]`)
 const isOn = (el: HTMLElement) => el.getAttribute('aria-checked') === 'true'
 const value = (testId: string) => (screen.getByTestId(testId) as HTMLInputElement).value
 const type = (testId: string, text: string) => fireEvent.change(screen.getByTestId(testId), { target: { value: text } })
@@ -228,6 +238,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  __resetSettingFailuresForTest()
   vi.useRealTimers()
   setLanguage('en')
 })
@@ -411,13 +422,12 @@ describe('the switch', () => {
     })
 
     // ADR-0548 decision 5: Local network goes on with the switch whatever its own switch shows, so a failed press of it changes nothing.
-    //   Its own line stays only while the state is not what that press asked for.
+    //   Its own band stays only while the state is not what that press asked for.
     it.each([
       ['on', () => forPhones(fresh()), false],
       ['off', () => ({ ...forPhones(fresh()), network: { ...fresh().network!, lan: true } }), true],
-    ] as const)('Local network whose switching %s did not land does not hold it', async (_name, of, lineStays) => {
-      const lanLine = () => document.querySelector('[data-method="lan"] [role="alert"]')?.textContent ?? null
-      const printed = `${t('pcLink.refusedSetting')} ${t('pcLink.refusalTryAgain')} not saved`
+    ] as const)('Local network whose switching %s did not land does not hold it', async (_name, of, bandStays) => {
+      const printed = `${t('pcLink.methodLan')}: ${t('pcLink.refusedSetting')} ${t('pcLink.refusalTryAgain')} not saved`
       await mount(of())
       const answer = holdEach(of())
       await click(method('lan'))
@@ -426,11 +436,36 @@ describe('the switch', () => {
       await answer(0, { error: notSaved() })
       expect(enabling()).toEqual([['peer.setNetwork', ONLY_THE_SWITCH]])
       expect(line()).toBeNull()
-      expect(lanLine()).toBe(printed)
+      expect(bandText('lan')).toBe(printed)
+      expect(rowError('lan')).toBeNull()
       await answer(1, { ok: true })
       push({ ...of(), network: { ...of().network!, enabled: true, lan: true } })
       expect(isOn(method('lan'))).toBe(true)
-      expect(lanLine()).toBe(lineStays ? printed : null)
+      expect(bandText('lan')).toBe(bandStays ? printed : null)
+    })
+
+    // ADR-0598: the band is a notice; the failure itself stays with the control.
+    it.each([
+      ['its ✕', async () => click(within(bandOf('relay') as HTMLElement).getByRole('button', { name: t('settings.dismissFailed') }))],
+      ['its time', async () => advance(SETTING_FAILURE_HIDE_MS)],
+    ])('a method whose off was refused still holds it once the band is gone by %s', async (_name, goes) => {
+      const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+      try {
+        await mount(relayOn())
+        const answer = holdEach(relayOn())
+        await click(method('relay'))
+        await answer(0, { error: notSaved() })
+        expect(bandOf('relay')).not.toBeNull()
+        await goes()
+        expect(bandOf('relay')).toBeNull()
+        await press()
+        expect(enabling()).toEqual([])
+        expect(line()).toBe(t('pcLink.switchNotConfirmed', { field: t('pcLink.methodRelay') }))
+        // What holds the switch back is no failed save: it stands in the row, in no band.
+        expect(bandOf('enabled')).toBeNull()
+      } finally {
+        focus.mockRestore()
+      }
     })
 
     it('a method whose turning on got no answer: pressed again after the line, the switch goes on without it, though its value is still typed', async () => {
@@ -967,18 +1002,20 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
     expect(screen.queryByTestId('pc-relay-value-error')).toBeNull()
   })
 
-  it('a method without a value refused shows why in its row', async () => {
+  it('a method without a value refused goes back off and is said in a band, with the daemon\'s text isolated; its row says nothing', async () => {
     const s = forPhones(fresh())
     await mount(s)
     const reply = holdCommand(s, 'peer.setNetwork')
     await click(method('lan'))
     await reply({ error: new BusCommandError({ code: 'INTERNAL', message: 'not saved' }) })
     expect(isOn(method('lan'))).toBe(false)
-    const row = method('lan').closest<HTMLElement>('[data-method]')!
-    expect(within(row).getByRole('alert').textContent).toBe(`${en.pcLink.refusedSetting} ${en.pcLink.refusalTryAgain} not saved`)
+    expect(bandOf('lan')!.getAttribute('role')).toBe('alert')
+    expect(bandText('lan')).toBe(`${en.pcLink.methodLan}: ${en.pcLink.refusedSetting} ${en.pcLink.refusalTryAgain} not saved`)
+    expect(bandOf('lan')!.querySelector('bdi[data-outside]')?.textContent).toBe('not saved')
+    expect(rowError('lan')).toBeNull()
   })
 
-  it('no answer: the state is read again before anything is said — found there it is on, else off with the line', async () => {
+  it('no answer: the state is read again before anything is said — found there it is on, else off with a band that calls it no failure', async () => {
     const s = forPhones(fresh())
     await mount(s)
     const landed = { ...s, network: { ...s.network!, lan: true } }
@@ -986,13 +1023,15 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
     await click(method('lan'))
     await reply({ error: noAnswer('peer.setNetwork') })
     expect(isOn(method('lan'))).toBe(true)
-    expect(screen.queryByText(t('pcLink.noAnswerMethods'))).toBeNull()
+    expect(bandOf('lan')).toBeNull()
     push(s)
     reply = holdCommand(s, 'peer.setNetwork')
     await click(method('lan'))
     await reply({ error: noAnswer('peer.setNetwork') })
     expect(isOn(method('lan'))).toBe(false)
-    expect(screen.getByText(t('pcLink.noAnswerMethods'))).toBeTruthy()
+    expect(bandText('lan')).toBe(`${t('pcLink.methodLan')}: ${t('pcLink.noAnswerMethods')}`)
+    expect(bandOf('lan')!.getAttribute('role')).toBe('status')
+    expect(rowError('lan')).toBeNull()
   })
 
   it('while a method waits only it is busy — nothing on the page turns off, and a newer press goes after the answer', async () => {
@@ -1846,7 +1885,7 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     expect(lastDialog()).toEqual({ kind: 'add', prefill: { id: NEAR_ID, name: 'study-pc' } })
   })
 
-  it('the master switch waits alone: busy with a spinner after 1 s, then back at the daemon\'s state with the no-answer line', async () => {
+  it('the master switch waits alone: busy with a spinner after 1 s, then back at the daemon\'s state with the no-answer band', async () => {
     const s = { ...forPhones(fresh()), knocks: [knock(PC_ID)] }
     await mount(s)
     const reply = holdCommand(s, 'peer.setNetwork')
@@ -1860,7 +1899,8 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     await advance(1)
     expect(spinner()).not.toBeNull()
     await reply({ error: noAnswer('peer.setNetwork') })
-    expect(screen.getByTestId('pc-switch-row-error').textContent).toBe(t('pcLink.noAnswerSwitch'))
+    expect(bandText('enabled')).toBe(`${t('pcLink.switch')}: ${t('pcLink.noAnswerSwitch')}`)
+    expect(screen.queryByTestId('pc-switch-row-error')).toBeNull()
     expect(isOn(screen.getByTestId('pc-switch'))).toBe(false)
     expect(spinner()).toBeNull()
   })
@@ -1971,8 +2011,8 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
       'peer.setNetwork',
       new BusCommandError({ code: 'CONFLICT', message: 'the peer link is restarting', args: { reason: 'link_down' } }),
       async () => click(screen.getByTestId('pc-switch')),
-      () => screen.getByTestId('pc-switch-row-error'),
-      `${en.pcLink.refusedSetting} ${en.pcLink.refusalLinkDown} the peer link is restarting`,
+      () => bandOf('enabled')!.firstElementChild!,
+      `${en.pcLink.switch}: ${en.pcLink.refusedSetting} ${en.pcLink.refusalLinkDown} the peer link is restarting`,
       '[networkSwitch] refused:',
     ],
     [

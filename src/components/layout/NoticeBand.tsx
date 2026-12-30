@@ -5,9 +5,10 @@
 //   (ADR-0276 · ADR-0277).
 
 import { OctagonAlert, TriangleAlert, X } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 
 import { Button, IconButton } from '../ui/Button'
+import { useSelfHide } from '../ui/useSelfHide'
 
 interface Props {
   severity: 'danger' | 'warning'
@@ -16,7 +17,11 @@ interface Props {
   action?: { label: ReactNode; busy: boolean; onClick: () => void }
   /** Accessible name of ✕. */
   dismissLabel: string
+  /** On ✕, and once `hideAfter` is over. */
   onDismiss: () => void
+  /** It goes by itself after this many ms, held as `useSelfHide` says. A band without it stays. */
+  // ADR-0598
+  hideAfter?: number
   children: ReactNode
   [data: `data-${string}`]: string | undefined
 }
@@ -35,11 +40,15 @@ const SEVERITY = {
   },
 } as const
 
-export default function NoticeBand({ severity, role, action, dismissLabel, onDismiss, children, ...data }: Props) {
+export default function NoticeBand({ severity, role, action, dismissLabel, onDismiss, hideAfter, children, ...data }: Props) {
+  const root = useRef<HTMLDivElement>(null)
+  const holds = useSelfHide(root, { after: hideAfter, hide: onDismiss })
   const { Icon, band, icon } = SEVERITY[severity]
   return (
     <div
+      ref={root}
       {...data}
+      {...holds}
       data-notice-band=""
       role={role}
       className={`flex shrink-0 items-start gap-3 border-b px-3 py-1.5 text-[13px] leading-5 text-foreground first:border-t ${band}`}

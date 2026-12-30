@@ -20,7 +20,9 @@ import type { LibraryListOk } from '../../api/busTypes'
 import { clearLibraryQueriesForTest } from '../../slots/library/libraryQueries'
 import { askedLeave, confirmLeave, registrationOf } from '../../slots/settings/leaveCheck'
 import LeavePrompt from '../../slots/settings/LeavePrompt'
+import { __resetSettingFailuresForTest } from '../../slots/settings/settingFailures'
 import { SettingsPanelHost } from '../../slots/settings/SettingsPanelHost'
+import { FailureNotices } from '../layout/FailureNotices'
 import { SHOW_AFTER_MS } from '../ui/daemonWait'
 import { BUILT_IN_DEFAULT } from './agentTarget'
 import NewAgentPresetPicker, { PICKER_RESULT_CAP } from './NewAgentPresetPicker'
@@ -58,16 +60,27 @@ async function advance(ms = 0) {
 const slotMenu = vi.fn()
 
 async function mount() {
-  // The slot around it, with its own right-click menu.
+  // The slot around it, with its own right-click menu, and the window's bands.
   render(
-    <div onContextMenu={slotMenu}>
-      <NewAgentPresetPicker />
-    </div>,
+    <>
+      <FailureNotices />
+      <div onContextMenu={slotMenu}>
+        <NewAgentPresetPicker />
+      </div>
+    </>,
   )
   await advance()
 }
 
 const button = () => screen.getByTestId('new-agent-preset-button')
+const row = () => screen.getByTestId('settings-new-agent-preset')
+/** What the band about this setting says, by its role; `null` = there is none. */
+const band = () => {
+  const shown = document.querySelector('[data-setting-failure="agent.newAgentPreset"]')
+  return shown && [shown.getAttribute('role'), shown.firstElementChild!.textContent]
+}
+const NAMED = 'Preset attached to new agents: '
+const NO_ANSWER = 'Engram did not answer in time. The setting may have been changed.'
 const option = (name: string) => screen.getAllByRole('option').find(o => o.textContent?.startsWith(name))!
 const pinned = (name: string) => within(screen.getByRole('dialog')).getByRole('button', { name })
 
@@ -105,6 +118,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  __resetSettingFailuresForTest()
   clearLibraryQueriesForTest()
   vi.useRealTimers()
 })
@@ -194,14 +208,15 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     expect(open).toHaveLength(1)
     lose(new OutcomeUnknownError('no answer'))
     await advance()
-    expect(await open[0]).toEqual({ outcome: 'noAnswer', label: 'pcLink.noAnswerSwitch' })
+    expect(await open[0]).toEqual({ outcome: 'noAnswer', label: 'pcLink.noAnswerSwitch', onSaid: expect.any(Function) })
   })
 
-  it('a leave during a write that is refused says why in the words of the row', async () => {
+  it('a leave during a write that is refused says why, which no band says again', async () => {
     let refuse = (_why: Error) => {}
     setAnswer = () => new Promise((_resolve, reject) => (refuse = reject))
     render(
       <SettingsPanelHost slotId="s1">
+        <FailureNotices />
         <NewAgentPresetPicker />
         <LeavePrompt label="main" />
       </SettingsPanelHost>,
@@ -214,8 +229,9 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     await advance()
     const line = 'Not changed: the preset is no longer there (moved, renamed or deleted)'
     expect(screen.getByTestId('leave-prompt-error').textContent).toBe(line)
-    expect(screen.getByTestId('settings-new-agent-preset').textContent).toContain(line)
     act(() => askedLeave()!.settle(false))
+    expect(band()).toBeNull()
+    expect(row().textContent).not.toContain(line)
   })
 
   // ADR-0519
@@ -239,7 +255,7 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     ['a refusal with a code of its own', () => new BusCommandError({ code: 'CONFLICT', message: 'x', args: { code: 'library-unavailable' } }), 'its library folder cannot be read'],
     ['a refusal without one', () => new BusCommandError({ code: 'INTERNAL', message: 'disk full' }), 'INTERNAL'],
     ['a transport failure', () => new Error('link down'), 'link down'],
-  ])('%s keeps its words in the row', async (_name, refusal, why) => {
+  ])('%s keeps its words in the band', async (_name, refusal, why) => {
     setAnswer = () => {
       throw refusal()
     }
@@ -247,7 +263,8 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     fireEvent.click(button())
     fireEvent.click(pinned('None'))
     await advance()
-    expect(screen.getByRole('alert').textContent).toContain(why)
+    expect(band()).toEqual(['alert', expect.stringContaining(why)])
+    expect(row().textContent).not.toContain(why)
   })
 
   it('draws at most 100 results', async () => {
@@ -258,7 +275,7 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     expect(inner.style.height).toBe(`${PICKER_RESULT_CAP * SEARCH_ROW_HEIGHT}px`)
   })
 
-  it('a refused write shows under the button and keeps the value', async () => {
+  it('a refused write is said in a band and keeps the value', async () => {
     setAnswer = () => {
       throw new BusCommandError({ code: 'NOT_FOUND', message: 'no such preset', args: { code: 'not-found' } })
     }
@@ -266,7 +283,7 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     fireEvent.click(button())
     fireEvent.click(pinned('None'))
     await advance()
-    expect(screen.getByRole('alert').textContent).toBe('Not changed: the preset is no longer there (moved, renamed or deleted)')
+    expect(band()).toEqual(['alert', `${NAMED}Not changed: the preset is no longer there (moved, renamed or deleted)`])
     expect(button().textContent).toContain('Default (built-in)')
   })
 
@@ -309,7 +326,8 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
       await advance()
     }
     await chooseNone()
-    expect(screen.getAllByRole('alert').map(a => a.textContent)).toEqual(['Engram did not answer in time. The setting may have been changed.'])
+    expect(band()).toEqual(['status', NAMED + NO_ANSWER])
+    expect(screen.queryByRole('alert')).toBeNull()
     expect(button().textContent).toContain('Default (built-in)')
     setAnswer = () => {
       value = { preset: null, set: true }
@@ -317,6 +335,7 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     }
     await chooseNone()
     expect(button().textContent).toContain('None')
+    expect(band()).toBeNull()
   })
 
   it.each([
@@ -343,16 +362,16 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
   })
 
   it.each([
-    ['accepted', () => ({ preset: null, set: true }), 'None', []],
+    ['accepted', () => ({ preset: null, set: true }), 'None', null],
     [
       'left without an answer',
       () => {
         throw new OutcomeUnknownError('connection lost')
       },
       'Default (built-in)',
-      ['Engram did not answer in time. The setting may have been changed.'],
+      ['status', NAMED + NO_ANSWER],
     ],
-  ])('a refresh queued behind a write that is %s keeps the value shown when its read fails', async (_name, outcome, shown, alerts) => {
+  ])('a refresh queued behind a write that is %s keeps the value shown when its read fails', async (_name, outcome, shown, said) => {
     await mount()
     let settle: () => void = () => {}
     setAnswer = () => new Promise<void>(resolve => (settle = resolve)).then(outcome)
@@ -366,7 +385,8 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     await advance()
     expect(calls('agent.newAgentPreset')).toHaveLength(2)
     expect(button().textContent).toContain(shown)
-    expect(screen.queryAllByRole('alert').map(a => a.textContent)).toEqual(alerts)
+    expect(band()).toEqual(said)
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it.each([
@@ -435,7 +455,7 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     reads[0]({ preset: null, set: true })
     await advance()
     expect(button().textContent).toContain('Default (built-in)')
-    expect(screen.getByRole('alert').textContent).toBe('Engram did not answer in time. The setting may have been changed.')
+    expect(band()).toEqual(['status', NAMED + NO_ANSWER])
   })
 
   it('re-reads the value when the library changed (a relink, rename or delete can re-point it)', async () => {
@@ -449,9 +469,10 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     expect(button().textContent).toContain('moved')
   })
 
-  it('a failed read says why', async () => {
+  it('a failed read says why in the row, not in a band', async () => {
     value = new Error('link down')
     await mount()
+    expect(band()).toBeNull()
     expect(screen.getByRole('alert').textContent).toBe('The setting could not be read: link down')
   })
 

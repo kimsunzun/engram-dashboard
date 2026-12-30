@@ -25,6 +25,7 @@ vi.mock('../../../api/settingsClient', async importOriginal => {
 vi.mock('../../../api/clientFactory', () => ({ agentClient: {} }))
 
 import { settingsClient } from '../../../api/settingsClient'
+import { FailureNotices } from '../../../components/layout/FailureNotices'
 import { setLanguage } from '../../../i18n'
 import { en } from '../../../i18n/en'
 import { ko } from '../../../i18n/ko'
@@ -32,8 +33,12 @@ import { installLanguageApplier } from '../../../i18n/languageSetting'
 import { pressButton } from '../../../components/ui/testing/pressButton'
 import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
 import LeavePrompt from '../LeavePrompt'
+import { __resetSettingFailuresForTest } from '../settingFailures'
 import { SettingsPanelHost } from '../SettingsPanelHost'
 import GeneralTab from './GeneralTab'
+
+/** The bands about settings, by setting and text. */
+const bands = () => [...document.querySelectorAll('[data-setting-failure]')].map(band => [band.getAttribute('data-setting-failure'), band.firstElementChild!.textContent])
 
 let rev = 0
 const select = () => screen.getByTestId('settings-language-select')
@@ -55,6 +60,7 @@ beforeAll(async () => {
 })
 afterEach(() => {
   cleanup()
+  __resetSettingFailuresForTest()
   act(() => setLanguage('en'))
 })
 
@@ -109,10 +115,11 @@ describe('GeneralTab', () => {
     expect(screen.queryByRole('menu')).not.toBeNull()
   })
 
-  it('a leave of the panel waits for the language being written, and says why it was refused in the words of the row', async () => {
+  it('a leave of the panel waits for the language being written, and says why it was refused, which no band says again', async () => {
     act(() => ipc.handler!({ rev: ++rev, items: [{ key: 'ui.language', value: 'en' }] }))
     render(
       <SettingsPanelHost slotId="s1">
+        <FailureNotices />
         <GeneralTab />
         <LeavePrompt label="main" />
       </SettingsPanelHost>,
@@ -125,26 +132,34 @@ describe('GeneralTab', () => {
     await act(async () => refuse('disk full'))
     const line = en.settings.setFailed.replace('{error}', 'disk full')
     expect(screen.getByTestId('leave-prompt-error').textContent).toBe(line)
-    expect(screen.getByTestId('settings-language').textContent).toContain(line)
     expect(registrationOf('s1')!.inFlight()).toEqual([])
     act(() => askedLeave()!.settle(false))
+    expect(bands()).toEqual([])
+    expect(screen.getByTestId('settings-language').textContent).not.toContain(line)
   })
 
   // ADR-0519: logged under the name of this setting.
-  it('a refused write shows why in the row, is logged once and the language in use stays; the line goes once that language is in use', async () => {
+  it('a refused write is said in a band that names the setting, not in the row, is logged once and the language in use stays; the band goes once that language is in use', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       act(() => ipc.handler!({ rev: ++rev, items: [{ key: 'ui.language', value: 'en' }] }))
-      render(<GeneralTab />)
+      render(
+        <>
+          <FailureNotices />
+          <GeneralTab />
+        </>,
+      )
       ipc.invoke.mockImplementationOnce(async () => {
         throw 'could not write the settings file: disk full'
       })
       await choose(new Intl.DisplayNames(['ko'], { type: 'language' }).of('ko')!)
-      expect(screen.getByRole('alert').textContent).toBe(en.settings.setFailed.replace('{error}', 'could not write the settings file: disk full'))
+      const line = en.settings.setFailed.replace('{error}', 'could not write the settings file: disk full')
+      expect(bands()).toEqual([['ui.language', `Language: ${line}`]])
+      expect(screen.getByTestId('settings-language').textContent).not.toContain(line)
       expect(select().textContent).toBe('English')
       expect(warn.mock.calls).toEqual([['[language] refused:', JSON.stringify('could not write the settings file: disk full')]])
       act(() => ipc.handler!({ rev: ++rev, items: [{ key: 'ui.language', value: 'ko' }] }))
-      expect(screen.queryByRole('alert')).toBeNull()
+      expect(bands()).toEqual([])
     } finally {
       warn.mockRestore()
     }
@@ -180,18 +195,24 @@ describe('GeneralTab: the default zoom', () => {
     expect(zoom().textContent).toBe('90%')
   })
 
-  it('a refused change shows why at its own row and keeps the zoom in use', async () => {
+  it('a refused change is said in a band under its own name, in the language in use, and keeps the zoom in use', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       at('100')
-      render(<GeneralTab />)
+      render(
+        <>
+          <FailureNotices />
+          <GeneralTab />
+        </>,
+      )
       ipc.invoke.mockImplementationOnce(async () => {
         throw 'disk full'
       })
       await chooseZoom('150%')
-      expect(screen.getByTestId('settings-default-zoom-error').textContent).toBe(en.settings.setFailed.replace('{error}', 'disk full'))
-      expect(screen.queryByTestId('settings-language-error')).toBeNull()
+      expect(bands()).toEqual([['zoom.default', `Default zoom: ${en.settings.setFailed.replace('{error}', 'disk full')}`]])
       expect(zoom().textContent).toBe('100%')
+      act(() => setLanguage('ko'))
+      expect(bands()).toEqual([['zoom.default', `${ko.settings.defaultZoom}: ${ko.settings.setFailed.replace('{error}', 'disk full')}`]])
     } finally {
       warn.mockRestore()
     }

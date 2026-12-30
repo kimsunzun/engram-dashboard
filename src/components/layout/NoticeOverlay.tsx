@@ -1,5 +1,5 @@
 // ADR-0306 — notice band area (below the title bar)
-// The layer that covers the layout with notices without pushing it: the work happens in a fixed arrangement, so a notice must not push it on appearing, and covering the canvas top is acceptable — a notice closes with ✕. Several stack and overflow scrolls (ADR-0276 · connection band = ADR-0277).
+// The layer that covers the layout with notices without pushing it: the work happens in a fixed arrangement, so a notice must not push it on appearing, and covering the canvas top is acceptable — a notice closes with ✕, one about a setting that could not be saved also by itself (ADR-0598). Several stack and overflow scrolls (ADR-0276 · connection band = ADR-0277).
 // ★The title bar is not covered★ — covered window buttons · draggable area would leave the window neither movable nor closable. So the call site passes this layer as `WindowLayout`'s `notices` to attach it to the canvas area below the title bar (T-66).
 // Every non-popup notice (band) goes on this layer and its height equals the drawn notice rows — which events are bands vs popups is ADR-0180 decision 2.
 // ADR-0287

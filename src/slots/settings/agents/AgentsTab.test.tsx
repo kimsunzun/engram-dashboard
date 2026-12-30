@@ -35,12 +35,16 @@ vi.mock('../../../api/clientFactory', () => ({
 }))
 
 import { settingsClient } from '../../../api/settingsClient'
+import { FailureNotices } from '../../../components/layout/FailureNotices'
 import { t } from '../../../i18n'
 import { useAgentStore } from '../../../store/agentStore'
 import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
 import LeavePrompt from '../LeavePrompt'
+import { __resetSettingFailuresForTest } from '../settingFailures'
 import { SettingsPanelHost } from '../SettingsPanelHost'
 import AgentsTab from './AgentsTab'
+
+const bands = () => [...document.querySelectorAll('[data-setting-failure="confirm.hidden"]')].map(band => band.firstElementChild!.textContent)
 
 let rev = 0
 const push = (value: string) =>
@@ -63,6 +67,7 @@ beforeAll(async () => {
 
 afterEach(() => {
   cleanup()
+  __resetSettingFailuresForTest()
 })
 
 describe('AgentsTab', () => {
@@ -146,10 +151,11 @@ describe('AgentsTab', () => {
     expect(screen.queryByTestId('settings-none-hidden')).toBeNull()
   })
 
-  it('a leave of the panel waits for the reset, the button off until its answer, and says why it was refused in the words of the row', async () => {
+  it('a leave of the panel waits for the reset, the button off until its answer, and says why it was refused, which no band says again', async () => {
     push('detach-default')
     render(
       <SettingsPanelHost slotId="s1">
+        <FailureNotices />
         <AgentsTab />
         <LeavePrompt label="main" />
       </SettingsPanelHost>,
@@ -162,23 +168,31 @@ describe('AgentsTab', () => {
     await act(async () => refuse('disk full'))
     const line = t('settings.resetFailed', { error: 'disk full' })
     expect(screen.getByTestId('leave-prompt-error').textContent).toBe(line)
-    expect(screen.getByTestId('settings-reset').textContent).toContain(line)
     act(() => askedLeave()!.settle(false))
+    expect(bands()).toEqual([])
+    expect(screen.getByTestId('settings-reset').textContent).not.toContain(line)
     expect([registrationOf('s1')!.inFlight().length, off()]).toEqual([0, false])
   })
 
   // ADR-0519: logged under the name of this action.
-  it('a refused reset shows the reason in its row, is logged once and leaves the button usable; the line goes once none is hidden', async () => {
+  it('a refused reset is said in a band, not in its row, is logged once and leaves the button usable; the band goes once none is hidden', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       push('detach-default')
-      render(<AgentsTab />)
+      render(
+        <>
+          <FailureNotices />
+          <AgentsTab />
+        </>,
+      )
       ipc.invoke.mockImplementationOnce(async () => {
         throw 'could not write the settings file: disk full'
       })
       fireEvent.click(button())
       const alert = await screen.findByRole('alert')
-      expect(alert.textContent).toBe(t('settings.resetFailed', { error: 'could not write the settings file: disk full' }))
+      const line = t('settings.resetFailed', { error: 'could not write the settings file: disk full' })
+      expect(alert.firstElementChild!.textContent).toBe(`${t('settings.resetHidden')}: ${line}`)
+      expect(screen.getByTestId('settings-reset').textContent).not.toContain(line)
       expect(off()).toBe(false)
       expect(warn.mock.calls).toEqual([['[resetHidden] refused:', JSON.stringify('could not write the settings file: disk full')]])
       push('detach-default,mount-remove')
@@ -192,11 +206,16 @@ describe('AgentsTab', () => {
     }
   })
 
-  it('none hidden any more by the time the refusal comes: no line', async () => {
+  it('none hidden any more by the time the refusal comes: no band', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       push('detach-default')
-      render(<AgentsTab />)
+      render(
+        <>
+          <FailureNotices />
+          <AgentsTab />
+        </>,
+      )
       let refuse = (_why: string) => {}
       ipc.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = reject)))
       fireEvent.click(button())
