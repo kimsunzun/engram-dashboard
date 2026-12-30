@@ -21,8 +21,8 @@ Added on 2026-12-28 from `../../refactoring/page-survey-2026-12-28/` (the page, 
 | 10 | One refusal-to-text function; `code` and `reason` read alike | logic F2, system F2 | - | wording of the library list waits for the user's look at the app |
 | 11 | One versioned save (`base::file::save`); a daemon broadcast without an arm fails the compiler | system F4 (1), F5 | `v0.5.0/refactor/one-versioned-save` | merged 2026-12-28 (da7e744fd) |
 | 12 | One palette block per theme, same colours; a colour written elsewhere fails a test | colour F1, F3 | `v0.5.0/refactor/theme-palette` | merged 2026-12-28 (917780440) |
-| 13 | A streaming chat renders at most once per frame, and once per replay (39 ms per message at 100 turns, 78 at 300) | performance 1 (b), then (d) | - | after S91 (RichSlot.tsx, StructuredTextView.tsx) |
-| 14 | Smaller ones: "listen first, then read" once, command argument checks once, `rowRequest` of the agent tree, one store of band entries, `useShellSetting` | logic F3, F4, F5; system F3 (a), F6 (1) | - | - |
+| 13 | A streaming chat leaves the page 50 ms between two drawings, and draws a replay once | performance 1 (b); (c), (d) and (e) are open | `v0.5.0/perf/chat-frame` | built: `trd-chat-frame.md`, `measured-chat-quiet-time.md`; the look in the app is a row of `docs/unverified-tests.md` |
+| 14 | Smaller ones: "listen first, then read" once (`api/shellMirror.ts`), command argument checks once (`commands/args.ts`), one store of band entries (`store/failureBandStore.ts`) | logic F3, F4; system F3 (a) | `v0.5.0/refactor/page-one-way` | built. Left: `rowRequest` of the agent tree (logic F5), after `v0.5.0/fix/pc-connection-page`, which changes AgentList.tsx. `useShellSetting` (system F6 (1)) is dropped: `ChoiceRow` in GeneralTab.tsx serves both rows, a hook would save nothing |
 
 ## Decided by the user
 

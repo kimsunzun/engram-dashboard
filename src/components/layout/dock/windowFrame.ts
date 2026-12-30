@@ -1,28 +1,19 @@
 // TRD S21-slot-docking §3-8: this window's window facts (restored inner size · maximized · full screen · frame inset · front window · chrome shape — the last two TRD S26-window-chrome §6-5) — pulled once at mount with `window_frame`, then `window:frame` (pushed by the shell only on change) is received and only the last value held. The source webview uses it at dragstart to compute the original size (R7 · R22), and the title row to draw maximize · dimming · buttons (TRD S26-window-chrome §7 — `subscribe`).
 // It is communication outside the drag, so it is received without blocking even during a drag (ADR-0297); the drag reads the value once at dragstart.
 // ★Do not compute the frame inset in the web as `outer* − inner*`★ — whether that matches the window frame on WebView2 is untested, so only the shell-computed value is used.
-// Why invoke/listen are called directly · how it is cut apart: same as `tabDrop.ts` (the shell owns it · not a bus command · ADR-0012).
-
-import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
-import { getCurrentWindow } from '@tauri-apps/api/window'
 
 import type { CaptionChrome } from '../../../../src-tauri/bindings/CaptionChrome'
 import type { Insets } from '../../../../src-tauri/bindings/Insets'
 import type { SizeCss } from '../../../../src-tauri/bindings/SizeCss'
 import type { WindowFrame } from '../../../../src-tauri/bindings/WindowFrame'
-import { retryAsync, RetryCancelledError } from '../../../util/retryInvoke'
+import { listenThen, readRetried, windowIpc, type ShellIpc } from '../../../api/shellMirror'
 
 export type { WindowFrame }
 
 export const CMD_WINDOW_FRAME = 'window_frame'
 export const EVT_WINDOW_FRAME = 'window:frame'
 
-/** Contact point with Tauri. `listen` receives only events addressed to this window, and when registration finishes it is released by the unlisten function. */
-export interface WindowFrameIpc {
-  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>
-  listen(event: string, handler: (payload: unknown) => void): Promise<() => void>
-}
+export type WindowFrameIpc = ShellIpc
 
 export interface WindowFrameSource {
   /** The last value received — `null` if not yet received (meanwhile the target treats it as no size · TRD §4-2). The same reference until the next value is received. */
@@ -89,6 +80,11 @@ export function createWindowFrame(ipc: WindowFrameIpc): WindowFrameSource {
     frame = next
     listeners.forEach(fn => fn())
   }
+  const frameFrom = (raw: unknown, where: string): WindowFrame | null => {
+    const next = frameOf(raw)
+    if (next === null) console.warn(`[windowFrame] ${where}: shape differs from the contract — dropped:`, raw)
+    return next
+  }
 
   return {
     current: () => frame,
@@ -100,79 +96,42 @@ export function createWindowFrame(ipc: WindowFrameIpc): WindowFrameSource {
       }
     },
 
-    install() {
-      let disposed = false
-      let off: (() => void) | undefined
-      const isCancelled = () => disposed
-
-      void (async () => {
-        try {
-          const unlisten = await retryAsync(
-            () =>
-              ipc.listen(EVT_WINDOW_FRAME, raw => {
-                if (disposed) return
-                const next = frameOf(raw)
-                if (next === null) {
-                  console.warn(`[windowFrame] ${EVT_WINDOW_FRAME}: shape differs from the contract — dropped:`, raw)
-                  return
-                }
-                pushes += 1
-                set(next)
-              }),
-            {
-              isCancelled,
-              onRetry: (err, attempt) => console.warn(`[windowFrame] ${EVT_WINDOW_FRAME} subscription retry #${attempt}:`, err),
+    install: () =>
+      listenThen(
+        {
+          tag: 'windowFrame',
+          event: EVT_WINDOW_FRAME,
+          listen: ipc.listen,
+          onEvent: raw => {
+            const next = frameFrom(raw, EVT_WINDOW_FRAME)
+            if (next === null) return
+            pushes += 1
+            set(next)
+          },
+          deaf: 'this window will not receive window-fact changes',
+        },
+        (_listening, isCancelled) => {
+          const seen = pushes
+          return readRetried({
+            tag: 'windowFrame',
+            cmd: CMD_WINDOW_FRAME,
+            read: () => ipc.invoke<unknown>(CMD_WINDOW_FRAME),
+            onAnswer: raw => {
+              // An event since then carries the last value (the shell pushes on every change), and this answer may be older.
+              if (pushes !== seen) return
+              const next = frameFrom(raw, CMD_WINDOW_FRAME)
+              if (next !== null) set(next)
             },
-          )
-          if (disposed) {
-            unlisten()
-            return
-          }
-          off = unlisten
-        } catch (err) {
-          if (err instanceof RetryCancelledError) return
-          // Issue the pull as is — even if events cannot be received, a value must exist at mount.
-          console.error(`[windowFrame] ${EVT_WINDOW_FRAME} subscription failed finally — this window will not receive window-fact changes:`, err)
-        }
-        if (disposed) return
-        // ★Pull **after** attaching the subscription★: issued side by side, a change between the pull and the registration is missed and the old value stays (same clause as `api/restoreClient.ts`).
-        const seen = pushes
-        try {
-          const raw = await retryAsync(() => ipc.invoke<unknown>(CMD_WINDOW_FRAME), {
+            unread: `no window fact until the next ${EVT_WINDOW_FRAME}`,
             isCancelled,
-            onRetry: (err, attempt) => console.warn(`[windowFrame] ${CMD_WINDOW_FRAME} retry #${attempt}:`, err),
           })
-          // If an event came after the pull was issued it carries the last value (the shell pushes on every change) — discard the answer so that, arriving later than the event, it does not overwrite with the old value.
-          if (disposed || pushes !== seen) return
-          const next = frameOf(raw)
-          if (next === null) {
-            console.warn(`[windowFrame] ${CMD_WINDOW_FRAME}: shape differs from the contract — dropped:`, raw)
-            return
-          }
-          set(next)
-        } catch (err) {
-          if (err instanceof RetryCancelledError) return
-          console.error(`[windowFrame] ${CMD_WINDOW_FRAME} failed finally — no window fact until the next ${EVT_WINDOW_FRAME}:`, err)
-        }
-      })()
-
-      return () => {
-        disposed = true
-        off?.()
-        off = undefined
-      }
-    },
+        },
+      ),
   }
 }
 
-const tauriIpc: WindowFrameIpc = {
-  // ★`target` = its own label★ — the body has no window label, so listening with the default target `Any` would hold another window's value as its own (TRD §2-2).
-  listen: (event, handler) => listen<unknown>(event, e => handler(e.payload), { target: getCurrentWindow().label }),
-  invoke: <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args),
-}
-
 /** One per webview. */
-export const windowFrame: WindowFrameSource = createWindowFrame(tauriIpc)
+export const windowFrame: WindowFrameSource = createWindowFrame(windowIpc)
 
 /**
  * Window pixels per page pixel of this window — 1 until the first window fact. What the page measures of itself (`getBoundingClientRect`, `clientX`, `innerWidth`) is page

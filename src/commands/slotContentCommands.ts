@@ -13,24 +13,10 @@ import { stopAsPerson } from '../components/agent/stopAgent'
 import { handOverLaunchAnswer } from '../lib/launchFeedback'
 import { useMonitoringPickerStore } from '../store/monitoringPickerStore'
 import { useViewStore } from '../store/viewStore'
+import { requireCoords, requireText, SLOT_COORDS } from './args'
 import { leavesSlot } from './leavesSlot'
 import { register } from './registry'
 import { registerSlotMenu } from './slotMenu'
-
-/** The argument names [`requireCoords`] throws without — declared as `requires` by its window-only users. */
-const SLOT_COORDS = ['viewId', 'slotId'] as const
-
-/** Backend-authoritative coordinates — every fill-op does setSlotContent/assign with these coordinates. */
-function requireCoords(
-  args: { viewId?: unknown; slotId?: unknown } | undefined,
-  cmd: string,
-): { viewId: string; slotId: string } {
-  const viewId = args?.viewId
-  const slotId = args?.slotId
-  if (typeof viewId !== 'string' || viewId.length === 0) throw new Error(`[${cmd}] viewId required`)
-  if (typeof slotId !== 'string' || slotId.length === 0) throw new Error(`[${cmd}] slotId required`)
-  return { viewId, slotId }
-}
 
 // ADR-0512: every command here that replaces the slot's content declares `leaves`, though no menu offers it on a slot that can hold edits —
 //   a person's own key row can run it there.
@@ -198,8 +184,7 @@ register({
   //   agentId comes from the execution context (ctx) — the menu passes the slot's assigned agentId.
   // ADR-0576: a person is asked while the agent works; a program's one call stops it.
   run: (args, context) => {
-    const agentId = args?.agentId
-    if (typeof agentId !== 'string' || agentId.length === 0) throw new Error('[agent.kill] agentId required')
+    const agentId = requireText(args, 'agentId', 'agent.kill')
     if (!context?.human) return agentClient.killAgent(agentId)
     // Thrown for the band of a failed click or key (`dispatch.ts`), this place's line.
     return stopAsPerson(agentId).then(result => {

@@ -113,6 +113,16 @@ describe('libraryScreen.delete by its caller', () => {
     expect(handlers.delete.mock.calls).toEqual([[['m/a.md']]])
   })
 
+  it('null = not given: the list of the focused slot, its selection or its focused row', () => {
+    registerListCommands()
+    const handlers = { refresh: vi.fn(), find: vi.fn(), rename: vi.fn(() => true), delete: vi.fn(() => true) }
+    attachListKeys(root(), handlers)
+    expect(runAsHuman(LIBRARY_COMMANDS.delete, { number: null, paths: null })).toBe(true)
+    expect(handlers.delete.mock.calls).toEqual([[undefined]])
+    expect(runAsHuman(LIBRARY_COMMANDS.rename, { number: null, path: null })).toBe(true)
+    expect(handlers.rename.mock.calls).toEqual([[undefined, true]])
+  })
+
   it.each([{ number: '2' }, { paths: 'm/a.md' }, { paths: [1] }])('refuses arguments of another shape: %j', args => {
     registerListCommands()
     root()

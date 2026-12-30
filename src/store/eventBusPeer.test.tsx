@@ -81,7 +81,7 @@ function recordingClient(cached: () => Promise<PeerState | null>, cachedRows: ()
     getUsageSnapshot: vi.fn(async () => ({ socketEpoch: 0, snapshots: [] })),
     onConnectionStateChange: (cb: (s: string) => void) => {
       stateCb = cb
-      cb('connected')
+      cb(client.connectionState)
       return () => {}
     },
     onPeerStateUpdated: (cb: (s: PeerState) => void) => {
@@ -250,6 +250,26 @@ describe('peerStore — the listed PCs', () => {
     answer(rowsOf('old'))
     await fetching
     expect(usePeerStore.getState().agentsByPc.size).toBe(0)
+  })
+})
+
+describe('eventBus — a page that takes a live link for a dead one', () => {
+  // Its state query failed at boot; the attach then finds the link, which was up all along, so the daemon pushes nothing.
+  it("holds the shell's copies once it is connected, though the reads of its start were dropped", async () => {
+    const { initEventBus, usePeerStore } = await freshModules()
+    const rec = recordingClient(async () => peerState('ready', [asked]), async () => rowsOf('office'))
+    rec.client.connectionState = 'down'
+    holder.client = rec.client
+    await initEventBus()
+    await flush()
+    expect(rec.client.getCachedPeerState).toHaveBeenCalledTimes(1)
+    expect(usePeerStore.getState().state).toBeNull()
+    expect(usePeerStore.getState().agentsByPc.size).toBe(0)
+
+    rec.connection('connected')
+    await flush()
+    expect(usePeerStore.getState().state?.requests).toEqual([asked])
+    expect([...usePeerStore.getState().agentsByPc.keys()]).toEqual(['office'])
   })
 })
 

@@ -1,28 +1,20 @@
 // TRD S21-slot-docking §3-1 · §4-2 · §4-6: wrapper of the drop command `tab_drop` and the result notice `tab_drop:done` — per drag at most two commands after it ends (`drag_end` of the source dragend · `drop` of the receiving window), and the result comes not as an answer but as the source window's `done`.
-// ★Call invoke/listen directly★: the drop is wiring inside a webview the shell owns, so agentClient should not carry it, and it is not a bus command (the LLM command for the same action = T-65 `tab.dock` · TRD §3-6). Cut apart with `TabDropIpc` so the test plugs in a fake (ADR-0012).
+// It is not a bus command (the LLM command for the same action = T-65 `tab.dock` · TRD §3-6).
 // ADR-0296
-
-import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
-import { getCurrentWindow } from '@tauri-apps/api/window'
 
 import type { DropOutcome } from '../../../../src-tauri/bindings/DropOutcome'
 import type { DropTo } from '../../../../src-tauri/bindings/DropTo'
 import type { TabDrop } from '../../../../src-tauri/bindings/TabDrop'
 import type { TabDropDone } from '../../../../src-tauri/bindings/TabDropDone'
 import type { TabDropReply } from '../../../../src-tauri/bindings/TabDropReply'
-import { retryAsync, RetryCancelledError } from '../../../util/retryInvoke'
+import { listenThen, windowIpc, type ShellIpc } from '../../../api/shellMirror'
 
 export type { DropOutcome, DropTo, TabDrop, TabDropDone, TabDropReply }
 
 export const CMD_TAB_DROP = 'tab_drop'
 export const EVT_TAB_DROP_DONE = 'tab_drop:done'
 
-/** Contact point with Tauri. `listen` receives only events addressed to this window, and when registration finishes it is released by the unlisten function. */
-export interface TabDropIpc {
-  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>
-  listen(event: string, handler: (payload: unknown) => void): Promise<() => void>
-}
+export type TabDropIpc = ShellIpc
 
 export interface TabDropClient {
   /** Send one drop. The answer is for logging — the result arrives through `onDone` (`duplicate` has no notice). If the IPC errors, it rejects. */
@@ -47,48 +39,25 @@ export function createTabDropClient(ipc: TabDropIpc): TabDropClient {
   return {
     send: drop => ipc.invoke<TabDropReply>(CMD_TAB_DROP, { drop }),
 
-    onDone(handler) {
-      let disposed = false
-      let off: (() => void) | undefined
-      void retryAsync(
-        () =>
-          ipc.listen(EVT_TAB_DROP_DONE, raw => {
-            if (disposed) return
-            const done = doneOf(raw)
-            if (done === null) {
-              console.warn(`[tabDrop] ${EVT_TAB_DROP_DONE}: shape differs from the contract — dropped:`, raw)
-              return
-            }
-            handler(done)
-          }),
+    onDone: handler =>
+      listenThen(
         {
-          isCancelled: () => disposed,
-          onRetry: (err, attempt) => console.warn(`[tabDrop] ${EVT_TAB_DROP_DONE} subscription retry #${attempt}:`, err),
+          tag: 'tabDrop',
+          event: EVT_TAB_DROP_DONE,
+          listen: ipc.listen,
+          onEvent: raw => {
+            const done = doneOf(raw)
+            if (done === null) console.warn(`[tabDrop] ${EVT_TAB_DROP_DONE}: shape differs from the contract — dropped:`, raw)
+            else handler(done)
+          },
+          // The swap redraw is then released by the net (next tabs-updated · pointerdown).
+          deaf: 'this window will not receive drop results',
         },
-      )
-        .then(unlisten => {
-          if (disposed) unlisten()
-          else off = unlisten
-        })
-        .catch(err => {
-          if (err instanceof RetryCancelledError) return
-          // This window cannot receive the drop result — swap redraw is released by the net (next tabs-updated · pointerdown).
-          console.error(`[tabDrop] ${EVT_TAB_DROP_DONE} subscription final failure:`, err)
-        })
-      return () => {
-        disposed = true
-        off?.()
-        off = undefined
-      }
-    },
+        // Nothing to read: a result is an event only.
+        () => {},
+      ),
   }
 }
 
-const tauriIpc: TabDropIpc = {
-  // ★`target` = own label★: even if the shell emits only to that window with `emit_to`, the default target `Any` also receives notices addressed to another window (TRD §2-2 · same clause as `api/restoreClient.ts`); the body has no window label, so the receiver cannot tell them apart either.
-  listen: (event, handler) => listen<unknown>(event, e => handler(e.payload), { target: getCurrentWindow().label }),
-  invoke: <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args),
-}
-
 /** One per webview. */
-export const tabDropClient: TabDropClient = createTabDropClient(tauriIpc)
+export const tabDropClient: TabDropClient = createTabDropClient(windowIpc)
