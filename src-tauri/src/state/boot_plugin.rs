@@ -26,8 +26,9 @@ use super::restore::{
 use super::saver::{self, CloseFlag, RequestOutcome, SaveOutcome, SaverClock, SaverHandle};
 use super::schema::Screen;
 use crate::data_layout::DataLayout;
+use crate::layout::zoom;
 use crate::layout::{LabelSource, LayoutState, ViewManager, MAIN_WINDOW_LABEL};
-use crate::settings::SettingsService;
+use crate::settings::{SettingsService, ZOOM_DEFAULT};
 
 /// What the boot stage fills — the same instances `Shell::manage` registers, so they exist before the first invoke (ADR-0102).
 pub struct Boot {
@@ -36,7 +37,7 @@ pub struct Boot {
     pub labels: Arc<dyn LabelSource>,
     pub session: Arc<StateSession>,
     pub restore: Arc<RestoreService>,
-    /// The loaded settings — the boot model takes the effective `ui.language` before anything reads a name from it.
+    /// The loaded settings — the boot model takes the effective `ui.language` and `zoom.default` before anything reads a name or a zoom from it.
     pub settings: Arc<SettingsService>,
     /// Why the data folder cannot be written, when the runner checked it and it cannot: the stage reads what is there and writes nothing beside the log.
     pub unwritable: Option<String>,
@@ -107,8 +108,8 @@ impl Boot {
             Some(reason) => boot::prepare_unwritable(&files, reason, (self.unclean_end)()),
         };
 
-        let mut model = match &plan.model {
-            BootModel::Default => ViewManager::new(),
+        let (mut model, main_is_new) = match &plan.model {
+            BootModel::Default => (ViewManager::new(), true),
             BootModel::Restore(file) => {
                 let mut restored =
                     ViewManager::from_persisted(file.windows.clone(), self.labels.as_ref());
@@ -119,12 +120,17 @@ impl Boot {
                 restored
                     .layout
                     .restore_settings_window_size(file.settings_window_size.map(Into::into));
-                restored.layout
+                (restored.layout, restored.main_is_new)
             }
         };
         // Before the run marker (it saves the names) and the swap — so a restart in Korean shows Korean names and titles from the first frame. Nobody has seen this model, so the windows it reports need no notification.
         // ADR-0373
         model.set_language(crate::ui_language::effective(&self.settings));
+        // ADR-0589: here for the same reason; it moves no restored window.
+        model.start_default_zoom(
+            zoom::level_of_setting(self.settings.effective(ZOOM_DEFAULT)),
+            main_is_new,
+        );
         let marker = boot::write_run_marker(
             &files,
             &mut plan,
@@ -799,6 +805,65 @@ mod tests {
             to_persisted(&mgr),
             "the run marker saved the Korean names"
         );
+    }
+
+    // ADR-0589: only a main with nothing saved starts at the default; a restored window keeps the zoom it was saved with, also one at 100%.
+    #[test]
+    fn the_boot_model_takes_the_default_zoom_and_moves_no_restored_window() {
+        let saved = |with_main: bool| {
+            let mut previous = ViewManager::new();
+            previous.create_window("slot-popup-7").unwrap();
+            let mut windows = to_persisted(&previous);
+            windows.retain(|entry| with_main || entry.id != MAIN_WINDOW_LABEL);
+            codec::encode(&StateFile {
+                panels: Default::default(),
+                settings_window_size: None,
+                version: STATE_VERSION,
+                saved_at_ms: 1,
+                clean_exit: true,
+                resolved_crash_copy: None,
+                windows,
+            })
+            .unwrap()
+        };
+        for (text, stored, main, default) in [
+            (None, "120", 1, 1),
+            (Some(saved(true)), "120", 0, 1),
+            (Some(saved(false)), "120", 1, 1),
+            (None, "110", 0, 0),
+        ] {
+            let run_dir = temp_dir("run");
+            let state_dir = temp_dir("state");
+            let restored = text.is_some();
+            if let Some(text) = text {
+                std::fs::write(state_dir.join(STATE_FILE), text).unwrap();
+            }
+            let config = temp_dir("settings-zoom");
+            let settings = format!(r#"{{"zoom.default":"{stored}"}}"#);
+            std::fs::write(config.join("settings.json"), &settings).unwrap();
+            let layout = LayoutState::new();
+            let (mut boot, _session) = boot(&layout);
+            boot.settings = Arc::new(SettingsService::load_from_dir(&config));
+            boot.run_steps(&run_dir, &state_dir);
+
+            let mgr = layout.0.lock().unwrap();
+            assert_eq!(mgr.default_zoom(), default, "{stored}");
+            for (label, window) in &mgr.windows {
+                let level = if label == MAIN_WINDOW_LABEL { main } else { 0 };
+                assert_eq!(window.attrs.zoom_level, level, "{label}, {stored}");
+            }
+            assert_eq!(mgr.windows.len(), if restored { 2 } else { 1 });
+            assert_eq!(
+                read_state(&state_dir).windows,
+                to_persisted(&mgr),
+                "the run marker saved it"
+            );
+            assert_eq!(
+                std::fs::read_to_string(config.join("settings.json")).unwrap(),
+                settings,
+                "the file stays as it is"
+            );
+        }
     }
 
     #[test]

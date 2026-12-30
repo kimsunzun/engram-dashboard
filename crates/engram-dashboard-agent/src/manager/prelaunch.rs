@@ -19,8 +19,8 @@ use super::spawn::profile_vanished_mid_spawn;
 use super::AgentManager;
 use crate::backend::CallCtx;
 use crate::launch::{
-    notice_fingerprint, reports_launch_skip, LaunchBlocked, LaunchPlan, LaunchScope, Notice,
-    PrepareError,
+    notice_fingerprint, reports_launch_skip, working_folder_row, BlockReason, LaunchBlocked,
+    LaunchPlan, LaunchScope, Notice, PrepareError, WORKING_FOLDER_NOT_FOUND,
 };
 use crate::profile::{AgentProfile, LaunchInputs};
 use crate::types::{AgentId, PtyError};
@@ -43,10 +43,73 @@ impl AgentManager {
         profile: &AgentProfile,
         call: &CallCtx,
     ) -> Result<(), PtyError> {
-        match self.launch.kits.check_in(scope, profile, call) {
-            Ok(_) => Ok(()),
-            Err(blocked) => Err(launch_blocked(profile.id, blocked)),
+        self.check_as_given(scope, profile, call)
+            .map_err(|blocked| launch_blocked(profile.id, blocked))
+    }
+
+    /// The check of `profile` as handed over, its plan dropped. Logs nothing — the caller logs the refusal it answers with.
+    fn check_as_given(
+        &self,
+        scope: &LaunchScope,
+        profile: &AgentProfile,
+        call: &CallCtx,
+    ) -> Result<(), LaunchBlocked> {
+        self.launch.kits.check_in(scope, profile, call).map(|_| ())
+    }
+
+    /// Refuses a launch about to wait for its runtime adapter (`manager/preparing.rs`) when its working folder is not there:
+    /// the check of its open would refuse it, with no caller left to answer. The folder is the roster's when the agent is
+    /// there — the open starts in it. The check is asked for the other rows of the same launch only then, so a launch that
+    /// goes on is checked once, by its open.
+    // ADR-0475
+    // ADR-0583
+    pub(super) fn refuse_missing_folder(
+        &self,
+        scope: &LaunchScope,
+        caller: &AgentProfile,
+        call: &CallCtx,
+    ) -> Result<(), PtyError> {
+        let profile = self
+            .profiles
+            .get(caller.id)
+            .unwrap_or_else(|| caller.clone());
+        let Some(row) = self
+            .launch
+            .kits
+            .stat_folder(&profile.cwd)
+            .err()
+            .and_then(|why| working_folder_row(&profile.cwd, &why))
+        else {
+            return Ok(());
+        };
+        let mut blocked = self
+            .check_as_given(scope, &profile, call)
+            .err()
+            .unwrap_or_else(|| LaunchBlocked {
+                reasons: Vec::new(),
+                launch_only: Vec::new(),
+            });
+        // The check can miss the row found here: its own look at the folder has less time, and the Noop kits take none.
+        let named = |reason: &BlockReason| {
+            matches!(reason, BlockReason::Broken { reason, .. }
+                if reason.code == WORKING_FOLDER_NOT_FOUND)
+        };
+        if !blocked.reasons.iter().any(named) {
+            // Last of its kind, as the check orders its rows.
+            let at = blocked
+                .reasons
+                .iter()
+                .position(|reason| {
+                    matches!(
+                        reason,
+                        BlockReason::Conflict { .. } | BlockReason::LibraryUnavailable { .. }
+                    )
+                })
+                .unwrap_or(blocked.reasons.len());
+            blocked.reasons.insert(at, row.clone());
+            blocked.launch_only.push(row);
         }
+        Err(launch_blocked(profile.id, blocked))
     }
 
     /// The plan to launch this agent — checks the profile read from the roster, and returns that answer only if the launch inputs are unchanged afterwards.
@@ -238,7 +301,7 @@ mod tests {
         manager_sources, manager_sources_without, production_sources, put_live_session,
         put_live_session_leased,
     };
-    use super::super::{AgentManager, LaunchOrigin, NoticeDelivery, SpawnOutcome};
+    use super::super::{AgentManager, NoticeDelivery, SpawnOutcome};
     use super::PlanNotices;
     use crate::backend;
     use crate::failure::AgentFailureKind;
@@ -1169,34 +1232,140 @@ mod tests {
             );
             assert_eq!(after.backend_session_id, p.backend_session_id, "{way:?}");
             assert_eq!(after.last_failure, recorded, "{way:?}: {block:?}");
-            // TRD 11a (7): only a launch a person asked for from the screen keeps its refusal.
-            assert!(after.last_refusal.is_empty(), "{way:?}");
+            // ADR-0583: the launch-only rows are kept.
+            assert_eq!(after.last_refusal, block.launch_only, "{way:?}");
         }
     }
 
-    /// ★A block whose rows the roster summary finds by itself writes nothing and clears nothing★ — an older 「last failure」 stays, on Fresh
-    /// and Resume, asked for from the screen and from the bus.
+    /// ★A block whose rows the roster summary finds by itself writes nothing★ — an older 「last failure」 without rows stays, on Fresh
+    /// and Resume. The record of an older refusal that kept rows ends with it
+    /// (`a_block_ends_an_older_refusal_only_when_its_check_looked_at_the_rows_again`).
     // ADR-0582
     #[test]
     fn a_block_the_summary_finds_leaves_an_older_failure_as_it_is() {
         for way in Way::ALL {
-            for origin in [LaunchOrigin::Screen, LaunchOrigin::Other] {
-                let kits = ScriptedKits::new(vec![Turn::Block(blocked())]);
+            let kits = ScriptedKits::new(vec![Turn::Block(blocked())]);
+            let rig = kits.rig();
+            let p = way.profile();
+            rig.manager.profiles.upsert(p.clone());
+            let older = Some(AgentFailureKind::NoConversationToResume);
+            assert!(rig
+                .manager
+                .profiles
+                .set_last_failure(p.id, None, older, None));
+
+            rig.manager
+                .activate_profile_reporting(&p, way.mode(), NoticeDelivery::Withheld)
+                .expect_err("a block is an error");
+
+            let after = rig.manager.profiles.get(p.id).unwrap();
+            assert_eq!(after.last_failure, older, "{way:?}");
+        }
+    }
+
+    /// A block without launch-only rows ends the record of an older refusal: its check looked at the command line again and it fits.
+    /// Not when a mount cannot be read: that check ends before it looks, so the rows and their failure stand.
+    // ADR-0583
+    #[test]
+    fn a_block_ends_an_older_refusal_only_when_its_check_looked_at_the_rows_again() {
+        let line = BlockReason::Broken {
+            item: "command-line:codex".to_string(),
+            via: Vec::new(),
+            reason: Reason {
+                code: "command-line-too-long".to_string(),
+                args: json!({}),
+                line: None,
+            },
+        };
+        let too_long = LaunchBlocked {
+            reasons: vec![line.clone()],
+            launch_only: vec![line.clone()],
+        };
+        let mount = BlockReason::LibraryUnavailable {
+            reason: Reason {
+                code: "library-unavailable".to_string(),
+                args: json!({ "mount": "team" }),
+                line: None,
+            },
+        };
+        // Beside another row too — the check hands on what the resolution found before it ended.
+        let mut unread_mount = blocked();
+        unread_mount.reasons.push(mount);
+        for way in Way::ALL {
+            let kits = ScriptedKits::new(vec![
+                Turn::Block(too_long.clone()),
+                Turn::Block(unread_mount.clone()),
+                Turn::Block(blocked()),
+            ]);
+            let rig = kits.rig();
+            let p = way.profile();
+            rig.manager.profiles.upsert(p.clone());
+            let record_after_a_start = || {
+                rig.manager
+                    .activate_profile(&p, way.mode())
+                    .expect_err("a block is an error");
+                let p = rig.manager.profiles.get(p.id).unwrap();
+                (p.last_refusal, p.last_failure)
+            };
+            let kept = (vec![line.clone()], Some(AgentFailureKind::Other));
+
+            assert_eq!(record_after_a_start(), kept, "premise: {way:?}");
+            assert_eq!(record_after_a_start(), kept, "a mount unread: {way:?}");
+            assert_eq!(record_after_a_start(), (Vec::new(), None), "{way:?}");
+        }
+    }
+
+    /// A later start refused or failed for another reason shows its own: the rows of the refusal before it go — Fresh, Resume, and a
+    /// resume that opens a new conversation. A block the summary finds by itself ends that refusal's record whole; a start that was
+    /// not judged (a working-folder change or another launch holds the agent) leaves it.
+    // ADR-0582
+    // ADR-0583
+    #[test]
+    fn a_later_start_that_ends_for_another_reason_drops_the_rows_of_the_refusal_before_it() {
+        for way in Way::ALL {
+            for (turn, prep, recorded) in [
+                (
+                    Turn::Pass,
+                    Some(PrepareError::Failed("no folder".into())),
+                    Some(AgentFailureKind::SpawnFailed),
+                ),
+                (
+                    Turn::Pass,
+                    Some(PrepareError::Stale("changed".into())),
+                    Some(AgentFailureKind::Other),
+                ),
+                (Turn::Block(blocked()), None, None),
+            ] {
+                let case = format!("{way:?} {prep:?}");
+                let kits = ScriptedKits::preparing(
+                    vec![Turn::Block(launch_only_blocked()), turn],
+                    prep.into_iter().map(Prep::Fail).collect(),
+                );
                 let rig = kits.rig();
                 let p = way.profile();
                 rig.manager.profiles.upsert(p.clone());
-                let older = Some(AgentFailureKind::NoConversationToResume);
-                assert!(rig
-                    .manager
-                    .profiles
-                    .set_last_failure(p.id, None, older, None));
+                let start = || rig.manager.activate_profile(&p, way.mode());
+                let record = || {
+                    let p = rig.manager.profiles.get(p.id).unwrap();
+                    (p.last_refusal, p.last_failure)
+                };
+                let kept = (
+                    launch_only_blocked().launch_only,
+                    Some(AgentFailureKind::Other),
+                );
+                start().expect_err("blocked");
+                assert_eq!(record(), kept, "premise: {case}");
 
-                rig.manager
-                    .activate_profile_reporting(&p, way.mode(), NoticeDelivery::Withheld, origin)
-                    .expect_err("a block is an error");
+                for holder in [ReservationHolder::WorkingFolder, ReservationHolder::Launch] {
+                    let _held =
+                        SpawnReservation::reserve(rig.manager.spawning.clone(), p.id, holder)
+                            .expect("reserve");
+                    let _ = start();
+                    assert_eq!(record(), kept, "not judged: {case} {holder:?}");
+                }
 
-                let after = rig.manager.profiles.get(p.id).unwrap();
-                assert_eq!(after.last_failure, older, "{way:?} {origin:?}");
+                start().expect_err("ends for another reason");
+                assert_eq!(record(), (Vec::new(), recorded), "{case}");
             }
         }
     }
@@ -1233,6 +1402,7 @@ mod tests {
             );
             assert_eq!(after.backend_session_id, p.backend_session_id, "{way:?}");
             assert_eq!(after.last_failure, recorded, "{way:?}: {block:?}");
+            assert_eq!(after.last_refusal, block.launch_only, "{way:?}");
         }
     }
 
@@ -1644,12 +1814,7 @@ mod tests {
 
                 let err = rig
                     .manager
-                    .activate_profile_reporting(
-                        &p,
-                        way.mode(),
-                        NoticeDelivery::Delivered,
-                        LaunchOrigin::Other,
-                    )
+                    .activate_profile_reporting(&p, way.mode(), NoticeDelivery::Delivered)
                     .expect_err(what);
                 assert!(expected(&err), "{what} ({way:?}): {err}");
                 assert_eq!(
@@ -2357,7 +2522,7 @@ mod tests {
             ],
         );
 
-        // The check is called from this file's two places only (pre-create check, prelaunch), both inside the launch's
+        // The check is called from this file's two places only (the check of a profile as given, prelaunch), both inside the launch's
         //   scope — another caller would split the roster-copy and lock rules, and an unscoped `check` would leave the
         //   scope. The scope is opened once, in the spawn body, and not here; the spawn path keeps no canonicalize of
         //   its own (the working folder is the kit source's answer).

@@ -16,8 +16,8 @@ use crate::backend::CallCtx;
 use crate::harness_lookup::{HarnessListState, HarnessListing, HarnessLookup, HarnessSource};
 use crate::launch::{notice_row, BlockReason, LaunchBlocked, Notice, Reason};
 use crate::manager::{
-    Activated, AgentManager, LaunchOrigin, NotStarted, NoticeDelivery, RenameOutcome,
-    WorkspaceRefusal, WorkspaceSet,
+    Activated, AgentManager, NotStarted, NoticeDelivery, RenameOutcome, WorkspaceRefusal,
+    WorkspaceSet,
 };
 use crate::persistence::PROFILES_FILE;
 use crate::profile::{
@@ -49,8 +49,8 @@ struct FakeHost {
     /// The next create's error (taken once) — `create_agent`'s, and for `create_and_activate` a refusal before
     /// the add (nothing registered).
     create_fails: Mutex<Option<PtyError>>,
-    /// Every `create_and_activate` call — the profile the body built, and the delivery and origin it asked for.
-    creates: Mutex<Vec<(AgentProfile, NoticeDelivery, LaunchOrigin)>>,
+    /// Every `create_and_activate` call — the profile the body built, and the delivery it asked for.
+    creates: Mutex<Vec<(AgentProfile, NoticeDelivery)>>,
     /// "Preset attached to new agents" as this roster holds it.
     new_agent_preset: Mutex<NewAgentPreset>,
     /// The default preset is missing — `default_preset_present` answers `false` (default: there).
@@ -527,13 +527,12 @@ impl AgentCommandHost for FakeHost {
         &self,
         profile: &AgentProfile,
         delivery: NoticeDelivery,
-        origin: LaunchOrigin,
         still: &dyn Fn(&NewAgentPreset) -> bool,
     ) -> Result<Activated, NotStarted> {
         self.creates
             .lock()
             .unwrap()
-            .push((profile.clone(), delivery, origin));
+            .push((profile.clone(), delivery));
         if !self.guard_holds(still) {
             return Err(NotStarted {
                 error: PtyError::LaunchRaced,
@@ -1111,7 +1110,7 @@ fn spawn_by_cwd_creates_then_starts() {
     assert_eq!(host.started.lock().unwrap().len(), 1);
     let creates = host.creates.lock().unwrap();
     assert_eq!(creates.len(), 1, "one create-and-activate call");
-    let (profile, delivery, _) = &creates[0];
+    let (profile, delivery) = &creates[0];
     assert_eq!(*delivery, NoticeDelivery::Delivered);
     assert_eq!(profile.cwd, PathBuf::from("C:/work/gamma"));
     assert_eq!(profile.display_name.as_deref(), Some("gamma"));
@@ -1949,7 +1948,6 @@ fn new_agent_in<'a>(
         },
         harnesses,
         delivery: NoticeDelivery::Delivered,
-        origin: LaunchOrigin::Other,
         attach: NewAgentAttach::Setting,
     }
 }
@@ -2249,27 +2247,6 @@ fn the_body_passes_the_callers_delivery_to_the_host() {
     }
 }
 
-/// The body hands the caller's origin to the host as given — only a screen create keeps a launch refusal.
-#[test]
-fn the_body_passes_the_callers_origin_to_the_host() {
-    for origin in [LaunchOrigin::Screen, LaunchOrigin::Other] {
-        let host = FakeHost::new();
-        let harnesses = FakeHarnesses::default();
-        create_and_start(
-            host.as_ref(),
-            &FakeNotify::default(),
-            NewAgent {
-                origin,
-                ..new_agent("claude", &harnesses)
-            },
-        )
-        .expect("creates");
-        let creates = host.creates.lock().unwrap();
-        assert_eq!(creates.len(), 1);
-        assert_eq!(creates[0].2, origin);
-    }
-}
-
 /// A created-asleep answer names the agent by the name it was registered under, which can differ from the
 /// requested one (roster uniqueness suffix) — the caller wakes it by that name.
 #[test]
@@ -2330,7 +2307,6 @@ fn a_created_asleep_answer_names_the_registered_name_not_the_requested_one() {
             &self,
             profile: &AgentProfile,
             _delivery: NoticeDelivery,
-            _origin: LaunchOrigin,
             _still: &dyn Fn(&NewAgentPreset) -> bool,
         ) -> Result<Activated, NotStarted> {
             let mut registered = profile.clone();
@@ -3750,7 +3726,6 @@ fn a_created_agent_whose_start_the_store_refuses_stays_internal_with_the_recover
             &self,
             profile: &AgentProfile,
             _delivery: NoticeDelivery,
-            _origin: LaunchOrigin,
             _still: &dyn Fn(&NewAgentPreset) -> bool,
         ) -> Result<Activated, NotStarted> {
             self.0

@@ -80,6 +80,15 @@ pub(super) const SETTINGS: &[SettingDef] = &[
         default: "dark",
         desc: "theme of windows without a per-window override",
     },
+    // ADR-0589 — the steps of `layout::zoom` as a person reads them; values and default are an LLM-facing contract once shipped
+    SettingDef {
+        key: "zoom.default",
+        kind: Kind::Choice(&[
+            "58", "69", "83", "100", "120", "144", "173", "207", "249", "299",
+        ]),
+        default: "100",
+        desc: "default zoom in percent: Ctrl+0 (window.zoomReset) goes to it and a new window starts at it, one made from a tab or area of another window excepted; a change moves every window that stands at the old default, a window with another zoom keeps it",
+    },
     // ADR-0372 — values and default are an LLM-facing contract once shipped
     SettingDef {
         key: "ui.language",
@@ -100,9 +109,15 @@ pub(super) const SETTINGS: &[SettingDef] = &[
     // ADR-0493: the key and its ids are an LLM-facing contract once shipped.
     SettingDef {
         key: "confirm.hidden",
-        kind: Kind::IdSet(&["agent-stop", "app.quit", "detach-default", "mount-remove"]),
+        kind: Kind::IdSet(&[
+            "agent-stop",
+            "app.quit",
+            "detach-default",
+            "mount-remove",
+            "terminal-paste",
+        ]),
         default: "",
-        desc: "confirmations hidden by \"Do not ask me again\": a comma-separated list of confirmation ids — agent-stop (a person stopping an agent that works) · app.quit (the tray's Quit, which stops the daemon and every agent it runs too) · detach-default (detaching built-in/presets/default.yaml from an agent) · mount-remove (removing a mount on the library screen); \"\" = none hidden; settings.reset brings every one back",
+        desc: "confirmations hidden by \"Do not ask me again\": a comma-separated list of confirmation ids — agent-stop (a person stopping an agent that works) · app.quit (the tray's Quit, which stops the daemon and every agent it runs too) · detach-default (detaching built-in/presets/default.yaml from an agent) · mount-remove (removing a mount on the library screen) · terminal-paste (pasting several lines into a terminal whose program does not take a paste as one); \"\" = none hidden; settings.reset brings every one back",
     },
     spacing(
         "chat.style.railRowPt",
@@ -398,12 +413,12 @@ mod tests {
     // ── table ──
 
     #[test]
-    fn the_table_has_fifteen_unique_keys() {
-        assert_eq!(SETTINGS.len(), 15);
+    fn the_table_has_sixteen_unique_keys() {
+        assert_eq!(SETTINGS.len(), 16);
         let mut keys: Vec<&str> = SETTINGS.iter().map(|d| d.key).collect();
         keys.sort_unstable();
         keys.dedup();
-        assert_eq!(keys.len(), 15, "keys overlap");
+        assert_eq!(keys.len(), 16, "keys overlap");
     }
 
     #[test]
@@ -480,14 +495,17 @@ mod tests {
                 "agent-stop".into(),
                 "app.quit".into(),
                 "detach-default".into(),
-                "mount-remove".into()
+                "mount-remove".into(),
+                "terminal-paste".into()
             ])
         );
         assert_eq!(hidden.bounds(), (None, None));
         assert!(
-            ["agent-stop", "app.quit", "detach-default", "mount-remove"]
+            hidden
+                .choices()
+                .unwrap()
                 .iter()
-                .all(|id| hidden.desc.contains(id)),
+                .all(|id| hidden.desc.contains(id.as_str())),
             "the description names the ids settings.set takes: {}",
             hidden.desc
         );

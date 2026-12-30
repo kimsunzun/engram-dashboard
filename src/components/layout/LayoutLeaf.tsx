@@ -2,7 +2,7 @@
 //   Split, close and promote do not change the parent or key, so the leaf and its per-slot memory and terminal survive.
 //   A popout has a new slot id and a new webview, so it mounts fresh.
 
-import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactElement } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactElement } from 'react'
 import { FileQuestionMark, Plus } from 'lucide-react'
 
 import type { LayoutNode, SlotContent, SlotRect } from '../../api/layoutTypes'
@@ -26,13 +26,15 @@ import { agentPresence, agentTreeName } from '../agent/mergeTreeNodes'
 import SlotContextMenu from '../slot/SlotContextMenu'
 import { SlotErrorBoundary } from '../slot/SlotErrorBoundary'
 import { SlotUnavailableVeil } from '../slot/SlotUnavailableVeil'
+import { terminalIn } from '../slot/terminal/terminals'
 import { RuntimeFailurePanel } from '../slot/RuntimePanels'
-import { buildSlotMenu } from '../../commands/slotMenu'
+import { buildSlotMenu, type SlotMenuCtx } from '../../commands/slotMenu'
 import { defaultRenderMode, type RenderMode } from '../slot/renderMode'
 import { TOUCH_ROW_PX, useCoarsePointer } from '../../device/pointer'
 import { longPressSelects } from '../../device/presses'
 import SlotMoreButton from '../../device/SlotMoreButton'
 import { POPUP_SELECTOR } from '../../keymap/areas'
+import { slotFrame } from '../preset/draftClose'
 import type { ContextMenuPlace } from '../ui/ContextMenu'
 import { OwnerSlotContext } from '../ui/ownerSlot'
 import { SLOT_ROOT_ATTR } from '../ui/returnFocus'
@@ -389,7 +391,7 @@ const SlotBody = memo(function SlotBody({
         className="-outline-offset-2 focus-visible:[outline:var(--row-focus-outline)]"
       />
       {contextMenu && (
-        // ADR-0064: unified slot menu — buildSlotMenu(content.type) deterministically sorts and resolves command references (content-specific ∪ common '*') into items and passes ctx (viewId/slotId/agentId/content);
+        // ADR-0064: unified slot menu — buildSlotMenu(content.type, ctx) deterministically sorts and resolves command references (content-specific ∪ common '*') into items and passes ctx (viewId/slotId/agentId/content);
         //   command.run flows through those to the backend-authoritative path (viewStore/agentClient) (§5). The content kind is the visibility gate.
         <SlotMenu
           anchor={contextMenu}
@@ -494,11 +496,18 @@ function SlotMenu({
     return view !== null && view.expanded && view.focusedSlotId === node.id
   })
   const alone = useViewStore(s => selectView(s, targetViewId)?.layout.type === 'slot')
+  // No store holds these. `anchor` is a new object for each opening, also where this instance stays.
+  // ADR-0584
+  const terminal = useMemo((): SlotMenuCtx['terminal'] => {
+    const shown = terminalIn(slotFrame(node.id))
+    return shown === null ? undefined : { selected: shown.hasSelection(), takesPaste: shown.pasteTarget() !== null }
+  }, [anchor, node.id])
+  const ctx: SlotMenuCtx = { viewId: targetViewId, slotId: node.id, agentId: slotAgentId, content, expanded, alone, terminal }
   return (
     <SlotContextMenu
       {...anchor}
-      items={buildSlotMenu(content.type)}
-      ctx={{ viewId: targetViewId, slotId: node.id, agentId: slotAgentId, content, expanded, alone }}
+      items={buildSlotMenu(content.type, ctx)}
+      ctx={ctx}
       onClose={onClose}
     />
   )

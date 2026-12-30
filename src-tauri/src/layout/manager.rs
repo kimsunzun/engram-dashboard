@@ -378,6 +378,9 @@ pub struct ViewManager {
     // The language automatic tab names (and so OS window titles) are made in. Not saved; it is the effective `ui.language` setting, set before the boot model is swapped in and changed only through `set_language`; `adopt_restored` keeps it.
     // ADR-0373
     lang: Lang,
+    // The level of the default zoom: that of a window that is not made from another one, and where a reset goes. Not saved; it is the setting `zoom.default`, set on the boot model (`start_default_zoom`) and changed only through `super::zoom::change_default_zoom`; `adopt_restored` keeps it.
+    // ADR-0589
+    default_zoom: i8,
     // The Reference Graph viewers' registrations and pending requests (`referenceGraph.show`), not saved; pruned on every change (`bump_version`). Rules: `super::reference_graph`.
     pub(super) graph_viewers: GraphViewers,
     // Find-and-focus: when each live slot was last focused or touched, bound to its content; not saved; pruned on every change. Rules: `super::find_focus`.
@@ -479,6 +482,7 @@ impl ViewManager {
             roster_asked: 0,
             roster_applied: 0,
             lang: Lang::default(),
+            default_zoom: 0,
             graph_viewers: GraphViewers::default(),
             recency: Recency::default(),
             content_generations: HashMap::new(),
@@ -511,10 +515,12 @@ impl ViewManager {
         debug_assert!(replaced.is_none(), "overwrote a window entry");
     }
 
-    // A new popout entry — number = the smallest held by neither live nor closing windows (D2 · D13).
+    // A new popout entry — number = the smallest held by neither live nor closing windows (D2 · D13), zoom = the default (ADR-0589).
     fn insert_new_popout(&mut self, label: &str, view: ViewId) {
         let number = numbering::smallest_free(self.held_numbers());
-        self.insert_window_entry(label.to_string(), WindowTabs::new_popout(number, view));
+        let mut entry = WindowTabs::new_popout(number, view);
+        entry.attrs.zoom_level = self.default_zoom;
+        self.insert_window_entry(label.to_string(), entry);
     }
 
     // The only place that removes a window entry. With `Os::Alive` the number is held in `closing` until that OS window's `Destroyed` ([`Self::release_closing`]); with `Os::Gone` it is freed right away. View · `view_owner` · version are the caller's job. main is never removed (invariant 4).
@@ -1794,6 +1800,8 @@ impl ViewManager {
             roster_applied: _,
             // ADR-0373 — the live manager's language stays; the restored model was built without the setting
             lang: _,
+            // ADR-0589 — the setting's, as the language
+            default_zoom: _,
             graph_viewers: _,
             // Memory of the live run's slots: the copy's slots start untouched, and get fresh generations below.
             recency: _,
@@ -1905,10 +1913,47 @@ impl ViewManager {
         self.update_attrs(label, |attrs| attrs.set_zoom_level(level))
     }
 
-    /// The zoom level of the window that has `view` as a tab; 0 for a tab in none.
+    /// The zoom level of the window that has `view` as a tab; the default for a tab in none.
     pub(crate) fn zoom_level_of(&self, view: ViewId) -> i8 {
-        self.tab_window(view)
-            .map_or(0, |label| self.windows[label].attrs.zoom_level)
+        self.tab_window(view).map_or(self.default_zoom, |label| {
+            self.windows[label].attrs.zoom_level
+        })
+    }
+
+    /// The level of the default zoom (setting `zoom.default`).
+    // ADR-0589
+    pub fn default_zoom(&self) -> i8 {
+        self.default_zoom
+    }
+
+    /// Gives a model that nobody has seen yet its default zoom. No window moves; with `main_is_new` (there was no saved entry of it) main starts there.
+    // ADR-0589
+    pub(crate) fn start_default_zoom(&mut self, level: i8, main_is_new: bool) {
+        self.default_zoom = level;
+        if main_is_new {
+            // Main is always in the model (invariant 4).
+            let _ = self.set_window_zoom(MAIN_WINDOW_LABEL, level);
+        }
+    }
+
+    /// Changes the default zoom and moves every window that stands at the old one. Answers the windows that moved: their OS windows are the caller's job ([`super::zoom::change_default_zoom`]).
+    // ADR-0589
+    pub(super) fn set_default_zoom(&mut self, level: i8) -> Vec<WindowLabel> {
+        let old = std::mem::replace(&mut self.default_zoom, level);
+        if old == level {
+            return Vec::new();
+        }
+        let moved: Vec<WindowLabel> = self
+            .windows
+            .iter()
+            .filter(|(_, window)| window.attrs.zoom_level == old)
+            .map(|(label, _)| label.clone())
+            .collect();
+        for label in &moved {
+            // The label was just read from the model.
+            let _ = self.set_window_zoom(label, level);
+        }
+        moved
     }
 
     /// Records only the maximize marker; `bounds` stays. Used when deferring or clearing the maximize of a window that is not visible (when that window is shown and the wish is applied, the position record writes the same value again). (TRD S26-window-chrome §5-2)
@@ -3007,6 +3052,22 @@ mod tests {
 
         assert_eq!(live.language(), Lang::Ko);
         assert_eq!(tab_names(&live, MAIN_WINDOW_LABEL), ["빈 칸"]); // hangul-ok: the Korean UI table
+    }
+
+    // ADR-0589
+    #[test]
+    fn adopt_restored_keeps_the_live_default_zoom_and_the_copys_zooms() {
+        let mut live = ViewManager::new();
+        live.start_default_zoom(2, true);
+        let mut restored = ViewManager::new();
+        restored.create_window("slot-popup-1").unwrap();
+        restored.set_window_zoom("slot-popup-1", 4).unwrap();
+
+        live.adopt_restored(restored).unwrap();
+
+        assert_eq!(live.default_zoom(), 2);
+        let level = |label| live.window_attrs(label).unwrap().zoom_level;
+        assert_eq!((level(MAIN_WINDOW_LABEL), level("slot-popup-1")), (0, 4));
     }
 
     // An agent slot outside the focus is not the tab name — even if that name changes, that window is not a changed window.

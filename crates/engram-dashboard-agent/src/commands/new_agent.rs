@@ -152,9 +152,8 @@ pub(super) fn new_profile(cwd: &str, name: Option<String>, command: AgentLaunch)
     // ★The typed spelling is settled here★: people and LLMs fill this field, and Windows paths come as
     //   `C:\work\thing`; values from a shell sometimes arrive still wrapped in `"…"` because of spaces. Absorb both
     //   here, or an agent with a garbled folder name sits in the roster with no verb to remove it (ADR-0122).
-    //   Only the spelling is chosen here — whether the folder exists is not checked. For a stdio start a missing
-    //   folder fails the process spawn (a failure after the add · ADR-0348); a PTY profile (`agent.new` can build
-    //   one) has been observed to start with a missing folder — where that process then runs is unverified.
+    //   Only the spelling is chosen here — whether the folder exists is not checked: `agent.new` registers an agent for a
+    //   folder that is not there too, and its start is refused — a create that also starts, before the add (ADR-0583).
     //   An empty quote pair is not stripped, so `reject_blanks` still holds.
     let cwd = normalize_spelling(cwd);
     let mut profile = AgentProfile::new(cwd.clone(), command, PathBuf::from(&cwd), vec![], false);

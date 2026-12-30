@@ -4,6 +4,11 @@
 //!
 //! ## Rules (invariants)
 //!
+//! - **The working folder comes first**: a folder that is missing or is not a folder refuses the launch of every kind of
+//!   agent (a program and a harness without settings included), beside whatever else the check finds; the harness's own
+//!   folder rule is not asked about it. One that did not answer, or could not be read, does not refuse. Its stat spends
+//!   the advisory allowance, so a folder that hangs takes nothing from the folder entries; only for one that answered
+//!   `missing` does the look at the share it is on spend the required budget.
 //! - **One launch, one scope**: every check, the prepare and the working-folder call of one launch share one
 //!   [`LaunchScope`] — one IO context (one required budget, one advisory allowance, one answer set) and the working
 //!   folder the last check decided.
@@ -13,9 +18,9 @@
 //!   fresh with the store, each in its mount's folder (the overlay — local by assumption); two brief read-lock takes —
 //!   the mounts and the gate's numbers before the overlay read, then `resolve` over the overlay, then the catalog
 //!   (ADR-0324 decision 5). A mount that exists but cannot be read is block ④ naming it: the launch is refused with the
-//!   rows found so far — no folder IO, no command-line check (ADR-0400 decision 19). No folder IO runs under the
+//!   rows found so far — no folder-entry IO, no command-line check (ADR-0400 decision 19). No folder IO runs under the
 //!   library lock. The required phase
-//!   (folder-entry stats, listings and reads) runs first and alone; the advisory phase (the working-folder
+//!   (folder-entry stats, listings and reads) runs alone; the advisory phase after it (the working-folder
 //!   canonicalize, the backend's own skill roots, root canonicals) runs only when nothing blocks, on its own
 //!   allowance; an advisory answer that is missing is never substituted (an unknown root is left out, an unknown
 //!   working folder is the profile's own spelling).
@@ -44,6 +49,7 @@
 // ADR-0360
 // ADR-0387
 // ADR-0400
+// ADR-0583
 // TRD S25 step-7 §3-8 · §4 · §6
 
 use std::cell::RefCell;
@@ -60,11 +66,11 @@ use engram_dashboard_agent::backend::settings_check::{
 };
 use engram_dashboard_agent::backend::{CallCtx, HarnessCallError, SettingsView};
 use engram_dashboard_agent::launch::{
-    backend_word, escape_controls, BlockReason, LaunchBlocked, LaunchFs, LaunchKit,
-    LaunchKitSource, LaunchPlan, LaunchScope, NoopLaunchKits, Notice, PrepareError, RawSetting,
-    Reason, SkillRef, SourceRef, StdLaunchFs, AGENT_HARNESS_UNAVAILABLE, FOLDER_ITEM_PREFIX,
-    FOLDER_LISTING_PARTIAL, FOLDER_LISTING_SKIPPED, LIBRARY_UNAVAILABLE_SKIPPED,
-    MISSING_ITEM_SKIPPED,
+    backend_word, escape_controls, working_folder_row, BlockReason, LaunchBlocked, LaunchFs,
+    LaunchKit, LaunchKitSource, LaunchPlan, LaunchScope, NoopLaunchKits, Notice, PrepareError,
+    RawSetting, Reason, SkillRef, SourceRef, StdLaunchFs, AGENT_HARNESS_UNAVAILABLE,
+    FOLDER_ITEM_PREFIX, FOLDER_LISTING_PARTIAL, FOLDER_LISTING_SKIPPED,
+    LIBRARY_UNAVAILABLE_SKIPPED, MISSING_ITEM_SKIPPED, WORKING_FOLDER_ITEM_PREFIX,
 };
 use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, AgentProfile};
 use engram_dashboard_agent::types::AgentId;
@@ -755,9 +761,15 @@ impl LibraryService {
         profile: &AgentProfile,
         ctx: &CallCtx,
     ) -> Result<LaunchPlan, LaunchBlocked> {
+        let gone = self.missing_working_folder(&launch.io, &profile.cwd);
+        // The answer for an agent that takes no preset.
+        let without_presets = || match &gone {
+            None => NoopLaunchKits.check(profile),
+            Some(row) => Err(launch_block(vec![row.clone()], [row.clone()])),
+        };
         // ADR-0441: a program is resolved by its kind — it takes no preset and never asks the harness registry.
         if matches!(profile.command, AgentLaunch::Program { .. }) {
-            return NoopLaunchKits.check(profile);
+            return without_presets();
         }
         let backends = &*self.values.backends;
         let word = backend_word(&profile.command);
@@ -766,9 +778,11 @@ impl LibraryService {
         // B13: a backend with no settings check takes no preset.
         let check = match backends.for_word(&word, ctx) {
             SettingsAnswer::Ready(check) => check,
-            SettingsAnswer::Unknown => return NoopLaunchKits.check(profile),
+            SettingsAnswer::Unknown => return without_presets(),
             SettingsAnswer::Unavailable(why) => {
-                return Err(launch_block(vec![harness_unavailable_row(&word, &why)], []))
+                let mut rows = vec![harness_unavailable_row(&word, &why)];
+                rows.extend(gone.clone());
+                return Err(launch_block(rows, gone));
             }
         };
         let check = Asked {
@@ -777,7 +791,7 @@ impl LibraryService {
             failed: RefCell::new(None),
         };
         let Some(want) = self.want_of(profile) else {
-            return NoopLaunchKits.check(profile);
+            return without_presets();
         };
         let mode = output_format(&profile.command);
         let codes = check
@@ -813,6 +827,7 @@ impl LibraryService {
         });
         let mut resolution = prepared.resolve(backends, ctx);
         self.keep_rechecked(&resolution);
+        resolution.problems.extend(gone.clone());
         // ADR-0366
         // B26: the merge needs nothing the later steps find, so it is handed off as soon as the overlay is complete.
         // ADR-0582: before every refusal that follows the overlay read — the mark of a broken file found here comes from the catalog.
@@ -821,22 +836,23 @@ impl LibraryService {
         }
         // ADR-0361
         // ADR-0387 · ADR-0400 decision 19: a launch's ④ rows are mounts that exist but cannot be read (an absent
-        //   mount's items are skipped rows). User decision 2026-11-12: a launch reaching one runs no folder IO and no
-        //   command-line judgment.
+        //   mount's items are skipped rows). User decision 2026-11-12: a launch reaching one runs no folder-entry IO
+        //   and no command-line judgment.
+        // ADR-0583: `AgentManager::note_refused` relies on it — it keeps an older refusal's rows beside such a row, as not looked at.
         if resolution
             .problems
             .iter()
             .any(|problem| matches!(problem, BlockReason::LibraryUnavailable { .. }))
         {
             if let Some(blocked) = resolution.blocked() {
-                return Err(launch_block(blocked.reasons, []));
+                return Err(launch_block(blocked.reasons, gone));
             }
         }
         self.mark_links(&mounts, &mut resolution, bound);
 
         let (listed, mut notices, unlisted) = self.folder_phase(io, &check, mode, &mut resolution);
 
-        // B30: a launch already blocked runs no advisory IO; its working folder is the profile's own spelling. Skipped
+        // B30: a launch already blocked runs no further advisory IO; its working folder is the profile's own spelling. Skipped
         //   rows do not block (ADR-0387).
         let canonical = if resolution.blocked().is_none() {
             self.canonical_cwd(io, &profile.cwd)
@@ -1047,7 +1063,7 @@ impl LibraryService {
             }
         }
         let mut dropped_note = None;
-        // The rows of the two checks a resolution of the presets does not run.
+        // The rows of the command line and the harness's folder rule, which a resolution of the presets does not check.
         let mut launch_only = Vec::new();
         if note.is_none() {
             // ADR-0361
@@ -1062,14 +1078,17 @@ impl LibraryService {
         }
         // ADR-0353: the backend's translation applies the same rule to the folder the spawn gets.
         // ADR-0361
-        if let Some(Some(reason)) =
-            check.answer(|view, ctx| view.working_folder_blocks(&cwd, mode, ctx))
-        {
-            launch_only.push(BlockReason::Broken {
-                item: format!("working-folder:{}", cwd.to_string_lossy()),
-                via: Vec::new(),
-                reason,
-            });
+        // ADR-0583: a folder that is not there has its own row, and nothing to judge.
+        if gone.is_none() {
+            if let Some(Some(reason)) =
+                check.answer(|view, ctx| view.working_folder_blocks(&cwd, mode, ctx))
+            {
+                launch_only.push(BlockReason::Broken {
+                    item: format!("{WORKING_FOLDER_ITEM_PREFIX}{}", cwd.to_string_lossy()),
+                    via: Vec::new(),
+                    reason,
+                });
+            }
         }
         *lock(&launch.cwd) = Some((profile.cwd.clone(), cwd));
         // ADR-0441: a settings question the harness did not answer fails the check closed with its reason.
@@ -1089,7 +1108,7 @@ impl LibraryService {
         if let Some(blocked) = resolution.blocked() {
             return Err(launch_block(
                 blocked.reasons,
-                launch_only.into_iter().chain(unlisted),
+                launch_only.into_iter().chain(unlisted).chain(gone),
             ));
         }
         // ADR-0387: skip notices first, then the resolution's, then the folder and same-name notices.
@@ -1412,6 +1431,23 @@ impl LibraryService {
             .cloned()
             .collect();
         (listed, notices, unlisted)
+    }
+
+    /// The row that refuses a launch whose working folder is not there ([`working_folder_row`]). `None` = it is there, or its
+    /// stat does not say it is absent: no answer in time, an error, a share that is not reachable.
+    // ADR-0583
+    fn missing_working_folder(&self, io: &LaunchIo, cwd: &Path) -> Option<BlockReason> {
+        let stat = |need| {
+            self.io
+                .stat_all(io, &[(cwd.to_path_buf(), need)])
+                .remove(&path_key(cwd))
+        };
+        let mut status = stat(Need::Advisory)?;
+        if status == FolderStatus::Missing {
+            // The answer is kept, so the required ask only probes the share the folder is on (`BoundedIo::stat_all`).
+            status = stat(Need::Required)?;
+        }
+        working_folder_row(cwd, &status.why())
     }
 
     /// The working folder's canonical path on the advisory allowance; `None` (logged only — B29) when it did not
@@ -2427,6 +2463,8 @@ mod tests {
         settled_io: bool,
         /// A read computation's budget ([`IO_LIMIT`] in production).
         read_limit: Duration,
+        /// The network share a path is on; `None` = production's answer.
+        share_root: Option<fn(&Path) -> Option<PathBuf>>,
     }
 
     impl Default for Setup {
@@ -2442,6 +2480,7 @@ mod tests {
                 team: false,
                 settled_io: false,
                 read_limit: IO_LIMIT,
+                share_root: None,
             }
         }
     }
@@ -2526,6 +2565,10 @@ mod tests {
                 Arc::clone(&ops) as Arc<dyn FolderOps>,
                 Arc::clone(&spawn) as Arc<dyn Spawn>,
             );
+            let io = match setup.share_root {
+                Some(share_root) => io.with_share_root(share_root),
+                None => io,
+            };
             let store_port = Arc::clone(&store) as Arc<dyn LibraryStore>;
             let svc = Arc::new(LibraryService::new(values, store_port, io));
             World {
@@ -3327,7 +3370,7 @@ mod tests {
     }
 
     /// A mount that exists but cannot be read — an access error, or a stat held past the budget — is block ④ naming it,
-    /// here the whole answer: no folder IO, no advisory phase, no working-folder row, no library file read (ADR-0361 ·
+    /// here the whole answer: no folder-entry IO, no advisory phase, no working-folder row, no library file read (ADR-0361 ·
     /// ADR-0387 · ADR-0400 decision 19).
     #[test]
     fn block_four_is_the_whole_answer_and_asks_nothing_else() {
@@ -5102,10 +5145,10 @@ mod tests {
 
     // ── the advisory phase ──────────────────────────────────────────────────────────────────────────────────────
 
-    /// B30: a check a ② row already blocks runs no advisory IO and judges the working folder as spelled; a skipped row
-    /// does not block, so with only that the advisory phase runs (ADR-0387).
+    /// B30: a check a ② row already blocks does not run the advisory phase and judges the working folder as spelled (its stat
+    /// came first — ADR-0583); a skipped row does not block, so with only that the advisory phase runs (ADR-0387).
     #[test]
-    fn a_blocked_check_runs_no_advisory_io_and_judges_the_working_folder_as_spelled() {
+    fn a_blocked_check_skips_the_advisory_phase_and_judges_the_working_folder_as_spelled() {
         // No built-in mount: the load-time overlap check of two mounts would canonicalize them.
         let w = World::with(Setup {
             priming: None,
@@ -5114,7 +5157,7 @@ mod tests {
         let target = w.folder("plain", &[]);
         let cwd = w.at("x&y");
         link_dir(&target, &cwd).unwrap();
-        w.ops.hold(&cwd);
+        w.ops.hold_op("canonical", &cwd);
         w.put("lib/bad.yaml", "kind: settings\nversion: [\n");
         w.put(
             "lib/P.yaml",
@@ -5189,22 +5232,295 @@ mod tests {
         );
     }
 
+    /// The row of a launch refused because `cwd` is not there.
+    fn gone_row(cwd: &Path, why: &str) -> BlockReason {
+        BlockReason::Broken {
+            item: format!("working-folder:{}", lossy(cwd)),
+            via: Vec::new(),
+            reason: Reason {
+                code: "working-folder-not-found".to_owned(),
+                args: json!({ "cwd": lossy(cwd), "why": why }),
+                line: None,
+            },
+        }
+    }
+
+    fn program(args: &[&str]) -> AgentLaunch {
+        AgentLaunch::Program {
+            program: std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        }
+    }
+
+    /// Every kind of agent is refused with the one row, in the launch check and in the dry one: a program, a harness nobody
+    /// knows, codex and claude in both modes; a missing folder and a file in its place.
+    // ADR-0583
     #[test]
-    fn a_working_folder_that_is_gone_launches_on_the_profiles_spelling() {
+    fn a_working_folder_that_is_not_there_refuses_every_kind_of_agent() {
         let w = World::new();
-        let native = w.at("home/.agents/skills");
-        w.put("home/.agents/skills/zeta/SKILL.md", &skill("zeta"));
-        let cwd = w.at("gone");
-        let scope = w.svc.begin_launch();
-        w.svc
-            .check_in(&scope, &agent(codex(JSON), &[], &cwd), &CallCtx::capped())
-            .unwrap();
-        assert_eq!(w.svc.working_folder(&scope, &cwd), cwd);
+        let gone = w.at("gone");
+        let taken = w.put("taken", "a file");
+        for command in [
+            program(&[]),
+            AgentLaunch::harness("nobody", TERMINAL, Vec::new()),
+            codex(TERMINAL),
+            codex(JSON),
+            claude(TERMINAL),
+            claude(JSON),
+        ] {
+            for (cwd, why) in [(&gone, "missing"), (&taken, "not a folder")] {
+                let profile = agent(command.clone(), &[], cwd);
+                for checked in [w.svc.check(&profile), w.svc.dry_check(&profile)] {
+                    let blocked = checked.expect_err("refused");
+                    assert_eq!(blocked.reasons, [gone_row(cwd, why)], "{command:?}");
+                    assert_eq!(blocked.launch_only, blocked.reasons, "{command:?}");
+                }
+            }
+            w.svc
+                .check(&agent(command.clone(), &[], &w.at("work")))
+                .unwrap_or_else(|e| panic!("premise: {command:?} passes in a folder: {e}"));
+        }
+        assert_eq!(w.ops.count("canonical", &gone), 0, "no advisory phase");
+    }
+
+    /// The row stands beside what else the launch met, at every refusing exit of the check, and is the only launch-only one of
+    /// them the folder adds; the harness's own rule is not asked about a folder that is not there.
+    // ADR-0583
+    #[test]
+    fn a_missing_working_folder_stands_beside_the_other_rows_of_the_launch() {
+        // A name the codex terminal line cannot carry: in a folder that is there it is a row of its own.
+        let w = World::new();
+        let cwd = w.at("a&b");
+        w.put("lib/bad.yaml", "kind: settings\nversion: [\n");
+        w.put("lib/P.yaml", &preset(&[], &[], &["library/bad.yaml"], &[]));
+        let profile = agent(codex(TERMINAL), &["library/P.yaml"], &cwd);
+        let blocked = w.svc.check(&profile).unwrap_err();
         assert_eq!(
-            w.ops.count("list", &native),
-            0,
-            "native roots are not looked for"
+            codes(&blocked),
+            [
+                ("broken", "yaml-syntax"),
+                ("broken", "working-folder-not-found")
+            ]
         );
+        assert_eq!(blocked.launch_only, [gone_row(&cwd, "missing")]);
+        fs::create_dir_all(&cwd).unwrap();
+        assert_eq!(
+            codes(&w.svc.check(&profile).unwrap_err()),
+            [
+                ("broken", "yaml-syntax"),
+                ("broken", "codex-working-folder-unsafe")
+            ],
+            "premise"
+        );
+
+        let w = World::new();
+        lock(&w.ops.state).denied.insert(w.at("lib"));
+        let cwd = w.at("gone");
+        let blocked = w
+            .svc
+            .check(&agent(codex(JSON), &["library/P.yaml"], &cwd))
+            .unwrap_err();
+        assert_eq!(
+            codes(&blocked),
+            [
+                ("broken", "working-folder-not-found"),
+                ("library", crate::LIBRARY_UNAVAILABLE)
+            ]
+        );
+        assert_eq!(blocked.launch_only, [gone_row(&cwd, "missing")]);
+
+        let w = World::with(Setup {
+            backends: loading(false),
+            ..Setup::default()
+        });
+        let cwd = w.at("gone");
+        let blocked = w.svc.check(&agent(codex(JSON), &[], &cwd)).unwrap_err();
+        assert_eq!(
+            codes(&blocked),
+            [
+                ("broken", AGENT_HARNESS_UNAVAILABLE),
+                ("broken", "working-folder-not-found")
+            ]
+        );
+        assert_eq!(blocked.launch_only.len(), 2, "{blocked:?}");
+    }
+
+    /// A stat that does not say the folder is absent refuses nothing: no answer in time (spending none of the folder entries'
+    /// budget), an access error, and "not found" on a share that is not reachable — but "not found" on one that is refuses.
+    // ADR-0387
+    // ADR-0583
+    #[test]
+    fn a_working_folder_without_a_clear_answer_does_not_refuse() {
+        let w = World::with(Setup {
+            waits: waits(10_000, 300),
+            ..Setup::default()
+        });
+        let cwd = w.at("gone");
+        w.ops.hold_op("stat", &cwd);
+        for command in [program(&[]), codex(TERMINAL)] {
+            let scope = w.svc.begin_launch();
+            w.svc
+                .check_in(&scope, &agent(command, &[], &cwd), &CallCtx::capped())
+                .expect("a folder that does not answer is not missing");
+            assert_eq!(left(&scope).0, ms(10_000), "the required budget is whole");
+        }
+
+        let w = World::new();
+        let cwd = w.at("locked");
+        lock(&w.ops.state).denied.insert(cwd.clone());
+        w.svc.check(&agent(program(&[]), &[], &cwd)).unwrap();
+
+        /// Everything under a `share` folder is on a network share rooted there.
+        fn share_of(path: &Path) -> Option<PathBuf> {
+            path.ancestors()
+                .find(|folder| folder.file_name().is_some_and(|name| name == "share"))
+                .map(Path::to_path_buf)
+        }
+        let w = World::with(Setup {
+            share_root: Some(share_of),
+            ..Setup::default()
+        });
+        let profile = agent(program(&[]), &[], &w.at("share/gone"));
+        w.svc
+            .check(&profile)
+            .expect("the share is not reachable, so nothing says the folder is absent");
+        fs::create_dir_all(w.at("share")).unwrap();
+        assert_eq!(
+            w.svc.check(&profile).unwrap_err().reasons,
+            [gone_row(&profile.cwd, "missing")]
+        );
+    }
+
+    /// A start, new and resumed, of every kind: refused before an incarnation, no process, and the row
+    /// is kept, so the roster summary the page draws from says why.
+    // ADR-0583
+    #[test]
+    fn a_start_in_a_missing_working_folder_starts_nothing_and_keeps_its_row() {
+        use engram_dashboard_agent::manager::NoticeDelivery;
+        use engram_dashboard_agent::profile::SpawnMode;
+
+        for command in [
+            program(&["--list"]),
+            codex(TERMINAL),
+            codex(JSON),
+            claude(TERMINAL),
+            claude(JSON),
+        ] {
+            for mode in [SpawnMode::Fresh, SpawnMode::Resume] {
+                let w = World::new();
+                let cwd = w.at("gone");
+                let profile = agent(command.clone(), &[], &cwd);
+                let (manager, profiles) = manager_over(&w);
+                profiles.try_upsert(profile.clone()).unwrap();
+                let epoch = profiles.get(profile.id).unwrap().epoch;
+
+                let refused =
+                    manager.activate_profile_reporting(&profile, mode, NoticeDelivery::Withheld);
+
+                assert_eq!(
+                    blocked_folder(&refused.expect_err("refused")),
+                    (
+                        format!("working-folder:{}", lossy(&cwd)),
+                        "working-folder-not-found".to_owned()
+                    ),
+                    "{command:?} {mode:?}"
+                );
+                assert!(manager.list_agents().is_empty(), "{command:?} {mode:?}");
+                let after = profiles.get(profile.id).unwrap();
+                assert_eq!(after.epoch, epoch, "no incarnation: {command:?} {mode:?}");
+                assert_eq!(after.last_refusal, [gone_row(&cwd, "missing")]);
+                let summary = summary_of(&w, profile.id);
+                assert_eq!(summary.severity, "blocked", "{summary:?}");
+                assert_eq!(
+                    summary
+                        .last_refusal
+                        .iter()
+                        .map(|row| (row.item.as_deref(), row.code.as_str()))
+                        .collect::<Vec<_>>(),
+                    [(
+                        Some(format!("working-folder:{}", lossy(&cwd)).as_str()),
+                        "working-folder-not-found"
+                    )]
+                );
+            }
+        }
+    }
+
+    /// Once `agent.setWorkspace` set a folder that is there, nothing says the agent cannot start: the summary and the last failure
+    /// are what the page draws the mark from.
+    // ADR-0583
+    #[test]
+    fn a_changed_working_folder_takes_the_refusal_of_the_old_one_off_the_summary() {
+        let w = World::new();
+        let profile = agent(program(&["--list"]), &[], &w.at("gone"));
+        refused_start(&w, &profile);
+        assert_eq!(summary_of(&w, profile.id).severity, "blocked", "premise");
+
+        let (manager, profiles) = manager_over(&w);
+        manager
+            .try_set_workspace(profile.id, &lossy(&w.at("work")))
+            .expect("asleep and never conversed");
+
+        let summary = summary_of(&w, profile.id);
+        assert_eq!(summary.severity, "none", "{summary:?}");
+        assert!(summary.last_refusal.is_empty(), "{summary:?}");
+        assert_eq!(profiles.get(profile.id).unwrap().last_failure, None);
+    }
+
+    /// A create in a folder that is not there is refused before the add, a program's too.
+    // ADR-0348
+    // ADR-0583
+    #[test]
+    fn a_create_in_a_missing_working_folder_registers_nothing() {
+        use engram_dashboard_agent::manager::NoticeDelivery;
+
+        for command in [program(&["--list"]), claude(JSON), codex(TERMINAL)] {
+            let w = World::new();
+            let (manager, profiles) = manager_over(&w);
+            let profile = agent(command.clone(), &[], &w.at("gone"));
+
+            let refused = manager
+                .create_and_activate(&profile, NoticeDelivery::Withheld, &|_| true)
+                .expect_err("refused");
+
+            assert_eq!(
+                blocked_folder(&refused.error).1,
+                "working-folder-not-found",
+                "{command:?}"
+            );
+            assert!(!refused.created, "{command:?}");
+            assert!(profiles.get(profile.id).is_none(), "{command:?}");
+            assert!(manager.list_agents().is_empty(), "{command:?}");
+        }
+    }
+
+    /// The folder is looked at again at every start: one that came back starts the agent, and that start clears the kept row and
+    /// the last failure. The program is this test binary, which lists its tests and ends.
+    // ADR-0583
+    #[test]
+    fn a_working_folder_that_comes_back_starts_the_agent_and_clears_the_record() {
+        use engram_dashboard_agent::profile::SpawnMode;
+
+        let w = World::new();
+        let cwd = w.at("gone");
+        let profile = agent(program(&["--list"]), &[], &cwd);
+        let (_, after) = refused_start(&w, &profile);
+        assert_eq!(after.last_refusal.len(), 1, "premise");
+        assert!(after.last_failure.is_some(), "premise");
+        fs::create_dir_all(&cwd).unwrap();
+
+        let (manager, profiles) = manager_over(&w);
+        manager
+            .activate_profile(&profile, SpawnMode::Fresh)
+            .expect("starts in the folder that came back");
+
+        let after = profiles.get(profile.id).unwrap();
+        assert!(after.last_refusal.is_empty(), "{:?}", after.last_refusal);
+        assert_eq!(after.last_failure, None);
+        manager.shutdown_all();
     }
 
     #[test]
@@ -5982,7 +6298,7 @@ mod tests {
     // ADR-0348
     #[test]
     fn a_create_with_an_unreadable_folder_entry_is_blocked_before_the_add() {
-        use engram_dashboard_agent::manager::{LaunchOrigin, NoticeDelivery};
+        use engram_dashboard_agent::manager::NoticeDelivery;
 
         let w = World::with(Setup {
             waits: waits(500, 300),
@@ -5995,12 +6311,7 @@ mod tests {
         let profile = agent(claude(JSON), &["library/P.yaml"], &w.at("work"));
 
         let not_started = manager
-            .create_and_activate(
-                &profile,
-                NoticeDelivery::Withheld,
-                LaunchOrigin::Other,
-                &|_| true,
-            )
+            .create_and_activate(&profile, NoticeDelivery::Withheld, &|_| true)
             .expect_err("blocked");
 
         assert_eq!(
@@ -6023,7 +6334,7 @@ mod tests {
     // ADR-0360
     #[test]
     fn a_folder_entry_added_between_the_checks_blocks_after_the_add() {
-        use engram_dashboard_agent::manager::{LaunchOrigin, NoticeDelivery};
+        use engram_dashboard_agent::manager::NoticeDelivery;
 
         let w = World::with(Setup {
             waits: waits(500, 300),
@@ -6045,12 +6356,7 @@ mod tests {
         let profile = agent(claude(JSON), &["library/P.yaml"], &w.at("work"));
 
         let not_started = manager
-            .create_and_activate(
-                &profile,
-                NoticeDelivery::Withheld,
-                LaunchOrigin::Other,
-                &|_| true,
-            )
+            .create_and_activate(&profile, NoticeDelivery::Withheld, &|_| true)
             .expect_err("blocked after the add");
 
         assert_eq!(
@@ -6068,11 +6374,11 @@ mod tests {
     }
 
     /// TRD 11a (7): the roster summary takes library rows from its own resolution, never from what a refused launch
-    /// kept — after a person's launch refused by a broken preset, fixing the preset unblocks the row at the next fetch.
+    /// kept — after a launch refused by a broken preset, fixing the preset unblocks the row at the next fetch.
     #[test]
-    fn a_fixed_preset_no_longer_blocks_the_roster_after_a_refused_screen_launch() {
+    fn a_fixed_preset_no_longer_blocks_the_roster_after_a_refused_launch() {
         use engram_dashboard_agent::library_commands::LibraryCommandHost;
-        use engram_dashboard_agent::manager::{LaunchOrigin, NoticeDelivery};
+        use engram_dashboard_agent::manager::NoticeDelivery;
         use engram_dashboard_agent::profile::SpawnMode;
 
         let w = World::new();
@@ -6090,7 +6396,6 @@ mod tests {
             &profile,
             SpawnMode::Fresh,
             NoticeDelivery::Withheld,
-            LaunchOrigin::Screen,
         );
         assert!(
             matches!(
@@ -6170,18 +6475,13 @@ mod tests {
     }
 
     /// Starts `profile` (registered here) over `w`, refused: the block, and the row the registry holds after it.
-    fn refused_start(
-        w: &World,
-        profile: &AgentProfile,
-        origin: engram_dashboard_agent::manager::LaunchOrigin,
-    ) -> (LaunchBlocked, AgentProfile) {
+    fn refused_start(w: &World, profile: &AgentProfile) -> (LaunchBlocked, AgentProfile) {
         let (manager, profiles) = manager_over(w);
         profiles.try_upsert(profile.clone()).unwrap();
         let refused = manager.activate_profile_reporting(
             profile,
             engram_dashboard_agent::profile::SpawnMode::Fresh,
             engram_dashboard_agent::manager::NoticeDelivery::Withheld,
-            origin,
         );
         w.spawn.merges_done();
         match refused {
@@ -6202,13 +6502,12 @@ mod tests {
     }
 
     /// What only the launch's own reading meets — a folder entry whose read fails, a library file that cannot be read at that
-    /// moment, a harness that does not answer — is in `launch_only`: the roster summary finds none of it, so a bus start is
-    /// recorded as the last failure.
+    /// moment, a harness that does not answer — is in `launch_only`: the roster summary finds none of it by itself, so the
+    /// refused start is recorded as the last failure and its row kept.
     // ADR-0582
     #[test]
-    fn what_only_the_launchs_reading_meets_is_launch_only_and_recorded_for_a_bus_start() {
+    fn what_only_the_launchs_reading_meets_is_launch_only_and_recorded() {
         use engram_dashboard_agent::failure::AgentFailureKind;
-        use engram_dashboard_agent::manager::LaunchOrigin;
 
         for code in [
             crate::resolve::FOLDER_UNREADABLE,
@@ -6236,16 +6535,22 @@ mod tests {
             }
             let profile = agent(codex(JSON), &["library/P.yaml"], &w.at("work"));
 
-            let (blocked, after) = refused_start(&w, &profile, LaunchOrigin::Other);
+            let (blocked, after) = refused_start(&w, &profile);
 
             assert_eq!(codes(&blocked), [("broken", code)], "premise");
             assert_eq!(blocked.launch_only, blocked.reasons, "{code}");
             assert_eq!(after.last_failure, Some(AgentFailureKind::Other), "{code}");
             backends.loaded.store(true, Ordering::SeqCst);
             let summary = summary_of(&w, profile.id);
-            assert!(
-                summary.reasons.is_empty() && summary.last_refusal.is_empty(),
-                "premise: {code}: nothing else shows it — {summary:?}"
+            assert!(summary.reasons.is_empty(), "premise: {code}: {summary:?}");
+            assert_eq!(
+                summary
+                    .last_refusal
+                    .iter()
+                    .map(|row| row.code.as_str())
+                    .collect::<Vec<_>>(),
+                [code],
+                "only the kept row shows it"
             );
         }
     }
@@ -6298,11 +6603,7 @@ mod tests {
         w.put("lib/P.yaml", "kind: preset\nversion: 1\ninstructions: [\n");
         let profile = agent(claude(JSON), &["library/P.yaml"], &w.at("work"));
 
-        let (blocked, after) = refused_start(
-            &w,
-            &profile,
-            engram_dashboard_agent::manager::LaunchOrigin::Other,
-        );
+        let (blocked, after) = refused_start(&w, &profile);
 
         assert!(blocked.launch_only.is_empty(), "{blocked:?}");
         assert_eq!(after.last_failure, None);
@@ -6328,11 +6629,7 @@ mod tests {
             &w.at("work"),
         );
 
-        let (blocked, after) = refused_start(
-            &w,
-            &profile,
-            engram_dashboard_agent::manager::LaunchOrigin::Other,
-        );
+        let (blocked, after) = refused_start(&w, &profile);
 
         assert!(
             matches!(
@@ -6369,11 +6666,7 @@ mod tests {
         w.put("lib/P.yaml", &preset(&[], &[], &[], &[]));
         let profile = agent(codex(JSON), &["library/P.yaml"], &w.at("work"));
 
-        let (_, after) = refused_start(
-            &w,
-            &profile,
-            engram_dashboard_agent::manager::LaunchOrigin::Screen,
-        );
+        let (_, after) = refused_start(&w, &profile);
 
         assert_eq!(after.last_refusal.len(), 1, "premise: the row is kept");
         let counts = || {

@@ -264,6 +264,33 @@ describe("LaunchBlockedPage — the shell's rows while the editor cannot show it
   })
 })
 
+// ADR-0583
+describe('LaunchBlockedPage — a working folder that is not there', () => {
+  it("names it once, in the shell's row and then in the editor's problem list, beside the folder field", async () => {
+    const reason = {
+      kind: 'broken', item: 'working-folder:D:/gone', via: [], code: 'working-folder-not-found', args: { cwd: 'D:/gone', why: 'missing' },
+    }
+    const line = 'working folder D:\\gone: folder not found'
+    let presets: (v: unknown) => void = () => {}
+    const answered = daemon.busCommand.getMockImplementation()!
+    daemon.answers.set('agent.launchBlocks', { agent_id: AGENT, name: 'reviewer', reasons: [reason] })
+    daemon.busCommand.mockImplementation((name, args) =>
+      name === 'agent.presets' ? new Promise(resolve => (presets = resolve)) : answered(name, args),
+    )
+    const shellAnswer = shell.invoke.getMockImplementation()!
+    shell.invoke.mockImplementation(async (cmd, args) =>
+      cmd === 'launch_blocked_view' ? { ...view, reasons: [reason] } : shellAnswer(cmd, args),
+    )
+    await mount()
+    expect(shellReasons()).toEqual([line])
+    await act(async () => presets({ ...agentView(AGENT, 'reviewer'), cwd: 'D:/gone' }))
+    await advance()
+    expect(shellReasons()).toEqual([])
+    const listed = [...document.querySelectorAll('[data-problem-list] li')].map(li => li.textContent)
+    expect(listed).toEqual([`⛔ ${line}`])
+  })
+})
+
 describe("LaunchBlockedPage — the shell's rows after a reuse", () => {
   const NEWER = { ...view, revision: 2, reasons: [{ kind: 'broken', item: 'team/y.yaml', via: [], code: 'not-found', args: {} }] }
 

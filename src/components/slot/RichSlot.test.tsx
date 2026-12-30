@@ -8,6 +8,7 @@
 //
 // Strategy: stub agentClient (clientFactory) and agentStore like slotTagGate.test.tsx; capture the subscribeOutput callback (onChunk) to inject tag1 chunks, and swap writeStdin between reject/resolve.
 
+import { StrictMode } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { ReactFlow } from '@xyflow/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -27,6 +28,7 @@ import { KeyFailureNotices } from '../layout/KeybindingNotices'
 import { fakeKeybindingsClient, keybindingsSnapshot } from '../../api/testing/fakeKeybindingsClient'
 import { useToolGroupStore } from '../../store/toolGroupStore'
 import { pendingInterrupt, useInterruptStore } from '../../store/interruptStore'
+import { QUIET_MS } from './drawThrottle'
 import { getFollow } from './scrollFollow/followRegistry'
 import { JUMP_BUTTON_DELAY_MS } from './scrollFollow/JumpToBottom'
 
@@ -155,10 +157,21 @@ async function flush(): Promise<void> {
   })
 }
 
+/** The quiet time after the last drawing passes (`drawThrottle.ts`), so everything that was fed is drawn. */
+function drawnAll(): void {
+  act(() => void vi.advanceTimersByTime(QUIET_MS))
+}
+
+/** One message, drawn. */
+function deliver(chunk: OutputChunk): void {
+  act(() => captured.onChunk!(chunk))
+  drawnAll()
+}
+
 /** Injects 1 completed turn (TextDelta → MessageDone): items=[text,separator], turnDone=true, so streaming narrows to awaiting and "Wait" reflects awaiting as is. */
 function feedCompletedTurn(): void {
-  act(() => captured.onChunk!(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'assistant reply' }))))
-  act(() => captured.onChunk!(tag1(1, JSON.stringify({ type: 'MessageDone' }))))
+  deliver(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'assistant reply' })))
+  deliver(tag1(1, JSON.stringify({ type: 'MessageDone' })))
 }
 
 /** Connection state transition (same shape as the path where the real ProtocolClient notifies all subscribers). */
@@ -175,6 +188,7 @@ function deadOverlay(): HTMLElement | null {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers()
   captured.onChunk = null
   captured.onState = null
   captured.onReset = null
@@ -207,6 +221,7 @@ afterEach(() => {
   cleanup()
   disposeKeymap?.()
   disposeKeymap = null
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -321,14 +336,12 @@ describe('RichSlot(live) — a synthetic user echo on a follow-up send does not 
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
 
     // The synthetic user echo arrives before the first assistant token (right after write_input in json mode); the callback does setAwaiting(false) but the accumulator lowers turnDone, so streaming holds.
-    act(() =>
-      captured.onChunk!(
-        tag1(2, JSON.stringify({
-          type: 'Structured',
-          kind: 'user',
-          json: JSON.stringify({ type: 'text', text: 'follow-up', uuid: 'U' }),
-        })),
-      ),
+    deliver(
+      tag1(2, JSON.stringify({
+        type: 'Structured',
+        kind: 'user',
+        json: JSON.stringify({ type: 'text', text: 'follow-up', uuid: 'U' }),
+      })),
     )
 
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
@@ -355,13 +368,13 @@ describe('RichSlot(live) — a frame of an unknown kind does not switch off "Wai
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
 
     // A kind sent by a newer daemon that is not in this shell's bindings.
-    act(() => captured.onChunk!(tag1(2, JSON.stringify({ type: 'SomethingNewer', whatever: 1 }))))
+    deliver(tag1(2, JSON.stringify({ type: 'SomethingNewer', whatever: 1 })))
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
 
     // When a known frame arrives, control of the indicator passes to turnDone, and the boundary turns it off normally.
-    act(() => captured.onChunk!(tag1(3, JSON.stringify({ type: 'TextDelta', text: 'answer' }))))
+    deliver(tag1(3, JSON.stringify({ type: 'TextDelta', text: 'answer' })))
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
-    act(() => captured.onChunk!(tag1(4, JSON.stringify({ type: 'MessageDone' }))))
+    deliver(tag1(4, JSON.stringify({ type: 'MessageDone' })))
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
     expect(warn).toHaveBeenCalled() // The diagnostic name goes to console only
   })
@@ -372,7 +385,7 @@ describe('RichSlot(live) — a frame of an unknown kind does not switch off "Wai
     await flush()
 
     feedCompletedTurn()
-    act(() => captured.onChunk!(tag1(2, JSON.stringify({ type: 'SomethingNewer', whatever: 1 }))))
+    deliver(tag1(2, JSON.stringify({ type: 'SomethingNewer', whatever: 1 })))
 
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
     expect(warn).toHaveBeenCalled()
@@ -386,20 +399,16 @@ describe('RichSlot(live) — an Error mid-turn does not switch off "Wait"', () =
     render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
 
-    act(() => captured.onChunk!(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'thinking' }))))
+    deliver(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'thinking' })))
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
 
-    act(() =>
-      captured.onChunk!(
-        tag1(1, JSON.stringify({ type: 'Error', message: 'overloaded (serverOverloaded) [willRetry]' })),
-      ),
-    )
+    deliver(tag1(1, JSON.stringify({ type: 'Error', message: 'overloaded (serverOverloaded) [willRetry]' })))
     expect(screen.getByText(t('chat.wait'))).toBeTruthy() // Before the fix: it went off here
 
-    act(() => captured.onChunk!(tag1(2, JSON.stringify({ type: 'TextDelta', text: ' resumed' }))))
+    deliver(tag1(2, JSON.stringify({ type: 'TextDelta', text: ' resumed' })))
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
 
-    act(() => captured.onChunk!(tag1(3, JSON.stringify({ type: 'MessageDone' }))))
+    deliver(tag1(3, JSON.stringify({ type: 'MessageDone' })))
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
   })
 })
@@ -484,7 +493,7 @@ describe('RichSlot(live) — ADR-0145 first-run empty state', () => {
     expect(emptyState()).toBeNull()
 
     // History arrives by re-replay — the empty state is already down, so the transition is not noticeable.
-    act(() => captured.onChunk!(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'restored' }))))
+    deliver(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'restored' })))
     expect(emptyState()).toBeNull()
   })
 
@@ -495,7 +504,7 @@ describe('RichSlot(live) — ADR-0145 first-run empty state', () => {
     await flush()
     // Passing the clearing callback is itself the regression target — if it is not passed, even overlapping drawing leaves no error anywhere.
     expect(captured.onReset).toBeTypeOf('function')
-    act(() => captured.onChunk!(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'session one' }))))
+    deliver(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'session one' })))
     fireState('live')
     expect(screen.getAllByText('session one')).toHaveLength(1)
 
@@ -503,7 +512,7 @@ describe('RichSlot(live) — ADR-0145 first-run empty state', () => {
     expect(screen.queryByText('session one')).toBeNull()
 
     // A restarted daemon's new incarnation — seq comes again from 0.
-    act(() => captured.onChunk!(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'session one' }))))
+    deliver(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'session one' })))
     fireState('live')
     expect(screen.getAllByText('session one')).toHaveLength(1)
   })
@@ -515,9 +524,7 @@ describe('RichSlot(live) — ADR-0145 first-run empty state', () => {
     async (phase) => {
       render(<RichSlot viewId="v1" agentId={AGENT} />)
       await flush()
-      act(() =>
-        captured.onChunk!(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'session one' }))),
-      )
+      deliver(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'session one' })))
       fireState('live')
 
       fireState(phase)
@@ -674,7 +681,7 @@ describe('RichSlot(live) — ADR-0145 empty-state suppression follows the fact o
     expect(emptyState()).toBeNull()
 
     // Empty delta = a frame the accumulator lets through without an item (TextDelta arm); the callback clears awaiting on it too → with an awaiting gate the mascot would return here.
-    act(() => captured.onChunk!(tag1(0, JSON.stringify({ type: 'TextDelta', text: '' }))))
+    deliver(tag1(0, JSON.stringify({ type: 'TextDelta', text: '' })))
     expect(emptyState()).toBeNull()
   })
 
@@ -1091,12 +1098,12 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
   it('while only usage that draws no row arrives loading stays and there is no waiting indicator', async () => {
     render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
-    act(() => captured.onChunk!(tag1(0, USAGE))) // The replay is delivered before 'live'
+    deliver(tag1(0, USAGE)) // The replay is delivered before 'live'
     fireLive(true)
     expect(loadingPanel()).not.toBeNull()
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
 
-    act(() => captured.onChunk!(tag1(1, USAGE))) // Live usage
+    deliver(tag1(1, USAGE)) // Live usage
     expect(loadingPanel()).not.toBeNull()
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
     expect(emptyState()).toBeNull()
@@ -1106,7 +1113,7 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
   it("even if the panel goes down by 'buffering' while waiting, the waiting indicator does not intrude (only a turn-open usage)", async () => {
     render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
-    act(() => captured.onChunk!(tag1(0, USAGE))) // The turn stays open (turnDone=false)
+    deliver(tag1(0, USAGE)) // The turn stays open (turnDone=false)
     fireLive(true)
     expect(loadingPanel()).not.toBeNull()
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
@@ -1127,7 +1134,7 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
   ])('even under the absence veil (%s) the waiting indicator does not intrude (only a turn-open usage)', async (_name, goUnavailable) => {
     render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
-    act(() => captured.onChunk!(tag1(0, USAGE)))
+    deliver(tag1(0, USAGE))
     fireLive(true)
     goUnavailable()
     expect(deadOverlay()).not.toBeNull()
@@ -1143,8 +1150,8 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
     render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
     fireLive(true)
-    act(() => captured.onChunk!(tag1(0, USAGE)))
-    act(() => captured.onChunk!(tag1(1, boundary)))
+    deliver(tag1(0, USAGE))
+    deliver(tag1(1, boundary))
     expect(document.querySelector('[data-rich-live="1"] .h-3')).not.toBeNull() // The divider really did stand
     expect(loadingPanel()).not.toBeNull()
     expect(emptyState()).toBeNull()
@@ -1160,8 +1167,8 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
     render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
     fireLive(true)
-    act(() => captured.onChunk!(tag1(0, frame)))
-    act(() => captured.onChunk!(tag1(1, COMPLETED)))
+    deliver(tag1(0, frame))
+    deliver(tag1(1, COMPLETED))
     expect(loadingPanel()).not.toBeNull()
     expect(emptyState()).toBeNull()
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
@@ -1175,7 +1182,7 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
     const loaded = [user('Say hi'), delta('Hi!'), user('Run it'), user('[Request interrupted by user]'), COMPLETED]
     const live = [user('next', 'q-1'), delta('working')]
     const feed = (frames: string[], from: number): void =>
-      frames.forEach((frame, i) => act(() => captured.onChunk!(tag1(from + i, frame))))
+      frames.forEach((frame, i) => deliver(tag1(from + i, frame)))
 
     const first = render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
@@ -1210,6 +1217,10 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
     const waiting = (): boolean => screen.queryByText(t('chat.wait')) !== null
     const root = (): Element => document.querySelector('[data-rich-live="1"]')!
     const feed = (frames: string[], from: number): void => frames.forEach((frame, i) => captured.onChunk!(tag1(from + i, frame)))
+    const feedDrawn = (frames: string[], from: number): void => {
+      act(() => feed(frames, from))
+      drawnAll()
+    }
     /** A replay as the client delivers it: the frames and 'live' in one tick. */
     const replay = (frames: string[], from = 0, continuesConversation = true): void =>
       act(() => {
@@ -1239,15 +1250,15 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
       await mount()
       replay([])
       HISTORY.forEach((frame, i) => {
-        act(() => feed([frame], i))
+        feedDrawn([frame], i)
         expect(loadingPanel()).toBeNull()
         expect(waiting()).toBe(false)
       })
       expect(escInterrupts()).toBe(false)
-      act(() => feed([COMPLETED], HISTORY.length))
+      feedDrawn([COMPLETED], HISTORY.length)
       expect(waiting()).toBe(false)
 
-      act(() => feed([user('next', 'q-1')], HISTORY.length + 1))
+      feedDrawn([user('next', 'q-1')], HISTORY.length + 1)
       expect(waiting()).toBe(true)
       expect(escInterrupts()).toBe(true)
     })
@@ -1264,7 +1275,7 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
       replay([user('old', 'q-0'), delta('old answer'), COMPLETED])
       act(() => captured.onReset!())
       replay([])
-      act(() => feed(HISTORY, 0))
+      feedDrawn(HISTORY, 0)
       expect(screen.getByText('Done.')).toBeTruthy()
       expect(waiting()).toBe(false)
     })
@@ -1275,13 +1286,13 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
       fireEvent.change(textarea(), { target: { value: 'hello' } })
       fireEvent.keyDown(textarea(), { key: 'Enter' })
       await flush()
-      act(() => captured.onChunk!(queuedFrame(0, { kind: 'Queued', id: 'X', text: 'hello' })))
-      act(() => captured.onChunk!(queuedFrame(1, { kind: 'Delivered', id: 'X' })))
+      deliver(queuedFrame(0, { kind: 'Queued', id: 'X', text: 'hello' }))
+      deliver(queuedFrame(1, { kind: 'Delivered', id: 'X' }))
       expect(waiting()).toBe(true)
-      act(() => feed([delta('answer')], 2))
+      feedDrawn([delta('answer')], 2)
       expect(waiting()).toBe(true)
       expect(escInterrupts()).toBe(true)
-      act(() => feed([COMPLETED], 3))
+      feedDrawn([COMPLETED], 3)
       expect(waiting()).toBe(false)
     })
 
@@ -1308,18 +1319,18 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
     it('text typed while the history loads — on from Enter until its queued row stands, then again when it is handed over', async () => {
       await mount()
       replay([])
-      act(() => feed(HISTORY.slice(0, 2), 0))
+      feedDrawn(HISTORY.slice(0, 2), 0)
       fireEvent.change(textarea(), { target: { value: 'hello' } })
       fireEvent.keyDown(textarea(), { key: 'Enter' })
       await flush()
       expect(waiting()).toBe(true)
-      act(() => captured.onChunk!(queuedFrame(2, { kind: 'Queued', id: 'X', text: 'hello' })))
+      deliver(queuedFrame(2, { kind: 'Queued', id: 'X', text: 'hello' }))
       expect(listedIds()).toEqual(['X'])
       expect(waiting()).toBe(false)
-      act(() => feed([...HISTORY.slice(2), COMPLETED], 3))
+      feedDrawn([...HISTORY.slice(2), COMPLETED], 3)
       expect(waiting()).toBe(false)
 
-      act(() => captured.onChunk!(queuedFrame(7, { kind: 'Delivered', id: 'X' })))
+      deliver(queuedFrame(7, { kind: 'Delivered', id: 'X' }))
       expect(listedIds()).toEqual([])
       expect(waiting()).toBe(true)
       expect(escInterrupts()).toBe(true)
@@ -1328,14 +1339,14 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
     it('output after the end of the history — on even without a live bubble', async () => {
       await mount()
       replay([...HISTORY, COMPLETED])
-      act(() => feed([delta('on its own')], HISTORY.length + 1))
+      feedDrawn([delta('on its own')], HISTORY.length + 1)
       expect(waiting()).toBe(true)
     })
 
     it('an agent that was not resumed — output alone shows it, as before', async () => {
       await mount()
       replay([], 0, false)
-      act(() => feed([delta('working')], 0))
+      feedDrawn([delta('working')], 0)
       expect(waiting()).toBe(true)
       expect(escInterrupts()).toBe(true)
       expect(root().getAttribute('data-rich-interruptible')).toBe('1')
@@ -1347,14 +1358,14 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
     render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
     fireLive(true)
-    act(() => captured.onChunk!(tag1(0, USAGE)))
-    act(() => captured.onChunk!(tag1(1, JSON.stringify({ type: 'MessageDone' }))))
+    deliver(tag1(0, USAGE))
+    deliver(tag1(1, JSON.stringify({ type: 'MessageDone' })))
     const user = JSON.stringify({
       type: 'Structured',
       kind: 'user',
       json: JSON.stringify({ type: 'text', text: 'earlier question', uuid: 'U0' }),
     })
-    act(() => captured.onChunk!(tag1(2, user)))
+    deliver(tag1(2, user))
     expect(loadingPanel()).toBeNull()
     expect(screen.getByText('earlier question')).toBeTruthy()
   })
@@ -1364,8 +1375,8 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
     await flush()
     fireLive(true)
     const before = textarea()
-    act(() => captured.onChunk!(tag1(0, USAGE)))
-    act(() => captured.onChunk!(tag1(1, JSON.stringify({ type: 'TextDelta', text: 'restored history' }))))
+    deliver(tag1(0, USAGE))
+    deliver(tag1(1, JSON.stringify({ type: 'TextDelta', text: 'restored history' })))
 
     expect(loadingPanel()).toBeNull()
     expect(awaitingAttr()).toBeNull()
@@ -1385,12 +1396,12 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
     expect(loadingPanel()).not.toBeNull()
     expect(emptyState()).toBeNull()
 
-    act(() => captured.onChunk!(queuedFrame(0, { kind: 'Queued', id: 'X', text: 'hello' })))
+    deliver(queuedFrame(0, { kind: 'Queued', id: 'X', text: 'hello' }))
     expect(loadingPanel()).not.toBeNull()
     expect(listedIds()).toEqual(['X'])
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
 
-    act(() => captured.onChunk!(queuedFrame(1, { kind: 'Delivered', id: 'X' })))
+    deliver(queuedFrame(1, { kind: 'Delivered', id: 'X' }))
     expect(loadingPanel()).toBeNull()
     expect(queuedList()).toBeNull()
     expect(screen.getByText('hello')).toBeTruthy()
@@ -1411,7 +1422,7 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
       kind: 'user',
       json: JSON.stringify({ type: 'text', text: 'hi', uuid: 'D1' }),
     })
-    act(() => captured.onChunk!(tag1(0, echo)))
+    deliver(tag1(0, echo))
     expect(loadingPanel()).toBeNull()
     expect(screen.getByText('hi')).toBeTruthy()
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
@@ -1524,7 +1535,7 @@ describe('RichSlot(live) — ADR-0226 history wait of a takeover incarnation', (
   ])("marker %s + a window with only usage → the waiting indicator shows without loading (the rule from before the marker was introduced)", async (_name, info) => {
     render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
-    act(() => captured.onChunk!(tag1(0, USAGE)))
+    deliver(tag1(0, USAGE))
     act(() => captured.onState!('live', info))
     expect(loadingPanel()).toBeNull()
     expect(emptyState()).toBeNull()
@@ -1560,7 +1571,7 @@ describe('RichSlot(live) — queued input list (ADR-0231)', () => {
     expect(queuedList()).toBeNull()
     const before = textarea()
 
-    act(() => captured.onChunk!(queuedFrame(0, { kind: 'Queued', id: 'X', text: 'hello' })))
+    deliver(queuedFrame(0, { kind: 'Queued', id: 'X', text: 'hello' }))
     expect(emptyState()).toBeNull()
     expect(listedIds()).toEqual(['X'])
     const list = queuedList()!
@@ -1571,7 +1582,7 @@ describe('RichSlot(live) — queued input list (ADR-0231)', () => {
     expect(textarea()).toBe(before)
 
     // Receipt → leaves the list and a bubble takes its place. The input box is still the same element.
-    act(() => captured.onChunk!(queuedFrame(1, { kind: 'Delivered', id: 'X' })))
+    deliver(queuedFrame(1, { kind: 'Delivered', id: 'X' }))
     expect(queuedList()).toBeNull()
     expect(screen.getByText('hello')).toBeTruthy()
     expect(textarea()).toBe(before)
@@ -1585,7 +1596,7 @@ describe('RichSlot(live) — queued input list (ADR-0231)', () => {
     fireEvent.keyDown(textarea(), { key: 'Enter' })
     await flush()
     expect(screen.queryByText(t('chat.wait'))).toBeTruthy()
-    act(() => captured.onChunk!(queuedFrame(2, { kind: 'Queued', id: 'Y', text: 'again' })))
+    deliver(queuedFrame(2, { kind: 'Queued', id: 'Y', text: 'again' }))
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
   })
 
@@ -1595,15 +1606,15 @@ describe('RichSlot(live) — queued input list (ADR-0231)', () => {
     const turnEnd = JSON.stringify({ type: 'TurnEnd', outcome: { kind: 'Completed' } })
     render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
-    act(() => captured.onChunk!(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'working' }))))
+    deliver(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'working' })))
     fireEvent.change(textarea(), { target: { value: 'also this' } })
     fireEvent.keyDown(textarea(), { key: 'Enter' })
     await flush()
-    act(() => captured.onChunk!(queuedFrame(1, { kind: 'Queued', id: 'Q', text: 'also this' })))
+    deliver(queuedFrame(1, { kind: 'Queued', id: 'Q', text: 'also this' }))
     expect(listedIds()).toEqual(['Q'])
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
 
-    act(() => captured.onChunk!(tag1(2, turnEnd)))
+    deliver(tag1(2, turnEnd))
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
     expect(listedIds()).toEqual(['Q'])
 
@@ -1612,14 +1623,14 @@ describe('RichSlot(live) — queued input list (ADR-0231)', () => {
       kind: 'user',
       json: JSON.stringify({ type: 'text', text: 'also this', uuid: 'Q' }),
     })
-    act(() => captured.onChunk!(queuedFrame(3, { kind: 'Delivered', id: 'Q' })))
-    act(() => captured.onChunk!(tag1(4, echo)))
+    deliver(queuedFrame(3, { kind: 'Delivered', id: 'Q' }))
+    deliver(tag1(4, echo))
     expect(queuedList()).toBeNull()
     expect(screen.getAllByText('also this')).toHaveLength(1)
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
 
-    act(() => captured.onChunk!(tag1(5, JSON.stringify({ type: 'TextDelta', text: 'answer' }))))
-    act(() => captured.onChunk!(tag1(6, turnEnd)))
+    deliver(tag1(5, JSON.stringify({ type: 'TextDelta', text: 'answer' })))
+    deliver(tag1(6, turnEnd))
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
   })
 
@@ -1627,7 +1638,7 @@ describe('RichSlot(live) — queued input list (ADR-0231)', () => {
     const resolvers = deferredListing()
     render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
-    act(() => captured.onChunk!(tag1(40, JSON.stringify({ type: 'TextDelta', text: 'long turn' }))))
+    deliver(tag1(40, JSON.stringify({ type: 'TextDelta', text: 'long turn' })))
     act(() => captured.onState!('live', { continuesConversation: false, epoch: 5 }))
     expect(clientMock.listQueuedInputs).toHaveBeenCalledWith(AGENT)
     await act(async () => {
@@ -1712,7 +1723,6 @@ describe('RichSlot(live) — scroll follow (ADR-0242)', () => {
   })
   afterEach(() => {
     vi.unstubAllGlobals()
-    vi.useRealTimers()
   })
 
   const viewport = (): HTMLElement => document.querySelector('[data-radix-scroll-area-viewport]') as HTMLElement
@@ -1754,7 +1764,6 @@ describe('RichSlot(live) — scroll follow (ADR-0242)', () => {
 
   it('when it falls off, a 「to bottom」 button appears after a moment, and pressing attaches and it disappears', async () => {
     await mountWithTurn()
-    vi.useFakeTimers()
     fireEvent.wheel(viewport(), { deltaY: -40 })
     expect(jumpButton()).toBeNull()
     act(() => vi.advanceTimersByTime(JUMP_BUTTON_DELAY_MS))
@@ -1773,8 +1782,7 @@ describe('RichSlot(live) — scroll follow (ADR-0242)', () => {
     agentStoreState.agentsLoaded = true
     render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
-    act(() => captured.onChunk!(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'streaming reply' }))))
-    vi.useFakeTimers()
+    deliver(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'streaming reply' })))
     fireEvent.wheel(viewport(), { deltaY: -40 })
     act(() => vi.advanceTimersByTime(JUMP_BUTTON_DELAY_MS))
 
@@ -1815,7 +1823,7 @@ describe('RichSlot(live) — Esc interrupts the running turn (ADR-0237)', () => 
     agentStoreState.agentsLoaded = true
     render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
-    act(() => captured.onChunk!(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'streaming reply' }))))
+    deliver(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'streaming reply' })))
     expect(screen.queryByText(t('chat.wait'))).not.toBeNull()
   }
 
@@ -1894,7 +1902,7 @@ describe('RichSlot(live) — Esc interrupts the running turn (ADR-0237)', () => 
 
   it('a user row naming another agent dispatches agent.interrupt with that id from this idle chat; the default Esc there still does not', async () => {
     await mountStreaming()
-    act(() => captured.onChunk!(tag1(1, JSON.stringify({ type: 'MessageDone' }))))
+    deliver(tag1(1, JSON.stringify({ type: 'MessageDone' })))
     act(() =>
       keymap.set(keybindingsSnapshot(1, [{ key: 'ctrl+i', command: 'agent.interrupt', area: 'chat', args: { agentId: 'other-agent' } }])),
     )
@@ -1906,7 +1914,7 @@ describe('RichSlot(live) — Esc interrupts the running turn (ADR-0237)', () => 
 
   it('if no turn is running it does not call (after the turn end)', async () => {
     await mountStreaming()
-    act(() => captured.onChunk!(tag1(1, JSON.stringify({ type: 'MessageDone' }))))
+    deliver(tag1(1, JSON.stringify({ type: 'MessageDone' })))
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
     fireEvent.keyDown(input(), { key: 'Escape' })
     expect(interrupts()).toEqual([])
@@ -1929,7 +1937,7 @@ describe('RichSlot(live) — Esc interrupts the running turn (ADR-0237)', () => 
     setConnection('connected')
 
     agentStoreState.agents = []
-    act(() => captured.onChunk!(tag1(1, JSON.stringify({ type: 'TextDelta', text: ' more' }))))
+    deliver(tag1(1, JSON.stringify({ type: 'TextDelta', text: ' more' })))
     expect(deadOverlay()).not.toBeNull()
     fireEvent.keyDown(root(), { key: 'Escape' })
     expect(interrupts()).toEqual([])
@@ -1938,7 +1946,7 @@ describe('RichSlot(live) — Esc interrupts the running turn (ADR-0237)', () => 
   it('even after pressing the queued input ✕ · 「N more」 focus stays in the area so an Esc typed afterward interrupts the turn (U6)', async () => {
     await mountStreaming()
     for (const [seq, id] of [[1, 'Q1'], [2, 'Q2'], [3, 'Q3'], [4, 'Q4']] as const) {
-      act(() => captured.onChunk!(queuedFrame(seq, { kind: 'Queued', id, text: `later ${id}` })))
+      deliver(queuedFrame(seq, { kind: 'Queued', id, text: `later ${id}` }))
     }
 
     // jsdom does not move focus on click — in a real window, pressing the button gives the button focus first.
@@ -2000,7 +2008,7 @@ describe('RichSlot(live) — 「interrupting…」 after Esc · Esc ignored unti
     render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
     act(() => captured.onState!('live'))
-    act(() => captured.onChunk!(delta(0, 'streaming reply')))
+    deliver(delta(0, 'streaming reply'))
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
   }
 
@@ -2031,11 +2039,11 @@ describe('RichSlot(live) — 「interrupting…」 after Esc · Esc ignored unti
     await flush()
     expect(interrupting()).toBe(true)
 
-    act(() => captured.onChunk!(end(1)))
+    deliver(end(1))
     expect(interrupting()).toBe(false)
     expect(indicator()).toBeNull()
 
-    act(() => captured.onChunk!(delta(2, 'next turn')))
+    deliver(delta(2, 'next turn'))
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
     expect(fireEvent.keyDown(input(), { key: 'Escape' })).toBe(false)
     expect(clientMock.interruptAgent).toHaveBeenCalledTimes(2)
@@ -2072,7 +2080,7 @@ describe('RichSlot(live) — 「interrupting…」 after Esc · Esc ignored unti
     expect(indicator()).not.toBeNull()
 
     // Only the end arrives with no frame that opened the turn (the accumulator goes end → end) — it is lifted by the end event itself.
-    act(() => captured.onChunk!(turnEnd(2)))
+    deliver(turnEnd(2))
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
     expect(interrupting()).toBe(false)
   })
@@ -2113,7 +2121,7 @@ describe('RichSlot(live) — 「interrupting…」 after Esc · Esc ignored unti
     await flush()
     expect(interrupting()).toBe(true)
 
-    act(() => captured.onChunk!(queuedFrame(2, { kind: 'Queued', id: 'M', text: 'hello' })))
+    deliver(queuedFrame(2, { kind: 'Queued', id: 'M', text: 'hello' }))
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
     expect(interrupting()).toBe(false)
   })
@@ -2171,7 +2179,7 @@ describe('RichSlot(live) — 「interrupting…」 after Esc · Esc ignored unti
       'the agent vanishes from the roster (exit)',
       () => {
         agentStoreState.agents = []
-        act(() => captured.onChunk!(delta(1, ' more')))
+        deliver(delta(1, ' more'))
       },
     ],
     ['the subscription exhausted its re-requests (error)', () => act(() => captured.onState!('error'))],
@@ -2297,7 +2305,7 @@ describe('RichSlot(live) — 「interrupting…」 after Esc · Esc ignored unti
     const OTHER = 'eeee-ffff'
     const { rerender } = render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
-    act(() => captured.onChunk!(delta(0, 'streaming reply')))
+    deliver(delta(0, 'streaming reply'))
     fireEvent.keyDown(input(), { key: 'Escape' })
     expect(interrupting()).toBe(true)
     rerender(<RichSlot viewId="v1" agentId={OTHER} />)
@@ -2522,9 +2530,9 @@ describe('RichSlot(live) — tool group attachment (ADR-0239)', () => {
 
   /** One finished turn = two tool calls — with no chosen value it is collapsed. Bundle key = the id of the first call (`tool:<id>`). */
   function feedFinishedGroup(seq: number, ids: readonly [string, string]): void {
-    act(() => captured.onChunk!(toolCallFrame(seq, ids[0])))
-    act(() => captured.onChunk!(toolCallFrame(seq + 1, ids[1])))
-    act(() => captured.onChunk!(turnEndFrame(seq + 2)))
+    deliver(toolCallFrame(seq, ids[0]))
+    deliver(toolCallFrame(seq + 1, ids[1]))
+    deliver(turnEndFrame(seq + 2))
   }
 
   const groups = (): HTMLElement[] => Array.from(document.querySelectorAll<HTMLElement>('[data-tool-group]'))
@@ -2674,8 +2682,8 @@ describe('RichSlot(live) — tool group attachment (ADR-0239)', () => {
   it('right after sending, if only the end (ToolResult) of a past-turn tool arrives "Wait" stays and a marker attaches to that row — from the first real answer the turn takes over', async () => {
     render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
-    act(() => captured.onChunk!(toolCallFrame(0, 'c1')))
-    act(() => captured.onChunk!(turnEndFrame(1)))
+    deliver(toolCallFrame(0, 'c1'))
+    deliver(turnEndFrame(1))
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
 
     const input = screen.getByPlaceholderText(/Enter to send/)
@@ -2684,14 +2692,14 @@ describe('RichSlot(live) — tool group attachment (ADR-0239)', () => {
     await flush()
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
 
-    act(() => captured.onChunk!(tag1(2, JSON.stringify({ type: 'ToolResult', id: 'c1', outcome: 'Failed' }))))
+    deliver(tag1(2, JSON.stringify({ type: 'ToolResult', id: 'c1', outcome: 'Failed' })))
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
     expect(document.querySelector('[data-tool-mark="failed"]')).not.toBeNull()
 
     // First real reply — awaiting is released and the indicator is held up by the open turn. The turn boundary turns it off (if awaiting were stuck it would not go off).
-    act(() => captured.onChunk!(tag1(3, JSON.stringify({ type: 'TextDelta', text: 'answer' }))))
+    deliver(tag1(3, JSON.stringify({ type: 'TextDelta', text: 'answer' })))
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
-    act(() => captured.onChunk!(turnEndFrame(4)))
+    deliver(turnEndFrame(4))
     expect(screen.queryByText(t('chat.wait'))).toBeNull()
   })
 })
@@ -2700,10 +2708,10 @@ describe('RichSlot(live) — only what changed is drawn again', () => {
   const CODE_ANSWER = 'first answer\n\n```js\nconst a = 1\n```\n'
 
   function text(seq: number, delta: string): void {
-    act(() => captured.onChunk!(tag1(seq, JSON.stringify({ type: 'TextDelta', text: delta }))))
+    deliver(tag1(seq, JSON.stringify({ type: 'TextDelta', text: delta })))
   }
   function turnEnd(seq: number, kind: 'Completed' | 'Interrupted'): void {
-    act(() => captured.onChunk!(tag1(seq, JSON.stringify({ type: 'TurnEnd', turn_id: null, outcome: { kind } }))))
+    deliver(tag1(seq, JSON.stringify({ type: 'TurnEnd', turn_id: null, outcome: { kind } })))
   }
   function type(value: string): void {
     const box = screen.getByPlaceholderText(/Enter to send/) as HTMLTextAreaElement
@@ -2785,5 +2793,284 @@ describe('RichSlot(live) — only what changed is drawn again', () => {
     } finally {
       act(() => setLanguage('en'))
     }
+  })
+})
+
+// One drawing goes over the whole conversation, so the slot stays quiet for a moment after each (`drawThrottle.ts`). Every step below is its own `act`, thus its own drawing if there is one.
+describe('RichSlot(live) — what comes in the quiet time after a drawing', () => {
+  const step = (chunk: OutputChunk): void => act(() => captured.onChunk!(chunk))
+  const text = (seq: number, delta: string): void => step(tag1(seq, JSON.stringify({ type: 'TextDelta', text: delta })))
+  const usage = (seq: number): void => step(tag1(seq, JSON.stringify({ type: 'Usage', input_tokens: 1, output_tokens: 1, turn_id: null })))
+  const turnEnd = (seq: number, kind = 'Completed'): OutputChunk =>
+    tag1(seq, JSON.stringify({ type: 'TurnEnd', turn_id: null, outcome: { kind } }))
+  const lateToolEnd = (seq: number): void => step(tag1(seq, JSON.stringify({ type: 'ToolResult', id: 'gone', outcome: 'Completed' })))
+  const waiting = (): boolean => screen.queryByText(t('chat.wait')) !== null
+  const send = async (): Promise<void> => {
+    fireEvent.change(textarea(), { target: { value: 'hello' } })
+    fireEvent.keyDown(textarea(), { key: 'Enter' })
+    await flush()
+  }
+
+  async function mount(): Promise<void> {
+    render(<RichSlot viewId="v1" agentId={AGENT} />)
+    await flush()
+  }
+
+  it('the first message is drawn at once, a burst after it in one drawing — rows, list and turn end', async () => {
+    await mount()
+    fireState('live')
+    drawn.conversations = 0
+    text(0, 'one')
+    expect(screen.getByText('one')).toBeTruthy()
+    expect(drawn.conversations).toBe(1)
+
+    text(1, ' two')
+    step(queuedFrame(2, { kind: 'Queued', id: 'Q', text: 'later' }))
+    text(3, ' three')
+    expect(drawn.conversations).toBe(1)
+    drawnAll()
+    expect(drawn.conversations).toBe(2)
+    expect(screen.getByText('one two three')).toBeTruthy()
+    expect(listedIds()).toEqual(['Q'])
+    expect(waiting()).toBe(true)
+
+    step(turnEnd(4))
+    expect(waiting()).toBe(false)
+  })
+
+  it.each([false, true])('the quiet time counts from the commit, not from the message (StrictMode %s)', async (strict) => {
+    const slot = <RichSlot viewId="v1" agentId={AGENT} />
+    render(strict ? <StrictMode>{slot}</StrictMode> : slot)
+    await flush()
+    // React draws when the `act` ends.
+    act(() => {
+      captured.onChunk!(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'one' })))
+      vi.advanceTimersByTime(QUIET_MS - 10)
+    })
+    text(1, ' two')
+    act(() => void vi.advanceTimersByTime(QUIET_MS - 1))
+    expect(screen.getByText('one')).toBeTruthy()
+    act(() => void vi.advanceTimersByTime(1))
+    expect(screen.getByText('one two')).toBeTruthy()
+  })
+
+  it.each<ViewPhase>(['live', 'buffering', 'detached', 'error'])("a phase ('%s') is drawn with every row that came before it", async (phase) => {
+    await mount()
+    text(0, 'one')
+    text(1, ' two')
+    expect(screen.queryByText('one two')).toBeNull()
+    fireState(phase)
+    expect(screen.getByText('one two')).toBeTruthy()
+  })
+
+  it('a clearing drops what waits — nothing of it is drawn, nor does it end the wait of a send after the clearing', async () => {
+    await mount()
+    text(0, 'old')
+    text(1, ' answer')
+    fireReset()
+    drawn.conversations = 0
+    drawnAll()
+    expect(drawn.conversations).toBe(0)
+    expect(screen.queryByText(/old/)).toBeNull()
+
+    await send()
+    lateToolEnd(0)
+    expect(waiting()).toBe(true)
+  })
+
+  it('the end of an interrupted turn right after a message — no step in which the turn could be interrupted again', async () => {
+    dispatchMock.runFromKey.mockImplementation(actualDispatch.runFromKey)
+    agentStoreState.agents = [
+      { id: AGENT, cwd: 'C:/x', status: { type: 'Running' }, capabilities: { control: { interrupt: true } } },
+    ]
+    agentStoreState.agentsLoaded = true
+    await mount()
+    fireState('live')
+    deliver(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'reply' })))
+    fireEvent.keyDown(textarea(), { key: 'Escape' })
+    await flush()
+    expect(screen.getByText(t('chat.interrupting'))).toBeTruthy()
+
+    const root = document.querySelector('[data-rich-live="1"]')!
+    const steps = new MutationObserver(() => {})
+    steps.observe(root, { attributeFilter: ['data-rich-interruptible'], attributeOldValue: true })
+    text(1, ' more')
+    step(turnEnd(2, 'Interrupted'))
+    // Off before, off after, and it was never on between.
+    expect(steps.takeRecords().map((r) => r.oldValue)).not.toContain('1')
+    expect(root.getAttribute('data-rich-interruptible')).toBe('0')
+    expect(waiting()).toBe(false)
+    expect(screen.queryByText(t('chat.interrupting'))).toBeNull()
+    steps.disconnect()
+  })
+
+  it('the answer of the list query while a delivery waits — the text leaves the list and stands in the conversation in one step', async () => {
+    const resolvers = deferredListing()
+    await mount()
+    act(() => captured.onState!('live', { continuesConversation: false, epoch: 5 }))
+    deliver(queuedFrame(0, { kind: 'Queued', id: 'Q', text: 'hello' }))
+    text(1, 'working')
+    step(queuedFrame(2, { kind: 'Delivered', id: 'Q' }))
+    expect(listedIds()).toEqual(['Q'])
+    await act(async () => {
+      resolvers[0]({
+        inputs: [{ id: 'Q', text: 'hello', state: 'queued', cancel: null }],
+        as_of_seq: 0,
+        epoch: 5,
+        stopped_after_error: false,
+      })
+    })
+    expect(queuedList()).toBeNull()
+    expect(screen.getAllByText('hello')).toHaveLength(1)
+  })
+
+  it('a held answer that a terminal frame lets through is drawn at once, with the rows that wait', async () => {
+    const resolvers = deferredListing()
+    await mount()
+    act(() => captured.onState!('live', { continuesConversation: false, epoch: 5 }))
+    text(0, 'one')
+    text(1, ' two')
+    await act(async () => {
+      resolvers[0]({
+        inputs: [{ id: 'Q', text: 'hello', state: 'queued', cancel: null }],
+        as_of_seq: 2,
+        epoch: 5,
+        stopped_after_error: false,
+      })
+    })
+    expect(queuedList()).toBeNull()
+    step({ seq: 2, tag: 0, bytes: enc.encode('x') })
+    expect(listedIds()).toEqual(['Q'])
+    expect(screen.getByText('one two')).toBeTruthy()
+  })
+
+  it('a message that ends the wait of a send still ends it when one that may not comes after it', async () => {
+    await mount()
+    feedCompletedTurn()
+    await send()
+    lateToolEnd(2)
+    expect(waiting()).toBe(true)
+    step(queuedFrame(3, { kind: 'Queued', id: 'Q', text: 'hello' }))
+    lateToolEnd(4)
+    drawnAll()
+    expect(waiting()).toBe(false)
+  })
+
+  /** The hand-over of a queued input as the daemon sends it: the echo, then the two list events. */
+  const handOver = (seq: number, id: string, body: string): void => {
+    step(tag1(seq, JSON.stringify({ type: 'Structured', kind: 'user', json: JSON.stringify({ type: 'text', text: body, uuid: id }) })))
+    step(queuedFrame(seq + 1, { kind: 'HandedOver', id, sent: true }))
+    step(queuedFrame(seq + 2, { kind: 'Delivered', id }))
+  }
+
+  /** What went off, or stood in the queued list, in any step since `start` — also what a later step brought back. */
+  function watchTurn(): { start: () => void; wentOff: () => string[] } {
+    const root = document.querySelector('[data-rich-live="1"]')!
+    const steps = new MutationObserver(() => {})
+    return {
+      start: () => steps.observe(root, { subtree: true, childList: true, attributeFilter: ['data-rich-interruptible'], attributeOldValue: true }),
+      wentOff: () =>
+        steps.takeRecords().flatMap((r) => [
+          ...(r.type === 'attributes' && r.oldValue === '1' ? ['interruptible'] : []),
+          ...[...r.removedNodes].filter((n) => n.textContent?.includes(t('chat.wait'))).map(() => 'wait row'),
+          ...[...r.addedNodes].filter((n) => n instanceof Element && n.matches('[data-queued-inputs]')).map(() => 'queued list'),
+        ]),
+    }
+  }
+
+  // The indicators hang on the capability to interrupt, as in the app.
+  async function mountInterruptible(continuesConversation = false): Promise<void> {
+    agentStoreState.agents = [
+      { id: AGENT, cwd: 'C:/x', status: { type: 'Running' }, capabilities: { control: { interrupt: true } } },
+    ]
+    agentStoreState.agentsLoaded = true
+    await mount()
+    act(() => captured.onState!('live', { continuesConversation }))
+  }
+
+  describe.each([0, 10])('a send to an idle agent, handed over %s ms after it was queued', (gap) => {
+    it.each<[string, boolean, () => void, number]>([
+      ['a conversation', false, feedCompletedTurn, 2],
+      ['a fresh chat', false, () => {}, 0],
+      ['a resumed one with no row yet', true, () => usage(0), 1],
+    ])('%s — the wait row and the interrupt never go off, and the text never stands in the queued list', async (_name, continues, before, seq) => {
+      await mountInterruptible(continues)
+      before()
+      drawnAll()
+      await send()
+      expect(waiting()).toBe(true)
+
+      const turn = watchTurn()
+      turn.start()
+      step(queuedFrame(seq, { kind: 'Queued', id: 'Q', text: 'hello' }))
+      act(() => void vi.advanceTimersByTime(gap))
+      handOver(seq + 1, 'Q', 'hello')
+      expect(screen.getAllByText('hello')).toHaveLength(1)
+      drawnAll()
+      expect(turn.wentOff()).toEqual([])
+      expect(waiting()).toBe(true)
+      expect(document.querySelector('[data-rich-interruptible="1"]')).not.toBeNull()
+    })
+  })
+
+  it('an input that stays queued on an idle agent is drawn after the quiet time, and ends the wait of its send', async () => {
+    await mountInterruptible()
+    feedCompletedTurn()
+    await send()
+    step(queuedFrame(2, { kind: 'Queued', id: 'Q', text: 'hello' }))
+    expect(queuedList()).toBeNull()
+    drawnAll()
+    expect(listedIds()).toEqual(['Q'])
+    expect(waiting()).toBe(false)
+  })
+
+  it.each(['before', 'after'])('an interrupt that came before the hand-over, %s the input was queued, does not stay for the turn that starts after it', async (when) => {
+    await mountInterruptible()
+    feedCompletedTurn()
+    await send()
+    const interrupt = (): void => act(() => useInterruptStore.getState().begin(AGENT, Promise.resolve()))
+    if (when === 'before') interrupt()
+    step(queuedFrame(2, { kind: 'Queued', id: 'Q', text: 'hello' }))
+    if (when === 'after') interrupt()
+    handOver(3, 'Q', 'hello')
+    drawnAll()
+    expect(pendingInterrupt(useInterruptStore.getState(), AGENT)).toBeUndefined()
+    expect(document.querySelector('[data-rich-interruptible="1"]')).not.toBeNull()
+  })
+
+  it('a turn ends while an input is queued — the start of the next turn is drawn at once: the row for the list entry, and the wait row', async () => {
+    await mountInterruptible()
+    deliver(tag1(0, JSON.stringify({ type: 'TextDelta', text: 'working' })))
+    deliver(queuedFrame(1, { kind: 'Queued', id: 'Q', text: 'hello' }))
+    step(turnEnd(2))
+    expect(waiting()).toBe(false)
+    expect(listedIds()).toEqual(['Q'])
+
+    handOver(3, 'Q', 'hello')
+    expect(queuedList()).toBeNull()
+    expect(screen.getAllByText('hello')).toHaveLength(1)
+    expect(waiting()).toBe(true)
+    expect(document.querySelector('[data-rich-interruptible="1"]')).not.toBeNull()
+  })
+
+  it('a message from before a send does not end the wait of that send', async () => {
+    await mount()
+    feedCompletedTurn()
+    usage(2)
+    usage(3)
+    await send()
+    expect(waiting()).toBe(true)
+    drawnAll()
+    expect(waiting()).toBe(true)
+  })
+
+  it('an unmount leaves no timer behind', async () => {
+    const before = vi.getTimerCount()
+    await mount()
+    text(0, 'one')
+    text(1, ' two')
+    expect(vi.getTimerCount()).toBeGreaterThan(before)
+    cleanup()
+    expect(vi.getTimerCount()).toBe(before)
   })
 })

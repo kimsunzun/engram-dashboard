@@ -14,7 +14,7 @@ use crate::profile::AgentLaunch;
 use crate::session_id::SessionId;
 
 /// ★★A Fresh success returns **the state after waiting** — not the spawn-time snapshot★★: `info` is `Running` from right after launch; now stale by up to the backstop, so an agent dead in between would be told alive
-/// (WS `Spawned`) and **mail would go to a corpse**. The Resume sibling does the same in `activate_profile`. ★Measured in the source★: running needs a real codex handshake.
+/// (WS `Spawned`) and **mail would go to a corpse**. The Resume sibling does the same in `activate_profile`. ★Measured in the source★: running needs a link whose agent dies between ready and the lookup.
 #[test]
 fn a_fresh_success_reports_the_state_after_the_wait_not_the_spawn_snapshot() {
     let ready = fresh_arm(
@@ -196,6 +196,54 @@ fn an_unavailable_harness_fails_the_wake_with_its_reason_and_records_it() {
     }
 }
 
+/// A wake that ends at its harness drops the rows an earlier refusal kept: they are not why it failed — every activation entry.
+// ADR-0583
+#[test]
+fn a_wake_of_an_unavailable_harness_drops_the_rows_of_an_earlier_refusal() {
+    type Entry = fn(&AgentManager, &AgentProfile);
+    let entries: [(&str, Entry); 4] = [
+        ("fresh", |m, p| {
+            assert!(m.activate_profile(p, SpawnMode::Fresh).is_err());
+        }),
+        ("resume", |m, p| {
+            assert!(m.activate_profile(p, SpawnMode::Resume).is_err());
+        }),
+        ("wake mode", |m, p| {
+            assert!(m.activation_mode(p, false, &launch_budget()).is_err());
+        }),
+        ("restore", |m, p| {
+            let outcome = m.restore_one(p);
+            assert!(matches!(outcome, RestoreOutcome::Failed { .. }));
+        }),
+    ];
+    let manager = bare_manager().with_harnesses(Arc::new(Unavailable(
+        crate::harness_lookup::HarnessUnavailable::Unknown,
+    )));
+    let profile = claude_profile_that_cannot_launch();
+    manager.profiles.upsert(profile.clone());
+    let row = crate::launch::working_folder_row(&profile.cwd, "missing").unwrap();
+    for (entry, wake) in entries {
+        assert!(manager.profiles.set_last_refusal(
+            profile.id,
+            None,
+            AgentFailureKind::Other,
+            None,
+            vec![row.clone()]
+        ));
+
+        wake(&manager, &profile);
+
+        let after = manager.profiles.get(profile.id).unwrap();
+        assert!(after.last_refusal.is_empty(), "{entry}");
+        assert_eq!(
+            after.last_failure,
+            Some(AgentFailureKind::SpawnFailed),
+            "{entry}"
+        );
+    }
+    let _ = std::fs::remove_dir(&profile.cwd);
+}
+
 /// The wake mode asks the harness: a resumable harness with a stored id resumes, an explicit resume resumes, a
 /// `Program` launch (no lookup) starts fresh.
 #[test]
@@ -285,7 +333,6 @@ fn a_launch_losing_the_reservation_to_a_working_folder_change_records_no_last_fa
             &manager.resolve_harness(&fresh, &launch_budget()).unwrap(),
             &fresh,
             Entry::Caller,
-            LaunchOrigin::Other
         ),
         Err(PtyError::WorkingFolderChanging)
     ));
@@ -294,7 +341,6 @@ fn a_launch_losing_the_reservation_to_a_working_folder_change_records_no_last_fa
             &manager.resolve_harness(&resume, &launch_budget()).unwrap(),
             &resume,
             Entry::Caller,
-            LaunchOrigin::Other
         ),
         Err(PtyError::WorkingFolderChanging)
     ));
@@ -366,7 +412,7 @@ fn fresh_arm(start: &str, end: &str) -> String {
 }
 
 /// ★★A Fresh spawn also claims success only after seeing the connection outcome★★, in **both entries**. ★Measured in the source★: running needs a real agent process that refuses the new session; a regression is
-/// **a silent ownerless state** (Running, all input refused, nobody collecting). Both entries: a boot restore that falls behind opens the hole for every codex profile without a resume handle.
+/// **a silent ownerless state** (Running, all input refused, nobody collecting). Both entries: a boot restore that falls behind opens the hole for every chat profile without a resume handle.
 #[test]
 fn both_fresh_entrances_settle_the_link_before_reporting_success() {
     let src = manager_sources();
@@ -392,38 +438,36 @@ fn both_fresh_entrances_settle_the_link_before_reporting_success() {
         squashed_production_body("pub fn activate_profile(", "fn note_activation_result(");
     assert!(
         activate.contains(
-            "self.activate_through(profile,mode,delivery,origin,Entry::Caller,&launch_budget())"
+            "self.activate_through(profile,mode,delivery,Entry::Caller,&launch_budget())"
         ),
         "manual activation does not carry the caller entry into the activation body: {activate}"
     );
     assert!(
-        activate.contains("self.spawn_fresh_settled(&harness,profile,entry,origin)"),
+        activate.contains("self.spawn_fresh_settled(&harness,profile,entry)"),
         "the Fresh branch of manual activation went back to a verb that does not run the decision, or does not carry the received entry: {activate}"
     );
 
     let restore = squashed_production_body("fn restore_one(", "fn resume_no_fallback(");
     assert!(
         restore.contains(
-            "self.spawn_fresh_settled(&harness,profile,Entry::Internal,LaunchOrigin::Other)"
+            "self.spawn_fresh_settled(&harness,profile,Entry::Internal)"
         ),
         "the non-resume branch of boot restore went back to a verb that does not run the decision, or does not carry the internal entry: {restore}"
     );
 
     // ★The two entries pass **different entry values** to **the same verb** (ADR-0291 E3)★ — per-entry launch copies would bring back 「the decision splits per entry and one falls behind」 (ADR-0082 · ADR-0201 · ADR-0202).
     assert!(
-        activate.contains(".resume_no_fallback(&harness,profile,entry,origin)"),
+        activate.contains(".resume_no_fallback(&harness,profile,entry)"),
         "the resume branch of manual activation does not carry the received entry: {activate}"
     );
     assert!(
-        restore
-            .contains(".resume_no_fallback(&harness,profile,Entry::Internal,LaunchOrigin::Other)"),
+        restore.contains(".resume_no_fallback(&harness,profile,Entry::Internal)"),
         "the resume branch of boot restore does not carry the internal entry: {restore}"
     );
     let spawn_agent =
         squashed_production_body("pub fn spawn_agent(", "fn spawn_agent_watching_link(");
     assert!(
-        spawn_agent
-            .contains("self.spawn_agent_watching_link(&harness,profile,mode,Entry::AdHoc,LaunchOrigin::Other)"),
+        spawn_agent.contains("self.spawn_agent_watching_link(&harness,profile,mode,Entry::AdHoc)"),
         "the instant creation entry does not carry the ad-hoc entry: {spawn_agent}"
     );
     for (name, body) in [
@@ -444,7 +488,7 @@ fn both_fresh_entrances_settle_the_link_before_reporting_success() {
     let create = squashed_production_body("pub fn create_and_activate(", "fn assign_new_name(");
     assert!(
         create.contains(
-            "self.activate_through(profile,SpawnMode::Fresh,delivery,origin,Entry::Create(still),&launch_budget())"
+            "self.activate_through(profile,SpawnMode::Fresh,delivery,Entry::Create(still),&launch_budget())"
         ),
         "the create entrance does not run the Fresh activation path with its guarded entry: {create}"
     );
@@ -455,16 +499,14 @@ fn both_fresh_entrances_settle_the_link_before_reporting_success() {
     // The two verbs pass the received value as is, and the shared body uses that value to choose the entry of ① registration · ③ clearing.
     let fresh = squashed_production_body("fn spawn_fresh_settled(", "pub fn restore_all(");
     assert!(
-        fresh.contains(
-            "self.spawn_agent_watching_link(harness,profile,SpawnMode::Fresh,entry,origin)"
-        ),
+        fresh.contains("self.spawn_agent_watching_link(harness,profile,SpawnMode::Fresh,entry)"),
         "the Fresh verb does not pass the received entry: {fresh}"
     );
     let resume =
         squashed_production_body("fn resume_no_fallback(", "fn tear_down_failed_activation(");
     for call in [
-        "self.spawn_fresh_settled(harness,profile,entry,origin)",
-        "self.spawn_agent_watching_link(harness,profile,SpawnMode::Resume,entry,origin)",
+        "self.spawn_fresh_settled(harness,profile,entry)",
+        "self.spawn_agent_watching_link(harness,profile,SpawnMode::Resume,entry)",
     ] {
         assert!(
             resume.contains(call),
@@ -644,8 +686,8 @@ fn resume_arm(start: &str, end: &str) -> String {
     rest[..j].to_string()
 }
 
-/// ★An optimistic success **does not clear** 「the last failure」★ — half the original defect. ★Measured in the source★: the clearing is **one** `note_activation_result(.., None)` call, and running needs a real codex
-/// resume; a regression is **silent evidence loss**. ★The `Alive` branch must **keep** that call★ (claude's path, out of scope) — measuring both also catches overstepping.
+/// ★An optimistic success **does not clear** 「the last failure」★ — half the original defect. ★Measured in the source★: the clearing is **one** `note_activation_result(.., None)` call; the outcome
+/// is run on a ready link in `manager/acp_launch/tests.rs`. A regression is **silent evidence loss**. ★The `Alive` branch must **keep** that call★ (claude's path, out of scope) — measuring both also catches overstepping.
 #[test]
 fn an_optimistic_success_does_not_clear_the_failure_record() {
     let ready = resume_arm(
@@ -672,38 +714,39 @@ fn an_optimistic_success_does_not_clear_the_failure_record() {
     );
 }
 
-/// TRD 11a (7): a started process clears the kept refusal **before** the link verdict, in the Fresh and the Resume
-/// verb — so the codex ready branches (where ADR-0202 keeps the last failure) clear it too. Measured in the source:
-/// those branches need a real codex; `tests/activation.rs` runs the same lines with a script.
+/// TRD 11a (7): a started process ends the record of the kept refusal **before** the link verdict, in the Fresh and the Resume
+/// verb — so a link that never answers does not hold it up. Measured in the source; the outcome on a ready link is run in
+/// `manager/acp_launch/tests.rs`, without a link in `tests/activation.rs`.
 // ADR-0202
+// ADR-0583
 #[test]
-fn a_started_process_clears_the_refusal_before_the_link_verdict() {
+fn a_started_process_ends_the_refusal_before_the_link_verdict() {
     let fresh = squashed_production_body("fn spawn_fresh_settled(", "pub fn restore_all(");
     let resume =
         squashed_production_body("fn resume_no_fallback(", "fn tear_down_failed_activation(");
-    for (verb, body, clear) in [
+    for (verb, body, end) in [
         (
             "spawn_fresh_settled",
             &fresh,
-            "self.note_refusal(profile.id,Some(info.epoch),Vec::new())",
+            "self.profiles.end_last_refusal(profile.id,Some(info.epoch))",
         ),
         (
             "resume_no_fallback",
             &resume,
-            "self.note_refusal(profile.id,Some(spawned.epoch),Vec::new())",
+            "self.profiles.end_last_refusal(profile.id,Some(spawned.epoch))",
         ),
     ] {
-        let cleared = body
-            .find(clear)
-            .unwrap_or_else(|| panic!("{verb} does not clear the refusal when a process starts"));
+        let ended = body
+            .find(end)
+            .unwrap_or_else(|| panic!("{verb} does not end the refusal when a process starts"));
         let verdict = body
             .find("self.link_activation_verdict(")
             .unwrap_or_else(|| {
                 panic!("{verb} has no link verdict — this entry's premise is stale")
             });
         assert!(
-            cleared < verdict,
-            "{verb} clears the refusal after the link verdict — a ready branch would keep it"
+            ended < verdict,
+            "{verb} ends the refusal after the link verdict — it stays until the link answers"
         );
     }
 }

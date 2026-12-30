@@ -202,6 +202,8 @@ fn restored_name(name: String, named: Option<bool>) -> TabName {
 
 pub struct Restored {
     pub layout: ViewManager,
+    /// No entry of main was used: main starts as a new window, with nothing saved ([`ViewManager::start_default_zoom`]).
+    pub main_is_new: bool,
     pub warnings: Vec<RestoreWarning>,
 }
 
@@ -611,6 +613,7 @@ impl Restorer {
             nodes: _,
             names,
         } = self;
+        let main_is_new = main.is_none();
         let main = main.unwrap_or(Pending {
             window: RestoredWindow {
                 attrs: WindowAttrs::default(),
@@ -641,6 +644,7 @@ impl Restorer {
                 warnings.push(RestoreWarning::Internal(reason));
                 return Restored {
                     layout: ViewManager::new(),
+                    main_is_new: true,
                     warnings,
                 };
             }
@@ -672,7 +676,11 @@ impl Restorer {
             });
         }
         layout.seed_agent_names(names);
-        Restored { layout, warnings }
+        Restored {
+            layout,
+            main_is_new,
+            warnings,
+        }
     }
 }
 

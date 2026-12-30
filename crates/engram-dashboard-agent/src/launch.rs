@@ -229,8 +229,8 @@ pub struct LaunchKit {
 /// `item` = the item: its library path, or for a folder entry [`FOLDER_ITEM_PREFIX`] + the normalized absolute folder
 /// path (the same third form as [`SourceRef::path`]). A row about no library item names what it is about with a kind
 /// tag in the same way: `command-line:` + the backend word (the command line does not fit) and `working-folder:` +
-/// the working folder's path (the backend refuses that folder). `via` = the presets that reference it (the chain it
-/// came through) — empty for the two tagged rows.
+/// the working folder's path (the backend refuses that folder, or it is not there — [`working_folder_row`]). `via` =
+/// the presets that reference it (the chain it came through) — empty for the two tagged rows.
 // ADR-0341
 // ADR-0361
 // ADR-0387
@@ -264,6 +264,43 @@ pub enum BlockReason {
 
 /// The tag before a folder entry's absolute path in a [`BlockReason`] `item` and a [`SourceRef::path`].
 pub const FOLDER_ITEM_PREFIX: &str = "folder:";
+
+/// The tag before the working folder's path in a [`BlockReason`] `item`.
+pub const WORKING_FOLDER_ITEM_PREFIX: &str = "working-folder:";
+
+impl BlockReason {
+    /// Whether the row is about the agent's working folder — not there, or refused by the harness.
+    pub(crate) fn is_about_the_working_folder(&self) -> bool {
+        matches!(self, BlockReason::Missing { item, .. } | BlockReason::Broken { item, .. }
+            if item.starts_with(WORKING_FOLDER_ITEM_PREFIX))
+    }
+}
+
+/// The code of a launch refused because its working folder is not there (`args` = `{cwd, why}`, `why` =
+/// [`STAT_MISSING`] or [`STAT_NOT_A_FOLDER`]).
+// ADR-0583
+pub const WORKING_FOLDER_NOT_FOUND: &str = "working-folder-not-found";
+
+/// The row that refuses a launch in `cwd` whose stat ([`LaunchKitSource::stat_folder`]) answered `why` — the one rule for
+/// every kind of agent. `None` = no refusal: only `missing` and `not a folder` say the folder is not there; a timeout, a
+/// share that is not reachable and any other error do not. The row is one only a launch finds
+/// ([`LaunchBlocked::launch_only`]).
+// ADR-0583
+pub fn working_folder_row(cwd: &Path, why: &str) -> Option<BlockReason> {
+    if ![STAT_MISSING, STAT_NOT_A_FOLDER].contains(&why) {
+        return None;
+    }
+    let cwd = cwd.to_string_lossy();
+    Some(BlockReason::Broken {
+        item: format!("{WORKING_FOLDER_ITEM_PREFIX}{cwd}"),
+        via: Vec::new(),
+        reason: Reason {
+            code: WORKING_FOLDER_NOT_FOUND.to_owned(),
+            args: serde_json::json!({ "cwd": cwd, "why": why }),
+            line: None,
+        },
+    })
+}
 
 /// [`LaunchKitSource::check`]'s refusal — every reason hit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -890,9 +927,9 @@ impl std::error::Error for PrepareError {}
 ///
 /// The four scope methods ([`LaunchKitSource::begin_launch`] · [`LaunchKitSource::check_in`] ·
 /// [`LaunchKitSource::prepare_in`] · [`LaunchKitSource::working_folder`]) are overridden all together or not at all,
-/// and a wrapper forwards all four. [`LaunchKitSource::stat_folder`] is outside a launch — the manager's working-folder
-/// stat, so the manager owns no bounded IO of its own; a wrapper forwards it too, as it does
-/// [`LaunchKitSource::default_preset_present`].
+/// and a wrapper forwards all four. [`LaunchKitSource::stat_folder`] takes no scope — it is the manager's own working-folder
+/// stat (`agent.setWorkspace`, a launch about to wait for its runtime adapter), so the manager owns no bounded IO; a wrapper
+/// forwards it too, as it does [`LaunchKitSource::default_preset_present`].
 // ADR-0334
 // ADR-0324
 // ADR-0386
@@ -977,7 +1014,8 @@ pub trait LaunchKitSource: Send + Sync + 'static {
     }
 
     /// Whether `folder` is an existing folder — `agent.setWorkspace`'s stat, asked outside any launch and before the
-    /// manager takes a lock. `Err` = why not: `missing`, `not a folder`, or the error the stat met; a source with bounded
+    /// manager takes a lock, and that of a launch about to wait for its runtime adapter (`manager/preparing.rs`). `Err` =
+    /// why not: [`STAT_MISSING`], [`STAT_NOT_A_FOLDER`], or the error the stat met; a source with bounded
     /// IO answers a stat that did not answer in time with [`STAT_TIMED_OUT`] (a `why` a retry can clear, like [`SHARE_NOT_REACHABLE`]). The
     /// default is one std stat, unbounded (the Noop kits — tests and harnesses).
     // ADR-0360
@@ -985,8 +1023,8 @@ pub trait LaunchKitSource: Send + Sync + 'static {
     fn stat_folder(&self, folder: &Path) -> Result<(), String> {
         match std::fs::metadata(folder) {
             Ok(meta) if meta.is_dir() => Ok(()),
-            Ok(_) => Err("not a folder".to_owned()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Err("missing".to_owned()),
+            Ok(_) => Err(STAT_NOT_A_FOLDER.to_owned()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(STAT_MISSING.to_owned()),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -1000,6 +1038,12 @@ pub trait LaunchKitSource: Send + Sync + 'static {
         true
     }
 }
+
+/// The `why` of a folder stat that found nothing at the path.
+pub const STAT_MISSING: &str = "missing";
+
+/// The `why` of a folder stat that found something else than a folder at the path.
+pub const STAT_NOT_A_FOLDER: &str = "not a folder";
 
 /// The `why` of a [`LaunchKitSource::stat_folder`] that did not answer in time — asset-library's bounded IO answers it
 /// (its `folder::TIMEOUT` is this value, shared by every timed-out folder op there — stat, list, read), and
@@ -3053,6 +3097,35 @@ mod tests {
         );
         assert_eq!(NoopLaunchKits.stat_folder(&gone), Err("missing".to_owned()));
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Only the two words that say the folder is not there make the refusing row; it names the folder as it is spelled.
+    // ADR-0583
+    #[test]
+    fn only_a_missing_folder_or_a_non_folder_makes_the_working_folder_row() {
+        let cwd = Path::new("D:/Work/gone");
+        for why in ["missing", "not a folder"] {
+            assert_eq!(
+                working_folder_row(cwd, why),
+                Some(BlockReason::Broken {
+                    item: "working-folder:D:/Work/gone".to_owned(),
+                    via: Vec::new(),
+                    reason: Reason {
+                        code: "working-folder-not-found".to_owned(),
+                        args: serde_json::json!({ "cwd": "D:/Work/gone", "why": why }),
+                        line: None,
+                    },
+                })
+            );
+        }
+        for why in [
+            "ok",
+            STAT_TIMED_OUT,
+            SHARE_NOT_REACHABLE,
+            "Access is denied.",
+        ] {
+            assert_eq!(working_folder_row(cwd, why), None, "{why}");
+        }
     }
 
     #[test]

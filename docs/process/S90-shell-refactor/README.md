@@ -16,12 +16,12 @@ Added on 2026-12-28 from `../../refactoring/page-survey-2026-12-28/` (the page, 
 | # | Item | Survey | Branch | State |
 |---|---|---|---|---|
 | 7 | One closing behaviour for every popup; Esc through the keymap (ADR-0530) | ui-parts F1, F2, F3 | `v0.5.0/refactor/popup-behaviour` | merged 2026-12-28 (33ac175cb); the looks in the app are rows of `docs/unverified-tests.md` |
-| 8 | Default shortcuts by convention | `../../research/default-shortcuts-2026-12-28.md` | several | parts 1 (tabs, settings, focus), F6, one slot over the tab, zoom and F11 are on master; F2 / Del in the library: `trd-library-rename-delete.md`, built; F2 / Del in the agent tree: built (`v0.5.0/feat/agent-tree-keys`); terminal copy / paste: `trd-terminal-copy-paste.md`, reviewed; the zoom percentage: decided, not started |
+| 8 | Default shortcuts by convention | `../../research/default-shortcuts-2026-12-28.md` | several | parts 1 (tabs, settings, focus), F6, one slot over the tab, zoom and F11 are on master; F2 / Del in the library: `trd-library-rename-delete.md`, built; F2 / Del in the agent tree: on master; terminal copy / paste: `trd-terminal-copy-paste.md`, built, checked in a headless browser with real shells (`test-result-terminal-copy-paste.html`), what is left is T-387 and rows of `docs/unverified-tests.md`; the zoom percentage and a default zoom: `trd-zoom-percentage.md`, built, checked in a headless browser (`test-result-zoom-percentage.html`), one decision pending (what a changed default does to a window zoomed by key), what is left is T-388 and rows of `docs/unverified-tests.md` |
 | 9 | Dialogs: focus return and one submit flow | ui-parts F4, F6 | `v0.5.0/refactor/dialog-flow`, on top of the branch of item 7 | merged 2026-12-28 (33ac175cb); the looks in the app are rows of `docs/unverified-tests.md` |
 | 10 | One refusal-to-text function; `code` and `reason` read alike | logic F2, system F2 | - | wording of the library list waits for the user's look at the app |
 | 11 | One versioned save (`base::file::save`); a daemon broadcast without an arm fails the compiler | system F4 (1), F5 | `v0.5.0/refactor/one-versioned-save` | merged 2026-12-28 (da7e744fd) |
 | 12 | One palette block per theme, same colours; a colour written elsewhere fails a test | colour F1, F3 | `v0.5.0/refactor/theme-palette` | merged 2026-12-28 (917780440) |
-| 13 | A streaming chat renders at most once per frame, and once per replay (39 ms per message at 100 turns, 78 at 300) | performance 1 (b), then (d) | - | after S91 (RichSlot.tsx, StructuredTextView.tsx) |
+| 13 | A streaming chat leaves the page 50 ms between two drawings, and draws a replay once | performance 1 (b); (c), (d) and (e) are open | `v0.5.0/perf/chat-frame` | built: `trd-chat-frame.md`, `measured-chat-quiet-time.md`; the look in the app is a row of `docs/unverified-tests.md` |
 | 14 | Smaller ones: "listen first, then read" once, command argument checks once, `rowRequest` of the agent tree, one store of band entries, `useShellSetting` | logic F3, F4, F5; system F3 (a), F6 (1) | - | - |
 
 ## Decided by the user
@@ -32,7 +32,7 @@ Added on 2026-12-28 from `../../refactoring/page-survey-2026-12-28/` (the page, 
 - Going on (2026-12-28): 「쭉쭉 진행하고, 완료하면 다음거 물색하고 물색하고 하면 될듯?」 - the items above run one after the other without asking; when they are done, look for the next ones and go on. What changes the look or needs a choice of the user is still asked first.
 - Bugs and tracking items belong to the tracking session (wt2), not here.
 
-Open: the colour of a failed action (red or amber, colour F4); the page's library data layer and the criterion of the frontend split (T-148, logic F1).
+Open: how a tab shows that one slot fills it - the user finds the button beside the × odd (2026-12-30 「이거 뭔가 이상한데 관행 맞는지 확인해보고」); offered: a sign before the name without a button (Windows Terminal, recommended), a button in the slot's corner (VS Code, Zed, Konsole), as now (Orca alone); sources in `../../research/pane-fill-fullscreen-zoom-2026-12-29.md` 2; the colour of a failed action (red or amber, colour F4); the page's library data layer and the criterion of the frontend split (T-148, logic F1).
 
 ## Documents
 
@@ -51,7 +51,7 @@ The user (2026-12-28): all by convention, all agreed keys registered. Source: `.
 - Likely missing as commands (from a list of ids, not traced): previous tab, tab N, next slot, zoom, full screen, terminal copy / paste. Whether WebView2 takes Ctrl+T, W, N, F, F5 and zoom keys first was not checked.
 - No settings screen for keys in this item; changing a key stays with `keybindings.set` (ADR-0505).
 
-## The zoom percentage - decided by the user on 2026-12-29, not built
+## The zoom percentage - decided by the user on 2026-12-29, built (`trd-zoom-percentage.md`, ADR-0589)
 
 The whole window zooms, not one slot; a zoom per slot is not wanted (「구지 각각하면 복잡해지니 할 필요가 없음」). Pictures shown: `zoom-indicator-mocks.html`.
 

@@ -71,6 +71,7 @@ vi.mock('../../store/agentStore', () => ({
 }))
 
 import RichSlot from './RichSlot'
+import { QUIET_MS } from './drawThrottle'
 import { useRuntimeStore } from '../../store/runtimeStore'
 
 const AGENT = 'aaaa-bbbb-cccc-dddd'
@@ -258,6 +259,7 @@ describe('RichSlot — a preparing launch that failed shows the reason (kept vie
 // ADR-0475: a kept chat view that turns Preparing hides its queued-input rows — they belong to an earlier incarnation and there is no session to cancel them against.
 describe('RichSlot — the queued list while preparing', () => {
   it('rows queued while running are hidden once the agent is listed preparing', async () => {
+    vi.useFakeTimers()
     agentStoreState.agents = [{ ...preparingAgent, status: { type: 'Running' } }]
     const { rerender } = render(<RichSlot viewId="v1" agentId={AGENT} />)
     await flush()
@@ -266,6 +268,7 @@ describe('RichSlot — the queued list while preparing', () => {
     act(() =>
       captured.onChunk!({ seq: 0, tag: FRAME_TAG_STRUCTURED_EVENT, bytes: new TextEncoder().encode(JSON.stringify({ type: 'QueuedInput', op })) }),
     )
+    act(() => void vi.advanceTimersByTime(QUIET_MS))
     expect(document.querySelector('[data-queued-input="X"]')).not.toBeNull()
 
     agentStoreState.agents = [preparingAgent]

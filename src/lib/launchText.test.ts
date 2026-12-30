@@ -5,7 +5,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { LaunchNoticeRow, ProblemRow } from '../api/busTypes'
 import { setLanguage, t } from '../i18n'
-import { blockReasonText, FOLDER_LISTING_CAP, launchNoticeText, TAG_KEY_FIX_REMOVE, TAG_KEY_FIX_RENAME } from './launchText'
+import {
+  blockReasonText,
+  blockReasonTooltip,
+  FOLDER_LISTING_CAP,
+  launchNoticeText,
+  TAG_KEY_FIX_REMOVE,
+  TAG_KEY_FIX_RENAME,
+} from './launchText'
 import launchTextSource from './launchText.ts?raw'
 import agentLaunchSource from '../../crates/engram-dashboard-agent/src/launch.rs?raw'
 import hookAssemblySource from '../../plugins/builtin-agent-harnesses/src/codex/hook_assembly.rs?raw'
@@ -96,6 +103,7 @@ const BLOCK_CODES = [
   'codex-skill-name-too-long',
   'codex-skill-description-empty',
   'codex-working-folder-unsafe',
+  'working-folder-not-found',
 ]
 
 describe('launch notices', () => {
@@ -223,10 +231,56 @@ describe('launch-block reasons', () => {
     )
   })
 
+  // ADR-0583
+  it('a working folder that is not there: missing or not a folder, its path once', () => {
+    const line = (why: string) =>
+      blockReasonText(broken('working-folder-not-found', { cwd: 'D:/work/app', why }, 'working-folder:D:/work/app'))
+    const missing = rustConst(agentLaunchSource, 'STAT_MISSING')
+    const notAFolder = rustConst(agentLaunchSource, 'STAT_NOT_A_FOLDER')
+    expect(line(missing)).toBe('working folder D:\\work\\app: folder not found')
+    expect(line(notAFolder)).toBe('working folder D:\\work\\app: not a folder')
+    expect(line('a newer word')).toBe('working folder D:\\work\\app: folder not found or not a folder')
+    setLanguage('ko')
+    expect(line(missing)).toBe('작업 폴더 D:\\work\\app: 폴더를 찾을 수 없음') // hangul-ok
+    expect(line(notAFolder)).toBe('작업 폴더 D:\\work\\app: 폴더가 아님') // hangul-ok
+  })
+
   it("a folder that cannot be read names no cause — `why` is for the log", () => {
     expect(blockReasonText(broken('folder-unreadable', { path: 'D:/f', why: 'Access is denied.' }, 'folder:D:/f'))).not.toContain(
       'Access is denied.',
     )
+  })
+})
+
+// ui-rules R50
+describe('a launch-block reason in the tooltip of a tree row: why, then what it is about', () => {
+  it('the working folder and a folder entry: the bare path, in both languages', () => {
+    const working = broken('working-folder-not-found', { cwd: 'I:/demo/projA', why: 'missing' }, 'working-folder:I:/demo/projA')
+    const entry: ProblemRow = { ...broken('folder-unreadable', {}, 'folder:D:/rules'), via: ['team/p.yaml'], line: 3 }
+    expect(blockReasonTooltip(working)).toBe('Folder not found\nI:\\demo\\projA')
+    expect(blockReasonTooltip(entry)).toBe('The folder cannot be read\nD:\\rules')
+    setLanguage('ko')
+    expect(blockReasonTooltip(working)).toBe('폴더를 찾을 수 없음\nI:\\demo\\projA') // hangul-ok
+    expect(blockReasonTooltip(entry)).toBe('폴더를 읽을 수 없음\nD:\\rules') // hangul-ok
+  })
+
+  it('anything else: the subject the other lines have, with the presets it came through', () => {
+    const item: ProblemRow = { ...broken('preset-cycle'), via: ['team/p.yaml'], line: 7 }
+    expect(blockReasonTooltip(item)).toBe('The preset includes itself\nteam/x.yaml (via team/p.yaml, line 7)')
+    const mount: ProblemRow = { kind: 'library_unavailable', code: 'library-unavailable', args: { mount: 'team', message: 'missing' } }
+    expect(blockReasonTooltip(mount)).toBe('Cannot be read (missing)\nlibrary mount team')
+  })
+
+  it('every reason starts its line with a capital in English, but a file name keeps its own; Korean is left as it is', () => {
+    for (const code of BLOCK_CODES) {
+      expect(blockReasonTooltip(broken(code)), code).toMatch(code === 'hook-shape-invalid' ? /^hooks\.json / : /^[A-Z]/)
+    }
+    setLanguage('ko')
+    expect(blockReasonTooltip(broken('codex-config-not-a-list')).startsWith(t('launch.codexConfigNotAList'))).toBe(true)
+  })
+
+  it('a control character in a path makes no line of its own', () => {
+    expect(blockReasonTooltip(broken('folder-not-found', {}, 'folder:D:/a\nb')).split('\n')).toHaveLength(2)
   })
 })
 
@@ -275,6 +329,7 @@ describe('the codes the daemon declares', () => {
       rustConst(backendHooksSource, 'HOOK_PATH_UNSAFE'),
       rustConst(libraryCommandsSource, 'TAG_KEY_RENAMED'),
       rustConst(agentLaunchSource, 'AGENT_HARNESS_UNAVAILABLE'),
+      rustConst(agentLaunchSource, 'WORKING_FOLDER_NOT_FOUND'),
       ...documentedCodes(hookAssemblySource, /^Problem code:/),
     ]
     expect(codes).toContain('codex-passthrough-hooks')

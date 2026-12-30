@@ -17,7 +17,7 @@ use super::store_errors::{store_error, store_error_cause, store_refusal};
 use super::{AgentSpawnArgs, AgentSpawnOk, SkippedRow};
 use crate::harness_lookup::{door_ids, unknown_id_text, HarnessLookup};
 use crate::library_commands::{refusal_error, LibraryCommandHost, PortRefusal};
-use crate::manager::{Activated, LaunchOrigin, NotStarted, NoticeDelivery};
+use crate::manager::{Activated, NotStarted, NoticeDelivery};
 use crate::persistence::PROFILES_FILE;
 use crate::profile::{
     fold_harness_id, AgentLaunch, AgentOutputFormat as CoreAgentOutputFormat, NewAgentPreset,
@@ -93,7 +93,6 @@ pub(super) fn verb_spawn(
                     },
                     harnesses,
                     delivery: NoticeDelivery::Delivered,
-                    origin: LaunchOrigin::Other,
                     attach: match args.presets {
                         Some(presets) => NewAgentAttach::Listed { presets, library },
                         None => NewAgentAttach::Setting,
@@ -211,8 +210,6 @@ pub struct NewAgent<'a> {
     pub harnesses: &'a dyn HarnessLookup,
     /// Whether the caller shows the success reply's notices to a reader.
     pub delivery: NoticeDelivery,
-    /// Who asked — a screen create keeps the launch-only rows of a block after the add.
-    pub origin: LaunchOrigin,
     pub attach: NewAgentAttach<'a>,
 }
 
@@ -364,7 +361,7 @@ pub fn create_and_start(
             stale.set(!holds);
             holds
         };
-        match host.create_and_activate(&profile, req.delivery, req.origin, &still) {
+        match host.create_and_activate(&profile, req.delivery, &still) {
             Ok(activated) => break (activated, presets),
             Err(NotStarted { created: false, .. }) if stale.get() => tracing::debug!(
                 "create_and_start: the presets changed between their read and the insert; building the create again"

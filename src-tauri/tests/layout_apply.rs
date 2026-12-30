@@ -47,6 +47,7 @@ use engram_dashboard_lib::layout::window_ctl::{
     self, Activation, Applied, CloseOutcome, HideOrigin, OsWindowState, ShowAll, UnloadAll,
     WindowAction, WindowControl,
 };
+use engram_dashboard_lib::layout::zoom;
 use engram_dashboard_lib::layout::{
     tree, LayoutError, LayoutNode, LayoutState, SlotContent, SpatialToken, SplitDir,
     SplitRatioOutcome, UiMetrics, ViewManager, ViewSnapshot, WindowBounds, WindowPlacement,
@@ -440,6 +441,11 @@ impl WindowHost for Host {
         );
         self.journal.note(format!("place:{label}"));
         self.placed.lock().unwrap().push(label.to_string());
+    }
+
+    fn apply_zoom(&self, label: &str) {
+        self.probe.assert_outside("WindowHost::apply_zoom");
+        self.journal.note(format!("zoom:{label}"));
     }
 
     // True for main (a static config window this fake never opened but always up in the real app; returning a popup slot to main uses it); otherwise only windows this fake opened and did not close.
@@ -2202,6 +2208,73 @@ fn a_new_settings_window_opens_where_the_port_places_it_over_the_asking_window()
             *w.host.opened_at.lock().unwrap(),
             [(opened.window.window, place, true)]
         );
+    }
+}
+
+/// The place and the size asked for are the same at every default zoom; the window opens at that zoom, moves along with one changed
+/// while it is built, and what its larger minimum there makes of it is not a person's size.
+// ADR-0587 · ADR-0589
+#[test]
+fn a_placed_settings_window_opens_at_the_default_zoom_in_its_own_size() {
+    let place = WindowPlace {
+        pos: Some((-40, 7)),
+        size: Some(SETTINGS_WINDOW_SIZE),
+    };
+    for (default, meanwhile) in [(0, None), (-3, None), (3, None), (1, Some(3))] {
+        let case = format!("default {default}, then {meanwhile:?}");
+        let w = World::new();
+        let raises = Raises::new(&w.state);
+        change_default_zoom(&w.state, default);
+        *w.host.over.lock().unwrap() = Some(place);
+        if let Some(level) = meanwhile {
+            *w.host.during_open.lock().unwrap() = Some(Box::new(move |state: &LayoutState| {
+                change_default_zoom(state, level)
+            }));
+        }
+
+        let label = w.open_settings(&raises, None).unwrap().window.window;
+
+        let asked: Vec<_> = w.host.asked_over.lock().unwrap().drain(..).collect();
+        assert_eq!(
+            asked,
+            [(
+                Some(MAIN_WINDOW_LABEL.to_string()),
+                None,
+                SETTINGS_WINDOW_SIZE
+            )],
+            "{case}"
+        );
+        assert_eq!(
+            *w.host.opened_at.lock().unwrap(),
+            [(label.clone(), place, true)],
+            "{case}"
+        );
+        assert_eq!(*w.host.zoomed.lock().unwrap(), [default], "{case}");
+        assert_eq!(w.zoom_level(&label), meanwhile.unwrap_or(default), "{case}");
+        let settled: Vec<String> = w
+            .journal
+            .take()
+            .into_iter()
+            .filter(|step| step.ends_with(&format!(":{label}")))
+            .filter(|step| step.starts_with("zoom:") || step.starts_with("place:"))
+            .collect();
+        let expected: Vec<String> = meanwhile
+            .map(|_| format!("zoom:{label}"))
+            .into_iter()
+            .chain([format!("place:{label}")])
+            .collect();
+        assert_eq!(settled, expected, "{case}");
+
+        // As `placement::sized_by_shell` does around the minimum the page reports at level 3.
+        w.see_window(&label, rect_at(10.0, 10.0, 970.0, 750.0), false);
+        let shell_sizing = |on| w.state.0.lock().unwrap().set_shell_sizing(&label, on);
+        assert!(shell_sizing(true));
+        w.see_window(&label, rect_at(10.0, 10.0, 1003.0, 830.0), false);
+        shell_sizing(false);
+        let new_size = || w.state.0.lock().unwrap().new_settings_window_size();
+        assert_eq!(new_size(), SETTINGS_WINDOW_SIZE, "{case}");
+        w.see_window(&label, rect_at(10.0, 10.0, 1100.0, 900.0), false);
+        assert_eq!(new_size(), (1100.0, 900.0), "{case}");
     }
 }
 
@@ -5277,21 +5350,61 @@ fn dock_tab_new_window_takes_the_source_popouts_normal_size_unless_given_one() {
     );
 }
 
-// ADR-0578: the OS window opens with the level its entry in the model gets.
-#[test]
-fn a_window_made_of_another_ones_tab_or_slot_starts_with_its_zoom_and_any_other_at_100_percent() {
-    let level_of = |w: &World, label: &str| {
-        w.state
-            .0
-            .lock()
-            .unwrap()
-            .window_attrs(label)
-            .unwrap()
-            .zoom_level
+/// Takes the zoom of windows that are up — the one thing a changed default asks of the window control.
+struct Zooms(Probe);
+
+impl WindowControl for Zooms {
+    fn apply(&self, _label: &str, _action: WindowAction) -> Result<Applied, String> {
+        unreachable!("a changed default zoom only zooms")
+    }
+
+    fn show_all(&self, _how: Activation) -> ShowAll {
+        unreachable!("a changed default zoom only zooms")
+    }
+
+    fn hide_all(&self, _origin: HideOrigin) {
+        unreachable!("a changed default zoom only zooms")
+    }
+
+    fn unload_all(&self) -> UnloadAll {
+        unreachable!("a changed default zoom only zooms")
+    }
+
+    fn apply_zoom(&self, _label: &str) {
+        self.0.assert_outside("WindowControl::apply_zoom");
+    }
+
+    fn state(&self, _label: &str) -> Option<OsWindowState> {
+        None
+    }
+}
+
+fn change_default_zoom(state: &LayoutState, level: i8) {
+    let stored = || {
+        // Of two hooks that run in the wrong order the one that reads last wins only if it reads under the lock.
+        assert!(
+            state.0.try_lock().is_err(),
+            "the setting is read under the layout lock"
+        );
+        level
     };
-    for prewarmed in [false, true] {
+    zoom::change_default_zoom(state, &Zooms(Probe::new(state)), stored).unwrap();
+}
+
+impl World {
+    fn zoom_level(&self, label: &str) -> i8 {
+        let mgr = self.state.0.lock().unwrap();
+        mgr.window_attrs(label).unwrap().zoom_level
+    }
+}
+
+// ADR-0578 · ADR-0589: the OS window opens with the level its entry in the model gets.
+#[test]
+fn a_window_made_of_another_ones_tab_or_slot_starts_with_its_zoom_and_any_other_at_the_default() {
+    for (prewarmed, default) in [(false, 0), (true, 0), (false, 2), (true, 2)] {
         for level in [-3, -1, 0, 1, 6] {
             let w = World::new();
+            change_default_zoom(&w.state, default);
             let (from, tabs) = w.popup_with(3);
             w.state
                 .0
@@ -5326,10 +5439,75 @@ fn a_window_made_of_another_ones_tab_or_slot_starts_with_its_zoom_and_any_other_
             let raises = Raises::new(&w.state);
             let settings = w.open_settings(&raises, None).unwrap().window.window;
 
-            let made = [&torn, &popped, &plain, &settings].map(|label| level_of(&w, label));
-            assert_eq!(made, [level, level, 0, 0], "prewarmed {prewarmed}");
+            let made = [&torn, &popped, &plain, &settings].map(|label| w.zoom_level(label));
+            assert_eq!(
+                made,
+                [level, level, default, default],
+                "prewarmed {prewarmed}"
+            );
             assert_eq!(*w.host.zoomed.lock().unwrap(), made);
-            assert_eq!(level_of(&w, &from), level);
+            assert_eq!(w.zoom_level(&from), level);
+        }
+    }
+}
+
+// The window is built between two locks. One opened at the default is moved with the rest when the default changes meanwhile; one opened at another zoom keeps it.
+// ADR-0589
+#[test]
+fn a_default_zoom_that_changes_while_a_window_opens_takes_the_new_window_along() {
+    for source_at in [1, 4] {
+        for place in ["tab", "slot", "empty", "settings"] {
+            let w = World::new();
+            change_default_zoom(&w.state, 1);
+            let (from, tabs) = w.popup_with(3);
+            w.state
+                .0
+                .lock()
+                .unwrap()
+                .set_window_zoom(&from, source_at)
+                .unwrap();
+            let slot = w.slots(tabs[0])[0];
+            w.host.zoomed.lock().unwrap().clear();
+            *w.host.during_open.lock().unwrap() = Some(Box::new(|state: &LayoutState| {
+                change_default_zoom(state, 3)
+            }));
+
+            let made = match place {
+                "tab" => {
+                    w.dock(tabs[2], DockDest::NewWindow { at: AT }, FocusPolicy::Reveal)
+                        .unwrap()
+                        .window
+                }
+                "slot" => {
+                    apply::move_slot_to_window(
+                        &w.state, &w.subs, &w.ev, &w.host, &w.labels, tabs[0], slot, None,
+                    )
+                    .unwrap()
+                    .window
+                }
+                "empty" => {
+                    apply::create_window(&w.state, &w.subs, &w.ev, &w.host, &w.labels)
+                        .unwrap()
+                        .window
+                }
+                _ => {
+                    let raises = Raises::new(&w.state);
+                    w.open_settings(&raises, None).unwrap().window.window
+                }
+            };
+
+            let keeps = source_at == 4 && ["tab", "slot"].contains(&place);
+            let (opened, level) = if keeps { (4, 4) } else { (1, 3) };
+            let case = format!("{place}, source at {source_at}");
+            assert_eq!(*w.host.zoomed.lock().unwrap(), [opened], "{case}");
+            assert_eq!(w.zoom_level(&made), level, "{case}");
+            let told = w
+                .journal
+                .0
+                .lock()
+                .unwrap()
+                .contains(&format!("zoom:{made}"));
+            assert_eq!(told, !keeps, "{case}: the OS window gets the new level");
         }
     }
 }

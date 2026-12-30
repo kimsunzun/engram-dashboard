@@ -9,7 +9,8 @@
 // ★A row has only one symbol (ADR-0173)★: even when axes grow (status · last failure · roster mark), symbols are not placed side by
 //   side but swapped. The last-failure decision is in the one `isFailureBlocked`, the roster mark in `rosterMarks.rowMark`, and the
 //   symbol · color · hover all follow them. The one exception: a running codex-terminal row also shows the omission ⚠ beside
-//   its status glyph (`beside` from `rosterMarks.rowMark`, drawn by AgentList — ADR-0503 d1).
+//   its status glyph (`beside` from `rosterMarks.rowMark`, drawn by AgentList — ADR-0503 d1). A failed action's ⚠ at the row's end is no
+//   state of the agent and stands apart (ui-rules R50, AgentList `RowFailure`).
 
 import { Ban, Circle, Loader, RefreshCw, Square, TriangleAlert, X, type LucideIcon } from 'lucide-react'
 
@@ -135,7 +136,7 @@ export function statusGlyphColor(status: string, lastFailure?: AgentFailureKind 
 //   +2.4s → green 4.2s → only then the prohibition mark).
 //
 // ★The direction of the fix = use the answer the frontend already holds★: the in-flight/rejection of the activation RPC is known to this screen
-//   first (the moment a rejection raises the 「failed」 badge). So without touching the status axis we lay
+//   first (the moment a rejection raises ⊘ on the row). So without touching the status axis we lay
 //   a layer on top — the meaning of `isFailureBlocked` does not change by a single character.
 //
 // ★The property that the three (symbol · color · hover) follow one decision is kept★ (ADR-0173): `rowPhase` below is the place of that

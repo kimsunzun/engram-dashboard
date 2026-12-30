@@ -6,7 +6,9 @@ use uuid::Uuid;
 
 use super::notices::{notify, tabs_payload};
 use super::ports::{LabelSource, LayoutEvents, SubscriptionSync, WindowHost, WindowTabsPayload};
-use super::windows::{new_window_label, settle_new_window, withdraw_new_window, NewWindow};
+use super::windows::{
+    new_window_label, settle_new_window, withdraw_new_window, FirstZoom, NewWindow,
+};
 use crate::layout::manager::{ViewId, ViewManager, WindowBounds, WindowLabel, MAIN_WINDOW_LABEL};
 use crate::layout::rows::{self, LayoutRow};
 use crate::layout::target;
@@ -284,45 +286,47 @@ fn open_settings_popout(
     static OPENING: Mutex<()> = Mutex::new(());
     let _one_at_a_time = sync::lock(&OPENING);
     let mut shown_meanwhile = None;
-    let (normal, size) = {
+    let ((normal, size), zoom) = {
         let mut mgr = settings_lock(state)?;
         if let Some(place) = settings_slot(&mgr) {
             shown_meanwhile = Some(show_settings(&mut mgr, subs, place, tab)?);
         }
-        asked_over(&mgr, over)
+        (asked_over(&mgr, over), FirstZoom::default_of(&mgr))
     };
     if let Some(shown) = shown_meanwhile {
         notify(events, shown.layout, shown.tabs);
         return bring_settings_forward(control, shown.opened);
     }
     let (label, claim) = new_window_label(host, labels).map_err(OpenSettingsError::NotApplied)?;
-    // ADR-0587
+    // ADR-0587: the size does not grow with the default zoom; where the page's minimum does not fit it, the first report of that widens the window (`crate::pc::chrome`).
     let opened = match host.place_over(Some(over), normal, size) {
-        Some(at) => host.open_at(&label, &at, true, 0),
-        None => host.open(&label, 0),
+        Some(at) => host.open_at(&label, &at, true, zoom.level),
+        None => host.open(&label, zoom.level),
     };
     opened.map_err(OpenSettingsError::NotApplied)?;
     let inserted = settings_lock(state).and_then(|mut mgr| {
         if let Some(place) = settings_slot(&mgr) {
-            return show_settings(&mut mgr, subs, place, tab).map(|shown| (shown, false));
+            return show_settings(&mut mgr, subs, place, tab).map(|shown| (shown, None));
         }
         let view = mgr.create_window(&label).map_err(settings_not_applied)?;
-        fill_settings(&mut mgr, subs, &label, view, tab).map(|shown| (shown, true))
+        let rezoom = zoom.enter(&mut mgr, &label);
+        fill_settings(&mut mgr, subs, &label, view, tab).map(|shown| (shown, Some(rezoom)))
     });
+    // `None` = another call's settings slot is shown and the new window is not needed.
     match inserted {
         Err(e) => {
             withdraw_new_window(host, &label, claim.as_ref());
             tracing::warn!(label = %label, "open_settings: could not put the opened window into the model; reaping it — {e}");
             Err(e)
         }
-        Ok((shown, false)) => {
+        Ok((shown, None)) => {
             withdraw_new_window(host, &label, claim.as_ref());
             notify(events, shown.layout, shown.tabs);
             bring_settings_forward(control, shown.opened)
         }
-        Ok((shown, true)) => {
+        Ok((shown, Some(rezoom))) => {
             notify(events, shown.layout, shown.tabs);
-            settle_new_window(host, &label, claim.as_ref());
+            settle_new_window(host, &label, claim.as_ref(), rezoom);
             tracing::info!(label = %label, "settings slot opened in a new window (open_settings)");
             Ok(shown.opened)
         }

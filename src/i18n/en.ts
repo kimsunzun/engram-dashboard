@@ -466,6 +466,17 @@ export const en = {
     contentPrivate: 'Content hidden',
     noPath: '(no path)', // Name of a path-derived label when the path is blank (`basename` in `src/util/basename.ts`).
   },
+  // ADR-0584: copy and paste in a terminal. The question, its buttons and the two entries of the slot menu are VS Code's words (`terminalClipboard.ts`, `terminalMenus.ts`).
+  terminal: {
+    copy: 'Copy',
+    copyRefused: 'the clipboard did not take the text', // Reason clause of `keybindings.keyRunFailed` and `commandFailure.failed`.
+    paste: 'Paste', // The command, the menu's entry and the question's main button.
+    pasteUnreadable: 'the clipboard could not be read', // As `copyRefused`.
+    pasteTooLarge: 'the text is over the limit of {limit} MB', // As `copyRefused`.
+    pasteByShell: 'Paste (by PowerShell)',
+    pasteTitle: 'Are you sure you want to paste {count} lines of text into the terminal?',
+    pasteAsOneLine: 'Paste as one line',
+  },
   // ADR-0493: the shared confirmation dialog (`components/ui/ConfirmDialog.tsx`).
   confirm: {
     cancel: 'Cancel',
@@ -487,6 +498,10 @@ export const en = {
     // ADR-0548: the General tab (`slots/settings/general/GeneralTab.tsx`).
     language: 'Language',
     languageLine: 'Used for menus, settings and other text in Engram',
+    // ADR-0589: the name is Firefox's ("Default zoom"), in Korean too; no product says the line.
+    defaultZoom: 'Default zoom',
+    defaultZoomLine: 'Windows you zoomed yourself keep their zoom until you press {key}',
+    defaultZoomLineNoKey: 'Windows you zoomed yourself keep their zoom',
     // ADR-0493: the Agents tab (`slots/settings/agents/AgentsTab.tsx`).
     newAgents: 'New agents',
     newAgentPreset: 'Preset attached to new agents',
@@ -678,7 +693,7 @@ export const en = {
     linkStarting: 'The connection is starting.',
   },
   // ADR-0372 · ADR-0491: launch notices and launch-block reasons, made from the daemon's code + args (`src/lib/launchText.ts`).
-  //   Notices are complete lines; the block reasons are fragments placed into `blockLine` after what they are about.
+  //   Notices are complete lines; the block reasons are fragments placed into `blockLine` after what they are about; alone, the first letter is raised (`blockReasonTooltip`).
   launch: {
     andMore: '{list} (+{count} more)',
     mountNotRegistered: 'not registered',
@@ -727,6 +742,8 @@ export const en = {
     withDetail: '{reason} ({detail})',
     notFound: 'not found',
     folderNotFound: 'folder not found or not a folder',
+    workingFolderMissing: 'folder not found',
+    workingFolderNotAFolder: 'not a folder',
     folderUnreadable: 'the folder cannot be read',
     yamlSyntax: 'YAML syntax error',
     kindUnknown: 'the kind is not known',
@@ -1328,9 +1345,9 @@ export const en = {
     // Duplicate answered TIMEOUT — the copy may still be made; the profile list is re-read.
     duplicateMayFinish: 'Duplicate may still finish — check the tree.',
     selectCommand: 'Select an agent tree row', // The agentTree.select command's title.
-    // A launch-block reason as the row writes it: why first, so a narrow tree cuts what it is about, not the reason.
+    // A launch-block reason as the row writes it for a finger: why first, so a narrow tree cuts what it is about, not the reason.
     blockReasonCauseFirst: '{reason} — {subject}',
-    blockReasonSeparator: '; ', // Between launch-block reasons written on one line (the row and its accessible description).
+    blockReasonSeparator: '; ', // Between launch-block reasons written on one line (a finger's row and the row's accessible description), and between two failures in that description.
     // Rows of the other PCs' agents (ADR-0550): the agents past the shown ones, and the one item of such a row's menu.
     moreAgents: '{count} more',
     copyMailAddress: 'Copy mail address',

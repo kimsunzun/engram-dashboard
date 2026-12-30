@@ -23,16 +23,6 @@ mod tests;
 /// (stagger to prevent concurrent bursts).
 pub(super) const RESTORE_STAGGER: Duration = Duration::from_millis(200);
 
-/// Who asked for an activation. Only a launch a person asked for from the screen (a WS request) keeps the rows it was
-/// refused with ([`AgentProfile::last_refusal`]); a bus caller (an LLM, the CLI) gets them in its reply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LaunchOrigin {
-    /// The screen — a person's launch.
-    Screen,
-    /// The bus, or the daemon itself.
-    Other,
-}
-
 /// A successful activation and the launch notices for its reply.
 #[derive(Debug, Clone)]
 pub struct Activated {
@@ -94,12 +84,12 @@ fn spawn_error_kind(e: &PtyError) -> AgentFailureKind {
     }
 }
 
-/// Whether an activation refused with `e` writes no 「last failure」 and leaves an older one as it is — the one rule of both record
-/// sites (Fresh `note_spawn_result` · Resume `resume_no_fallback`):
+/// Whether an activation refused with `e` writes no 「last failure」 — the one rule of the refusals' record
+/// ([`AgentManager::note_refused`]):
 /// - it lost to a working-folder change, or a shutdown cut it off;
 /// - a launch block whose rows `agent.rosterSummary` finds by itself: the tree's mark then follows the summary and goes with the
 ///   repair, while a record would stay until the next successful start. A block with a [`crate::launch::LaunchBlocked::launch_only`]
-///   row is recorded — the summary does not see that row, and a bus launch keeps no `last_refusal`.
+///   row is recorded — the summary does not find that row by itself.
 // ADR-0172
 // ADR-0386
 // ADR-0475
@@ -249,13 +239,8 @@ impl AgentManager {
         profile: &AgentProfile,
         mode: SpawnMode,
     ) -> Result<AgentInfo, PtyError> {
-        self.activate_profile_reporting(
-            profile,
-            mode,
-            NoticeDelivery::Withheld,
-            LaunchOrigin::Other,
-        )
-        .map(|a| a.info)
+        self.activate_profile_reporting(profile, mode, NoticeDelivery::Withheld)
+            .map(|a| a.info)
     }
 
     /// [`AgentManager::activate_profile`] plus the launch notices for the caller's reply ([`Activated::notices`]).
@@ -271,43 +256,13 @@ impl AgentManager {
     // ADR-0491
     // ADR-0503 d2
     // TRD S25 §1-5 「Notices once per agent」
-    /// `origin` = who asked ([`LaunchOrigin`]).
     pub fn activate_profile_reporting(
         &self,
         profile: &AgentProfile,
         mode: SpawnMode,
         delivery: NoticeDelivery,
-        origin: LaunchOrigin,
     ) -> Result<Activated, PtyError> {
-        self.activate_through(
-            profile,
-            mode,
-            delivery,
-            origin,
-            Entry::Caller,
-            &launch_budget(),
-        )
-    }
-
-    /// The caller activation body — `entry` = [`Entry::Caller`], or a create's [`Entry::Create`] (Fresh only); `call` = the
-    /// activation's launch budget (ADR-0441). A launch block of a screen launch keeps its launch-only rows
-    /// ([`AgentProfile::last_refusal`]).
-    pub(super) fn activate_through(
-        &self,
-        profile: &AgentProfile,
-        mode: SpawnMode,
-        delivery: NoticeDelivery,
-        origin: LaunchOrigin,
-        entry: Entry<'_>,
-        call: &CallCtx,
-    ) -> Result<Activated, PtyError> {
-        let activated = self.activate_entry(profile, mode, delivery, origin, entry, call);
-        if let (LaunchOrigin::Screen, Err(PtyError::LaunchBlocked(blocked))) = (origin, &activated)
-        {
-            // A block refuses before any incarnation — no epoch to compare.
-            self.note_refusal(profile.id, None, blocked.launch_only.clone());
-        }
-        activated
+        self.activate_through(profile, mode, delivery, Entry::Caller, &launch_budget())
     }
 
     /// [`AgentManager::activate_profile_reporting`] within a launch budget the caller already started — a caller that decided
@@ -319,20 +274,18 @@ impl AgentManager {
         profile: &AgentProfile,
         mode: SpawnMode,
         delivery: NoticeDelivery,
-        origin: LaunchOrigin,
         call: &CallCtx,
     ) -> Result<Activated, PtyError> {
-        self.activate_through(profile, mode, delivery, origin, Entry::Caller, call)
+        self.activate_through(profile, mode, delivery, Entry::Caller, call)
     }
 
-    /// The activation body under [`AgentManager::activate_through`] — the entry and the launch budget it was handed; `origin` goes
-    ///   with a launch that waits for its runtime adapter, whose open has no caller to answer.
-    fn activate_entry(
+    /// The caller activation body — `entry` = [`Entry::Caller`], or a create's [`Entry::Create`] (Fresh only); `call` = the
+    /// activation's launch budget (ADR-0441).
+    pub(super) fn activate_through(
         &self,
         profile: &AgentProfile,
         mode: SpawnMode,
         delivery: NoticeDelivery,
-        origin: LaunchOrigin,
         entry: Entry<'_>,
         call: &CallCtx,
     ) -> Result<Activated, PtyError> {
@@ -382,7 +335,7 @@ impl AgentManager {
         let harness = self.resolve_for_activation(profile, call)?;
         if mode == SpawnMode::Fresh {
             // ★The record is made inside it — writing here would make two clearing points★ (only the place that saw the outcome knows what happened; as the Resume branch leaving it to `resume_no_fallback`).
-            let outcome = self.spawn_fresh_settled(&harness, profile, entry, origin);
+            let outcome = self.spawn_fresh_settled(&harness, profile, entry);
             // If moot, return the session someone else launched (is launching); if not on the roster yet, look once more.
             // ★The text when still missing is not "a nonexistent agent"★: the profile exists and **another request is launching it**; `NotFound` would
             //   misidentify the cause to the caller and the LLM.
@@ -405,8 +358,7 @@ impl AgentManager {
 
         // A refusal (save · launch block · preparation race · working-folder change · shutdown — [`refused_before_spawn`]) is returned
         //   in its original form — the same answer as the Fresh branch's `?` (ADR-0291 R17 · ADR-0334 · ADR-0475).
-        let (outcome, spawned, launched) =
-            self.resume_no_fallback(&harness, profile, entry, origin)?;
+        let (outcome, spawned, launched) = self.resume_no_fallback(&harness, profile, entry)?;
         match outcome {
             // Success and failure were already recorded inside `resume_no_fallback` (the only place knowing what happened); recording here would make two
             //   clearing points.
@@ -452,7 +404,9 @@ impl AgentManager {
 
     /// ★**The only point** writing 「the last failure」 of an activation that reached a launch (ADR-0172 decision 4 — amended)★, outside a
     /// preparing launch: its failure is written by its settlement, inside the pending section with its reason, and its start without a link
-    /// clears the record itself (`manager/preparing.rs` `settle_pending_refusal` · `open_pending`, ADR-0475).
+    /// clears the record itself (`manager/preparing.rs` `settle_pending_refusal` · `open_pending`, ADR-0475); and outside a launch refused before a process, whose
+    /// record is [`AgentManager::note_refused`]'s. An activation that ends before a launch because its harness is unavailable is recorded
+    /// here too ([`AgentManager::resolve_for_activation`]).
     /// `None` = the activation held → clear. `Some(kind)` = record now.
     ///
     /// ★The clearing condition is 「activation success」, not 「a conversation round trip held」 — do not revert★: a round trip is observed only by the turn-end
@@ -474,16 +428,34 @@ impl AgentManager {
             .set_last_failure(id, incarnation, failure, None);
     }
 
-    /// ★The one point writing [`AgentProfile::last_refusal`]★: `rows` = a screen launch's launch-only block rows
-    /// (`incarnation` `None` — refused before one), or empty once a launch started a process (`Some(its epoch)` — the
-    /// late-write guard of `ProfileRegistry::set_last_refusal`).
-    pub(super) fn note_refusal(
-        &self,
-        id: AgentId,
-        incarnation: Option<u32>,
-        rows: Vec<BlockReason>,
-    ) {
-        self.profiles.set_last_refusal(id, incarnation, rows);
+    /// The record of a launch refused with `e` before a process — of every entry, whoever asked: the failure with the block's
+    ///   launch-only rows, which are its reason ([`AgentProfile::last_refusal`]); no incarnation to compare.
+    /// Of the refusals [`leaves_no_failure`] holds for, a block ends the record of an older refusal, if one is kept: its check looked
+    ///   at those rows again and did not find them — an older failure without rows stays. Not a block with a mount that cannot be
+    ///   read: that check ends before the folder entries, the command line and the harness's folder rule, so the older refusal stands
+    ///   beside it. The others were not judged at all and leave everything as it is.
+    // ADR-0172
+    // ADR-0582
+    // ADR-0583
+    fn note_refused(&self, id: AgentId, e: &PtyError) {
+        if leaves_no_failure(e) {
+            if let PtyError::LaunchBlocked(blocked) = e {
+                let ended_early = blocked
+                    .reasons
+                    .iter()
+                    .any(|row| matches!(row, BlockReason::LibraryUnavailable { .. }));
+                if !ended_early {
+                    self.profiles.end_last_refusal(id, None);
+                }
+            }
+            return;
+        }
+        let rows = match e {
+            PtyError::LaunchBlocked(blocked) => blocked.launch_only.clone(),
+            _ => Vec::new(),
+        };
+        self.profiles
+            .set_last_refusal(id, None, spawn_error_kind(e), None, rows);
     }
 
     /// The record of branches **settled by one spawn** — launched: clear with that incarnation's epoch; failed: record; **nothing to do: write nothing**.
@@ -491,7 +463,6 @@ impl AgentManager {
     /// ★Only for [`AgentManager::spawn_fresh_settled`]'s **links without a connection axis**★: on a connection-declaring link `Started` returns before the
     /// outcome exists, and clearing then is the evidence destruction ADR-0202 prevents (that branch writes after seeing the decision).
     /// ★moot writing nothing is the definition★ (nothing done → no failure, no ground to clear; same as `activate_profile`'s "already running" branch).
-    /// Nor does a refusal [`leaves_no_failure`] holds for.
     /// Resume does not use this — success holds only after the early-exit window, known to `resume_no_fallback`.
     // ADR-0172
     fn note_spawn_result(&self, id: AgentId, result: &Result<SpawnOutcome, PtyError>) {
@@ -501,21 +472,20 @@ impl AgentManager {
             }
             // ADR-0475: a preparing launch has not started — its open records its own outcome.
             Ok(SpawnOutcome::Moot(_)) | Ok(SpawnOutcome::Preparing(_)) => {}
-            Err(e) if leaves_no_failure(e) => {}
-            // There is no incarnation, so there is no generation to compare (the `None` branch of the `set_last_failure` contract).
-            Err(e) => self.note_activation_result(id, None, Some(spawn_error_kind(e))),
+            Err(e) => self.note_refused(id, e),
         }
     }
 
     /// Fresh activation — ★does not claim success just because the process launched★.
     ///
     /// ★Why this exists (deleting it brings the hole back)★: `spawn_agent` returns `Started` **when the child launches** and drops the mailbox; on a
-    /// connection-declaring link the handshake has not started, so a codex Fresh whose `thread/start` was refused was **seen by nobody** and: ① a peer
+    /// connection-declaring link the handshake has not started, so a chat agent's Fresh whose new session was refused was **seen by nobody** and: ① a peer
     /// holding stdout left the reader without EOF, [`crate::output_core::OutputCore::finish`] and the reaper never ran — **the freeze** (Running, all input refused; ADR-0200's
     /// shape on the resume side); ② `note_spawn_result` read `Started` as success and **cleared 「the last failure」**, destroying the earlier evidence
-    /// (the hole ADR-0202 wrote as 「not yet true」). Fresh is the everyday path of new codex agents.
-    /// ★「Success」 means the same as Resume (ADR-0201)★: the agent **signaled it is ready to take input** (`thread/start` vs `thread/resume` is a split inside
+    /// (the hole ADR-0202 wrote as 「not yet true」). Fresh is the everyday path of new chat agents.
+    /// ★「Success」 means the same as Resume (ADR-0201)★: the agent **signaled it is ready to take input** (a new session vs a loaded one is a split inside
     /// the link). ★Success **does not clear** 「the last failure」 (ADR-0202)★ — readiness says nothing about what follows and clearing is irreversible.
+    /// Only the record of a refusal that kept rows ends, at the start itself (ADR-0583).
     /// ★Links without a connection axis change not at all★ — they fall out via the let-else below into the old `note_spawn_result` path (ADR-0201 scope).
     /// ★The failure kind stays [`AgentFailureKind::Other`]★: `resume_failure_kind` speaks **resume** vocabulary, false here (no resume was tried); 「other」 is
     /// retryable so the screen does not block the entry (`failureKinds.ts`). `entry` is handed to the shared body as received.
@@ -529,18 +499,16 @@ impl AgentManager {
         harness: &LaunchHarness,
         profile: &AgentProfile,
         entry: Entry,
-        origin: LaunchOrigin,
     ) -> Result<(SpawnOutcome, Option<LaunchNotices>), PtyError> {
-        let attempt =
-            self.spawn_agent_watching_link(harness, profile, SpawnMode::Fresh, entry, origin);
+        let attempt = self.spawn_agent_watching_link(harness, profile, SpawnMode::Fresh, entry);
         let (result, watch, launched) = match attempt {
             Ok((outcome, watch, launched)) => (Ok(outcome), watch, launched),
             Err(e) => (Err(e), None, None),
         };
-        // A process started, so the checks a kept refusal holds passed — whatever the verdict below, the ready one too
-        //   (where ADR-0202 keeps the last failure).
+        // ADR-0583: a process started, so the checks a kept refusal holds passed — its record ends whatever the verdict below, the
+        //   ready one too (where ADR-0202 keeps every other failure).
         if let Ok(SpawnOutcome::Started(info)) = &result {
-            self.note_refusal(profile.id, Some(info.epoch), Vec::new());
+            self.profiles.end_last_refusal(profile.id, Some(info.epoch));
         }
 
         // The three with no outcome to wait for fall out here — links without a connection axis · a request that made nothing (moot) · a failure before a process opened; all follow the old record discipline
@@ -692,10 +660,9 @@ impl AgentManager {
 
         if !resumable {
             // ADR-0172: boot restore follows the same discipline — clear if launched, record on the spot if failed.
-            // ★The **same verb** as manual activation (ADR-0201/0202)★: a codex profile without a resume handle also lands here, and a refused `thread/start` would
+            // ★The **same verb** as manual activation (ADR-0201/0202)★: a chat profile without a resume handle also lands here, and a refused new session would
             //   leave the unseen-outcome hole for **every profile** at once; per-entry decisions would let one fall behind.
-            let outcome =
-                self.spawn_fresh_settled(&harness, profile, Entry::Internal, LaunchOrigin::Other);
+            let outcome = self.spawn_fresh_settled(&harness, profile, Entry::Internal);
             return match outcome {
                 // ADR-0475: restored-pending — the launch opens once its runtime adapter is ready; `auto_restore` stays as it is.
                 Ok((SpawnOutcome::Preparing(_), _)) => RestoreOutcome::Preparing,
@@ -708,7 +675,7 @@ impl AgentManager {
         }
 
         // Boot restore answers no caller, so its launch notices are only logged — never recorded (ADR-0341).
-        match self.resume_no_fallback(&harness, profile, Entry::Internal, LaunchOrigin::Other) {
+        match self.resume_no_fallback(&harness, profile, Entry::Internal) {
             Ok((outcome, _, _)) => outcome,
             // A refusal before launch (the internal entry gets no save `Err`, only a launch block · preparation race · working-folder change · shutdown) is folded into the restore report text.
             Err(refused) => RestoreOutcome::Failed {
@@ -749,7 +716,6 @@ impl AgentManager {
         harness: &LaunchHarness,
         profile: &AgentProfile,
         entry: Entry,
-        origin: LaunchOrigin,
     ) -> Result<(RestoreOutcome, Option<AgentInfo>, Option<LaunchNotices>), PtyError> {
         // ★A resume request without a handle **opens a new conversation** — consequence of D1 (「a stored id exists ⟺ there is a conversation to resume · no id → Fresh」)★. What reaches it is WS
         //   `SpawnProfile`'s explicit `resume: true` (it stays Resume even without a stored session). ★Handed entirely to the Fresh path, not launched as Resume with a changed report★: a stored-handle
@@ -771,7 +737,7 @@ impl AgentManager {
                 "resume requested but there is no stored handle — opening a new conversation (the outcome is reported as `Started`, not `Resumed`)"
             );
             // The record is made inside the new-conversation path — writing here again would make two clearing points.
-            return match self.spawn_fresh_settled(harness, profile, entry, origin) {
+            return match self.spawn_fresh_settled(harness, profile, entry) {
                 // ADR-0475: a launch waiting for its runtime adapter reports that, not a start.
                 Ok((SpawnOutcome::Preparing(info), _)) => {
                     Ok((RestoreOutcome::Preparing, Some(info), None))
@@ -790,14 +756,11 @@ impl AgentManager {
             };
         }
 
-        let attempt =
-            self.spawn_agent_watching_link(harness, profile, SpawnMode::Resume, entry, origin);
+        let attempt = self.spawn_agent_watching_link(harness, profile, SpawnMode::Resume, entry);
         let (outcome, watch, launched) = match attempt {
-            // Everything the rule holds for is `refused_before_spawn`, so the caller gets it as `Err`, as below.
-            Err(e) if leaves_no_failure(&e) => return Err(e),
             Err(e) => {
                 // ADR-0172: failure is recorded where attempted — the screen/API-side real thing of ADR-0082's "leave the cause for the control LLM to read" (logs are read only by people).
-                self.note_activation_result(profile.id, None, Some(spawn_error_kind(&e)));
+                self.note_refused(profile.id, &e);
                 // ★A refusal before launch does not emit the warning below★ — it stopped before opening a process (no corpse), and the caller-error surface (bus · WS) leaves a line; emitting here makes two for one request.
                 // ADR-0291 R17
                 if refused_before_spawn(&e) {
@@ -846,9 +809,10 @@ impl AgentManager {
         watch: Option<&LinkWatch>,
         launched: Option<LaunchNotices>,
     ) -> (RestoreOutcome, Option<AgentInfo>, Option<LaunchNotices>) {
-        // As in `spawn_fresh_settled`: a process started, so the kept refusal no longer holds — before every verdict (also the
-        //   one a pending launch's resume open waits for here).
-        self.note_refusal(profile.id, Some(spawned.epoch), Vec::new());
+        // ADR-0583: as in `spawn_fresh_settled`, a process started, so the record of a kept refusal ends — before every verdict (also
+        //   the one a pending launch's resume open waits for here).
+        self.profiles
+            .end_last_refusal(profile.id, Some(spawned.epoch));
         // ★fable M-1★: a successful claude resume is a TUI and does not exit within the window, so entering terminal in it is a resume failure whatever the code
         //   (a code==0 early exit judged Resumed would report an empty screen as "restore succeeded").
         // ★`spawned.epoch` is carried **out of** the window (late-write guard)★: the writes below happen up to EARLY_EXIT_WINDOW later with the reservation
@@ -945,9 +909,10 @@ impl AgentManager {
             //   connection drops) is **a different event on a different path**, and a success report erasing the failure evidence was half the original defect.
             // ★Nothing is cleared automatically★: the record answers 「how the last activation ended」; only **the next failure overwriting it**
             //   (`set_last_failure(Some(..))`) or **the profile disappearing** invalidates it. ★Cost★: a stale failure may sit next to a live agent — drawn with
-            //   「running wins」 (ADR-0173); the opposite error (evidence loss) is irreversible. The one exception, a pending launch's
-            //   open clearing `RuntimeFailed` after this, is the caller's (`manager/preparing.rs` `clear_runtime_failure`).
-            // ★claude does not come here★ (no connection axis → `Alive` below); do not widen the clearing rule to it.
+            //   「running wins」 (ADR-0173); the opposite error (evidence loss) is irreversible. Two exceptions, neither made here: the record
+            //   of a refusal that kept rows ended at the start above (ADR-0583), and a pending launch's open clears `RuntimeFailed` after
+            //   this (`manager/preparing.rs` `clear_runtime_failure`).
+            // ★A terminal agent does not come here★ (no connection axis → `Alive` below); do not widen the clearing rule to it.
             EarlyVerdict::Ready { notices } => {
                 // A request without a handle already fell out to a new conversation at the head above, so what comes here is only resumes.
                 let launched = Self::with_run_notices(profile.id, launched, notices);

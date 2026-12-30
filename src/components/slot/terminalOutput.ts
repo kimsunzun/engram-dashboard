@@ -58,8 +58,8 @@ export interface TerminalOutput {
    * at the old one, until its next replay.
    */
   listIsCurrent: boolean
-  /** The phase the subscription announces, `null` when a new one starts. */
-  onPhase: (phase: ViewPhase | null) => void
+  /** The phase the subscription announces, `null` when a new one starts; with `'live'` the agent's incarnation (`ReplayLiveInfo.epoch`). */
+  onPhase: (phase: ViewPhase | null, epoch?: number) => void
   /** The screen is being cleared for another replay. */
   onReset?: () => void
 }
@@ -105,11 +105,11 @@ export function useTerminalOutput({ terminalRef, viewId, agentId, listedCols, li
           writeTerminal(terminal, chunk.bytes) // Decoding ends inside the client (transport encapsulation)
         },
         // The screen is not touched on a phase — 'buffering' includes same-incarnation resume, so clearing there would flicker a briefly disconnected slot every time.
-        state => {
+        (state, info) => {
           if (cancelled) return
           // The replay is written by now but not parsed: only after that the terminal can leave its last size. Before the caller's own change, which comes on top of it.
           if (state === 'live' && listIsCurrent) takeListedSize(terminal)
-          onPhase(state)
+          onPhase(state, info?.epoch)
         },
         // ★The clearing callback must be passed in all three slots (canonical statement — RichSlot mirrors this place)★: right after calling it the router delivers another incarnation's full replay in the same tick and drops the progress cursor.
         //   Without it only the cursor goes back to 0 while the screen holds the previous incarnation, so the replay is drawn over it with no error anywhere. The screen and this local guard are cleared **together** — guard only: content piles up; screen only: frames renumbered from 0 are all dropped and it stays blank.
