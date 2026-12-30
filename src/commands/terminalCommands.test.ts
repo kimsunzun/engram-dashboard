@@ -4,30 +4,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { fakeKeybindingsClient, keybindingsSnapshot } from '../api/testing/fakeKeybindingsClient'
-import { registerTerminal, type PasteTarget, type TerminalClipboard } from '../components/slot/terminal/terminals'
+import { registerTerminal, type TerminalClipboard } from '../components/slot/terminal/terminals'
 import { __resetKeyFailuresForTest, keyFailures } from '../keymap/keyFailures'
-import { __resetDefaultKeybindingsForTest, defaultKeyRows, indexRows, judgeUserRows, registerDefaultKeybindings } from '../keymap/rows'
+import { __resetDefaultKeybindingsForTest, judgeUserRows, registerDefaultKeybindings } from '../keymap/rows'
 import { handleKeydown, installKeybindings } from './keybindings'
-import { areaChain } from '../keymap/areas'
-import { keyForCommand } from '../keymap/labels'
 import { fireAndForget } from './dispatch'
 import { run } from './registry'
-import { buildSlotMenu, type SlotMenuCtx } from './slotMenu'
 import { terminalKeyRows } from './terminalCommands'
 
-const shell = vi.hoisted(() => ({ invoke: vi.fn<(command: string) => Promise<string>>() }))
 const WINDOWS = { windows: true, mac: false, phone: false }
 const LINUX = { windows: false, mac: false, phone: false }
 
 vi.mock('../api/clientFactory', () => ({ agentClient: {}, getAgentClient: vi.fn() }))
-vi.mock('@tauri-apps/api/core', async importOriginal => ({
-  ...(await importOriginal<typeof import('@tauri-apps/api/core')>()),
-  invoke: (command: string) => shell.invoke(command),
-}))
 
 let selected = ''
 let powerShell = false
-let target: PasteTarget | null = null
 const terminal = {
   hasSelection: () => selected !== '',
   // As xterm copies: without the blanks at the end.
@@ -35,8 +26,7 @@ const terminal = {
   clearSelection: vi.fn(() => {
     selected = ''
   }),
-  pasteTarget: () => target,
-  paste: vi.fn(),
+  pasteKey: vi.fn(),
   shellPastes: () => powerShell,
   pasteByShell: vi.fn(),
 } satisfies TerminalClipboard
@@ -54,12 +44,11 @@ function start(at: { windows: boolean; mac: boolean; phone: boolean }, bindings:
 beforeEach(() => {
   selected = ''
   powerShell = false
-  target = { agentId: 'a1', run: 1 }
   vi.clearAllMocks()
   __resetKeyFailuresForTest()
   writeText.mockResolvedValue()
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
-  document.body.innerHTML = '<div class="engram-slot-frame" data-slot-id="s1"><div id="holder"><div class="xterm"><textarea></textarea></div></div></div><div data-slot-id="chat"></div>'
+  document.body.innerHTML = '<div class="engram-slot-frame" data-slot-id="s1"><div id="holder"><div class="xterm"><textarea></textarea></div></div></div>'
   registerTerminal(document.getElementById('holder')!, terminal)
   input = document.querySelector('textarea')!
   start(WINDOWS)
@@ -187,85 +176,20 @@ describe('the rows of a platform', () => {
   })
 })
 
-describe("the menu of a terminal's slot", () => {
-  const ctx = (at: Partial<SlotMenuCtx> = {}): SlotMenuCtx => ({ viewId: 'v1', slotId: 's1', agentId: 'a1', ...at })
-  const settled = () => new Promise(resolve => setTimeout(resolve, 0))
-  /** A click on the entry, as the menu runs it. */
-  async function click(id: string, slotId = 's1'): Promise<void> {
-    fireAndForget(id, { viewId: 'v1', slotId, agentId: 'a1' })
-    await settled()
-  }
-
-  it('offers both only where a terminal is shown, each as far as it can do something', () => {
-    const rows = (at: SlotMenuCtx) =>
-      buildSlotMenu('agent', at)
-        .filter(i => i.id.startsWith('terminal.'))
-        .map(i => [i.id, i.enabled?.(at)])
-    expect(rows(ctx())).toEqual([])
-    expect(rows(ctx({ terminal: { selected: false, takesPaste: true } }))).toEqual([['terminal.copy', false], ['terminal.paste', true]])
-    expect(rows(ctx({ terminal: { selected: true, takesPaste: false } }))).toEqual([['terminal.copy', true], ['terminal.paste', false]])
-  })
-
-  it('Copy copies and keeps the selection', async () => {
+describe('who may do what', () => {
+  it.each(['terminal.copy', 'terminal.paste', 'terminal.pasteByShell'])('%s without a key is refused, a person\'s run too, and the reason says how it is run', async id => {
     selected = 'text'
-    await click('terminal.copy')
-    expect(writeText.mock.calls).toEqual([['text']])
-    expect(terminal.clearSelection).not.toHaveBeenCalled()
-  })
-
-  it('Paste hands the text over for whom the terminal showed at the click', async () => {
-    let answer = (_text: string) => {}
-    shell.invoke.mockReturnValue(new Promise(resolve => (answer = resolve)))
-    const pressedFor = target
-    await click('terminal.paste')
-    target = { agentId: 'other', run: 2 }
-    answer('a\nb')
-    await settled()
-    expect(terminal.paste.mock.calls).toEqual([['a\nb', pressedFor]])
-    expect(shell.invoke.mock.calls).toEqual([['plugin:clipboard-manager|read_text']])
-  })
-
-  it('Paste of an empty clipboard goes the same way: a program may read the picture there itself', async () => {
-    shell.invoke.mockRejectedValue('Clipboard is empty')
-    await click('terminal.paste')
-    expect(terminal.paste.mock.calls).toEqual([['', target]])
-    expect(keyFailures()).toEqual([])
-  })
-
-  it('a clipboard that cannot be read is told, and nothing is pasted', async () => {
+    powerShell = true
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    shell.invoke.mockRejectedValue('held by another party')
-    await click('terminal.paste')
-    expect(keyFailures()).toMatchObject([{ key: null, commandId: 'terminal.paste', message: 'the clipboard could not be read' }])
-    expect(terminal.paste).not.toHaveBeenCalled()
+    // As a menu entry or a button would run it.
+    fireAndForget(id, { viewId: 'v1', slotId: 's1', agentId: 'a1' })
+    await vi.waitFor(() => expect(keyFailures()).toHaveLength(1))
+    expect(keyFailures()).toMatchObject([{ key: null, commandId: id, message: `[${id}] runs only from a key pressed in a terminal` }])
+    expect(writeText).not.toHaveBeenCalled()
+    expect(terminal.pasteByShell).not.toHaveBeenCalled()
     warn.mockRestore()
   })
 
-  it('the clipboard is not even read when nobody takes the paste, or the slot shows no terminal any more', async () => {
-    await click('terminal.paste', 'chat')
-    await click('terminal.copy', 'chat')
-    target = null
-    await click('terminal.paste')
-    expect(shell.invoke).not.toHaveBeenCalled()
-    expect(writeText).not.toHaveBeenCalled()
-    expect(keyFailures()).toEqual([])
-  })
-
-  it.each([
-    ['Windows', WINDOWS, ['ctrl+shift+c', 'ctrl+v']],
-    ['Linux', LINUX, ['ctrl+shift+c', 'ctrl+shift+v']],
-  ])('%s: the keys shown are those of VS Code\'s menu', (_name, at, keys) => {
-    start(at)
-    const shown = (user: unknown[] = []) => {
-      const rows = [...defaultKeyRows(), ...judgeUserRows(user).rows]
-      return ['terminal.copy', 'terminal.paste'].map(id => keyForCommand(id, areaChain(input), rows, indexRows(rows)))
-    }
-    expect(shown()).toEqual(keys)
-    expect(shown([{ key: 'ctrl+v', area: 'terminal', command: null }])).toEqual(['ctrl+shift+c', 'ctrl+shift+v'])
-  })
-})
-
-describe('who may do what', () => {
   it.each(['terminal.copy', 'terminal.paste', 'terminal.pasteByShell'])('an agent\'s run of %s is refused with the way it has instead', async id => {
     selected = 'text'
     const context = { human: true, key: { target: input } } as never

@@ -4,7 +4,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { WebglAddon } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
 import { agentClient } from '../../api/clientFactory'
-import { handleKeydown } from '../../commands/keybindings'
+import { commandOfKey, handleKeydown } from '../../commands/keybindings'
 import type { ViewPhase } from '../../api/agentClient'
 import { isPhone } from '../../device/phone'
 import { keepLongPress } from '../../device/terminalLongPress'
@@ -143,12 +143,12 @@ export default function TerminalSlot({ viewId, agentId }: TerminalSlotProps) {
     term.open(containerRef.current)
     const endLongPress = keepLongPress(containerRef.current)
     // ADR-0505: the terminal's keymap entry (the window listener skips `.xterm` targets). Only a keydown is resolved, so keyup and
-    //   keypress go to xterm as they are. A composing keydown goes to xterm too: xterm runs its IME check only after this hook, so
-    //   the hook keeps its own guard although `classifyKeydown` also passes such a key. A consumed key returns false, which stops
-    //   xterm's encoder, and has its default prevented, which stops the keypress and the textarea's `input` event, so it never
-    //   reaches the PTY.
+    //   keypress go to xterm as they are. A composing keydown goes to xterm too, but for the paste keys (`Command.whileComposing`): xterm sends the
+    //   syllable at any other key than 229 and again when the IME ends it, so it would stand twice around the pasted text. A consumed key returns false,
+    //   which stops xterm's encoder, and has its default prevented (but for a `keepsDefault` command), which stops the keypress and the textarea's
+    //   `input` event, so it never reaches the PTY.
     term.attachCustomKeyEventHandler(e => {
-      if (e.type !== 'keydown' || e.isComposing) return true
+      if (e.type !== 'keydown' || (e.isComposing && commandOfKey(e) === null)) return true
       return !handleKeydown(e)
     })
     // ADR-0056: the WebGL renderer is not attached at mount — it moved to the visibility-linked effect (keep-alive hidden tabs keep their Terminal instance, but WebGL seats (browser hard cap 16) go only to visible slots).

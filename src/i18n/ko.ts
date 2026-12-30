@@ -415,7 +415,6 @@ export const ko = {
     copy: '복사',
     copyRefused: '클립보드에 넣지 못했습니다',
     paste: '붙여넣기',
-    pasteUnreadable: '클립보드를 읽지 못했습니다',
     pasteTooLarge: '텍스트가 한도 {limit}MB를 넘습니다',
     pasteByShell: '붙여넣기(PowerShell)',
     pasteTitle: '텍스트 {count}줄을 터미널에 붙여넣으시겠습니까?',

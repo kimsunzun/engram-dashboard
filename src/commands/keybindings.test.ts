@@ -565,6 +565,34 @@ describe('a key the browser answers itself', () => {
   })
 })
 
+describe('a command that runs while an IME composes (whileComposing)', () => {
+  const V: KeyboardEventInit = { key: 'v', code: 'KeyV', keyCode: 86, ctrlKey: true, isComposing: true }
+  beforeEach(() => registerDefaultKeybindings([{ key: 'ctrl+v', area: 'global', command: 'paste' }]))
+
+  it('its key runs it; a command without the word, and a key the IME takes itself, are left to the IME', () => {
+    const [paste, next] = [vi.fn(), vi.fn()]
+    register({ id: 'paste', title: () => 'paste', whileComposing: true, run: paste })
+    register({ id: 'tab.next', title: () => 'next', run: next })
+    install()
+    expect(fire(document.body, { ...V, key: 'Process', keyCode: 229 }).defaultPrevented).toBe(false)
+    expect(fire(document.body, { key: 'Tab', code: 'Tab', keyCode: 9, ctrlKey: true, isComposing: true }).defaultPrevented).toBe(false)
+    expect(fire(document.body, { key: 'Control', code: 'ControlLeft', keyCode: 17, ctrlKey: true, isComposing: true }).defaultPrevented).toBe(false)
+    expect([paste, next].map(run => run.mock.calls.length)).toEqual([0, 0])
+    expect(fire(document.body, V).defaultPrevented).toBe(true)
+    expect(paste).toHaveBeenCalledTimes(1)
+  })
+
+  it('a row above it that takes the key for a command without the word leaves the key to the IME as well', () => {
+    const paste = vi.fn()
+    register({ id: 'paste', title: () => 'paste', whileComposing: true, run: paste })
+    register({ id: 'other', title: () => 'other', run: () => {} })
+    registerDefaultKeybindings([{ key: 'ctrl+v', area: 'global', command: 'other' }])
+    install()
+    expect(fire(document.body, V).defaultPrevented).toBe(false)
+    expect(paste).not.toHaveBeenCalled()
+  })
+})
+
 describe('commandOfKey', () => {
   const keyOn = (target: Element, init: KeyboardEventInit) => {
     const e = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })

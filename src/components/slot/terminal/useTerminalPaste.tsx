@@ -9,6 +9,7 @@ import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
 import type { Terminal } from '@xterm/xterm'
 
 import type { ViewPhase } from '../../../api/agentClient'
+import { isConfirmHidden } from '../../../api/confirmHidden'
 import { reportClickFailure } from '../../../commands/dispatch'
 import { heldKeyIsUnbound } from '../../../commands/keybindings'
 import { isPhone } from '../../../device/phone'
@@ -18,7 +19,14 @@ import { basename } from '../../../util/basename'
 import { useConfirm } from '../../ui/ConfirmDialog'
 import { whenParsed } from '../terminalOutput'
 import { asOneLine, CTRL_V, isNoTyping, PASTE_COMMAND, PASTE_MAX_BYTES, pasteData, pasteRule, tooLargeToPaste, type PasteAction } from './pasteRule'
-import { registerTerminal, type PasteTarget } from './terminals'
+import { registerTerminal } from './terminals'
+
+/** The agent a paste is for, fixed when its text comes: the answer to the question can come when the slot shows something else. */
+interface PasteTarget {
+  agentId: string
+  /** Counts the agents and their incarnations shown in this terminal: a restarted agent is another one. */
+  run: number
+}
 
 /** The program the person chose for the agent; one started inside it is not known here. */
 function runsPowerShell(agentId: string): boolean {
@@ -81,6 +89,7 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
     const container = containerRef.current
     if (!container) return
 
+    /** Whom a paste would reach now; `null` = nobody: the agent is gone, its input is off, or what its program has switched on is not known yet. */
     const pasteTarget = (): PasteTarget | null => {
       const agentId = agentIdRef.current
       if (agentId === null || unavailableRef.current) return null
@@ -112,7 +121,7 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
     dropComposed.current = takeComposed
     const sendWaiting = (): void => {
       const text = takeComposed()
-      // Not as user input: xterm clears the selection on that, and the key or the right click that comes next may be there to copy it.
+      // Not as user input: xterm clears the selection on that, and the key that comes next may be there to copy it; a right press changes no selection.
       if (text !== '') terminalRef.current?.input(text, false)
     }
     /**
@@ -122,6 +131,10 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
     const sendComposed = (): void => {
       if (!composing) sendWaiting()
     }
+    /** What the paste keys pressed under an open composition do, in order, once the IME has finished it. */
+    let afterSyllable: (() => void)[] = []
+    /** A paste key was pressed under an open composition, and its paste event has not come yet. */
+    let pasteKeyComposing = false
     const sentByXterm = terminalRef.current?.onData(data => {
       // Not the same text: xterm may send what was typed before the composition with it.
       if (unsent !== null && data.endsWith(waiting())) unsent = null
@@ -175,10 +188,17 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
     const onPaste = (e: ClipboardEvent): void => {
       e.preventDefault()
       e.stopPropagation()
+      const underSyllable = pasteKeyComposing && composing
+      pasteKeyComposing = false
       // A person who unbound a paste key wants nothing from it, but the browser pastes on it all the same.
       if (heldKeyIsUnbound()) return
-      pasteNow(e.clipboardData?.getData('text/plain') ?? '')
+      const text = e.clipboardData?.getData('text/plain') ?? ''
+      const target = underSyllable ? pasteTarget() : null
+      // The question about several lines does not wait: it takes the focus, and that ends the composition.
+      if (target === null || asks(text, target)) pasteNow(text)
+      else afterSyllable.push(() => paste(text, target))
     }
+    const asks = (text: string, target: PasteTarget): boolean => rule(text, target, false).kind === 'ask' && !isConfirmHidden('terminal-paste')
     const pasteNow = (text: string): void => {
       const target = pasteTarget()
       if (target !== null) paste(text, target)
@@ -205,10 +225,13 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
       if (isNoTyping(text)) {
         field.value = field.value.slice(0, composedFrom)
         pasteNow(text)
-        return
+      } else if (text !== '') {
+        // xterm's first timer sends all that was composed by then.
+        unsent ??= { field, from: composedFrom }
       }
-      // xterm's first timer sends all that was composed by then.
-      if (text !== '') unsent ??= { field, from: composedFrom }
+      const waited = afterSyllable
+      afterSyllable = []
+      waited.forEach(act => act())
     }
     const onKeyDown = (e: KeyboardEvent): void => {
       // Before xterm gets the key: it would send what waits only as far as its last timer saw it. 229 = the IME's key.
@@ -221,7 +244,7 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
       sendComposed()
       beforeRightClick = terminalRef.current?.textarea?.value ?? ''
     }
-    /** xterm has put the selected text in its textarea, for a browser's menu; its timer would send that as typed. The slot's menu does not need it. */
+    /** xterm has put the selected text in its textarea, for the Copy of a browser's menu; its timer would send that as typed. */
     const afterContextMenu = (): void => {
       const field = terminalRef.current?.textarea
       if (field) field.value = beforeRightClick
@@ -240,15 +263,22 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
       hasSelection: () => terminalRef.current?.hasSelection() === true,
       selection: () => terminalRef.current?.getSelection() ?? '',
       clearSelection: () => terminalRef.current?.clearSelection(),
-      pasteTarget,
-      paste,
+      pasteKey: () => {
+        pasteKeyComposing = composing
+      },
       shellPastes: () => {
         const target = pasteTarget()
         return target !== null && rule('', target, true).kind === 'shell'
       },
       pasteByShell: () => {
-        sendComposed()
-        terminalRef.current?.input(CTRL_V)
+        const target = pasteTarget()
+        const press = (): void => {
+          if (target === null || !stillShown(target)) return
+          sendComposed()
+          terminalRef.current?.input(CTRL_V)
+        }
+        if (composing) afterSyllable.push(press)
+        else press()
       },
     })
     return () => {

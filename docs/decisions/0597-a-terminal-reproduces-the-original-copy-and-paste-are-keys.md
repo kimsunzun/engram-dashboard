@@ -11,11 +11,13 @@ ADR-0584 gave a terminal slot's menu Copy and Paste, as VS Code's terminal has. 
 2. **Copy and Paste leave the slot's menu.** A right press still opens Engram's menu, with Engram's own entries only: 「engram 필수기능만 넣으면 될것같은데.」, 「ㅇㅇ 그럼 우클릭은 지금처럼 engram 메뉴로 유지」.
 3. **Copy and paste are keys only**; the keys of ADR-0584 and its rules for a pasted text stay.
 4. What only the menu needed goes: the clipboard plugin and its capability. The page then has no way to read the clipboard but a paste the person makes.
+5. **A paste key pressed while a syllable is still composed is run**: the syllable goes in once, then the text, as a real terminal has it. It is the one exception to ADR-0505 decision 6; a key the IME takes itself stays the IME's. A command asks for it with `whileComposing`. (Claude)
 
 ## Rejected alternatives
 - **Keep the two entries** (VS Code's terminal has them) — rejected directly by the user (decision 2).
 - **A right press copies or pastes at once, without a menu** (Windows Terminal) — the menu holds what Engram needs in every slot; the user chose to keep it.
 - **Drop the question before several lines are pasted** — Windows Terminal has it as well.
+- **Wait for the end of the composition with a time** — measured in headless Edge: the order of the events is enough, and the end of the composition is an event. Grounds: measured.
 
 ## Rationale
 - Windows Terminal has no menu on a right press by default; it copies or pastes (`docs/research/terminal-copy-paste-2026-12-29.md`).

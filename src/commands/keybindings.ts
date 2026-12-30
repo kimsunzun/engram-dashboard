@@ -8,7 +8,7 @@
 
 import { keybindingsClient, type KeybindingsClient, type KeybindingsSnapshot } from '../api/keybindingsClient'
 import { areaChain, isTypingTarget } from '../keymap/areas'
-import { classifyKeydown, isBareModifier, noteKeydown, trackComposition, type CompositionFlag } from '../keymap/keyEvent'
+import { classifyComposingKeydown, classifyKeydown, isBareModifier, noteKeydown, trackComposition, type CompositionFlag } from '../keymap/keyEvent'
 import { resolveKey, type Decision, type FocusedSlot } from '../keymap/resolver'
 import { keymapIndex, userRowsOf } from '../keymap/rows'
 import { currentViewId, useViewStore } from '../store/viewStore'
@@ -78,15 +78,16 @@ function notePress(e: KeyboardEvent): void {
   press = { key: keyOf(e), target: e.target, command: null, spent: pauses.size > 0 && !isEscape(e), unbound: false }
 }
 
-/** `null` = the key is the IME's or has no name in the grammar. */
+/** `null` = the key is the IME's or has no name in the grammar. While an IME composes it is the IME's but for a `whileComposing` command. */
 function decide(e: KeyboardEvent, target: Element | null): Decision | null {
-  const verdict = classifyKeydown(e, composition)
+  const verdict = e.isComposing ? classifyComposingKeydown(e) : classifyKeydown(e, composition)
   if (verdict.kind !== 'key') return null
-  return resolveKey(
+  const decision = resolveKey(
     { chain: areaChain(target), candidates: verdict.candidates, target, repeat: e.repeat },
     keymapIndex(userRowsOf(client.snapshot()).rows),
     focusedSlot,
   )
+  return e.isComposing && !(decision.kind === 'run' && decision.command.whileComposing) ? null : decision
 }
 
 /** The command the key of `e` stands for where it was pressed, for one who only watches keys: it runs nothing. */

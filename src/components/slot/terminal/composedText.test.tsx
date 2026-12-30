@@ -1,10 +1,10 @@
-// What an IME composed goes before a paste made right after it (ADR-0584): xterm sends a finished composition from a timer, and earlier only for a key it gets
-//   itself, not for one the keymap took. The real xterm, opened: its composition, its textarea and its timer. How a browser orders the events of an IME is
-//   measured outside this file.
+// What an IME composed goes before a paste made after it, also when the syllable is still open at the key (ADR-0584): xterm sends a finished composition from
+//   a timer, and earlier only for a key it gets itself, not for one the keymap took. The real xterm, opened: its composition, its textarea and its timer. How a
+//   browser orders the events of an IME is measured outside this file.
 
 import type { Terminal as XTerm } from '@xterm/xterm'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ReplayLiveInfo, ViewPhase } from '../../../api/agentClient'
 
@@ -53,6 +53,12 @@ vi.mock('@xterm/addon-fit', () => ({
   },
 }))
 
+const hidden = vi.hoisted(() => ({ paste: false }))
+vi.mock('../../../api/confirmHidden', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../api/confirmHidden')>()),
+  isConfirmHidden: () => hidden.paste,
+}))
+
 import type { AgentInfo, AgentProfile } from '../../../api/types'
 import { fakeKeybindingsClient } from '../../../api/testing/fakeKeybindingsClient'
 import { installKeybindings } from '../../../commands/keybindings'
@@ -69,6 +75,7 @@ const HAN = '한'
 const GEUL = '글'
 const GEUL_BEGUN = 'ㄱ'
 // hangul-ok-end
+const programOfA = (program: string) => ({ id: 'a', command: { kind: 'Program', program, args: [] } }) as unknown as AgentProfile
 const timers = () => act(() => new Promise(resolve => setTimeout(resolve, 0)))
 const field = () => document.querySelector<HTMLTextAreaElement>('.xterm textarea')!
 let off = () => {}
@@ -77,6 +84,7 @@ let view: ReturnType<typeof render>
 beforeEach(async () => {
   resetModalCloseForTest()
   __resetKeyFailuresForTest()
+  hidden.paste = false
   vi.stubGlobal('ResizeObserver', Observer)
   vi.stubGlobal('IntersectionObserver', Observer)
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }))
@@ -87,12 +95,13 @@ beforeEach(async () => {
   useAgentStore.setState({
     agents: ['a', 'b'].map(id => ({ id, cwd: 'C:/x', status: { type: 'Running' }, cols: 80, rows: 24, epoch: 1 }) as unknown as AgentInfo),
     agentsLoaded: true,
-    profiles: [{ id: 'a', command: { kind: 'Program', program: 'pwsh', args: [] } } as unknown as AgentProfile],
+    profiles: [programOfA('pwsh')],
   })
   view = render(<TerminalSlot viewId="v1" agentId="a" />)
   await act(async () => {})
   replayed(1)
-  await vi.waitFor(() => expect(terminalOf(field())!.pasteTarget()).not.toBeNull())
+  // True only once a paste would reach the agent, whose program is PowerShell.
+  await vi.waitFor(() => expect(terminalOf(field())!.shellPastes()).toBe(true))
   state.sent = []
 })
 afterEach(async () => {
@@ -211,7 +220,7 @@ it('so is one that is still composed when the question takes the focus', async (
   expect(state.sent).toEqual([HAN])
 })
 
-it('nor is a syllable lost by the right click that opens the menu with Paste', async () => {
+it('nor is a syllable lost by the right click that opens the slot\'s menu', async () => {
   await finish(HAN)
   rightClick()
   paste('pasted')
@@ -306,7 +315,7 @@ it.each([
   expect(state.sent).toEqual([HAN])
 })
 
-it('a right click right after a syllable leaves what is selected to the Copy of the menu, and the syllable goes once', async () => {
+it('a right click right after a syllable leaves what is selected, and the syllable goes once', async () => {
   await selectOutput()
   await finish(HAN)
   rightClick()
@@ -363,4 +372,122 @@ it('a syllable that was deleted before xterm sent it does not hide the next one'
   paste('pasted')
   await timers()
   expect(state.sent).toEqual([HAN, 'pasted'])
+})
+
+/** The paste keys pressed while the IME still composes, with their own codes as headless Edge gives them (a key the IME takes itself has 229). */
+const PASTE_KEYS: Record<string, KeyboardEventInit> = {
+  'Ctrl+V': { key: 'v', code: 'KeyV', keyCode: 86, ctrlKey: true },
+  'Ctrl+Shift+V': { key: 'V', code: 'KeyV', keyCode: 86, ctrlKey: true, shiftKey: true },
+  'Shift+Insert': { key: 'Insert', code: 'Insert', keyCode: 45, shiftKey: true },
+}
+/** Presses it; the browser then pastes `text`, unless the page took that from it. */
+function pressComposing(name: string, text: string): void {
+  const e = new KeyboardEvent('keydown', { ...PASTE_KEYS[name], isComposing: true, bubbles: true, cancelable: true })
+  field().dispatchEvent(e)
+  if (!e.defaultPrevented) paste(text)
+}
+
+describe('a paste key while the syllable is still composed', () => {
+  it.each(Object.keys(PASTE_KEYS))('%s: the syllable goes once when the IME has finished it, then the text', async name => {
+    useAgentStore.setState({ profiles: [programOfA('cmd.exe')] })
+    begin(HAN)
+    await timers()
+    pressComposing(name, 'pasted')
+    await timers()
+    // The IME's text is not touched under it, and nothing overtakes it.
+    expect(field().value).toBe(HAN)
+    expect(state.sent).toEqual([])
+    ime('compositionend', HAN)
+    await timers()
+    expect(state.sent).toEqual([HAN, 'pasted'])
+  })
+
+  it('the text goes after the syllable as the IME finished it, not as it stood at the key', async () => {
+    begin(GEUL_BEGUN)
+    await timers()
+    pressComposing('Ctrl+Shift+V', 'pasted')
+    field().value = GEUL
+    ime('compositionupdate', GEUL)
+    ime('compositionend', GEUL)
+    begin(HAN)
+    await timers()
+    expect(state.sent).toEqual([GEUL, 'pasted'])
+    ime('compositionend', HAN)
+    await timers()
+    expect(state.sent).toEqual([GEUL, 'pasted', HAN])
+  })
+
+  it('PowerShell gets the syllable and then the key it answers itself', async () => {
+    begin(HAN)
+    await timers()
+    pressComposing('Ctrl+V', 'pasted')
+    expect(state.sent).toEqual([])
+    ime('compositionend', HAN)
+    await timers()
+    expect(state.sent).toEqual([HAN, '\x16'])
+  })
+
+  it('a syllable that still waits to be sent goes first', async () => {
+    await finish(HAN, true)
+    begin(GEUL)
+    pressComposing('Ctrl+Shift+V', 'pasted')
+    ime('compositionend', GEUL)
+    await timers()
+    expect(state.sent.join('|')).toBe(`${HAN}${GEUL}|pasted`)
+  })
+
+  it('several lines still ask, at once: the question ends the composition, and its answer comes after the syllable', async () => {
+    field().focus()
+    begin(HAN)
+    await timers()
+    // The browser ends a composition before it tells the field that the focus is gone.
+    window.addEventListener('blur', () => ime('compositionend', HAN), { capture: true, once: true })
+    pressComposing('Ctrl+Shift+V', 'a\nb')
+    expect(document.activeElement).toBe(screen.getByTestId('terminal-paste-confirm'))
+    await timers()
+    expect(state.sent).toEqual([HAN])
+    await act(async () => void fireEvent.click(screen.getByTestId('terminal-paste-confirm')))
+    await timers()
+    expect(state.sent).toEqual([HAN, 'a\rb'])
+  })
+
+  it('with that question hidden for good the lines wait for the syllable too', async () => {
+    hidden.paste = true
+    begin(HAN)
+    await timers()
+    pressComposing('Ctrl+Shift+V', 'a\nb')
+    await timers()
+    expect(state.sent).toEqual([])
+    ime('compositionend', HAN)
+    await timers()
+    expect(state.sent).toEqual([HAN, 'a\rb'])
+  })
+
+  it.each([
+    ['the text', 'Ctrl+Shift+V'],
+    ["PowerShell's key", 'Ctrl+V'],
+  ])('%s goes to nobody when the slot shows another agent before the syllable is finished', async (_what, name) => {
+    begin(HAN)
+    await timers()
+    pressComposing(name, 'pasted')
+    view.rerender(<TerminalSlot viewId="v1" agentId="b" />)
+    await act(async () => {})
+    replayed(1)
+    await timers()
+    // The syllable itself is still being typed, now for the agent that is shown.
+    ime('compositionend', '')
+    await timers()
+    expect(state.sent.filter(text => /pasted|\x16/.test(text))).toEqual([])
+  })
+
+  it('a key the IME takes itself stays the IME\'s', async () => {
+    begin(HAN)
+    await timers()
+    const e = new KeyboardEvent('keydown', { ...PASTE_KEYS['Ctrl+V'], key: 'Process', keyCode: 229, isComposing: true, bubbles: true, cancelable: true })
+    field().dispatchEvent(e)
+    expect(e.defaultPrevented).toBe(false)
+    ime('compositionend', HAN)
+    await timers()
+    expect(state.sent).toEqual([HAN])
+  })
 })

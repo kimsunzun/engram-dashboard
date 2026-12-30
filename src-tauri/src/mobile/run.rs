@@ -175,9 +175,6 @@ pub(crate) fn run() {
         .plugin(tauri_plugin_opener::init())
         // The command refusal box (`daemon_client/refusal.rs`) panics without it.
         .plugin(tauri_plugin_dialog::init())
-        // For a terminal's Paste menu, as on a PC.
-        // ADR-0584
-        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(move |app| {
             let started = setup_started.get().ok_or("the start-up did not run")?;
             open_window(app.handle(), started)

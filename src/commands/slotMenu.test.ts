@@ -501,34 +501,6 @@ describe('shape validation — execution item XOR container (ADR-0065, fail-loud
   })
 })
 
-describe('shown — an item the content type alone does not decide (ADR-0584)', () => {
-  const ctx = { viewId: 'v1', slotId: 's1' }
-
-  it('is asked with the open menu\'s ctx; left out, it starts no group and leaves no divider', () => {
-    reg('clip'); reg('c1'); reg('s1')
-    registerSlotMenu('*', [{ commandId: 's1', group: 'slot-ops', order: 10 }])
-    registerSlotMenu('agent', [
-      { commandId: 'c1', group: 'content', order: 10 },
-      { commandId: 'clip', group: 'clipboard', order: 10, shown: c => c.terminal !== undefined },
-    ])
-    const rows = (at?: Parameters<typeof buildSlotMenu>[1]) => buildSlotMenu('agent', at).map(i => [i.id, i.separatorBefore])
-    expect(rows({ ...ctx, terminal: { selected: false, takesPaste: false } })).toEqual([['clip', false], ['c1', true], ['s1', true]])
-    expect(rows(ctx)).toEqual([['c1', false], ['s1', true]])
-    expect(rows()).toEqual(rows(ctx))
-  })
-
-  it('a verdict that throws leaves the item out and says so; the menu is still drawn', () => {
-    reg('broken'); reg('c1')
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    registerSlotMenu('agent', [
-      { commandId: 'broken', group: 'content', order: 5, shown: () => { throw new Error('boom') } },
-      { commandId: 'c1', group: 'content', order: 10 },
-    ])
-    expect(buildSlotMenu('agent', ctx).map(i => i.id)).toEqual(['c1'])
-    expect(error).toHaveBeenCalledWith(expect.stringMatching(/broken/), expect.any(Error))
-  })
-})
-
 describe('checked · enabled — toggle items and disabled items (ADR-0252)', () => {
   it('carries the contribution checked · enabled as the same functions — both top level and submenu children', () => {
     reg('top'); reg('kid'); reg('plain')

@@ -163,9 +163,6 @@ pub(crate) fn run() {
     // Native folder picker — the shell's invoke `os_pick_folder` (`pc/commands/local_os.rs`, ADR-0492) calls it through the Rust API; the webview holds no dialog permission.
     // ★Not a plugin only for folder picking★: the command refusal box (`daemon_client/refusal.rs`) uses it through the Rust API, and `dialog()` panics without this registration — do not remove it even if folder picking goes.
     builder = builder.plugin(tauri_plugin_dialog::init());
-    // The page reads the clipboard for a terminal's Paste menu; `capabilities/clipboard.json` says which windows may.
-    // ADR-0584
-    builder = builder.plugin(tauri_plugin_clipboard_manager::init());
 
     // ADR-0455: kept registered only for `sign_in`'s other-OS path (`platform` answers `Unsupported` there); on Windows it is never called.
     //   Registration ≠ activation: default OFF.
@@ -601,54 +598,6 @@ mod tests {
     fn the_launch_starts_the_daemon_only_when_the_setting_is_on() {
         assert_eq!(launch_daemon_plan(true), LaunchDaemon::Start);
         assert_eq!(launch_daemon_plan(false), LaunchDaemon::AttachOnly);
-    }
-
-    // ADR-0584 decision 7
-    #[test]
-    fn only_the_apps_own_page_in_a_window_with_slots_reads_the_clipboard_and_no_page_does_more() {
-        use tauri::ipc::Origin;
-
-        let mut context: tauri::Context<tauri::Wry> = tauri::generate_context!();
-        let authority = context.runtime_authority_mut();
-        let allowed = |command: &str, window: &str, origin: &Origin| {
-            let command = format!("plugin:clipboard-manager|{command}");
-            authority
-                .resolve_access(&command, window, window, origin)
-                .is_some()
-        };
-        let foreign = Origin::Remote {
-            url: "https://example.com/".parse().expect("a url"),
-        };
-        for window in ["main", "slot-popup-1"] {
-            assert!(allowed("read_text", window, &Origin::Local), "{window}");
-            assert!(!allowed("read_text", window, &foreign), "{window}");
-            for command in [
-                "write_text",
-                "read_image",
-                "write_image",
-                "write_html",
-                "clear",
-            ] {
-                assert!(
-                    !allowed(command, window, &Origin::Local),
-                    "{window} {command}"
-                );
-            }
-        }
-        assert!(!allowed("read_text", "launch-blocked-1", &Origin::Local));
-        // A capability without `platforms` holds on a phone too, whose build this test does not see.
-        let file: serde_json::Value =
-            serde_json::from_str(include_str!("../../capabilities/clipboard.json")).expect("json");
-        assert_eq!(file.get("platforms"), None);
-    }
-
-    #[test]
-    fn the_page_knows_the_words_for_a_clipboard_without_text() {
-        let words = arboard::Error::ContentNotAvailable.to_string();
-        assert!(
-            include_str!("../../../src/lib/readClipboardText.ts").contains(&format!("'{words}'")),
-            "{words}"
-        );
     }
 
     // The setup arms behind the mapping (TrayOnly builds nothing, Build builds inline) are checked by GUI scenes G1 and G9.

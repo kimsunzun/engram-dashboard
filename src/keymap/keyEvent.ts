@@ -188,7 +188,19 @@ export function noteKeydown(flag: CompositionFlag, e: Pick<KeyEventLike, 'isComp
  * 3. any other `229` → pass (it belongs to the IME).
  */
 export function classifyKeydown(e: KeyEventLike, flag: CompositionFlag): KeyVerdict {
-  if (e.isComposing || flag.open) return { kind: 'pass' }
+  return e.isComposing || flag.open ? { kind: 'pass' } : withoutComposition(e)
+}
+
+/**
+ * What a composing key would mean without the composition, for the commands that run then all the same (`Command.whileComposing`). A key the IME takes
+ * itself (`229`) is the IME's.
+ */
+export function classifyComposingKeydown(e: KeyEventLike): KeyVerdict {
+  return e.keyCode === IME_KEYCODE ? { kind: 'pass' } : withoutComposition(e)
+}
+
+/** Rules 2 and 3 of [`classifyKeydown`], and the candidates. */
+function withoutComposition(e: KeyEventLike): KeyVerdict {
   if (e.keyCode === IME_KEYCODE) {
     if (e.ctrlKey || e.altKey || e.metaKey) return fromCode(e)
     // T-275 (docs/tracking.md), decision pending: unmeasured whether an idle Korean IME in WebView2 also reports Escape, Enter, Tab, the

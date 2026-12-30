@@ -1,5 +1,5 @@
-// What a paste into a terminal does with the clipboard's text: the one rule every paste goes through, whatever started it (a key, the slot menu, the
-//   system). Pure: the page's side is `useTerminalPaste.tsx`.
+// What a paste into a terminal does with the clipboard's text: the one rule every paste goes through, whatever started it (a key or the system). Pure: the
+//   page's side is `useTerminalPaste.tsx`.
 // A paste must never run something the person did not expect, so the text is cleaned before anything else, and one of several lines is sent
 //   unasked only to a program that says it takes a paste as one (bracketed paste).
 // ADR-0584

@@ -486,19 +486,4 @@ describe('what the commands see of the terminal', () => {
     document.documentElement.dataset.device = 'phone'
     expect(terminal().shellPastes()).toBe(false)
   })
-
-  it('a text of another way in (the menu) goes the same way, for the agent of the press only', async () => {
-    const view = await mount()
-    const target = terminal().pasteTarget()!
-    act(() => terminal().paste('a\nb', target))
-    await answer('confirm')
-    expect(state.sent).toEqual([[A, 'a\rb']])
-    view.rerender(<TerminalSlot viewId="v1" agentId={B} />)
-    await act(async () => {})
-    await phase('live')
-    state.sent = []
-    act(() => terminal().paste('late', target))
-    expect(state.sent).toEqual([])
-    view.unmount()
-  })
 })

@@ -68,8 +68,7 @@ function actsOn(row: KeyRow, cmd: Command, chain: readonly ChainLink[], target: 
 
 /**
  * The key to show for `commandId` in the place `chain` describes: each key that has a row for the command is resolved against the
- * chain (ignoring `when`) and kept if the row it lands on runs that command, or one whose key is shown for it (`Command.keyShownFor`), on this place's
- * `target` (default rows name no target);
+ * chain (ignoring `when`) and kept if the row it lands on runs that command on this place's `target` (default rows name no target);
  * the first kept wins — deepest area first, user rows latest first, then default rows in declaration order (so `chat.send` shows
  * `Enter`, not `Ctrl+Enter`). `null` = no key runs it there.
  */
@@ -91,9 +90,7 @@ export function keyForCommand(
     for (const row of ordered) {
       // The row the key lands on, not the candidate row: an older row of the same command may be shadowed by one with other args.
       const landed = landingRow(chain, row.key, index)
-      if (landed === null || landed.command === null) continue
-      const same = landed.command === commandId || getCommand(landed.command)?.keyShownFor === commandId
-      if (same && actsOn(landed, cmd, chain, target)) return row.key
+      if (landed?.command === commandId && actsOn(landed, cmd, chain, target)) return row.key
     }
   }
   return null

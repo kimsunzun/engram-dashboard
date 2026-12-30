@@ -476,8 +476,8 @@ pub(crate) fn apply_zoom(window: &WebviewWindow, zoom: Zoom) {
     }
 }
 
-/// Queues one main-thread job: window `label` gets the level its entry in the model has when the job runs, then `then` is called — nothing if the window or its entry is missing. Do not call it holding any lock (on the main thread it runs on the spot).
-/// - Read inside the job, so of two level changes the later one stands whichever job runs last.
+/// Queues one main-thread job: window `label` gets the zoom its entry in the model has when the job runs, then `then` is called — nothing if the window or its entry is missing. Do not call it holding any lock (on the main thread it runs on the spot).
+/// - Read inside the job, so of two zoom changes the later one stands whichever job runs last.
 /// - A path that brings up or places a window already in the model calls it after its own [`apply_zoom`], before the window is held or shown: a zoom set meanwhile found no window yet, or was overwritten by the one that path had copied before. A window that enters the model after its build needs none: its zoom cannot be set earlier, and a new one whose entry gets another zoom than it was built with is told by `WindowHost::apply_zoom`.
 // ADR-0578
 pub(crate) fn queue_model_zoom(

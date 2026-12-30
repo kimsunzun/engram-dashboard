@@ -1,8 +1,8 @@
-// Copy and Paste in the menu of a terminal's slot (ADR-0584 decision 7), from the press on the terminal to the bytes for its agent: the real slot, menu, commands
-//   and paste rule. xterm is not opened (jsdom draws nothing): its input and modes are the real ones, its element and its selection a stand-in.
+// The menu of a terminal's slot (ADR-0597): Engram's own entries and no copy or paste, and what the press that opens it leaves alone - the selection, the
+//   program and the focus. The real slot, menu and commands. xterm is not opened (jsdom draws nothing): its element and its selection are a stand-in.
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { ReplayLiveInfo, ViewPhase } from '../../api/agentClient'
 
@@ -19,13 +19,9 @@ globalThis.IntersectionObserver = Observer as unknown as typeof IntersectionObse
 
 const state = vi.hoisted(() => ({
   selected: '',
-  clipboard: (): Promise<string> => Promise.resolve(''),
+  cleared: 0,
   onState: null as ((s: ViewPhase, info?: ReplayLiveInfo) => void) | null,
   sent: [] as [agent: string, text: string][],
-}))
-vi.mock('@tauri-apps/api/core', async importOriginal => ({
-  ...(await importOriginal<typeof import('@tauri-apps/api/core')>()),
-  invoke: async (command: string) => (command === 'plugin:clipboard-manager|read_text' ? state.clipboard() : undefined),
 }))
 vi.mock('../../api/clientFactory', () => ({
   agentClient: {
@@ -56,6 +52,7 @@ vi.mock('@xterm/xterm', async importActual => {
       }
       hasSelection = () => state.selected !== ''
       getSelection = () => state.selected
+      clearSelection = () => void state.cleared++
     },
   }
 })
@@ -102,10 +99,7 @@ const live = async (): Promise<void> => {
   await settled()
 }
 const input = () => document.querySelector<HTMLTextAreaElement>('.xterm textarea')!
-const row = (id: string) => document.querySelector(`[data-slot-menu-item="${id}"]`)
 const rows = () => [...document.querySelectorAll('[data-slot-menu-item], [data-slot-menu-container]')].map(el => el.getAttribute('data-slot-menu-item') ?? 'container')
-const dimmed = (id: string) => row(id)!.getAttribute('aria-disabled') === 'true'
-const writeText = vi.fn(async (_text: string) => {})
 let off = () => {}
 
 async function open(agentId = 'a'): Promise<ReturnType<typeof render>> {
@@ -119,15 +113,9 @@ function press(): void {
   act(() => input()?.focus())
   fireEvent.contextMenu(input() ?? document.querySelector('[data-slot-id="s1"]')!, { clientX: 5, clientY: 5 })
 }
-async function choose(id: string): Promise<void> {
-  fireEvent.click(row(id)!)
-  await settled()
-}
 
 beforeEach(() => {
-  Object.assign(state, { selected: '', clipboard: async () => 'text', onState: null, sent: [] })
-  writeText.mockClear()
-  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  Object.assign(state, { selected: '', cleared: 0, onState: null, sent: [] })
   const others = defaultKeyRows().filter(r => r.command !== null && !r.command.startsWith('terminal.'))
   __resetDefaultKeybindingsForTest()
   registerDefaultKeybindings(others.map(({ key, area, command, args }) => ({ key, area, command, args }) as DefaultRowInput))
@@ -139,106 +127,49 @@ beforeEach(() => {
 afterEach(() => {
   off()
   cleanup()
-  Reflect.deleteProperty(navigator, 'clipboard')
   vi.unstubAllGlobals()
 })
 
-describe('what the menu offers', () => {
-  it('a terminal: Copy and Paste first, in a group of their own, with their keys', async () => {
-    await open()
-    press()
-    expect(rows().slice(0, 2)).toEqual(['terminal.copy', 'terminal.paste'])
-    const separators = [...screen.getByRole('menu').children].map(el => el.querySelector('[role="separator"]') !== null)
-    expect(separators.slice(0, 3)).toEqual([false, false, true])
-    expect(row('terminal.copy')!.textContent).toBe('CopyCtrl+Shift+C')
-    expect(row('terminal.paste')!.textContent).toBe('PasteCtrl+V')
-  })
-
-  it('a chat and the DOM view of a terminal have neither', async () => {
-    const view = await open('chat')
-    press()
-    expect(screen.getByTestId('rich-slot')).toBeTruthy()
-    expect(rows().filter(id => id.startsWith('terminal.'))).toEqual([])
-    view.unmount()
-    useViewStore.setState({ renderModeOverride: { s1: 'dom' } })
-    render(slot('a'))
-    fireEvent.contextMenu(screen.getByTestId('dom-slot'))
-    expect(rows().length).toBeGreaterThan(0)
-    expect(rows().filter(id => id.startsWith('terminal.'))).toEqual([])
-  })
-
-  it('Copy is dimmed without a selection, Paste while the input is off; each opening looks again', async () => {
-    await open()
-    press()
-    expect([dimmed('terminal.copy'), dimmed('terminal.paste')]).toEqual([true, false])
-    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
-    state.selected = 'x'
-    act(() => useAgentStore.setState({ agents: [{ ...agent('a'), status: { type: 'Exited' } } as unknown as AgentInfo] }))
-    press()
-    expect([dimmed('terminal.copy'), dimmed('terminal.paste')]).toEqual([false, true])
-  })
+it("holds Engram's own entries and nothing that copies or pastes, the same as for a chat, with a selection and without", async () => {
+  const view = await open()
+  press()
+  const without = rows()
+  expect(without).toContain('slot.close')
+  expect(without.filter(id => id.startsWith('terminal.'))).toEqual([])
+  expect(screen.getByRole('menu').textContent).not.toMatch(/Copy|Paste/)
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+  state.selected = 'picked'
+  press()
+  expect(rows()).toEqual(without)
+  view.unmount()
+  await open('chat')
+  press()
+  expect(screen.getByTestId('rich-slot')).toBeTruthy()
+  expect(rows()).toEqual(without)
 })
 
-describe('what the entries do, and the focus after them', () => {
-  it('Copy: the selected text; Esc: nothing. The focus is in the terminal after both', async () => {
-    state.selected = 'picked'
-    await open()
-    press()
-    expect(document.activeElement).not.toBe(input())
-    await choose('terminal.copy')
-    expect(writeText.mock.calls).toEqual([['picked']])
-    expect(document.activeElement).toBe(input())
-    press()
-    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
-    expect(screen.queryByRole('menu')).toBeNull()
-    expect(document.activeElement).toBe(input())
-  })
+it('the press that opens it changes no selection and sends the program nothing; Esc gives the focus back to the terminal', async () => {
+  state.selected = 'picked'
+  await open()
+  press()
+  expect(screen.getByRole('menu')).toBeTruthy()
+  expect(document.activeElement).not.toBe(input())
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+  await settled()
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(document.activeElement).toBe(input())
+  expect(state.cleared).toBe(0)
+  expect(state.sent).toEqual([])
+})
 
-  it('Paste: the clipboard by the paste rule', async () => {
-    state.clipboard = async () => 'ls\x03\n'
-    await open()
-    press()
-    await choose('terminal.paste')
-    expect(state.sent).toEqual([['a', 'ls']])
-    expect(document.activeElement).toBe(input())
-  })
-
-  it('Paste of several lines asks, and the focus comes back after the answer', async () => {
-    state.clipboard = async () => 'a\nb'
-    await open()
-    press()
-    await choose('terminal.paste')
-    expect(state.sent).toEqual([])
-    await act(async () => void fireEvent.click(screen.getByTestId('terminal-paste-confirm')))
-    expect(state.sent).toEqual([['a', 'a\rb']])
-    expect(document.activeElement).toBe(input())
-  })
-
-  it('by a finger the terminal gets the focus from none of it: that would bring the keyboard up', async () => {
-    mainPointer('finger')
-    state.clipboard = async () => 'a\nb'
-    await open()
-    longPress(input().parentElement!)
-    expect(rows().slice(0, 2)).toEqual(['terminal.copy', 'terminal.paste'])
-    await choose('terminal.paste')
-    expect(document.activeElement).not.toBe(input())
-    await act(async () => void fireEvent.click(screen.getByTestId('terminal-paste-confirm')))
-    expect(state.sent).toEqual([['a', 'a\rb']])
-    expect(document.activeElement).not.toBe(input())
-  })
-
-  it('the slot shows another agent when the clipboard is read: nobody gets the text', async () => {
-    let answer = (_text: string) => {}
-    state.clipboard = () => new Promise(resolve => (answer = resolve))
-    const view = await open()
-    press()
-    await choose('terminal.paste')
-    view.rerender(slot('b'))
-    await settled()
-    await live()
-    state.sent = []
-    answer('text')
-    await settled()
-    expect(state.sent).toEqual([])
-  })
+it('by a finger the terminal gets the focus neither with it nor after it: that would bring the keyboard up', async () => {
+  mainPointer('finger')
+  await open()
+  longPress(input().parentElement!)
+  expect(screen.getByRole('menu')).toBeTruthy()
+  expect(document.activeElement).not.toBe(input())
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+  await settled()
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(document.activeElement).not.toBe(input())
 })

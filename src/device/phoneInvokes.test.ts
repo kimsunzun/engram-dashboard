@@ -209,10 +209,7 @@ it('the page calls no invoke a phone does not have, but for the ones dealt with'
   // One of each way a name is written: outright, one of two, a constant, a constant whose name another file has too, through a function of the file.
   const ways = ['switch_tab', 'phone_link_set_pc', 'daemon_connect', 'daemon_ensure', 'tab_drop', 'settings_get', 'keybindings_get', 'reference_graph_open']
   for (const name of ways) expect([...called]).toContain(name)
-  // A command of a plugin: the phone's shell registers that plugin.
-  const plugins = read('src-tauri/src/mobile/run.rs')
-  const ofPlugin = (name: string) => plugins.includes(`tauri_plugin_${/^plugin:([\w-]+)\|/.exec(name)?.[1].replace(/-/g, '_')}::init()`)
-  const missing = [...called].filter(name => !phone.has(name) && !ofPlugin(name)).sort()
+  const missing = [...called].filter(name => !phone.has(name)).sort()
   expect(missing).toEqual(Object.keys(PC_ONLY).sort())
 })
 

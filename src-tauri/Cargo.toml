@@ -59,9 +59,6 @@ tauri-plugin-opener = "2"
 #   (`pc/commands/local_os.rs`, ADR-0492), so the webview is granted no dialog permission. The command-refusal box also uses this plugin's
 #   Rust API (the registration line in `src/pc/run.rs`).
 tauri-plugin-dialog = "2"
-# The page reads the clipboard's text through it for a terminal's Paste menu (`src/lib/readClipboardText.ts`) · `~2.3.3`: 2.4 needs tauri 2.12.
-# ADR-0584
-tauri-plugin-clipboard-manager = "~2.3.3"
 serde = { version = "1", features = ["derive"] }
 uuid = { version = "1.8", features = ["v4", "serde"] }
 # S14 ViewManager: mirrors the layout types to the frontend (ts-rs). ★Exported only from inside src-tauri, not from the
@@ -163,9 +160,6 @@ engram-dashboard-platform = { path = "../crates/engram-dashboard-platform", feat
 #   (CI `shell gate 5` checks the resolved normal graph; the `--all-targets` caveat above applies the same way).
 #   `iroh` = the phone's link (`mobile/link/`), whose tests run in this package's test build on a PC (ADR-0551).
 engram-dashboard-transport = { path = "../crates/engram-dashboard-transport", features = ["test-support", "ws", "iroh"] }
-# The words of its "no text" error, which the page looks for (`src/lib/readClipboardText.ts`) — a test compares the two. Not a new package: the
-#   clipboard plugin reads through it.
-arboard = { version = "3", default-features = false }
 # Temp data folder isolation for the real daemon graceful-stop round-trip test (`tests/stop_smoke.rs` · `#[ignore]`).
 tempfile = "3"
 # feature-only re-declaration — reads the docking golden (`src/layout/bands_golden.json`) bit-exactly. Without this feature serde_json

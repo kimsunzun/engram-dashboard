@@ -1,23 +1,19 @@
 // `terminal.copy` · `terminal.paste` · `terminal.pasteByShell`: the clipboard keys of a terminal, as VS Code has them, and Windows Terminal where VS Code has
-//   none (Ctrl+Insert, Shift+Insert), and Copy and Paste of its slot's menu. Window-only (no `help`): an agent's run is refused, because the clipboard is the
-//   person's and may hold a password.
-// ★From its key `terminal.paste` puts nothing into the terminal itself★: the key is the browser's paste key, and the paste event that follows is taken by the
-//   terminal (`components/slot/terminal/useTerminalPaste.tsx`). So no permission is asked, and keys typed after it arrive after the text. The menu raises no
-//   such event, so from there the command reads the clipboard.
-// ADR-0584
+//   none (Ctrl+Insert, Shift+Insert). Keys only: a run without one is refused, and no menu has them. Window-only (no `help`): an agent's run is refused,
+//   because the clipboard is the person's and may hold a password.
+// ★`terminal.paste` puts nothing into the terminal itself★: the key is the browser's paste key, and the paste event that follows is taken by the terminal
+//   (`components/slot/terminal/useTerminalPaste.tsx`). So no permission is asked, and keys typed after it arrive after the text.
+// ADR-0584 · ADR-0597
 
-import { slotFrame } from '../components/preset/draftClose'
 import { PASTE_COMMAND } from '../components/slot/terminal/pasteRule'
-import { terminalIn, terminalOf, type TerminalClipboard } from '../components/slot/terminal/terminals'
+import { terminalOf, type TerminalClipboard } from '../components/slot/terminal/terminals'
 import { isPhone } from '../device/phone'
 import { t } from '../i18n'
 import { AREA } from '../keymap/areas'
 import { isMacPlatform, isWindowsPlatform } from '../keymap/platform'
 import { registerDefaultKeybindings, type DefaultRowInput } from '../keymap/rows'
 import { copyText } from '../lib/copyText'
-import { readClipboardText } from '../lib/readClipboardText'
-import { CommandFailure, register, type CommandArgs, type KeyContext, type RunContext } from './registry'
-import { registerSlotMenu } from './slotMenu'
+import { CommandFailure, register, type KeyContext, type RunContext } from './registry'
 
 const COPY = 'terminal.copy'
 const PASTE_BY_SHELL = 'terminal.pasteByShell'
@@ -36,18 +32,13 @@ function requirePerson(id: string, context: RunContext | undefined): asserts con
   }
 }
 
-/** The terminal the key was pressed in. */
+/** The terminal the key was pressed in; a run without one is refused, a person's too. */
+// ADR-0597
 function pressedIn(id: string, context: RunContext | undefined): TerminalClipboard {
   requirePerson(id, context)
   const terminal = context.key === undefined ? null : terminalOf(context.key.target)
   if (terminal === null) throw new Error(`[${id}] runs only from a key pressed in a terminal`)
   return terminal
-}
-
-/** The terminal of the slot whose menu was open; `null` = the slot shows another thing by now. */
-function terminalOfMenu(id: string, args: CommandArgs | undefined): TerminalClipboard | null {
-  if (typeof args?.slotId !== 'string') throw new Error(`[${id}] slotId required — it runs only from a key pressed in a terminal and from the menu of its slot`)
-  return terminalIn(slotFrame(args.slotId))
 }
 
 register({
@@ -56,13 +47,10 @@ register({
   category: 'terminal',
   // The repeats of a held Ctrl+C that copied must not interrupt the program.
   oncePerPress: true,
-  requires: ['slotId'],
   // `clear` is the row of Ctrl+C, which is also the program's: without a selection it goes there. Any other key is the app's alone.
   when: ({ args, target }: KeyContext) => args.clear !== true || terminalOf(target)?.hasSelection() === true,
   run: async (args, context) => {
-    requirePerson(COPY, context)
-    const terminal = context.key === undefined ? terminalOfMenu(COPY, args) : pressedIn(COPY, context)
-    if (terminal === null) return
+    const terminal = pressedIn(COPY, context)
     const text = terminal.selection()
     if (text !== '' && !(await copyText(text, COPY))) throw new Error(t('terminal.copyRefused'))
     if (args?.clear === true) terminal.clearSelection()
@@ -74,19 +62,9 @@ register({
   title: () => t('terminal.paste'),
   category: 'terminal',
   noKeyRows: PASTE_KEEPS_ITS_KEYS,
-  requires: ['slotId'],
   keepsDefault: true,
-  run: async (args, context) => {
-    requirePerson(PASTE_COMMAND, context)
-    if (context.key !== undefined) return void pressedIn(PASTE_COMMAND, context)
-    const terminal = terminalOfMenu(PASTE_COMMAND, args)
-    // Before the read: whoever the slot shows when the text is there may be another agent.
-    const target = terminal?.pasteTarget() ?? null
-    if (terminal === null || target === null) return
-    const text = await readClipboardText(PASTE_COMMAND)
-    if (text === null) throw new Error(t('terminal.pasteUnreadable'))
-    terminal.paste(text, target)
-  },
+  whileComposing: true,
+  run: (_args, context) => pressedIn(PASTE_COMMAND, context).pasteKey(),
 })
 
 register({
@@ -94,15 +72,12 @@ register({
   title: () => t('terminal.pasteByShell'),
   category: 'terminal',
   noKeyRows: PASTE_KEEPS_ITS_KEYS,
-  keyShownFor: PASTE_COMMAND,
+  whileComposing: true,
   when: ({ target }: KeyContext) => terminalOf(target)?.shellPastes() === true,
   run: (_args, context) => pressedIn(PASTE_BY_SHELL, context).pasteByShell(),
 })
 
-/**
- * The default rows where the page runs. A phone has the keys of Linux, and Ctrl+V: xterm would send that one to the program, which pastes the PC's clipboard.
- * The menu shows the first row of a command (`keyForCommand`): for Copy the key that keeps the selection too, as in VS Code.
- */
+/** The default rows where the page runs. A phone has the keys of Linux, and Ctrl+V: xterm would send that one to the program, which pastes the PC's clipboard. */
 export function terminalKeyRows(at: { windows: boolean; mac: boolean; phone: boolean }): DefaultRowInput[] {
   const row = (key: string, command: string, args?: { clear: true }): DefaultRowInput => ({ key, area: AREA.terminal, command, ...(args ? { args } : {}) })
   if (at.windows && !at.phone) {
@@ -122,9 +97,3 @@ export function terminalKeyRows(at: { windows: boolean; mac: boolean; phone: boo
 }
 
 registerDefaultKeybindings(terminalKeyRows({ windows: isWindowsPlatform(), mac: isMacPlatform(), phone: isPhone() }))
-
-// VS Code's terminal menu has Copy and Paste at its top, in a group of their own (`terminalMenus.ts`).
-registerSlotMenu('agent', [
-  { commandId: COPY, group: 'clipboard', order: 10, shown: ctx => ctx.terminal !== undefined, enabled: ctx => ctx.terminal?.selected === true },
-  { commandId: PASTE_COMMAND, group: 'clipboard', order: 20, shown: ctx => ctx.terminal !== undefined, enabled: ctx => ctx.terminal?.takesPaste === true },
-])

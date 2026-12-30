@@ -156,10 +156,10 @@ export interface Command {
   // ADR-0584
   keepsDefault?: true
   /**
-   * Another command's id: the key of this one does for the person what that command does, so a menu shows it as that command's key (`keymap/labels.ts`).
+   * Its key also runs it while an IME composes, when every other key is the IME's (`classifyKeydown`); a key the IME takes itself (229) stays the IME's.
+   * ★Only for a command that leaves the composition alone and puts what it does after it★ (`components/slot/terminal/useTerminalPaste.tsx`).
    */
-  // ADR-0584
-  keyShownFor?: string
+  whileComposing?: true
   /**
    * Its key also runs it while a dialog is open, when every other row waits (`handleKeydown`). ★Only for what a person needs to get the window itself
    * back★: a dialog is answered before anything beneath it changes (ADR-0484).
