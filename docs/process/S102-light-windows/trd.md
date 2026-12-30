@@ -1,6 +1,6 @@
 # TRD — "Presets…" and the reference graph in light windows (S102)
 
-Status: draft 2 · 2026-12-30 · canonical ADRs: to be written after the review (changes ADR-0503 d7, ADR-0502 d9 and d10, ADR-0497 d4, ADR-0499 d1, PRD S25 R30; amends ADR-0493 for the graph window, which is chosen outside the shared chooser; keeps ADR-0447, the rest of ADR-0497, ADR-0302 with d9)
+Status: Implemented · 2026-12-30 · canonical ADRs: to be written after the review (changes ADR-0503 d7, ADR-0502 d9 and d10, ADR-0497 d4, ADR-0499 d1, PRD S25 R30; amends ADR-0493 for the graph window, which is chosen outside the shared chooser; keeps ADR-0447, the rest of ADR-0497, ADR-0302 with d9)
 
 ## What to read (and what not)
 

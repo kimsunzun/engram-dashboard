@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="qa-id" content="22c5b5b8dcc83ebf">
+<meta name="qa-id" content="695b08f6e0f75b59">
 <meta name="qa-work" content="프리셋과 참조 그래프를 작은 창으로 열기">
 <meta name="qa-folder" content="engram-dashboard-wt2">
-<meta name="qa-time" content="2026-12-30T10:19:11.995Z">
+<meta name="qa-time" content="2026-12-30T11:27:00.133Z">
 <title>테스트 결과: 작은 창으로 여는 프리셋과 참조 그래프</title>
 <style>
 [hidden]{display:none!important}*{box-sizing:border-box}
@@ -23,7 +23,7 @@ input{flex:1 1 240px;font:inherit;padding:7px 12px;border-radius:8px;border:1px 
 .bar{position:fixed;left:0;right:0;bottom:0;background:#1b1d21;border-top:1px solid var(--line);padding:12px 20px;display:flex;gap:18px;align-items:center;justify-content:center;flex-wrap:wrap}.bar .go{background:var(--acc);border-color:var(--acc);color:#0a1626;font-weight:600}
 </style></head><body><main>
 <h1>테스트 결과: 작은 창으로 여는 프리셋과 참조 그래프</h1>
-<p>주요 항목 7개: <b class="p">통과 6</b>, <b class="f">문제 1</b></p>
+<p>주요 항목 7개: <b class="p">통과 7</b></p>
 <p class="mut">2026-12-30 · 어두운 테마, 화면 배율 150 %, 개발용 빌드</p>
 <section class="it">
   <div class="top"><h2>1. [프리셋…]을 눌렀을 때 에이전트 옆에 뜨는 프리셋 창</h2><span class="st p">통과</span></div>
@@ -94,14 +94,14 @@ input{flex:1 1 240px;font:inherit;padding:7px 12px;border-radius:8px;border:1px 
   <div class="act"><button type="button">확인</button><button type="button" class="n">문제 있음</button><input type="text" placeholder="메모" aria-label="6번 메모"></div>
 </section>
 <section class="it">
-  <div class="top"><h2>7. 창을 열어 둔 채 언어나 에이전트 이름을 바꿨을 때의 창 이름</h2><span class="st f">문제</span></div>
+  <div class="top"><h2>7. 창을 열어 둔 채 언어나 에이전트 이름을 바꿨을 때의 창 이름</h2><span class="st p">통과</span></div>
   <table>
     <tr><th>테스트 순서</th><td><ol><li>프리셋 창과 그래프 창 열기</li><li>언어를 영어로 바꾸기</li><li>에이전트 이름을 바꾸기</li></ol></td></tr>
     <tr><th>기대 결과</th><td>창 안의 제목과 윈도우가 아는 창 이름이 함께 바뀜.</td></tr>
-    <tr><th>실제 결과</th><td>창 안의 제목은 바로 바뀜. 윈도우가 아는 창 이름은 처음 이름 그대로 남음. 창을 닫고 다시 열면 맞게 나옴.</td></tr>
+    <tr><th>실제 결과</th><td>창 안의 제목과 윈도우가 아는 창 이름이 함께 바뀜. 닫고 다시 열어도 맞는 이름으로 뜸.</td></tr>
   </table>
-  <p class="note">화면 없음: 창 안에는 맞는 제목이 보여서 그림으로 드러나지 않습니다. 화면 읽기 프로그램처럼 윈도우가 아는 창 이름을 쓰는 곳에만 영향이 있습니다. 메인 창의 이름은 언어를 바꾸면 함께 바뀝니다.</p>
-  <div class="act"><button type="button">수정</button><button type="button" class="n">보류</button><input type="text" placeholder="메모" aria-label="7번 메모"></div>
+  <p class="note">화면 없음: 윈도우가 아는 창 이름은 창 안에 보이지 않아 값을 읽어서 확인했습니다. 처음 테스트에서는 이 이름이 바뀌지 않아 고친 뒤 다시 테스트했습니다. 실행 막힘 창도 함께 확인했습니다.</p>
+  <div class="act"><button type="button">확인</button><button type="button" class="n">문제 있음</button><input type="text" placeholder="메모" aria-label="7번 메모"></div>
 </section>
 <h3>그 밖의 테스트</h3>
 <table class="list">
