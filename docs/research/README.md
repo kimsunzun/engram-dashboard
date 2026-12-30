@@ -71,6 +71,7 @@ Reports of what was found, kept as evidence for the decisions made from them. **
 
 | Date | Report | Question | Finding |
 |---|---|---|---|
+| 2026-12-30 | [window-size-steps](window-size-steps-2026-12-30.md) | Which default sizes should windows, dialogs, popups and tooltips pick from? | Proposal (unreviewed): tooltip max 320, popup 360, dialog max 480, windows 420 x 520 and 970 x 750; outside systems split between named steps and one range that fits content. |
 | 2026-12-29 | [ending-a-terminal-agent](ending-a-terminal-agent-2026-12-29.md) | How do other apps end a terminal agent: do they type `/exit`? | Almost none: they signal the process or close the terminal, after a question. Typed text can answer an open question, join a draft, or open claude's own dialog. |
 | 2026-12-29 | [claude-http-hooks-in-a-terminal](claude-http-hooks-in-a-terminal-2026-12-29.md) | Do Claude Code's http hooks tell our app that a terminal agent works? | Yes, as advice: start, end and Esc arrive within 0.1 s, with no approval and nothing visible. A turn that starts from a queued prompt or an ended background shell sends no start event; the url takes no variable. |
 | 2026-12-28 | [osc-7501-through-conpty](osc-7501-through-conpty-2026-12-28.md) | Do the working / waiting / idle reports of Claude Code and Codex (OSC 7501) reach our app through ConPTY? | Codex: yes, as it is. Claude: its probe reply is discarded by Windows' ConPTY; an early re-encoded reply or a newer `conpty.dll` worked. Hooks are the fallback. Esc and a permission wait not confirmed live. |

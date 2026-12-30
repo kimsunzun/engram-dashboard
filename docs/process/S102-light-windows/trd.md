@@ -86,6 +86,19 @@ Who is served:
 
 **D15. The person's way to ask.** "Presets…" today goes through `library_screen_command`, which hands on neither the calling window nor a rectangle. New invoke `show_agent_presets {agent, anchor}`, built like `show_launch_blocked`: the calling window comes from Tauri, the rectangle is checked, the focus is a person's. `agentPresets.open` leaves the screen's command list; on the bus it stays the LLM's way to the same function.
 
+**D16. Sizes are picked by name** (user 2026-12-30: 「팝업이나 기타 이런저런 창을 매번 크기를 선택하는게 번거로워 보여서. 기본은 잡혀있는게 좋겠다」, 「툴팁 띄울때 해당 enum? 값 같은걸로 넣으면 통일되잖아」). A caller names a kind of size, never numbers. The numbers stand in one table per side: windows in the shell, what is drawn in the page in `src/components/ui/`. A default, not an order. Added after the review; it moves no boundary.
+
+| Name (proposal) | Size | Used by | Basis (`docs/research/window-size-steps-2026-12-30.md`) |
+|---|---|---|---|
+| `tooltip` | at most 320 wide, wraps | names, short reasons | Windows and Material use 320, most web systems 240 to 288 |
+| `card` | 360 wide, as high as its content | an item's summary | today's detail card; no outside source |
+| `dialog` | 400 wide, as high as its content | questions | today's default; inside Windows 320 to 548 and Material 280 to 560 |
+| `narrow` | 420 x 520 | Presets, Launch blocked | the mocks the user chose from |
+| `normal` | 720 x 500 | windows with tabs | today's pop-out |
+| `large` | 970 x 750 | settings; the reference graph if the user agrees (open, the chosen mock is 960 x 640) | ADR-0587 on the S100 branch |
+
+S102 makes the table for windows and uses `narrow` and `large`. `tooltip` and `card` come with T-391. Existing dialogs keep their widths.
+
 ## S100
 
 `origin/v0.5.0/fix/pc-connection-page` is not in master (2026-12-30) and changes `ports.rs`, `placement.rs`, `popout.rs`, `run.rs`, `AgentList.tsx`. So: the placement and the reading of work areas live in the new files, those five get only the lines they need. When S100 is in master, take its `Display` and `Desk` (`state/landing.rs`) in place of ours.
