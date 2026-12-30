@@ -1,4 +1,4 @@
-# Handoff: S100 is in master; one more bundle from the user's feedback, then back to the two-PC test
+# Handoff: S100 is in master; one more bundle from the user's feedback, then what is left of the network checks
 
 ## Know first
 - The user talks item by item and wants no fix started in between: 「너 스스로해야될때는 괜찮은데 나하고 대면할때는 하던건 다 끝나고 해야지.」 While talking: collect. When the talk is over: one bundle, code → review → QA once. This bundle is agreed (「일단 이정도 묶음 기준으로 작업하면되나?」, answered yes): **the next session may start it at once.**
@@ -11,10 +11,10 @@
 S100 (PC connection page, settings window) is merged into master (dc60b6e12). The feedback on its result page is decided. Next: `docs/process/S100-pc-connection-page/feedback-round.md`, "To do" 1 – 7, as one bundle: a coder on the unfinished commit 89bfe4bb5 (or back to 855f9bbc6), then review (light is enough: page only), QA with GUI, the result page, CI, merge into master (the user left the S100 merge to us, 「머지는 알아서하고」; tell them when it is done).
 
 ## After the bundle
-Back to where this came from: the user's network test with two PCs at home. S100 came out of it (a new ID key locked everything). Rows with `home` in `docs/unverified-tests.md`, S100 and S37. Both PCs need a new build with app and daemon together: PROTOCOL_VERSION is 18 and the peer catalog version 7.
+S100 came out of the user's network test with two PCs at home (a new ID key locked everything). The user says that test is mostly done (2026-12-30 「일단 집에서 네트워크 테스트는 어느정도 됐음」). Told them what is still worth a look by hand, in this order: (1) with a new build on both PCs (app and daemon together: PROTOCOL_VERSION 18, peer catalog version 7) a new ID key with the link on, and a removed PC showing under PCs nearby again; (2) two PCs on different networks: they connect over the relay and come back after a change of network; (3) a real phone. The other `home` rows of `docs/unverified-tests.md` are details; which of them the user has already seen is not known: ask before crossing any off.
 
 ## Repo state (measured 2026-12-30 17:28)
-- I:/Engram/apps/engram-dashboard on v0.5.0/fix/pc-connection-feedback, cut from master dc60b6e12; 6 commits ahead of origin/master, 0 behind; pushed (this handoff's commit comes on top).
+- I:/Engram/apps/engram-dashboard on v0.5.0/fix/pc-connection-feedback, cut from master dc60b6e12; 7 commits ahead of origin/master, 0 behind; pushed (this handoff's commit comes on top).
 - Commits: 59038ff3e Edit… while off (review pending) · 913103e8a T-393 · 8246e561c, 855f9bbc6 ADR-0592 · 89bfe4bb5 **unfinished, 게이트 미통과** · 4b6913fe4 the work list.
 - Untracked: .claude/explain/ (captures of 12-29, a PC name on some; do not commit).
 - I:/Engram (another repository, master): 4 local commits of mine on skills/engram-implement/feedback.md, not pushed.
