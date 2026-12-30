@@ -1,10 +1,14 @@
 // What the lists of the PC connection page share — PCs, phones, those asking to connect, nearby PCs: how long ago, a name from outside, and where the
 //   focus goes when a row leaves with it.
 
-import { useLayoutEffect, useRef, type RefObject } from 'react'
+import { useContext, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 
+import type { PeerStatePc } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStatePc'
+import { GroupOffContext } from '../../../components/ui/groupOff'
+import { SettingsRow } from '../../../components/ui/SettingsParts'
+import { t } from '../../../i18n'
 import { perLanguage } from '../../../i18n/intlLocale'
-import { idEnd, Outside } from './peerUi'
+import { idEnd, OnlineWord, Outside, Sentence } from './peerUi'
 
 // ADR-0373: in the locale of the UI language.
 const relative = perLanguage(locale => new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }))
@@ -23,12 +27,29 @@ export function sectionOf(page: RefObject<HTMLElement | null>, testId: string): 
   return page.current?.querySelector<HTMLElement>(`[data-testid="${testId}"]`) ?? null
 }
 
+/** For an element in the line that says what blocks the page: finds the [Copy] of this PC's ID, which stays when the line goes with the focus; `null` = not there. */
+export function idCopyBeside(el: Element | null): (() => HTMLElement | null) | null {
+  const page = el?.closest(`[data-testid="${STATE_LINE}"]`)?.closest('[data-testid="settings-pc-connection"]')
+  return page ? () => page.querySelector<HTMLElement>(`[data-testid="${ID_COPY}"]`) : null
+}
+export const STATE_LINE = 'pc-state-line'
+export const ID_COPY = 'pc-id-copy'
+/** The button that opens the list of those that ask to connect. */
+export const ASKING_REVIEW = 'pc-asking-review'
+
+/** What a list says when it has no row, dimmed one step — or as the rest of its group, when that is off. */
+export function EmptyRow({ children }: { children: ReactNode }) {
+  const off = useContext(GroupOffContext)
+  return <SettingsRow name={<span className={off ? undefined : 'text-muted'}>{children}</span>} />
+}
+
 /** The colour of the state beside its word, which says it: connected, something to do, not connected. */
 const STATE_DOT = { online: 'var(--status-running)', offline: 'var(--text-muted)' } as Record<string, string | undefined>
 
 export function StateDot({ online }: { online: string }) {
   return (
-    <span aria-hidden="true" className="mr-[7px] inline-block size-2 rounded-full" style={{ background: STATE_DOT[online] ?? 'var(--status-blocked)' }} />
+    // The look makes the dot of this colour, dimmed in a row that is off (`uiParts.css`).
+    <span aria-hidden="true" className="ui-state-dot" style={{ color: STATE_DOT[online] ?? 'var(--status-blocked)' }} />
   )
 }
 
@@ -47,9 +68,34 @@ export function useLostFocus(lost: () => void): RefObject<HTMLSpanElement | null
   return inRow
 }
 
-/** A name a PC announces, else its ID end — unauthenticated, so the line under it always has the ID end. */
+/** A name a PC announces, else its ID end — unauthenticated, so the line under a name always has the ID end ([`announcedLine`]). */
 export function AnnouncedName({ name, id }: { name: string | null; id: string }) {
   return name !== null ? <Outside>{name}</Outside> : <Outside mono>{idEnd(id)}</Outside>
+}
+
+/** The second line of a row under an [`AnnouncedName`]: `line` with the ID end, `short` where that is the title already. */
+export function announcedLine(row: { name: string | null; id: string }, line: (end: string) => string, short: () => string): string {
+  return row.name !== null ? line(endOf(row.id)) : short()
+}
+
+/** One state for a listed PC: the page's words for connected, waiting for the other PC and disconnected, the daemon's words for the rest. */
+export function PcState({ pc }: { pc: PeerStatePc }) {
+  switch (pc.online) {
+    case 'online':
+      return <>{t('pcLink.stateConnected')}</>
+    case 'refused':
+      return <Sentence text={t('pcLink.stateRequested', { name: '{name}' })} values={{ name: pc.name }} />
+    case 'offline':
+      return <>{disconnected(pc.last_connected_ms)}</>
+    default:
+      return <OnlineWord word={pc.online} />
+  }
+}
+
+/** "Disconnected", with when it was last connected where that is known. */
+export function disconnected(lastConnectedMs: number | null): string {
+  const word = t('pcLink.stateDisconnected')
+  return lastConnectedMs === null ? word : `${word} · ${t('pcLink.lastConnected', { when: ago(lastConnectedMs) })}`
 }
 
 /** The ID end in a sentence that calls it that. */

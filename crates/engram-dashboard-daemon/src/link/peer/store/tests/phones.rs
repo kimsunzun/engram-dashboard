@@ -206,8 +206,11 @@ fn accepting_takes_only_the_list_that_was_shown() {
         },
     };
     store.add_phone(phone(9, "pixel")).unwrap();
-    // The list fails its check under the new key and waits, with the phone on it.
-    store.regenerate().unwrap();
+    drop(store);
+    edit_body(&list_path(dir.path(), ACCOUNT_X, MACHINE_1), |body| {
+        body.replace("\"home\"", "\"house\"")
+    });
+    let mut store = open(dir.path(), ACCOUNT_X, MACHINE_1, &os);
     let waiting = store.list_to_accept().expect("it waits");
     assert_eq!(waiting.list.phones, [phone(9, "pixel")]);
     let access_shown_on = {

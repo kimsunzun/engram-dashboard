@@ -11,7 +11,7 @@ import { SendButton } from '../../../components/ui/SendButton'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { phoneNameError } from './pcName'
-import { NoticeLine, peerCall, Sentence } from './peerUi'
+import { DialogLine, peerCall, refusedAt, Sentence } from './peerUi'
 import { useDialogSubmit } from './useDialogSubmit'
 
 export function RenamePhoneDialog({ id, state, onClose }: { id: string; state: PeerState; onClose: () => void }) {
@@ -39,12 +39,18 @@ export function RenamePhoneDialog({ id, state, onClose }: { id: string; state: P
         : () => peerCall('phoneRename', () => runAsHuman('phones.rename', { id, name })),
     onClose,
   })
+  const refused = refusedAt(save.notice)
+  const refusedName = refused?.field === 'name' ? refused.words : null
 
   return (
     <Dialog
       testId="phone-rename-overlay"
       title={<Sentence text={t('phones.renameTitle', { name: '{name}' })} values={{ name: lastName.current }} />}
       maxWidth={440}
+      // Gone while another dialog stood over this one, where the focus could not be placed.
+      onTopAgain={() => {
+        if (gone) closeButton.current?.focus()
+      }}
       {...save.dialog}
       actions={
         <>
@@ -60,10 +66,10 @@ export function RenamePhoneDialog({ id, state, onClose }: { id: string; state: P
           ref={nameField}
           testId="phone-rename-name"
           label={t('pcLink.name')}
-          help={t('phones.nameHelp')}
+          help={refusedName === null && t('phones.nameHelp')}
           readOnly={gone || save.waiting}
           value={nameText}
-          error={!gone && nameError !== null && t(nameError)}
+          error={!gone && (nameError !== null ? t(nameError) : refusedName)}
           onChange={e => {
             setNameText(e.target.value)
             save.clearNotice()
@@ -75,7 +81,7 @@ export function RenamePhoneDialog({ id, state, onClose }: { id: string; state: P
           {t('phones.gone')}
         </p>
       )}
-      <NoticeLine notice={save.notice} />
+      <DialogLine notice={refusedName !== null ? undefined : save.notice} />
     </Dialog>
   )
 }

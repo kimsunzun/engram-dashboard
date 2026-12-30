@@ -261,13 +261,16 @@ function rowIdOf(el: Element): string | undefined {
   return row?.agentRow ?? row?.remoteAgentRow ?? row?.pcRow ?? row?.pcMore
 }
 
+/** Between the parts of a row. */
+const ROW_GAP_PX = 6
+
 /** The layout every row shares; `depth` = levels of indent. No background or fixed colour here: it would beat the selected look. */
 function rowStyle({ node, style, tree }: NodeRendererProps<TreeRow>, depth: number): CSSProperties {
   return {
     ...style, // react-arborist's own; its indent is replaced by paddingLeft below.
     display: 'flex',
     alignItems: 'center',
-    gap: '6px',
+    gap: `${ROW_GAP_PX}px`,
     paddingLeft: `${4 + depth * INDENT}px`,
     paddingRight: '10px',
     fontFamily: 'var(--font-ui)',
@@ -282,6 +285,22 @@ const TOGGLE_STYLE: CSSProperties = { width: '10px', flexShrink: 0, textAlign: '
 
 /** A name cut with an ellipsis; paddingRight = room for italic overhang. */
 const NAME_STYLE: CSSProperties = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', paddingRight: '2px' }
+
+/**
+ * "Starting…" after a name: it gets only what the name leaves, so a narrow tree cuts the word first and the name keeps the width it had without it
+ * (T-383). The gap before it is part of what is cut: the margin takes back the row's own, the indent stands for it.
+ */
+const CUE_STYLE: CSSProperties = {
+  flex: '1 1 0px',
+  minWidth: 0,
+  marginLeft: `${-ROW_GAP_PX}px`,
+  textIndent: `${ROW_GAP_PX}px`,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+  color: 'var(--text-muted)',
+  fontSize: '10px',
+}
 
 /** A failure in words at the row's end, cut to the row — only where the main pointer is a finger (`RowFailure`). */
 const ROW_ERROR_STYLE: CSSProperties = {
@@ -627,13 +646,6 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
           <TriangleAlert size={12} />
         </span>
       )}
-      {/* PRD OD8: the cue is ⟳ "Starting…" on the row, in words beside the symbol. */}
-      {phase === 'starting' && (
-        // aria-hidden: the symbol's accessible name already says it — read once, not twice.
-        <span data-agent-cue="starting" aria-hidden="true" style={{ color: 'var(--text-muted)', fontSize: '10px', flexShrink: 0 }}>
-          {t('agentTree.starting')}
-        </span>
-      )}
       {/* cwd is not shown (title only). */}
       {editing ? (
         <input
@@ -664,9 +676,16 @@ function AgentRowView({ data, ...props }: NodeRendererProps<TreeRow> & { data: A
       ) : (
         <span
           data-agent-name="1"
-          style={{ ...NAME_STYLE, flex: 1 }}
+          style={{ ...NAME_STYLE, flex: phase === 'starting' ? '0 1 auto' : 1 }}
         >
           {treeDisplayName(data)}
+        </span>
+      )}
+      {/* PRD OD8: the cue is ⟳ "Starting…" on the row, the word right after the name. */}
+      {phase === 'starting' && (
+        // aria-hidden: the symbol's accessible name already says it — read once, not twice. Beside the name field it keeps its own width.
+        <span data-agent-cue="starting" aria-hidden="true" style={editing ? { ...CUE_STYLE, flex: 'none' } : CUE_STYLE}>
+          {t('agentTree.starting')}
         </span>
       )}
       {failures.length > 0 && (

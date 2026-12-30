@@ -14,7 +14,7 @@ import { SendButton } from '../../../components/ui/SendButton'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { phoneNameError } from './pcName'
-import { groupId, NoticeLine, Outside, peerCall } from './peerUi'
+import { DialogLine, groupId, Outside, peerCall, refusedAt } from './peerUi'
 import { useDialogSubmit } from './useDialogSubmit'
 
 export function AddPhoneDialog({ id, state, onClose }: { id: string; state: PeerState; onClose: () => void }) {
@@ -36,6 +36,8 @@ export function AddPhoneDialog({ id, state, onClose }: { id: string; state: Peer
     send: nameError !== null ? null : () => peerCall('phoneAdd', () => runAsHuman('phones.add', { id, name: name === '' ? id.slice(-8) : name })),
     onClose,
   })
+  const refused = refusedAt(add.notice)
+  const refusedName = refused?.field === 'name' ? refused.words : null
 
   return (
     <Dialog
@@ -60,17 +62,17 @@ export function AddPhoneDialog({ id, state, onClose }: { id: string; state: Peer
         ref={nameField}
         testId="phone-add-name"
         label={t('pcLink.name')}
-        help={t('phones.nameHelp')}
+        help={refusedName === null && t('phones.nameHelp')}
         placeholder={id.slice(-8)}
         readOnly={add.waiting}
         value={nameText}
-        error={nameError !== null && t(nameError)}
+        error={nameError !== null ? t(nameError) : refusedName}
         onChange={e => {
           setNameText(e.target.value)
           add.clearNotice()
         }}
       />
-      <NoticeLine notice={add.notice} />
+      <DialogLine notice={refusedName !== null ? undefined : add.notice} />
     </Dialog>
   )
 }

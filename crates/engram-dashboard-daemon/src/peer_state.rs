@@ -17,7 +17,7 @@
 //!   dialog would open on the PC (ADR-0553). Every change of that answer calls the source's
 //!   `route_changed` (outside this module's lock), so the seam reroutes at once — the last subscribed connection that drops sends the
 //!   open questions to the dialog. ★No debounce on a drop★ (the default kept): a short shell reconnect sends a due question to the dialog
-//!   at once, and back in the app it waits out its kind's clock (ADR-0468 decision 5 accepts that wait for an app quit). A debounce would
+//!   at once, and back in the app a set of questions that was cut short begins anew (`ask_user` head). A debounce would
 //!   sit in [`PeerStateHub::detach`], delaying the drop's reroute.
 //!
 //! Locks: one short mutex over the per-connection entries. Nothing is built, sent or called back under it; [`AppRoute::takes_questions`]

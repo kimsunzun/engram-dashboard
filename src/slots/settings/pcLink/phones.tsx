@@ -1,17 +1,19 @@
 // The Phones group of the PC connection page (ADR-0552): the switch, and the phones that may connect. ★How a phone comes onto the list is not here★ —
-//   its request stands at the top of the page (`knocks.tsx`), and [Add] there opens `AddPhoneDialog.tsx`.
+//   it is among those that ask (`knocks.tsx`), and [Add] there opens `AddPhoneDialog.tsx`.
 
 import { useState, type ReactNode, type RefObject } from 'react'
 
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { PeerStatePhone } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStatePhone'
+import { OneCellText } from '../../../components/ui/OneCellText'
 import { RowMenu } from '../../../components/ui/RowMenu'
 import { SettingsGroup, SettingsRow } from '../../../components/ui/SettingsParts'
 import { t } from '../../../i18n'
+import { useBlocked } from './pageBlock'
 import type { PcDialogRequest } from './PcDialogs'
 import { Outside } from './peerUi'
 import { PHONE_REMOVAL, RemovableRows, RemovalNotice, type RemovalLine, type RowRemoval } from './removal'
-import { ago, StateDot, useLostFocus } from './rowParts'
+import { disconnected, EmptyRow, StateDot, useLostFocus } from './rowParts'
 
 export function PhonesSection({
   state,
@@ -29,11 +31,13 @@ export function PhonesSection({
   accessNotSaved: boolean
 }) {
   const [line, setLine] = useState<RemovalLine | undefined>(undefined)
+  const blocked = useBlocked()
   const phones = state.phones ?? []
   return (
     <SettingsGroup
       title={t('phones.title')}
       testId="phones"
+      off={blocked}
       note={
         <>
           {accessNotSaved && (
@@ -42,19 +46,28 @@ export function PhonesSection({
             </div>
           )}
           <div data-testid="phones-line">
-            <RemovalNotice what={PHONE_REMOVAL} line={line} />
+            <RemovalNotice what={PHONE_REMOVAL} line={line} forget={() => setLine(undefined)} />
           </div>
         </>
       }
     >
       {access}
-      {phones.length === 0 && <SettingsRow name={<span className="text-muted">{t('phones.none')}</span>} />}
+      {phones.length === 0 && <EmptyRow>{t('phones.none')}</EmptyRow>}
       <RemovableRows what={PHONE_REMOVAL} entries={phones} page={page} showLine={setLine}>
         {(phone, removal) => (
           <PhoneRow key={phone.id} phone={phone} onRename={() => openDialog({ kind: 'renamePhone', id: phone.id })} removal={removal} />
         )}
       </RemovableRows>
     </SettingsGroup>
+  )
+}
+
+function stateLine(online: string, text: string): ReactNode {
+  return (
+    <>
+      <StateDot online={online} />
+      <span data-online={online}>{text}</span>
+    </>
   )
 }
 
@@ -70,13 +83,11 @@ function PhoneRow({ phone, onRename, removal }: { phone: PeerStatePhone; onRenam
         </span>
       }
       description={
-        <>
-          <StateDot online={online} />
-          <span data-online={online}>
-            {phone.connected ? t('pcLink.stateConnected') : t('pcLink.stateDisconnected')}
-            {!phone.connected && phone.last_connected_ms !== null && ` · ${t('pcLink.lastConnected', { when: ago(phone.last_connected_ms) })}`}
-          </span>
-        </>
+        <OneCellText
+          texts={{ online: stateLine('online', t('pcLink.stateConnected')), offline: stateLine('offline', disconnected(phone.last_connected_ms)) }}
+          shown={online}
+          testId="phone-state"
+        />
       }
       control={
         <RowMenu

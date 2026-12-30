@@ -1,6 +1,6 @@
 //! Tauri adapter of the window chrome — holds [`book::ChromeBook`] under a leaf lock and applies it to the OS window (TRD S26-window-chrome §2-2 · §4-4 · §5-1 · §7-7): the OS window title · the web-reported minimum window size (OS minimum size · widen-and-pull-in on opening and when the minimum width grows).
 //! The title's source of truth is the tab notification payload (`title` · `version` of `layout::apply::WindowTabsPayload`); the notification port's Tauri implementation (`commands::layout::TauriEvents`) hands it to the shell surface after the emit, and the PC's (`crate::pc::surface`) calls [`push_title`] — notifications are outside the layout lock, so several threads may see their order reversed; one main-thread line + the ledger's version comparison discards an old version.
-//! The minimum size's source of truth is the web (policy constants live in the screen — precedent ADR-0227). Reports (invoke `report_window_min_width` → [`report_min_size`]) · the opening mark ([`mark_opening`]) · the lift before a new place ([`lift_min`]) · size changes ([`on_resized`]) all look at the ledger and apply inside a single main-thread job — what is applied and when is in the `book` head.
+//! The minimum size's source of truth is the web (policy constants live in the screen — precedent ADR-0227). Reports (invoke `report_window_min_width` → [`report_min_size`]) · the opening mark ([`mark_opening`]) · the lift before a new place ([`lift_min`]) · size changes ([`on_resized`]) · moves ([`on_moved`]) all look at the ledger and apply inside a single main-thread job — what is applied and when is in the `book` head.
 
 mod book;
 
@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use engram_dashboard_base::sync;
 use tauri::{AppHandle, LogicalSize, Manager, Window};
 
-use crate::layout::WindowTabsPayload;
+use crate::layout::{LayoutState, WindowBounds, WindowTabsPayload};
 use crate::pc::windows::placement;
 use crate::state::landing::{self, MonitorArea};
 
@@ -61,7 +61,7 @@ pub(crate) fn mark_opening(app: &AppHandle, label: &str) {
         // The size state is read outside the ledger lock (a leaf lock — no OS call while holding it).
         let frame = frame_state(&window);
         let plan = sync::lock(&state.0).mark_opening(&owned, frame);
-        book::apply_min(&state.0, &owned, plan, &window);
+        apply(&state, &owned, plan, &window);
     });
     if let Err(e) = queued {
         tracing::warn!(
@@ -93,12 +93,12 @@ pub(crate) fn report_min_size(
         tracing::debug!(label, width, height, "minimum window size report changed");
     }
     if let Some(window) = window {
-        book::apply_min(&state.0, label, report.plan, &window);
+        apply(&state, label, report.plan, &window);
     }
     Ok(())
 }
 
-/// The window's size changed (`WindowEvent::Resized` — main thread): if it returned to normal size from maximize · minimize · full screen and the recorded minimum has not been applied to the OS, apply it, widening and pulling in first if its width grew meanwhile (`book::ChromeBook::on_frame`). Do not call it holding any lock.
+/// The window's size changed (`WindowEvent::Resized` — main thread): if it returned to normal size from maximize · minimize · full screen and the recorded minimum has not been applied to the OS, apply it, widening and pulling in first if its width grew meanwhile (`book::ChromeBook::on_frame`). A window can also get to another work area by it ([`on_moved`]). Do not call it holding any lock.
 // ADR-0303
 pub(crate) fn on_resized(window: &Window) {
     let Some(state) = window.app_handle().try_state::<ChromeState>() else {
@@ -107,7 +107,31 @@ pub(crate) fn on_resized(window: &Window) {
     let label = window.label();
     let frame = frame_state(window);
     let plan = sync::lock(&state.0).on_frame(label, frame);
-    book::apply_min(&state.0, label, plan, window);
+    apply(&state, label, plan, window);
+    on_moved(window);
+}
+
+/// The window's place changed (`WindowEvent::Moved` — main thread): the minimum of a settings window is cut again if it is on another work area now (`book::cut_again`). Do not call it holding any lock.
+/// A maximize onto another monitor passes here once at normal state, before its marker is set; what the size watch makes of that read is undone (`crate::layout::settings_window`). [unverified — GUI] the setter in between leaves the window maximized (same size, tao 0.35.3 source reading).
+// ADR-0587
+pub(crate) fn on_moved(window: &Window) {
+    let Some(state) = window.app_handle().try_state::<ChromeState>() else {
+        return;
+    };
+    let label = window.label();
+    let plan = book::cut_again(&state.0, label, frame_state(window), window);
+    apply(&state, label, plan, window);
+}
+
+// The size the plan gives is the shell's, not a person's.
+// ADR-0587
+fn apply(state: &ChromeState, label: &str, plan: book::MinPlan, window: &Window) {
+    if plan == book::MinPlan::default() {
+        return;
+    }
+    placement::sized_by_shell(window.app_handle(), label, || {
+        book::apply_min(&state.0, label, plan, window)
+    });
 }
 
 /// Just before the shell applies a new normal place to window `label`, which it does not rebuild — lift the applied OS minimum size and raise the opening mark (lifted only at normal size — `book::ChromeBook::lift_min`). After applying the place call [`mark_opening`] — that job widens, pulls in and re-applies. Used now by main in runtime copy acceptance (`pc::windows::placement::TauriRestoreWindows::place_main` — a rebuilt window is new, so nothing to lift).
@@ -163,31 +187,66 @@ fn frame_state(window: &Window) -> book::FrameState {
     }
 }
 
-impl book::MinWindow for Window {
-    // Normal place = physical outer position · logical inner size (`state::landing` head). Work area = that of the monitor the window sits on (a hidden window uses the nearest) · scale = that window's scale (what unfolds a logical width to physical — as tao's size setter). Outer width − inner width = the invisible resize border that remains even with the OS frame removed (tao 0.35.3 `calculate_insets_for_dpi`).
-    fn widen_to(&self, min_w: u32) -> Result<bool, String> {
-        let scale = self.scale_factor().map_err(|e| e.to_string())?;
-        let at = self.outer_position().map_err(|e| e.to_string())?;
-        let inner = self.inner_size().map_err(|e| e.to_string())?;
-        let outer = self.outer_size().map_err(|e| e.to_string())?;
-        let bounds = landing::saved_bounds(at.x, at.y, inner.width, inner.height, scale)
-            .ok_or_else(|| {
-                format!("window size read as an unusable value ({inner:?} · scale {scale})")
-            })?;
-        let monitor = self
-            .current_monitor()
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "could not read the monitor the window sits on".to_owned())?;
-        let work = monitor.work_area();
-        let area = MonitorArea {
+// What fitting a window to a minimum needs: its normal place, the work area it is on with the window's scale, and outer − inner width and height (physical).
+struct Fitting {
+    bounds: WindowBounds,
+    work: MonitorArea,
+    frame: (f64, f64),
+}
+
+fn fitting(window: &Window) -> Result<Fitting, String> {
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    let at = window.outer_position().map_err(|e| e.to_string())?;
+    let inner = window.inner_size().map_err(|e| e.to_string())?;
+    let outer = window.outer_size().map_err(|e| e.to_string())?;
+    let bounds =
+        landing::saved_bounds(at.x, at.y, inner.width, inner.height, scale).ok_or_else(|| {
+            format!("window size read as an unusable value ({inner:?} · scale {scale})")
+        })?;
+    let monitor = window
+        .current_monitor()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "could not read the monitor the window sits on".to_owned())?;
+    let work = monitor.work_area();
+    Ok(Fitting {
+        bounds,
+        work: MonitorArea {
             x: work.position.x,
             y: work.position.y,
             w: work.size.width,
             h: work.size.height,
             scale,
+        },
+        frame: (
+            f64::from(outer.width.saturating_sub(inner.width)),
+            f64::from(outer.height.saturating_sub(inner.height)),
+        ),
+    })
+}
+
+fn is_settings_window(window: &Window) -> bool {
+    window
+        .app_handle()
+        .try_state::<LayoutState>()
+        .is_some_and(|layout| sync::lock(&layout.0).is_settings_window(window.label()))
+}
+
+impl book::MinWindow for Window {
+    // Normal place = physical outer position · logical inner size (`state::landing` head). Work area = that of the monitor the window sits on (a hidden window uses the nearest) · scale = that window's scale (what unfolds a logical width to physical — as tao's size setter). Outer width − inner width = the invisible resize border that remains even with the OS frame removed (tao 0.35.3 `calculate_insets_for_dpi`).
+    // ADR-0587: a settings window grows in height too, to a minimum cut to its work area.
+    fn widen_to(&self, min: book::MinSize) -> Result<bool, String> {
+        let Fitting {
+            bounds,
+            work,
+            frame,
+        } = fitting(self)?;
+        let fitted = if is_settings_window(self) {
+            let min =
+                landing::settings_min((f64::from(min.width), f64::from(min.height)), work, frame);
+            landing::fit_settings_min(bounds, min, work, frame)
+        } else {
+            landing::fit_min_width(bounds, f64::from(min.width), work, frame.0)
         };
-        let frame = f64::from(outer.width.saturating_sub(inner.width));
-        let fitted = landing::fit_min_width(bounds, f64::from(min_w), area, frame);
         if fitted == bounds {
             return Ok(false);
         }
@@ -197,16 +256,30 @@ impl book::MinWindow for Window {
             label = self.label(),
             from = ?bounds,
             to = ?fitted,
-            work = ?area,
-            frame,
+            ?work,
+            ?frame,
             "widen and pull in"
         );
         // Apply the position only when the position changes — widening only the size leaves the left edge as is (the size setter leaves the position and changes only the size).
-        let pos = (fitted.x() != bounds.x())
+        let pos = ((fitted.x(), fitted.y()) != (bounds.x(), bounds.y()))
             .then(|| (fitted.x().round() as i32, fitted.y().round() as i32));
         placement::move_steps(self, pos, Some((fitted.w(), fitted.h())))
             .map_err(|failed| format!("{:?}: {}", failed.step, failed.error))?;
         Ok(true)
+    }
+
+    // ADR-0587
+    fn cut(&self, min: book::MinSize) -> Result<book::MinSize, String> {
+        if !is_settings_window(self) {
+            return Ok(min);
+        }
+        let Fitting { work, frame, .. } = fitting(self)?;
+        let (width, height) =
+            landing::settings_min((f64::from(min.width), f64::from(min.height)), work, frame);
+        Ok(book::MinSize {
+            width: width.floor() as u32,
+            height: height.floor() as u32,
+        })
     }
 
     // Add the invisible border (outer − inner) to the setter's argument — tao's minimum tracking size leaves it out, so the inner area shrinks that much more (the reason for `book::os_min_size`). Called only for normal-size windows (`book` head), so the measured difference is that window's border.

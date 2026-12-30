@@ -185,10 +185,6 @@ function drawnPairs(theme: Theme): Pair[] {
   check(3, root, ['--tab-text-inactive'], { 'hovered tab-bar button': over(colour(root, '--tab-button-hover-bg'), tabBar) })
   check(4.5, root, ['--caption-close-hover-fg'], { 'hovered close button': colour(root, '--caption-close-hover-bg') })
 
-  // The requests card of the PC page (`PcConnectionTab.tsx`).
-  const requests = over(parseColor(`color-mix(in srgb, ${root.get('--status-blocked')} 12%, transparent)`), page)
-  check(4.5, root, ['--text', '--text-muted', '--status-danger'], { 'requests card': requests })
-
   // Reference graph: a node, its problem badge, the problem banner.
   const node = colour(root, '--graph-node-bg')
   check(4.5, root, [...root.keys()].filter(name => name.startsWith('--graph-kind-')), { 'graph node': node })
@@ -339,6 +335,29 @@ describe('index.css', () => {
       return !new RegExp(`(?<![\\w-])${utility}|var\\(${name}\\)`).test(used)
     })
     expect(unused).toEqual([])
+  })
+})
+
+// ADR-0588
+describe('the ring of the focused slot', () => {
+  it.each(THEMES)('%s: one of its lines is seen (3:1) on the page, on a terminal and on the codex panel, and its outer one is the field line', theme => {
+    const root = rootOf(theme)
+    const lines = root
+      .get('--slot-focus-ring')!
+      .split(/, (?=inset)/)
+      .map(line => /^inset 0 0 0 (\d)px (.+)$/.exec(line)!)
+      .map(([, width, line]) => ({ width, colour: parseColor(line) }))
+    expect(lines.map(line => line.width)).toEqual(theme === 'e-ink' ? ['1', '2'] : ['1'])
+    expect(lines[0].colour).toEqual(colour(root, '--grey-field-line'))
+    const tint = theme === 'e-ink' ? ":root[data-theme='e-ink'] .rich-tint-codex" : '.rich-tint-codex'
+    const surfaces = {
+      page: colour(root, '--bg'),
+      terminal: parseColor(/TERMINAL_BACKGROUND = '(#[0-9a-f]{6})'/.exec(rules('src/components/slot/TerminalSlot.tsx'))![1]),
+      codex: colour(computed(declared(tintCss, tint), computed(declared(tintCss, ':root'), root)), '--bg'),
+    }
+    for (const [where, surface] of Object.entries(surfaces)) {
+      expect(Math.max(...lines.map(line => contrast(line.colour, surface))), where).toBeGreaterThanOrEqual(3)
+    }
   })
 })
 

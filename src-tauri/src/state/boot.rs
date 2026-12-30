@@ -592,6 +592,12 @@ fn report_decode_warning(file: &str, warning: &DecodeWarning) {
             reason = %reason,
             "a part of the library view state in the state file is unusable — using the default"
         ),
+        DecodeWarning::SettingsSizeDropped { raw } => tracing::warn!(
+            module = "state",
+            file,
+            raw = %raw,
+            "the settings window size in the state file is unusable — using the default"
+        ),
     }
 }
 
@@ -771,7 +777,11 @@ pub fn write_run_marker(
     if plan.guard.is_some() {
         return MarkerOutcome::Guarded;
     }
-    let Screen { windows, panels } = screen.into();
+    let Screen {
+        windows,
+        panels,
+        settings_window_size,
+    } = screen.into();
     let marker = StateFile {
         version: STATE_VERSION,
         saved_at_ms,
@@ -779,6 +789,7 @@ pub fn write_run_marker(
         resolved_crash_copy: plan.carry_resolved.clone(),
         windows,
         panels,
+        settings_window_size,
     };
     let text = match codec::encode(&marker) {
         Ok(text) => text,
@@ -876,6 +887,7 @@ mod tests {
     fn state_file(clean_exit: bool) -> StateFile {
         StateFile {
             panels: Default::default(),
+            settings_window_size: None,
             version: STATE_VERSION,
             saved_at_ms: 42,
             clean_exit,
@@ -2132,6 +2144,7 @@ mod tests {
             file,
             StateFile {
                 panels: Default::default(),
+                settings_window_size: None,
                 version: STATE_VERSION,
                 saved_at_ms: 7,
                 clean_exit: false,

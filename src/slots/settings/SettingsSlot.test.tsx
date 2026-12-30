@@ -116,6 +116,12 @@ describe('SettingsSlot — the production tabs', () => {
     for (const id of ['shortcuts', 'context_menu']) expect(tabOf(id).hasAttribute('aria-controls')).toBe(false)
   })
 
+  // T-384. jsdom has no layout and does not know the property; that the room is kept is the browser's.
+  it('the panel keeps the room of its scroll bar, so its lines do not wrap anew when the bar comes or goes', () => {
+    render(<SettingsSlot viewId="v1" slotId="s1" tab="pc_connection" />)
+    expect(screen.getByTestId('settings-panel').style).toMatchObject({ overflow: 'auto', scrollbarGutter: 'stable' })
+  })
+
   it('two settings slots do not share tab or panel ids', () => {
     render(
       <>

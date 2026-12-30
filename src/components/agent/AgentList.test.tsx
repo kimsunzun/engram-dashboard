@@ -115,7 +115,7 @@ import { register } from '../../commands/registry'
 import type { AgentInfo, AgentProfile, Capabilities } from '../../api/types'
 import { BusCommandError, CommandDeadlineError, LaunchRefusedError, OutcomeUnknownError } from '../../api/agentClient'
 import type { LayoutNode } from '../../api/layoutTypes'
-import { blockReasonText, blockReasonTooltip, launchNoticeText } from '../../lib/launchText'
+import { blockReasonParts, blockReasonText, blockReasonTooltip, launchNoticeText } from '../../lib/launchText'
 import { CommandFailure, run, runAsHuman } from '../../commands/registry'
 import { failureLine } from './failureKinds'
 import { coarsePointer } from '../../device/pointer'
@@ -3405,6 +3405,16 @@ describe('a created agent whose start is not answered yet', () => {
     act(() => void vi.advanceTimersByTime(1))
     expect(glyphOf('made').dataset.agentGlyphShape).toBe('starting')
     expect(rowOf('made').querySelector('[data-agent-cue]')?.textContent).toBe('Starting…')
+    // T-383: symbol, name, word. jsdom lays nothing out, so what decides the cut is held as declared: the name as wide as it is, the word only what is left.
+    const [name, word] = ['[data-agent-name]', '[data-agent-cue]'].map(part => rowOf('made').querySelector<HTMLElement>(part)!)
+    expect(glyphOf('made').compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    expect(name.nextElementSibling).toBe(word)
+    const flex = ({ style }: HTMLElement) => [style.flexGrow, style.flexShrink, style.flexBasis]
+    expect(flex(name)).toEqual(['0', '1', 'auto'])
+    expect(flex(word).slice(0, 2)).toEqual(['1', '1'])
+    expect(parseInt(flex(word)[2], 10)).toBe(0)
+    expect([word.style.minWidth, word.style.overflow, word.style.textOverflow, word.style.whiteSpace]).toEqual([expect.stringMatching(/^0/), 'hidden', 'ellipsis', 'nowrap'])
+    expect(word.style.color).toBe('var(--text-muted)')
     // The start is in flight, as after a double click: a second one is not sent.
     act(() => useAgentStore.setState({ agents: [], profiles: [profile('made', 'C:/w/new')] }))
     fireEvent.doubleClick(rowOf('made'))
@@ -3446,6 +3456,32 @@ describe('a created agent whose start is not answered yet', () => {
     await act(async () => (refused(new Error('down')), await answered))
     // Still listed as running: the refusal, then the working folder.
     expectRefusedStart('made', `${blockReasonTooltip(reason)}\nC:\\w\\new`, t('agent.activateFailed', { err: blockReasonText(reason) }))
+    vi.mocked(console.info).mockRestore()
+  })
+
+  // T-383 beside ui-rules R50: jsdom lays nothing out, so what may be cut is held as declared.
+  it('with a finger the name, "Starting…" and the words of a failure stand in one row, each cut to what is left', () => {
+    const reason = { kind: 'broken', item: 'team/p.yaml', via: [], code: 'preset-cycle', args: {} }
+    vi.spyOn(console, 'info').mockImplementation(() => {})
+    mainPointer('finger')
+    render(<AgentList />)
+    appears()
+    act(() => void reportRefusedCreate('made', new LaunchRefusedError('launch refused', { reasons: [reason] }, 'made')))
+    act(() => void vi.advanceTimersByTime(LAUNCH_CUE_DELAY_MS))
+
+    const word = rowOf('made').querySelector<HTMLElement>('[data-agent-cue]')!
+    const words = failureAt('made')!
+    expect(word.textContent).toBe('Starting…')
+    expect(words.textContent).toBe(t('agentTree.blockReasonCauseFirst', blockReasonParts(reason)))
+    const drawn = [...rowOf('made').children].filter((el): el is HTMLElement => el instanceof HTMLElement && !el.hidden)
+    const name = rowOf('made').querySelector<HTMLElement>('[data-agent-name]')!
+    expect(drawn.slice(-3)).toEqual([name, word, words])
+    for (const part of [name, word, words]) {
+      expect([part.style.flexShrink, part.style.overflow, part.style.textOverflow, part.style.whiteSpace]).toEqual(['1', 'hidden', 'ellipsis', 'nowrap'])
+      expect(part.style.minWidth).toMatch(/^0/)
+    }
+    // Only the word gives way entirely: it asks for no width of its own.
+    expect([name, word, words].map(part => part.style.flexBasis)).toEqual(['auto', expect.stringMatching(/^0/), 'auto'])
     vi.mocked(console.info).mockRestore()
   })
 

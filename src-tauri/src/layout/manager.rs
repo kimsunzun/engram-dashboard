@@ -48,6 +48,7 @@ use super::geometry::{self, has_area, PxRect, RectF64};
 use super::library_view::Panels;
 use super::numbering;
 use super::reference_graph::GraphViewers;
+use super::settings_window::{self, SizeWatch};
 use super::tab_name::effective_tab_name;
 use super::tree;
 use super::types::{
@@ -173,6 +174,8 @@ pub struct WindowPlacement {
     pub minimized: bool,
     pub maximized: bool,
     pub fullscreen: bool,
+    /// The window's scale factor `bounds` was measured with.
+    pub scale: f64,
     pub bounds: Option<WindowBounds>,
 }
 
@@ -207,6 +210,7 @@ impl WindowAttrs {
             minimized,
             maximized,
             fullscreen,
+            scale: _,
             bounds,
         } = seen;
         let last = memo.last.take();
@@ -264,6 +268,7 @@ pub struct WindowTabs {
     pub number: u32,
     pub attrs: WindowAttrs,
     pub(crate) placement_memo: PlacementMemo,
+    pub(crate) size_watch: SizeWatch,
 }
 
 impl WindowTabs {
@@ -284,6 +289,7 @@ impl WindowTabs {
             number,
             attrs,
             placement_memo: PlacementMemo::default(),
+            size_watch: SizeWatch::default(),
         }
     }
 
@@ -354,7 +360,7 @@ pub struct ViewManager {
     // Also the state.json writer's change number (`state::convert::StateRevision`, `state/saver.rs`) and the freshness key of title/tab notices —
     //   every persisted-visible mutation must bump it, or the save and the notice skip it.
     pub version: u64,
-    // +1 whenever window attributes (`WindowTabs::attrs`) change; `version` is not bumped. The writer only compares both for equality, so ★never revert or reset★: a value equal to the last seen one would hide the changes in between. (TRD S21-storage §6-4)
+    // +1 whenever window attributes (`WindowTabs::attrs`) or `settings_window_size` change; `version` is not bumped. The writer only compares both for equality, so ★never revert or reset★: a value equal to the last seen one would hide the changes in between. (TRD S21-storage §6-4)
     attrs_rev: u64,
     // Raw text of slot content this version does not know (view → slot → JSON object). That slot's memory content is `Empty` and it counts as occupied while the entry exists. Not sent to the frontend (snapshots carry only slot ids, `foreign_slots`). Keyed by view first so it follows a tab moving to another window and is reaped at once when the view is removed.
     unknown_content: HashMap<ViewId, HashMap<Uuid, Map<String, Value>>>,
@@ -386,6 +392,9 @@ pub struct ViewManager {
     pub(super) panels: Panels,
     // +1 on every `panels` change — the writer's third change number (`state::convert::StateRevision`); never reset, like `attrs_rev`.
     pub(super) panels_rev: u64,
+    // The size a person last gave a settings window (logical inner), saved in `state.json` beside the windows. Rules: `super::settings_window`.
+    // ADR-0587
+    pub(super) settings_window_size: Option<(f64, f64)>,
 }
 
 impl Default for ViewManager {
@@ -480,6 +489,7 @@ impl ViewManager {
             next_generation: 0,
             panels: Panels::default(),
             panels_rev: 0,
+            settings_window_size: None,
         }
     }
 
@@ -1799,6 +1809,7 @@ impl ViewManager {
             next_generation: _,
             panels,
             panels_rev: _,
+            settings_window_size,
         } = restored;
         let main = windows
             .remove(MAIN_WINDOW_LABEL)
@@ -1844,6 +1855,7 @@ impl ViewManager {
         live.active = main.active;
         live.attrs = main.attrs;
         live.placement_memo = PlacementMemo::default();
+        live.size_watch = SizeWatch::default();
         // ADR-0493: a copy can bring back a slot id of this run with other content — a fresh generation drops every report sent for the old one.
         for slot in views.values().flat_map(|v| tree::slot_ids(&v.layout)) {
             self.next_generation += 1;
@@ -1862,6 +1874,7 @@ impl ViewManager {
             self.insert_window_entry(label, window);
         }
         self.replace_panels(panels);
+        self.settings_window_size = settings_window_size;
         self.bump_version();
         self.attrs_rev += 1;
         Ok(removed)
@@ -1880,6 +1893,10 @@ impl ViewManager {
 
     pub fn attrs_rev(&self) -> u64 {
         self.attrs_rev
+    }
+
+    pub(super) fn attrs_changed(&mut self) {
+        self.attrs_rev += 1;
     }
 
     /// `None` = clears the per-window theme (follows the global theme).
@@ -1952,7 +1969,7 @@ impl ViewManager {
         })
     }
 
-    /// Records one set of getters read at `Moved` · `Resized` — the rule is [`WindowAttrs::observe`].
+    /// Records one set of getters read at `Moved` · `Resized` — the rules are [`WindowAttrs::observe`] and, for the size a person gave a settings window, [`SizeWatch::see`].
     pub fn observe_window_placement(
         &mut self,
         label: &str,
@@ -1962,7 +1979,14 @@ impl ViewManager {
             .windows
             .get_mut(label)
             .ok_or_else(|| LayoutError::WindowNotFound(label.to_string()))?;
-        if window.attrs.observe(seen, &mut window.placement_memo) {
+        let settings =
+            label != MAIN_WINDOW_LABEL && settings_window::holds_only_settings(&self.views, window);
+        let moved = window.attrs.observe(seen, &mut window.placement_memo);
+        let remembered = self.settings_window_size;
+        window
+            .size_watch
+            .see(seen, settings, &mut self.settings_window_size);
+        if moved || self.settings_window_size != remembered {
             self.attrs_rev += 1;
         }
         Ok(())
@@ -4039,6 +4063,7 @@ mod tests {
             minimized: false,
             maximized: false,
             fullscreen: false,
+            scale: 1.0,
             bounds: Some(bounds(x)),
         }
     }
@@ -4172,6 +4197,7 @@ mod tests {
                 minimized: false,
                 maximized: true,
                 fullscreen: false,
+                scale: 1.0,
                 bounds: Some(bounds(-8.0)),
             },
         )
@@ -4189,6 +4215,7 @@ mod tests {
                 minimized: true,
                 maximized: false,
                 fullscreen: false,
+                scale: 1.0,
                 bounds: Some(bounds(-32000.0)),
             },
         )
@@ -4214,6 +4241,7 @@ mod tests {
                 minimized: false,
                 maximized: false,
                 fullscreen: false,
+                scale: 1.0,
                 bounds: None,
             },
         )
@@ -4226,6 +4254,7 @@ mod tests {
             minimized: false,
             maximized,
             fullscreen: false,
+            scale: 1.0,
             bounds: Some(bounds(x)),
         }
     }
@@ -4236,6 +4265,7 @@ mod tests {
         let seen = |minimized, fullscreen, x| WindowPlacement {
             minimized,
             fullscreen,
+            scale: 1.0,
             ..reading(false, x)
         };
         for label in [MAIN_WINDOW_LABEL, "slot-popup-1"] {
@@ -6966,6 +6996,7 @@ mod tests {
             minimized: false,
             maximized: true,
             fullscreen: false,
+            scale: 1.0,
             bounds,
         };
         // Reuse even if the normal position has not been seen yet.
@@ -7016,6 +7047,7 @@ mod tests {
                 minimized: false,
                 maximized: true,
                 fullscreen: false,
+                scale: 1.0,
                 bounds: WindowBounds::new(0.0, 0.0, 2560.0, 1400.0),
             },
         )

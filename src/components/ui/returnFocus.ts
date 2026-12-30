@@ -23,7 +23,7 @@ function takesFocus(el: Element | null | undefined): boolean {
 /**
  * ADR-0531: focus back to `opener` when it can take it; otherwise to what `fallback` names, if given; otherwise to a
  * `[tabindex="-1"]` descendant of `frame` (a rich slot's root), if any; otherwise focus is left where it is — the slot's own root
- * (`SLOT_ROOT_ATTR`) would take it with no key of its own and the ring elsewhere.
+ * (`SLOT_ROOT_ATTR`) would take it with no key of its own.
  */
 export function returnFocus(opener: Element | null, frame: Element | null, fallback?: () => HTMLElement | null): void {
   if (takesFocus(opener) || takesFocus(fallback?.())) return

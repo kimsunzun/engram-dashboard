@@ -27,6 +27,10 @@ export const MARKER_PAD = 8
 // Windows 11 caption button width (convention — untested · S11). Height = row height.
 export const CAPTION_BUTTON_W = 46
 
+/** Minimum of a settings window (a pop-out whose only tab holds only the settings slot), the title row included: the page's list 180 and 400 of content beside it. The shell places a new one by the same numbers (`SETTINGS_WINDOW_MIN` in `src-tauri/src/layout/settings_window.rs` — change both). */
+// ADR-0587
+export const SETTINGS_WINDOW_MIN = { width: 580, height: 480 }
+
 export interface MinWindowSizeInput {
   /** Width left empty for the buttons the OS draws — `leading_inset` of the chrome shape. */
   leadingInset: number
@@ -36,10 +40,12 @@ export interface MinWindowSizeInput {
   buttons: boolean
   /** The main pointer is a finger (`minPanePx`). */
   coarse: boolean
+  /** The window is a settings window. */
+  settingsWindow: boolean
 }
 
 /**
- * Minimum window size (TRD §7-7 · integer page px, rounded up — `minSizeReport.ts` makes window px of it). Width = left margin + the empty width before the first tab + one active tab + `+` box + empty draggable area + settings button and badge + three buttons · height = title row + area minimum. The shell applies it as the OS minimum size only to a normal-size window and widens it to it on opening and when the width grows (`src-tauri/src/pc/chrome`; during maximize it is left in place — the maximized rectangle is the work area · R20). The badge width is not counted below `MARKER_MIN_W` (an unmeasurable 0 is also that value).
+ * Minimum window size (TRD §7-7 · integer page px, rounded up — `minSizeReport.ts` makes window px of it); a settings window's is at least `SETTINGS_WINDOW_MIN`. Width = left margin + the empty width before the first tab + one active tab + `+` box + empty draggable area + settings button and badge + three buttons · height = title row + area minimum. The shell applies it as the OS minimum size only to a normal-size window and widens it to it on opening and when the width grows (`src-tauri/src/pc/chrome`; during maximize it is left in place — the maximized rectangle is the work area · R20). The badge width is not counted below `MARKER_MIN_W` (an unmeasurable 0 is also that value).
  */
 export function minWindowSize(input: MinWindowSizeInput): { width: number; height: number } {
   const marker = input.markerW === null ? 0 : SETTINGS_W + Math.max(MARKER_MIN_W, input.markerW)
@@ -52,5 +58,7 @@ export function minWindowSize(input: MinWindowSizeInput): { width: number; heigh
     GRAB_MIN_W +
     marker +
     (input.buttons ? 3 * CAPTION_BUTTON_W : 0)
-  return { width: Math.ceil(width), height: TITLE_ROW_H + minPanePx(input.coarse) }
+  const height = TITLE_ROW_H + minPanePx(input.coarse)
+  const least = input.settingsWindow ? SETTINGS_WINDOW_MIN : { width: 0, height: 0 }
+  return { width: Math.max(Math.ceil(width), least.width), height: Math.max(height, least.height) }
 }

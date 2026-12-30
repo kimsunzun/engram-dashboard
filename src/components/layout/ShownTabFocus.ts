@@ -1,12 +1,12 @@
 // The keyboard focus of the shown tab. When the tab shown changes — the first one a window shows included — or a slot leaves it, the focus is left
-//   on the body: the keys no longer reach the terminal that wears the focus ring, and Ctrl+W, the shell's own key there, would close the tab.
+//   on the body: the keys no longer reach the terminal of the focused slot, and Ctrl+W, the shell's own key there, would close the tab.
 //   It then goes to what had it last in the shown tab, else into the content of that tab's focused slot (Windows Terminal `Tab`: the last
 //   focused control of the tab, `TerminalPage`: the active control at startup; Chrome `StoreFocus` / `RestoreFocus` per tab).
 // - ★Whatever changed the tab or the slots★ — a key, a click, an agent's command: it goes by what is drawn, not by who asked.
-// - ★The title row and the notices keep no focus from the mouse★: a press there changes no slot, so the ring stays, and neither the body nor the
+// - ★The title row and the notices keep no focus from the mouse★: a press there changes no slot, so the focused slot stays, and neither the body nor the
 //   pressed button is where the keys belong. The same when what had the focus there goes (a name field, a closed notice), or the panel of a failed
 //   start with the focus on its button. By Tab a button there keeps the focus.
-// - ★No such rule for a press on a slot★: the ring follows that click only once the shell has answered, so until then the old slot would get the
+// - ★No such rule for a press on a slot★: the focused slot follows that click only once the shell has answered, so until then the old slot would get the
 //   focus. A terminal's own margin is `LayoutLeaf.tsx`'s.
 // - Else never away from an element that has the focus, and only the page's focus: no window is raised.
 // - ★A dialog or popup comes first★: while one is open nothing is moved, and once it is gone its own return (`useDialogReturn`, `usePopup`) has
@@ -15,7 +15,7 @@
 //   focused one. After it the focus is still in that slot, so nothing is moved.
 // - ★The same when the title row went with full screen★ (ADR-0580): a button or a name field there had the focus.
 // - ★A person's choice of the agent a slot shows moves it too★ (`slotFocusRequestStore.ts`): into that slot once it shows that agent, by the rule for a
-//   focused slot, and the ring with it. It is over when that cannot come any more (something else was put there, the agent ended, the slot closed or is
+//   focused slot, which it is by then. It is over when that cannot come any more (something else was put there, the agent ended, the slot closed or is
 //   hidden behind one that fills the tab) and when the person went elsewhere meanwhile, by a press, by the focus or by F6, or another tab is shown.
 // ADR-0577
 // F6 enters a slot here too (`arriveAt`), by the same record of what had the focus last. ★Of F6 and such a choice the later one counts★: each ends the

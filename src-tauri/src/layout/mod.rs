@@ -15,6 +15,8 @@ pub mod numbering;
 // `referenceGraph.show`'s memory: viewer registrations, last touched, pending requests (in `ViewManager`, not saved).
 pub mod reference_graph;
 pub mod rows;
+// The settings window: which window is one, and the size a person gave it.
+pub mod settings_window;
 pub mod spatial;
 pub mod tab_name;
 pub mod target;

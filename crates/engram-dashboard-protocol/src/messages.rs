@@ -2212,10 +2212,10 @@ mod tests {
         }
     }
 
-    /// The version a bump changes on purpose — move it with the newest line of `PROTOCOL_VERSION`'s list (v17, S92).
+    /// The version a bump changes on purpose — move it with the newest line of `PROTOCOL_VERSION`'s list (v18, S100).
     #[test]
     fn the_protocol_version_is_the_last_listed_bump() {
-        assert_eq!(crate::PROTOCOL_VERSION, 17);
+        assert_eq!(crate::PROTOCOL_VERSION, 18);
     }
 
     #[test]

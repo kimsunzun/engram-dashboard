@@ -7,46 +7,53 @@
 //!   added twice; each expires after [`REQUEST_TTL`]. A deny records nothing for that agent — its next request is recorded and asked
 //!   again (ADR-0467); `peer.deny --stop_asking true` refuses that agent's gated calls until the daemon restarts (a command only, no
 //!   question offers it — ADR-0549). With no per-agent guard
-//!   left, the seam's per-kind rate (`ask_user::DIALOG_RATE`) is what keeps an agent loop from popping a question per request — the
-//!   seam holds it on both routes that show one question at a time, the OS dialog and the in-app popup (ADR-0468); the
-//!   app's request list shows every request at once — agent requests capped by [`MAX_PENDING`], plus the system questions below (one
-//!   per kind, not counted in that cap) (ADR-0467 d2). A network change holds only the fields asked for and is merged
+//!   left, the seam's pace is what keeps an agent loop from popping a question per request, on either route (head of [`crate::ask_user`],
+//!   ADR-0586 decision 7). The peer state lists every request at once — agent requests capped by [`MAX_PENDING`], plus the system questions
+//!   below (one per kind, not counted in that cap). A network change holds only the fields asked for and is merged
 //!   with the settings of the moment it is applied, under the store lock, so approving it later never undoes a change to another field;
-//!   a named field that moved since the request is reported ([`Applied::NetworkMoved`]). A new-key request performs only the operation
-//!   its question showed ([`KeyChange`]); when the state has moved to the other one, nothing is applied and it is asked again from the
-//!   state now ([`Answered::Reasked`]) — a person never approves one operation and gets the other. A network change that would now put
+//!   a named field that moved since the request is reported ([`Applied::NetworkMoved`]). A new-key request replaces only the ID this PC had when
+//!   its question was written; for another one nothing is applied and it is asked again from the state now ([`Answered::Reasked`]) — one yes never
+//!   makes a second new ID. A network change that would now put
 //!   something into use its question did not show as in use (`trusted::check_as_asked`) goes the same way. A request to change a listed PC
 //!   follows that PC while it waits ([`Approvals::sync_state`]): a question whose "from" values moved is asked again as the same request, and
 //!   one with nothing left to change is dropped — as an expired one, the agent learns it from `peer.list` only.
 //! - ★System questions★ derived from the peer state: the trusted-list accept question (changed outside Engram, or damaged) and the
 //!   adopt question (this account's identity under another machine id — one machine id at a time, so planted files cannot open a dialog
-//!   each). They stand while the state needs them. The accept question: "later" puts it off for [`NOT_NOW_HOLD`] — ★it stays listed★,
-//!   marked, and can still be answered there, but the seam does not have it, so neither the popup nor the dialog shows or counts it
-//!   until the hold ends and it is asked again (ADR-0549 decision 6); `--stop_asking` = not again until the daemon restarts.
+//!   each). ★While the state needs a human, exactly one is listed★ (ADR-0586 decision 3): no answer but the one that ends the state takes it out for
+//!   longer than that answer is applied. A no only silences it — it stays listed, marked, and can still be answered there, but the seam does not have it, so
+//!   neither the popup nor the dialog shows or counts it: "later" on the accept question for [`NOT_NOW_HOLD`], `--stop_asking` and every no to
+//!   the adopt question until the daemon restarts ([`PutOff`]). ★The silence is the kind's, not one request's★: a question written anew meanwhile is silent
+//!   from the start.
 //!   ★A yes binds to what that question showed★ (ADR-0552 decision 3): both questions keep the list they were written from ([`SystemKey`]) and
 //!   hand it back with the yes; the store takes that list or none. When the state shows another one, the question is replaced by a new one, a
-//!   question put off included. The adopt question: deny = "not this run" for the
-//!   question as a whole, its third answer = "start fresh" (a new identity instead of the saved one).
+//!   question put off included. The adopt question's third answer = "Start with a new ID" (a new identity instead of the saved one).
+//! - ★While the state blocks the area ([`PeerStatus::blocks`]), an agent's request is listed but not asked★ (ADR-0586 decision 6), on neither route: it could not be
+//!   applied, and it would lie over what ends the block. One being asked when the block begins is taken back unanswered; all are asked once it ended,
+//!   written anew from the state then ([`Approvals::settle`]) — but a new-key request goes when this PC got a new ID meanwhile, which the agent learns
+//!   from `peer.list` only. An
+//!   approve meanwhile is refused and the request stays ([`NoRequest::Blocked`]), a deny works. The one exception is a new key while the key is
+//!   unreadable: that is the way out ([`withheld`]).
 //! - ★A PC that tried to connect raises no question★ (ADR-0506 decision 2): it is a knock row only — [Add] opens the add dialog,
 //!   [Ignore] is `peer.ignore` — so nothing here derives a request from the knocks.
 //!
 //! ★Shutdown★ ([`Approvals::stop`]): every answer holds the read side of the stop gate from its consume through its apply; `stop` first
 //!   lets nothing new through, then waits for the write side — an answer being applied — at most [`STOP_WAIT`], and drops every request.
 //!
-//! ★Every answer takes its request atomically before anything is applied★ — it leaves the pending ones, so a second answer, or one after
-//!   expiry, finds nothing and is ignored; only "later" on the accept question leaves it listed. ★Each asking has its own number★
-//!   ([`PendingRow::presentation`]): "later", the asking again after it and a question rewritten for a PC that changed draw a new one, and an
+//! ★Every answer takes its request atomically before anything is applied★ — it is not listed any more, so a second answer, or one after
+//!   expiry, finds nothing and is ignored; only a no to a system question leaves it listed. While a yes is applied its request keeps its place unseen
+//!   ([`Request::applying`]): the same request made meanwhile is that one, none takes its slot, and no system question is written beside it. ★Each asking has its own number★
+//!   ([`PendingRow::presentation`]): a no to a system question, every asking again and a question rewritten for a PC that changed draw a new one, and an
 //!   answer that names an older number is refused ([`NoRequest::Changed`]), so a stale popup or dialog never answers the asking after the one it shows. Answers come from a
 //!   human only: `peer.approve` / `peer.deny` from the app (a live shell connection — the command gate keeps agents out) or the OS
 //!   dialog. The change is applied after the take, outside this module's lock (the trust operations are blocking).
 //!
-//! Lock order: this module's lock, then the seam's (`AskUser::ask` / `withdraw`); the seam calls back without holding its lock. The
+//! Lock order: the turn of [`Approvals::sync`], this module's lock, then the seam's (`AskUser::ask` / `withdraw`); the seam calls back without holding its lock. The
 //!   peer state ([`TrustOps::snapshot`]) is read before this module's lock is taken.
 //!
 //! The question text is built here in every UI language ([`text`]) from the state at the time it is asked.
 
 // T-338
-// ADR-0394, ADR-0467, ADR-0549, ADR-0389, ADR-0372
+// ADR-0394, ADR-0467, ADR-0549, ADR-0389, ADR-0372, ADR-0586
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,7 +68,8 @@ use super::gate::Visitor;
 use super::id::PeerId;
 use super::runtime::{PeerLink, PeerSnapshot, Redialed};
 use super::store::{
-    PeerEdit, PeerError, PeerStatus, PhoneRemoval, Regenerated, Removal, SavedPhones, ShownList,
+    Blocked, PeerEdit, PeerError, PeerStatus, PhoneRemoval, Regenerated, Removal, SavedPhones,
+    ShownList,
 };
 pub(crate) use super::trusted::NetworkPatch;
 use super::trusted::{lan_name, NetworkSettings, TrustedPeer, TrustedPhone};
@@ -79,7 +87,7 @@ pub(crate) const REQUEST_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 pub(crate) const MAX_PENDING: usize = 8;
 /// [`Approvals::stop`] waits at most this for an answer being applied.
 const STOP_WAIT: Duration = Duration::from_secs(3);
-/// A system question put off ("later") is asked again after this. Agent requests have no such hold (ADR-0467).
+/// The accept question put off ("later") is asked again after this. Agent requests have no such hold (ADR-0467).
 const NOT_NOW_HOLD: Duration = Duration::from_secs(10 * 60);
 
 /// Who calls a `peer.*` or `phone.*` command — the typed caller as the peer module sees it (no agent-crate types here).
@@ -185,6 +193,9 @@ pub(crate) trait TrustOps: Send + Sync {
     /// The inner answer is the save's; access is off either way ([`PeerLink::switch_phones_off`]).
     fn switch_phones_off(&self) -> Result<Result<(), PeerError>, PeerError>;
     fn regenerate(&self) -> Result<Regenerated, PeerError>;
+    /// [`TrustOps::regenerate`] for an approved request asked while this PC's ID was `asked_id` — refused, nothing changed, while the state blocks
+    ///   it and for another ID (`NotAsShown`), both checked in the same step as the change ([`PeerLink::regenerate_as_asked`]).
+    fn regenerate_as_asked(&self, asked_id: Option<PeerId>) -> Result<Regenerated, PeerError>;
     /// `shown` = the list the answered question showed — another one is refused (`NotAsShown`), nothing written.
     fn accept_list(&self, shown: &ShownList) -> Result<(), PeerError>;
     /// `shown` = the phones the answered question showed — as [`TrustOps::accept_list`].
@@ -245,6 +256,9 @@ impl TrustOps for PeerLink {
     fn regenerate(&self) -> Result<Regenerated, PeerError> {
         PeerLink::regenerate(self)
     }
+    fn regenerate_as_asked(&self, asked_id: Option<PeerId>) -> Result<Regenerated, PeerError> {
+        PeerLink::regenerate_as_asked(self, asked_id)
+    }
     fn accept_list(&self, shown: &ShownList) -> Result<(), PeerError> {
         PeerLink::accept_list(self, shown)
     }
@@ -285,11 +299,6 @@ impl KeyChange {
             _ => Self::NewKey,
         }
     }
-}
-
-/// The new-key operation a question written from `snapshot` shows — a new key while the state is not known.
-fn key_shown(snapshot: Option<&PeerSnapshot>) -> KeyChange {
-    snapshot.map_or(KeyChange::NewKey, |s| KeyChange::of(&s.status))
 }
 
 /// Performs exactly `key` — the store refuses it (`NotOffered`, nothing written) when the state no longer offers it.
@@ -343,6 +352,8 @@ pub(crate) struct Requested {
     pub(crate) id: String,
     /// An identical request was already pending — that one stands.
     pub(crate) existing: bool,
+    /// Not asked now: the state blocks it ([`PendingRow::waits_for_ready`]).
+    pub(crate) waits_for_ready: bool,
 }
 
 /// A human's decision on a request.
@@ -369,15 +380,24 @@ pub(crate) enum Answered {
         again: Result<Requested, Refusal>,
     },
     Denied,
-    /// "Later" on the accept question: still listed, asked again when its hold ends.
-    PutOff,
+    /// A no to a system question: it stays listed.
+    PutOff(PutOff),
+}
+
+/// How long a system question put off is silent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PutOff {
+    /// It is asked again when [`NOT_NOW_HOLD`] ends.
+    Later,
+    /// It is not asked again until the daemon restarts.
+    Run,
 }
 
 /// What approving a request would do now instead of what its question showed ([`Answered::Reasked`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Moved {
-    /// A new-key request: the other operation.
-    Key(KeyChange),
+    /// A new-key request: another ID than the one this PC had then would be replaced ([`TrustOps::regenerate_as_asked`]).
+    Id,
     /// A network request: something would come into use that was not shown as in use (`trusted::check_as_asked`).
     Network,
 }
@@ -389,11 +409,13 @@ pub(crate) enum NoRequest {
     Unknown,
     /// The peer link has not started, so nothing can be applied (the request stays).
     NotRunning,
-    /// "Start fresh" answers only the adopt question (the request stays).
+    /// "Start with a new ID" answers only the adopt question (the request stays).
     NotAdopt,
-    /// The answer names another asking than the one listed now — it was put off, asked again or rewritten since (the request stays as it
-    ///   is).
+    /// The answer names another asking than the one listed now — it was put off, asked again or rewritten since — or the request is about to be
+    ///   asked, a block having just ended (the request stays).
     Changed,
+    /// The state blocks the change, so approving it now applies nothing (the request stays).
+    Blocked(PeerStatus),
 }
 
 /// One pending request as `peer.list` shows it.
@@ -415,8 +437,10 @@ pub(crate) struct PendingRow {
     pub(crate) text: QuestionText,
     /// The same question in fields (ADR-0549 decision 2).
     pub(crate) wording: text::Wording,
-    /// The user put it off; it is asked again when the hold ends (ADR-0549 decision 6).
-    pub(crate) put_off: bool,
+    /// The user put this system question off (module head).
+    pub(crate) put_off: Option<PutOff>,
+    /// An agent's request the state blocks: it is asked once that ended (module head).
+    pub(crate) waits_for_ready: bool,
     /// The one request the seam shows in the app now (its popup — ADR-0468 d2).
     pub(crate) popup: bool,
 }
@@ -435,21 +459,72 @@ enum Asked {
         change: Change,
         agent: Requester,
         origin: Option<String>,
-        /// The network settings the question showed as "from" — compared again when a network request is applied.
-        network_then: Option<NetworkSettings>,
-        /// This PC's ID then — the LAN name the question showed may be `PC-` + its end (`trusted::NameBasis`).
-        id_then: Option<PeerId>,
-        /// A new-key request: the operation its question showed — the only one approving it performs.
-        key_then: Option<KeyChange>,
+        then: Then,
+        /// Asked again after an approval that applied nothing ([`Approvals::ask_again`]) — its question says so however often it is written anew.
+        again: bool,
     },
     System(SystemKey),
 }
 
-/// What a "not this run" holds back — the adopt question as a whole, not one machine id.
+/// The state an agent's question was written from — what a yes to it is held against when it is applied. ★Always of the question's own text★: a
+///   question written anew for a state takes both ([`Approvals::settle`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Then {
+    /// The network settings the question showed as "from".
+    network: Option<NetworkSettings>,
+    /// This PC's ID — the LAN name the question showed may be `PC-` + its end (`trusted::NameBasis`), and a new key replaces this ID and no other.
+    id: Option<PeerId>,
+    /// [`PeerSnapshot::keys_made`].
+    keys_made: u64,
+}
+
+impl Then {
+    fn of(snapshot: Option<&PeerSnapshot>) -> Self {
+        Self {
+            network: snapshot.and_then(|s| s.network.clone()),
+            id: snapshot.and_then(|s| s.id),
+            keys_made: snapshot.map_or(0, |s| s.keys_made),
+        }
+    }
+}
+
+/// What a no to a system question silences — the kind as a whole, not one machine id or one state of the list.
+// ADR-0586 decision 3
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Hold {
     AcceptList,
     Adopt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Silence {
+    Until(Instant),
+    Run,
+}
+
+impl Silence {
+    fn holds(self, now: Instant) -> bool {
+        match self {
+            Self::Until(end) => now < end,
+            Self::Run => true,
+        }
+    }
+
+    fn put_off(self) -> PutOff {
+        match self {
+            Self::Until(_) => PutOff::Later,
+            Self::Run => PutOff::Run,
+        }
+    }
+}
+
+/// Whether `status` keeps an agent's change from being asked and applied.
+// ADR-0586 decision 6
+fn withheld(status: &PeerStatus, change: &Change) -> bool {
+    match change {
+        Change::RegenerateKey => status.blocks_new_key_request(),
+        _ => status.blocks(),
+    }
 }
 
 impl SystemKey {
@@ -473,19 +548,31 @@ struct Request {
     id: String,
     /// This asking's number, the seam's and the one answers name — drawn anew whenever the question is put off, asked again or rewritten.
     question: QuestionId,
+    /// The seam has it. ★Only [`Approvals::settle`] decides it★; whoever takes the question from the seam otherwise clears it.
+    forward: bool,
+    /// Its yes is being applied, outside the lock. ★It stays here so that nothing takes its place meanwhile★ — its id, its change, its slot, and
+    ///   for a system question that none is written — but it is not listed, asked or answered. Ends in [`Approvals::finish`].
+    applying: bool,
     /// The question as it was asked (every language).
     text: text::Worded,
     asked: Asked,
     summary: String,
     at: Instant,
     at_wall: SystemTime,
-    /// Put off until then: listed, but not open at the seam.
-    put_off: Option<Instant>,
 }
 
 impl Request {
     fn expired(&self, now: Instant) -> bool {
-        matches!(self.asked, Asked::Change { .. }) && now >= self.at + REQUEST_TTL
+        matches!(self.asked, Asked::Change { .. }) && !self.applying && now >= self.at + REQUEST_TTL
+    }
+
+    /// A new-key request for which nothing is left to ask: this PC got a new ID after the question was written. Asked now, a yes would make a second.
+    // ADR-0586 decision 6
+    fn has_its_new_id(&self, snapshot: &PeerSnapshot) -> bool {
+        matches!(
+            &self.asked,
+            Asked::Change { change: Change::RegenerateKey, then, .. } if snapshot.keys_made > then.keys_made
+        )
     }
 }
 
@@ -496,8 +583,9 @@ struct Inner {
     next_question: QuestionId,
     /// Agents whose gated calls are refused until the daemon restarts.
     stopped: HashSet<String>,
-    /// System questions not asked again this run.
-    held_back: HashSet<Hold>,
+    silenced: HashMap<Hold, Silence>,
+    /// The peer state as last looked at; `None` = not yet.
+    status: Option<PeerStatus>,
     /// Agent id → the PC whose mail most recently reached that agent this run.
     origins: HashMap<String, String>,
     /// Lowercase PC name → the ID that held it, as seen this run — an add of that name for another ID says so.
@@ -511,11 +599,43 @@ impl Inner {
                 .insert(row.peer.name.to_lowercase(), row.peer.id);
         }
     }
+
+    /// Where the request `id` is listed; `None` also while its yes is being applied.
+    fn position(&self, id: &str) -> Option<usize> {
+        self.pending.iter().position(|r| r.id == id && !r.applying)
+    }
+
+    /// The request `id` while its yes is being applied.
+    fn applying(&mut self, id: &str) -> Option<&mut Request> {
+        self.pending.iter_mut().find(|r| r.id == id && r.applying)
+    }
+
+    /// Gives up the place the request `id` keeps while its yes is applied.
+    fn release(&mut self, id: &str) {
+        self.pending.retain(|r| r.id != id || !r.applying);
+    }
+
+    /// Whether `asked` is to be open at the seam.
+    fn comes_forward(&self, asked: &Asked, now: Instant) -> bool {
+        match asked {
+            Asked::System(key) => !self
+                .silenced
+                .get(&key.hold())
+                .is_some_and(|silence| silence.holds(now)),
+            Asked::Change { change, .. } => !self
+                .status
+                .as_ref()
+                .is_some_and(|status| withheld(status, change)),
+        }
+    }
 }
 
 /// The approvals (module head).
 pub(crate) struct Approvals {
     inner: Mutex<Inner>,
+    /// Held from a read of the peer state until what follows from it is done, so a state read earlier never comes after a later one; also while a
+    ///   request is recorded, so the state it is asked from after a block is never older than the one it was written from.
+    turn: Mutex<()>,
     /// The stop gate. Every answer and request holds the read side from its check through its apply; [`Approvals::stop`] raises
     ///   `stopping` first (nothing new gets through), then waits for the write side — an answer being applied — at most [`STOP_WAIT`].
     stopped: RwLock<()>,
@@ -562,6 +682,7 @@ impl Approvals {
             );
             Self {
                 inner: Mutex::new(Inner::default()),
+                turn: Mutex::new(()),
                 stopped: RwLock::new(()),
                 stopping: AtomicBool::new(false),
                 ask,
@@ -633,7 +754,7 @@ impl Approvals {
     }
 
     /// Records an agent's request and asks the user — answered at once, never waiting for the human. `snapshot` = the peer state the
-    ///   caller checked the change against: the question and a network request's "from" (`network_then`) are written from exactly that
+    ///   caller checked the change against: the question and a network request's "from" ([`Then::network`]) are written from exactly that
     ///   state, never a later read. A network request whose state has no known settings is refused.
     pub(crate) fn request_seen(
         &self,
@@ -651,6 +772,7 @@ impl Approvals {
         if self.stopping.load(Ordering::Acquire) {
             return Err(Refusal::Stopping);
         }
+        let turn = lock(&self.turn);
         let mut inner = lock(&self.inner);
         self.expire_locked(&mut inner, now);
         if let Some(snapshot) = &snapshot {
@@ -667,7 +789,7 @@ impl Approvals {
             false,
         );
         drop(inner);
-        drop(stopped);
+        drop(turn);
         if matches!(
             requested,
             Ok(Requested {
@@ -676,11 +798,15 @@ impl Approvals {
             })
         ) {
             self.bump();
+            // The block may have ended since `snapshot`.
+            self.look();
         }
+        drop(stopped);
         requested
     }
 
-    /// Records an agent's change and asks the user, the question written from `snapshot` — under this module's lock. Refused while that
+    /// Records an agent's change and asks the user, the question written from `snapshot` — under this module's lock. Not asked while `snapshot` or
+    ///   the state looked at last blocks it. Refused while that
     ///   agent is stopped or [`MAX_PENDING`] requests wait; an identical pending request stands instead. `again` = asked again by
     ///   [`Approvals::ask_again`] (the question says so).
     #[allow(clippy::too_many_arguments)]
@@ -705,8 +831,10 @@ impl Approvals {
             return Ok(Requested {
                 id: same.id.clone(),
                 existing: true,
+                waits_for_ready: !same.forward && !same.applying,
             });
         }
+        // One being applied keeps its slot: it may have to wait again.
         let agent_requests = inner
             .pending
             .iter()
@@ -717,49 +845,53 @@ impl Approvals {
         }
         let id = request_id(inner);
         let question = next_question(inner);
-        let mut text = change_question(
+        let text = change_question(
             &change,
             snapshot,
             &inner.seen_names,
             &agent,
             origin.as_deref(),
             &id,
+            again,
         );
-        if again {
-            text = text::asked_again(text);
-        }
         let summary = change_summary(&change);
         tracing::info!(request = %id, kind = change.kind().word(), agent = %agent.id, "an agent asked for a trust change — waiting for the user's approval");
-        let key_then = matches!(change, Change::RegenerateKey).then(|| key_shown(snapshot));
+        let blocked = snapshot.is_some_and(|s| withheld(&s.status, &change));
+        let asked = Asked::Change {
+            change,
+            agent,
+            origin,
+            then: Then::of(snapshot),
+            again,
+        };
+        let forward = !blocked && inner.comes_forward(&asked, now);
+        if forward {
+            self.ask.ask(question, text.question());
+        }
         inner.pending.push(Request {
             id: id.clone(),
             question,
-            text: text.clone(),
-            asked: Asked::Change {
-                change,
-                agent,
-                origin,
-                network_then: snapshot.and_then(|s| s.network.clone()),
-                id_then: snapshot.and_then(|s| s.id),
-                key_then,
-            },
+            forward,
+            applying: false,
+            text,
+            asked,
             summary,
             at: now,
             at_wall: SystemTime::now(),
-            put_off: None,
         });
-        self.ask.ask(question, text.question());
         Ok(Requested {
             id,
             existing: false,
+            waits_for_ready: !forward,
         })
     }
 
-    /// Asks an approved request's change again from `snapshot` after approving it found its operation changed — as a new request of the
-    ///   same agent and origin, under the same refusals. ★The caller holds the read side of the stop gate★ (`answer`, `answer_question`
-    ///   through `carry_out`), so [`Approvals::stop`] drops what this records.
+    /// Asks the change of `request`, which is being applied, again from `snapshot` after approving it found that it would do something else — as a
+    ///   new request of the same agent and origin, under the same refusals, in the place `request` kept. ★The caller holds the read side of the stop
+    ///   gate★ (`answer`, `answer_question` through `carry_out`), so [`Approvals::stop`] drops what this records.
     fn ask_again(
         &self,
+        request: &str,
         change: Change,
         agent: Requester,
         origin: Option<String>,
@@ -772,12 +904,16 @@ impl Approvals {
             return Err(Refusal::NetworkUnknown);
         }
         let now = self.clock.now();
+        let turn = lock(&self.turn);
         let mut inner = lock(&self.inner);
         self.expire_locked(&mut inner, now);
         inner.see(snapshot);
+        // In one step with the new one, so nothing takes the slot between them.
+        inner.release(request);
         let requested =
             self.record_locked(&mut inner, change, agent, origin, Some(snapshot), now, true);
         drop(inner);
+        drop(turn);
         if matches!(
             requested,
             Ok(Requested {
@@ -786,8 +922,42 @@ impl Approvals {
             })
         ) {
             self.bump();
+            // As in [`Approvals::request_seen`].
+            self.look();
         }
         requested
+    }
+
+    /// The status an approval would meet now; `None` for a no, and while the peer link does not run.
+    fn status_for(&self, decision: Decision) -> Option<PeerStatus> {
+        matches!(decision, Decision::Approve | Decision::StartFresh)
+            .then(|| self.ops().map(|ops| ops.snapshot().status))
+            .flatten()
+    }
+
+    /// Whether a yes to an agent's `request` may be applied: it was asked, from a state that did not block it, and `status` does not block it now.
+    ///   ★One that is not forward was written for another state★ — listed, but asked by nobody.
+    // ADR-0586 decision 6
+    fn may_apply(request: &Request, status: Option<&PeerStatus>) -> Result<(), NoRequest> {
+        let Asked::Change { change, .. } = &request.asked else {
+            return Ok(());
+        };
+        match status {
+            Some(status) if withheld(status, change) => Err(NoRequest::Blocked(status.clone())),
+            _ if !request.forward => Err(NoRequest::Changed),
+            _ => Ok(()),
+        }
+    }
+
+    /// After an approval of the request `id` was not carried out: asks what the state now lets come forward. Returns `why`, or that the request is gone
+    ///   when it is.
+    fn not_applied(&self, id: &str, why: NoRequest) -> NoRequest {
+        self.bump();
+        self.look();
+        match lock(&self.inner).position(id) {
+            Some(_) => why,
+            None => NoRequest::Unknown,
+        }
     }
 
     /// A human's answer by request id (`peer.approve` / `peer.deny`). Takes the request before applying it. `presentation` = the asking the
@@ -803,10 +973,11 @@ impl Approvals {
         if self.stopping.load(Ordering::Acquire) {
             return Err(NoRequest::Unknown);
         }
+        let status = self.status_for(decision);
         let request = {
             let mut inner = lock(&self.inner);
             self.expire_locked(&mut inner, now);
-            let Some(at) = inner.pending.iter().position(|r| r.id == id) else {
+            let Some(at) = inner.position(id) else {
                 return Err(NoRequest::Unknown);
             };
             if presentation.is_some_and(|seen| seen != inner.pending[at].question) {
@@ -820,31 +991,71 @@ impl Approvals {
             {
                 return Err(NoRequest::NotAdopt);
             }
-            if matches!(decision, Decision::Approve | Decision::StartFresh) && self.ops().is_none()
-            {
-                return Err(NoRequest::NotRunning);
+            if matches!(decision, Decision::Approve | Decision::StartFresh) {
+                if self.ops().is_none() {
+                    return Err(NoRequest::NotRunning);
+                }
+                if let Err(why) = Self::may_apply(&inner.pending[at], status.as_ref()) {
+                    drop(inner);
+                    return Err(self.not_applied(id, why));
+                }
             }
             self.consume(&mut inner, at, decision, now)
         };
         self.ask.withdraw(request.question);
         self.bump();
         let answered = self.carry_out(&request, decision);
+        let answered = self.finish(&request, answered);
         drop(stopped);
+        answered
+    }
+
+    /// Ends the place a request kept while its yes was applied ([`Request::applying`]) — after [`Approvals::carry_out`], with what came of it. The request
+    ///   goes, but for an agent's one that met a block between the look at the state and the store: that one waits again as it was, unless its agent was
+    ///   stopped meanwhile. ★The caller holds the read side of the stop gate★.
+    fn finish(&self, request: &Request, answered: Answered) -> Result<Answered, NoRequest> {
+        let blocked = match (&request.asked, &answered) {
+            (
+                Asked::Change { agent, .. },
+                Answered::Failed(PeerError::Blocked(Blocked::State(status))),
+            ) => Some((agent, status)),
+            _ => None,
+        };
+        {
+            let mut inner = lock(&self.inner);
+            // ADR-0586 decision 6: not used up.
+            if let Some((agent, status)) = blocked.filter(|(a, _)| !inner.stopped.contains(&a.id)) {
+                if let Some(kept) = inner.applying(&request.id) {
+                    kept.applying = false;
+                    tracing::info!(request = %request.id, agent = %agent.id, state = %status, "the state began to block an approved request — it waits again");
+                    drop(inner);
+                    return Err(self.not_applied(&request.id, NoRequest::Blocked(status.clone())));
+                }
+            }
+            inner.release(&request.id);
+        }
+        if matches!(request.asked, Asked::System(_)) && !matches!(answered, Answered::PutOff(_)) {
+            // ADR-0586 decision 3: no question was written while this one was applied, so what the state needs now is asked here — at once, not at the next
+            //   change or tick.
+            self.sync();
+        }
         Ok(answered)
     }
 
     /// The dialog's answer to the question it showed — the same consume, then the same application. The adopt question's third
-    ///   choice is "start fresh".
+    ///   choice is "Start with a new ID".
     fn answer_question(&self, question: QuestionId, answer: Answer) {
         let now = self.clock.now();
         let stopped = read(&self.stopped);
         if self.stopping.load(Ordering::Acquire) {
             return;
         }
+        let status = self.status_for(Decision::Approve);
         let (request, decision) = {
             let mut inner = lock(&self.inner);
             self.expire_locked(&mut inner, now);
-            let Some(at) = inner.pending.iter().position(|r| r.question == question) else {
+            let asked = |r: &Request| r.question == question && !r.applying;
+            let Some(at) = inner.pending.iter().position(asked) else {
                 return;
             };
             let decision = match (answer, &inner.pending[at].asked) {
@@ -854,19 +1065,31 @@ impl Approvals {
                 // No other question has a third choice; one would do the least.
                 (Answer::Third, _) => Decision::Deny,
             };
-            if matches!(decision, Decision::Approve | Decision::StartFresh) && self.ops().is_none()
-            {
-                // Cannot happen once questions exist (the peer link starts before any is asked); the request stays for the app.
-                tracing::warn!(request = %inner.pending[at].id, "an approval came while the peer link is not running — the request stays");
-                return;
+            if matches!(decision, Decision::Approve | Decision::StartFresh) {
+                let id = inner.pending[at].id.clone();
+                if self.ops().is_none() {
+                    // Cannot happen once questions exist (the peer link starts before any is asked); the request stays for the app.
+                    tracing::warn!(request = %id, "an approval came while the peer link is not running — the request stays");
+                    inner.pending[at].forward = false;
+                    return;
+                }
+                if let Err(why) = Self::may_apply(&inner.pending[at], status.as_ref()) {
+                    tracing::info!(request = %id, ?why, "an approval came as the peer state blocks it — the request stays");
+                    // The seam gave the question up with the click.
+                    inner.pending[at].forward = false;
+                    drop(inner);
+                    self.not_applied(&id, why);
+                    return;
+                }
             }
             (self.consume(&mut inner, at, decision, now), decision)
         };
         self.bump();
         let answered = self.carry_out(&request, decision);
+        let answered = self.finish(&request, answered);
         drop(stopped);
         match answered {
-            Answered::Failed(e) => {
+            Ok(Answered::Failed(e)) => {
                 tracing::warn!(request = %request.id, "an approved request could not be applied: {e}")
             }
             outcome => {
@@ -875,46 +1098,44 @@ impl Approvals {
         }
     }
 
-    /// Takes the request at `at` out of the pending ones and records what a deny means — under the lock. ★The accept question put off
-    ///   stays listed★ under a new number, so a late answer to the question as it was asked finds nothing.
+    /// Takes the request at `at` for its answer — under the lock. ★A no leaves a system question listed★ under a new number, so a late answer to the
+    ///   question as it was asked finds nothing. ★A yes leaves the request in its place, unlisted, until [`Approvals::finish`]★ ([`Request::applying`]).
+    ///   A no to an agent's request takes it out.
+    // ADR-0586 decision 3
     fn consume(&self, inner: &mut Inner, at: usize, decision: Decision, now: Instant) -> Request {
-        if decision == Decision::Deny
-            && matches!(
-                inner.pending[at].asked,
-                Asked::System(SystemKey::AcceptList(_))
-            )
-        {
+        if matches!(decision, Decision::Approve | Decision::StartFresh) {
+            let taken = &mut inner.pending[at];
+            let answered = taken.clone();
+            taken.applying = true;
+            taken.forward = false;
+            return answered;
+        }
+        if let Asked::System(key) = &inner.pending[at].asked {
+            let silence = silence_of(key, decision, now);
+            let hold = key.hold();
+            inner.silenced.insert(hold, silence);
             let question = next_question(inner);
             let listed = &mut inner.pending[at];
             let answered = listed.clone();
             listed.question = question;
-            listed.put_off = Some(now + NOT_NOW_HOLD);
+            listed.forward = false;
             return answered;
         }
+        // ADR-0467: a plain deny of an agent's request records nothing — no per-agent cooldown.
         let request = inner.pending.remove(at);
-        match (&request.asked, decision) {
-            // ADR-0467: a plain deny of an agent's request records nothing — no per-agent cooldown.
-            (_, Decision::Approve | Decision::StartFresh)
-            | (Asked::Change { .. }, Decision::Deny) => {}
-            (Asked::Change { agent, .. }, Decision::DenyAndStop) => {
-                inner.stopped.insert(agent.id.clone());
-                // The user asked not to hear from this agent again — its other requests go too.
-                let theirs: Vec<QuestionId> = inner
-                    .pending
-                    .iter()
-                    .filter(
-                        |r| matches!(&r.asked, Asked::Change { agent: a, .. } if a.id == agent.id),
-                    )
-                    .map(|r| r.question)
-                    .collect();
-                inner.pending.retain(|r| !theirs.contains(&r.question));
-                for question in theirs {
-                    self.ask.withdraw(question);
-                }
-            }
-            // The adopt question's third answer is "start fresh", so its deny is "not this run" (asked again at the next start).
-            (Asked::System(key), Decision::Deny | Decision::DenyAndStop) => {
-                inner.held_back.insert(key.hold());
+        if let (Asked::Change { agent, .. }, Decision::DenyAndStop) = (&request.asked, decision) {
+            inner.stopped.insert(agent.id.clone());
+            // The user asked not to hear from this agent again — its other requests go too, but for one being applied, which [`Approvals::finish`] ends.
+            let theirs: Vec<QuestionId> = inner
+                .pending
+                .iter()
+                .filter(|r| !r.applying)
+                .filter(|r| matches!(&r.asked, Asked::Change { agent: a, .. } if a.id == agent.id))
+                .map(|r| r.question)
+                .collect();
+            inner.pending.retain(|r| !theirs.contains(&r.question));
+            for question in theirs {
+                self.ask.withdraw(question);
             }
         }
         request
@@ -922,49 +1143,22 @@ impl Approvals {
 
     /// Applies an approved request (outside the lock).
     fn carry_out(&self, request: &Request, decision: Decision) -> Answered {
-        if decision == Decision::Deny
-            && matches!(request.asked, Asked::System(SystemKey::AcceptList(_)))
+        if let (Asked::System(key), Decision::Deny | Decision::DenyAndStop) =
+            (&request.asked, decision)
         {
-            tracing::info!(request = %request.id, "the user put a question off");
-            return Answered::PutOff;
+            let put_off = silence_of(key, decision, self.clock.now()).put_off();
+            tracing::info!(request = %request.id, ?put_off, "the user put a question off");
+            return Answered::PutOff(put_off);
         }
         if matches!(decision, Decision::Deny | Decision::DenyAndStop) {
             tracing::info!(request = %request.id, "the user denied a request");
             return Answered::Denied;
         }
         let Some(ops) = self.ops() else {
-            return Answered::Failed(PeerError::Blocked(
+            return Answered::Failed(PeerError::Blocked(Blocked::Other(
                 "the peer link is not running".to_string(),
-            ));
+            )));
         };
-        if let Asked::Change {
-            change: Change::RegenerateKey,
-            agent,
-            origin,
-            key_then: Some(shown),
-            ..
-        } = &request.asked
-        {
-            return match make_key(ops, *shown) {
-                Ok(applied) => Answered::Applied(applied),
-                Err(PeerError::NotOffered(why)) => {
-                    let snapshot = ops.snapshot();
-                    let now = KeyChange::of(&snapshot.status);
-                    if now == *shown {
-                        Answered::Failed(PeerError::NotOffered(why))
-                    } else {
-                        let again = self.ask_again(
-                            Change::RegenerateKey,
-                            agent.clone(),
-                            origin.clone(),
-                            &snapshot,
-                        );
-                        reasked(request, Moved::Key(now), again)
-                    }
-                }
-                Err(e) => Answered::Failed(e),
-            };
-        }
         let applied = match (&request.asked, decision) {
             (Asked::System(SystemKey::Adopt { .. }), Decision::StartFresh) => {
                 ops.start_fresh().map(Applied::Fresh)
@@ -972,18 +1166,17 @@ impl Approvals {
             (
                 Asked::Change {
                     change: Change::SetNetwork(patch),
-                    network_then,
-                    id_then,
+                    then,
                     ..
                 },
                 _,
-            ) => match network_then {
-                Some(asked) => ops.patch_network_as_asked(patch, asked, *id_then),
+            ) => match &then.network {
+                Some(asked) => ops.patch_network_as_asked(patch, asked, then.id),
                 None => ops.patch_network(patch),
             }
             .map(|found| {
                 // Without the settings the question showed, every named field counts as moved — never a silent `Done`.
-                let moved = match network_then {
+                let moved = match &then.network {
                     Some(then) => patch.moved(then, &found),
                     None => patch.named(),
                 };
@@ -994,6 +1187,14 @@ impl Approvals {
                     Applied::NetworkMoved(moved)
                 }
             }),
+            (
+                Asked::Change {
+                    change: Change::RegenerateKey,
+                    then,
+                    ..
+                },
+                _,
+            ) => ops.regenerate_as_asked(then.id).map(Applied::Regenerated),
             (Asked::Change { change, .. }, _) => apply(ops, change),
             (Asked::System(SystemKey::AcceptList(shown)), _) => {
                 ops.accept_list(shown).map(|()| Applied::Done)
@@ -1013,31 +1214,38 @@ impl Approvals {
                     ..
                 },
             ) => {
-                tracing::info!(request = %request.id, "an approved network request is not what its question showed any more: {why}");
+                tracing::info!(request = %request.id, "an approved request is not what its question showed any more: {why}");
+                let now = match change {
+                    Change::RegenerateKey => Moved::Id,
+                    _ => Moved::Network,
+                };
                 let again = self.ask_again(
+                    &request.id,
                     change.clone(),
                     agent.clone(),
                     origin.clone(),
                     &ops.snapshot(),
                 );
-                reasked(request, Moved::Network, again)
+                reasked(request, now, again)
             }
             (Err(e), _) => Answered::Failed(e),
         }
     }
 
-    /// The pending requests, oldest first (expired ones dropped).
+    /// The pending requests, oldest first (expired ones dropped), without one whose yes is being applied.
     pub(crate) fn pending(&self) -> Vec<PendingRow> {
         let now = self.clock.now();
         // Read before this module's lock — the source takes its own.
         let lang = self.language.language();
         let mut inner = lock(&self.inner);
         self.expire_locked(&mut inner, now);
+        let inner = &*inner;
         // Under this module's lock (then the seam's — the lock order), so the flag and the rows are of one moment.
         let popup = self.ask.app_showing();
         inner
             .pending
             .iter()
+            .filter(|r| !r.applying)
             .map(|r| {
                 let wording = r.text.wording(lang);
                 let (kind, agent, origin, expires_in) = match &r.asked {
@@ -1065,8 +1273,18 @@ impl Approvals {
                     expires_in,
                     text: wording.finished(),
                     wording: wording.clone(),
-                    put_off: r.put_off.is_some(),
-                    popup: popup == Some(r.question),
+                    put_off: match &r.asked {
+                        Asked::System(key) if !r.forward => Some(
+                            inner
+                                .silenced
+                                .get(&key.hold())
+                                .map_or(PutOff::Later, |silence| silence.put_off()),
+                        ),
+                        _ => None,
+                    },
+                    waits_for_ready: !r.forward && matches!(r.asked, Asked::Change { .. }),
+                    // The app picker keeps one taken back until its next pass.
+                    popup: r.forward && popup == Some(r.question),
                 }
             })
             .collect()
@@ -1097,17 +1315,108 @@ impl Approvals {
         self.bump();
     }
 
-    /// Keeps the open questions in step with the peer state: the agents' requests to change a listed PC ([`Approvals::sync_edits`]), and the
-    ///   system questions. Asks or withdraws the system questions the state needs now: accept the trusted list while it was changed outside Engram or
-    ///   is damaged; adopt while this account's identity is found under another machine id — one question, the first machine id
-    ///   (sorted) whose identity can be adopted, else the first, unless the user put the adopt question off for this run. A pending one whose
-    ///   list is not the one the state has now goes, and a new one is asked. A question put off is asked again once its hold ended. The daemon
-    ///   calls it on every peer-state change and on its timer.
+    /// [`Approvals::sync_state`] with the state of this moment. The daemon calls it on every peer-state change and on its timer.
+    pub(crate) fn sync(&self) {
+        let _turn = lock(&self.turn);
+        if let Some(snapshot) = self.ops().map(|ops| ops.snapshot()) {
+            self.sync_state(&snapshot);
+        }
+    }
+
+    /// Looks at the state of this moment only for what it lets come forward ([`Approvals::settle`]).
+    fn look(&self) {
+        let _turn = lock(&self.turn);
+        let Some(snapshot) = self.ops().map(|ops| ops.snapshot()) else {
+            return;
+        };
+        let now = self.clock.now();
+        let mut inner = lock(&self.inner);
+        inner.see(&snapshot);
+        inner.status = Some(snapshot.status.clone());
+        let moved = self.settle(&mut inner, &snapshot, now);
+        drop(inner);
+        if moved {
+            self.bump();
+        }
+    }
+
+    /// ★The one place that decides what the seam has★ — under the lock, with the state looked at last. Asks each listed question that is to come forward
+    ///   now and takes back each that is not: an agent's request while the state blocks it, a system question while its kind is silent. Every asking
+    ///   draws a new number. ★An agent's question that comes forward is written anew from `snapshot`★, text and what a yes is held against
+    ///   ([`Then`]) alike: what was true during the block is not what the person agrees to after it; one with nothing left to ask goes
+    ///   ([`Request::has_its_new_id`]). ★What comes forward here is opened at the seam in one step★ ([`AskUser::ask_together`]). Returns whether any moved.
+    // ADR-0586 decisions 6 and 7
+    fn settle(&self, inner: &mut Inner, snapshot: &PeerSnapshot, now: Instant) -> bool {
+        let mut moved = false;
+        let mut asked = Vec::new();
+        let mut at = 0;
+        while let Some(request) = inner.pending.get(at) {
+            let forward = !request.applying && inner.comes_forward(&request.asked, now);
+            if forward == request.forward {
+                at += 1;
+                continue;
+            }
+            moved = true;
+            if forward && request.has_its_new_id(snapshot) {
+                tracing::info!(request = %request.id, "a new-key request that waited out a block is dropped — this PC got a new ID meanwhile");
+                inner.pending.remove(at);
+                continue;
+            }
+            let written = match &request.asked {
+                Asked::Change {
+                    change,
+                    agent,
+                    origin,
+                    again,
+                    ..
+                } if forward => Some(change_question(
+                    change,
+                    Some(snapshot),
+                    &inner.seen_names,
+                    agent,
+                    origin.as_deref(),
+                    &request.id,
+                    *again,
+                )),
+                _ => None,
+            };
+            let question = next_question(inner);
+            let request = &mut inner.pending[at];
+            request.forward = forward;
+            if let (Some(text), Asked::Change { then, .. }) = (written, &mut request.asked) {
+                request.text = text;
+                *then = Then::of(Some(snapshot));
+            }
+            if forward {
+                request.question = question;
+                tracing::info!(request = %request.id, "a waiting question is asked");
+                asked.push((question, request.text.question()));
+            } else {
+                tracing::info!(request = %request.id, "a question is taken back unanswered");
+                // ADR-0586 decision 6: only the state brings this about, never an agent.
+                self.ask.recall(request.question);
+            }
+            at += 1;
+        }
+        if !asked.is_empty() {
+            self.ask.ask_together(asked);
+        }
+        inner.silenced.retain(|_, silence| silence.holds(now));
+        moved
+    }
+
+    /// Keeps the open questions in step with the peer state `snapshot`: the agents' requests to change a listed PC ([`Approvals::sync_edits`]), the
+    ///   system questions, and what comes forward ([`Approvals::settle`]). The state needs one system question at most: accept the trusted list while it was changed
+    ///   outside Engram or is damaged; adopt while this account's identity is found under another machine id — one question, the first machine id
+    ///   (sorted) whose identity can be adopted, else the first. A pending one whose list is not the one the state has now goes, and a new one is
+    ///   listed. ★None goes and none is written while the answer to one is being applied★ — [`Approvals::finish`] then comes here again.
+    /// ★Production goes through [`Approvals::sync`]★, which keeps an older state from coming last.
     pub(crate) fn sync_state(&self, snapshot: &PeerSnapshot) {
         self.sync_edits();
         let now = self.clock.now();
         let mut inner = lock(&self.inner);
         inner.see(snapshot);
+        inner.status = Some(snapshot.status.clone());
         let wanted: Vec<(SystemKey, usize)> = match &snapshot.status {
             PeerStatus::ListChangedOutside | PeerStatus::ListCorrupt(_) => snapshot
                 .list_to_accept
@@ -1138,28 +1447,34 @@ impl Approvals {
                     }
                     _ => None,
                 });
-                let pick = asked.or_else(|| {
-                    (!inner.held_back.contains(&Hold::Adopt))
-                        .then(|| machines.first().cloned())
-                        .flatten()
-                });
-                pick.map(|machine| {
-                    let saved = snapshot
-                        .saved_phones
-                        .get(&machine)
-                        .cloned()
-                        .unwrap_or(SavedPhones::Damaged);
-                    (SystemKey::Adopt { machine, saved }, others)
-                })
-                .into_iter()
-                .collect()
+                asked
+                    .or_else(|| machines.first().cloned())
+                    .map(|machine| {
+                        let saved = snapshot
+                            .saved_phones
+                            .get(&machine)
+                            .cloned()
+                            .unwrap_or(SavedPhones::Damaged);
+                        (SystemKey::Adopt { machine, saved }, others)
+                    })
+                    .into_iter()
+                    .collect()
             }
             _ => Vec::new(),
+        };
+        let answering = inner
+            .pending
+            .iter()
+            .any(|r| r.applying && matches!(r.asked, Asked::System(_)));
+        let wanted = match answering {
+            true => Vec::new(),
+            false => wanted,
         };
         let mut changed = false;
         let stale: Vec<QuestionId> = inner
             .pending
             .iter()
+            .filter(|r| !r.applying)
             .filter(
                 |r| matches!(&r.asked, Asked::System(key) if !wanted.iter().any(|(k, _)| k == key)),
             )
@@ -1173,42 +1488,28 @@ impl Approvals {
             changed = true;
         }
         for (key, others) in wanted {
-            let listed = inner
-                .pending
-                .iter()
-                .position(|r| matches!(&r.asked, Asked::System(k) if *k == key));
-            if let Some(at) = listed {
-                if inner.pending[at].put_off.is_some_and(|until| until <= now) {
-                    let question = next_question(&mut inner);
-                    let listed = &mut inner.pending[at];
-                    listed.question = question;
-                    listed.put_off = None;
-                    tracing::info!(request = %listed.id, "a question the user put off is asked again");
-                    self.ask.ask(listed.question, listed.text.question());
-                    changed = true;
-                }
-                continue;
-            }
-            if inner.held_back.contains(&key.hold()) {
+            let listed = |r: &Request| matches!(&r.asked, Asked::System(listed) if *listed == key);
+            if inner.pending.iter().any(listed) {
                 continue;
             }
             let id = request_id(&inner);
             let question = next_question(&mut inner);
             let (text, summary) = system_question(&key, others, &id);
-            tracing::info!(request = %id, kind = key.kind().word(), "the peer state needs a human's answer — asking");
+            tracing::info!(request = %id, kind = key.kind().word(), "the peer state needs a human's answer");
             inner.pending.push(Request {
                 id,
                 question,
-                text: text.clone(),
+                forward: false,
+                applying: false,
+                text,
                 asked: Asked::System(key),
                 summary,
                 at: now,
                 at_wall: SystemTime::now(),
-                put_off: None,
             });
-            self.ask.ask(question, text.question());
             changed = true;
         }
+        changed |= self.settle(&mut inner, snapshot, now);
         drop(inner);
         if changed {
             self.bump();
@@ -1253,13 +1554,14 @@ impl Approvals {
         let mut changed = false;
         for id in waiting {
             // Answered meanwhile.
-            let Some(at) = inner.pending.iter().position(|r| r.id == id) else {
+            let Some(at) = inner.position(&id) else {
                 continue;
             };
             let Asked::Change {
                 change,
                 agent,
                 origin,
+                again,
                 ..
             } = &inner.pending[at].asked
             else {
@@ -1283,6 +1585,7 @@ impl Approvals {
                 agent,
                 origin.as_deref(),
                 &id,
+                *again,
             );
             if text == inner.pending[at].text {
                 continue;
@@ -1292,8 +1595,11 @@ impl Approvals {
             let request = &mut inner.pending[at];
             let old = std::mem::replace(&mut request.question, question);
             request.text = text;
-            self.ask.withdraw(old);
-            self.ask.ask(question, request.text.question());
+            if request.forward {
+                // ★Withdrawn, not recalled★: an agent can change a PC's address, so the pause after a set must count this.
+                self.ask.withdraw(old);
+                self.ask.ask(question, request.text.question());
+            }
             changed = true;
         }
         if changed {
@@ -1313,6 +1619,14 @@ impl Drop for Approvals {
     }
 }
 
+/// The silence `decision`, a no, puts over the kind of `key`. The adopt question has no "later": a no to it is "not this run".
+fn silence_of(key: &SystemKey, decision: Decision, now: Instant) -> Silence {
+    match (key, decision) {
+        (SystemKey::AcceptList(_), Decision::Deny) => Silence::Until(now + NOT_NOW_HOLD),
+        _ => Silence::Run,
+    }
+}
+
 /// How often [`follow`] drops expired requests and asks questions put off again without a state change.
 const FOLLOW_TICK: Duration = Duration::from_secs(60);
 
@@ -1322,7 +1636,7 @@ pub(crate) async fn follow(link: PeerLink, approvals: Arc<Approvals>) {
     let mut changes = link.changes();
     let mut tick = tokio::time::interval(FOLLOW_TICK);
     loop {
-        approvals.sync_state(&link.snapshot());
+        approvals.sync();
         approvals.expire();
         tokio::select! {
             changed = changes.changed() => {
@@ -1385,7 +1699,8 @@ fn change_summary(change: &Change) -> String {
     }
 }
 
-/// The question for an agent's change, from `snapshot` — the state it was checked against, or the one it is asked again from.
+/// The question for an agent's change, from `snapshot` — the state it was checked against, or the one it is written anew from; `again` = it says that
+///   it is asked again and why.
 fn change_question(
     change: &Change,
     snapshot: Option<&PeerSnapshot>,
@@ -1393,6 +1708,7 @@ fn change_question(
     agent: &Requester,
     origin: Option<&str>,
     request: &str,
+    again: bool,
 ) -> text::Worded {
     let current_network = snapshot.and_then(|s| s.network.clone()).unwrap_or_default();
     // The name Local network would announce after approving — shown wherever the question shows that method starting.
@@ -1423,7 +1739,8 @@ fn change_question(
             lan_name: announced.as_deref(),
         },
         Change::RegenerateKey => text::Asked::RegenerateKey {
-            instead_of_adopting: key_shown(snapshot) == KeyChange::Fresh,
+            instead_of_adopting: snapshot
+                .is_some_and(|s| KeyChange::of(&s.status) == KeyChange::Fresh),
             phones: snapshot.is_some_and(|s| !s.phones.is_empty()),
         },
         Change::Edit { id, edit } => {
@@ -1437,7 +1754,11 @@ fn change_question(
             }
         }
     };
-    text::change_question(&asked, &agent.id, agent.name.as_deref(), origin, request)
+    let question = text::change_question(&asked, &agent.id, agent.name.as_deref(), origin, request);
+    match again {
+        true => text::asked_again(question),
+        false => question,
+    }
 }
 
 /// ★Written from `key` alone★ — what it shows is what a yes hands back.

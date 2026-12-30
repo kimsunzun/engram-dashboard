@@ -1,22 +1,29 @@
 // ADR-0463 · ADR-0506 · ADR-0548: the PC connection tab of the settings slot, on the shared settings parts (ui-rules R26) — in the order of R31:
-//   the switch "Connect with other PCs", PCs and phones asking to connect and Requests to confirm (each only while something waits, or it holds a
-//   line or the focus), This PC (state word, system questions, Name, ID, the new-ID-key action), Other PCs, PCs nearby, Phones and Connection
-//   methods.
+//   the switch "Connect with other PCs", the row for PCs and phones asking to connect, This PC (what blocks the page, Name, ID, the new-ID-key action),
+//   Other PCs, PCs nearby, Phones and Connection methods.
+// ★The page keeps still★ (ADR-0586 decision 9): nothing that changes by itself — a link, the daemon, another PC, a phone — changes the page's height but the
+//   line that says a block. A place whose words change has them all in one cell (`OneCellText`); what comes and goes is counted in a fixed row or
+//   scrolls in a box. A text that only a state brings may not stand in a line of its own; what a person's press came to may.
+//   `docs/process/S100-pc-connection-page/capture-harness` measures it.
+// ★While "Connect with other PCs" is off★ (ADR-0586 decision 5) Other PCs and PCs nearby are off, with one line each that says so, and the connection
+//   methods unless phones may connect — but for a method whose value has to be corrected before the switch goes on: typed and
+//   not landed, or stored and named by the switch's last refusal.
 // ★It only shows the daemon's peer state and calls `peer.*` and `phone.*`★ through the `humanOnly` commands of `commands/peerCommands.ts` run by
 //   `runAsHuman` — every behaviour is the daemon's (that the switch turns Local network on, too); an agent does the same through the daemon's
 //   own `peer.*`, where its trust changes become requests.
 // ★The state is `usePeerStore`'s★: this tab reads `peer.list` on mount and every `peers.*` action reads it again; the pushed state
 //   arrives only while the shell subscribes (`daemon_client::peer_watch`).
-// ★Where the waiting requests show★: agent requests in Requests to confirm; the system questions (no asking agent — accept the trusted list,
-//   adopt) in This PC (PRD R5b), a question put off among them. A line kept there goes when an answer is sent, or when a request not listed
-//   before shows in that list while the request the line is about is gone. Both lists answer like the popup (`peers.approve` /
-//   `peers.deny`); the `popup` row flag is not read here.
+// ADR-0586: ★a state that blocks the whole page is said once★ (`pageBlock.ts`), in the line at the top of This PC with the button that ends it. While that
+//   line shows, everything the daemon refuses is off with its values readable (`PageBlockContext` tells the sections and the dialogs), a setting shows the
+//   saved value again, and a refusal `blocked` is not drawn. Without it every refusal is drawn at its control.
+// ★No question is answered here★ (ADR-0586 decision 2): the line's button opens Engram's own question in the approval popup's dialog
+//   (`ApprovalPopup.tsx`), which each window has once. An agent's request is asked by main's alone.
 // ★Every button works on the first press★ (ADR-0547): no control of the page is held; what keeps a stray press from saying yes is in `peerUi.tsx`.
 // ★No [Save]★ (ADR-0548): the switch, the Name and each connection method are one control each, sent by the rules of `../settingSender.ts`. A
 //   method and its value go together when it is turned on; the master switch and the phones' go on only once the Name — turning on always announces
 //   it — and the values of the methods that are on landed. Local network turned on while one of them is on waits for the Name too.
 // ★Waiting for the daemon★ (`docs/conventions/settings-ui-conventions.md` rule 6, `components/ui/daemonWait.tsx`): each control is one lock
-//   group — a settings control still takes a newer value meanwhile, every other one (a request's answers, a knock row's [Add] and [Ignore],
+//   group — a settings control still takes a newer value meanwhile, every other one (a knock row's [Add] and [Ignore],
 //   the new-ID-key confirm, each dialog, an entry's Remove — `removal.tsx`) is off while its own send waits. ★Every group joins the wait
 //   scope of the panel's host★ (`../SettingsPanelHost.tsx`), and so do the values typed here — what an in-page leave reads.
 // ★The new-ID-key confirm, the remove confirm and the add / edit dialogs are modals in the window's top layer★ (ADR-0429 ·
@@ -27,25 +34,31 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { PeerStateNetwork } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateNetwork'
-import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
 import { runAsHuman } from '../../../commands/registry'
 import { Button } from '../../../components/ui/Button'
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { useDaemonWait } from '../../../components/ui/daemonWait'
-import { SettingsField, SettingsGroup, SettingsPage, SettingsRow } from '../../../components/ui/SettingsParts'
+import { DisclosureButton } from '../../../components/ui/DisclosureButton'
+import { OneCellText } from '../../../components/ui/OneCellText'
+import { SettingsField, SettingsGroup, SettingsPage, SettingsRow, SettingsScrollList } from '../../../components/ui/SettingsParts'
 import { useDialogReturn } from '../../../components/ui/useDialogReturn'
-import { t } from '../../../i18n'
+import { t, type StringKey } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
 import { NOT_SENT, type SettingProblem, type SettingValue } from '../settingSender'
 import { useSettingSend, type SettingSend } from '../useSettingSend'
 import type { CardKey, Method } from './cardFields'
-import { KnocksSection } from './knocks'
+import { AskingSection } from './knocks'
 import { OtherPcsSection } from './otherPcs'
+import { systemQuestion, useOpenedQuestion } from './openedQuestion'
+import { PageBlockContext, useBlocked, usePageBlock, type PageBlock, type WayOut } from './pageBlock'
 import { PcDialogHost, type PcDialogRequest } from './PcDialogs'
 import { pcNameError } from './pcName'
 import {
   CopyButton,
+  DialogLine,
+  endpointCause,
+  endpointWords,
   fieldNotSaved,
   groupId,
   HeldBackText,
@@ -56,45 +69,25 @@ import {
   Outside,
   peerCall,
   ProblemText,
-  RequestList,
+  refusedMethodValue,
+  refusedValue,
   Sentence,
   StateWord,
   useHumanAct,
-  useRevealNew,
   type ActOn,
   type Done,
-  type Ghost,
   type HoldingField,
   type Notice,
   type PeerOp,
 } from './peerUi'
 import { PhonesSection } from './phones'
-import { AnnouncedName, endOf, sectionOf } from './rowParts'
-import { BusySwitch, SentField, ServerField } from './settingControls'
+import { PC_REMOVAL } from './removal'
+import { AnnouncedName, announcedLine, EmptyRow, ID_COPY, sectionOf, STATE_LINE, useLostFocus } from './rowParts'
+import { BusySwitch, SentField, ServerField, SwitchPlace } from './settingControls'
 
 /** Where a notice shows — next to what was acted on. */
-type Scope = 'requests' | 'system' | 'my' | 'key' | 'knocks' | 'phoneKnocks'
+type Scope = 'my' | 'key' | 'knocks' | 'phoneKnocks'
 type Act = (scope: Scope | null, op: PeerOp, id: string, args: Record<string, unknown> | undefined, on: ActOn) => Promise<Done | null>
-
-/**
- * Calls `clear` when `requests` lists one the last render did not while the request the section's line is about (`about`) is no
- * longer listed — a line kept for a gone card does not stay under a new one, and a line for a card still answerable stays.
- */
-function useClearOnNew(requests: PeerStateRequest[], about: () => string | undefined, clear: () => void): void {
-  const listed = useRef<Set<string>>(new Set())
-  const key = requests.map(r => r.request).join('|')
-  // Before paint, so a line already set does not show under the new card (one that settles later still can — accepted).
-  useLayoutEffect(() => {
-    const fresh = requests.some(r => !listed.current.has(r.request))
-    listed.current = new Set(requests.map(r => r.request))
-    if (fresh && !listed.current.has(about() ?? '')) clear()
-  }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
-}
-
-/** A question Engram raises about the peer state (accept the trusted list, adopt) — no asking agent. */
-function isSystemQuestion(r: PeerStateRequest): boolean {
-  return r.agent_id === null
-}
 
 /** The daemon's network settings as the page shows them — a default value (n0's servers, the build's port, the computer name) as an empty field. */
 type Network = Record<CardKey | 'enabled' | 'lan_name', SettingValue>
@@ -220,8 +213,8 @@ function turningOn({ methods, name }: Waited): Partial<Network> {
   return patch
 }
 
-/** The page's settings controls, each sending on its own (ADR-0548). */
-function useNetworkControls(state: PeerState | null) {
+/** The page's settings controls, each sending on its own (ADR-0548); `off` = the page is blocked. */
+function useNetworkControls(state: PeerState | null, off: boolean) {
   const network = state?.network ?? null
   const mounted = useRef(false)
   useEffect(() => {
@@ -246,6 +239,7 @@ function useNetworkControls(state: PeerState | null) {
     typed: TYPED,
     word,
     reread: rereadNetwork,
+    off,
   }
   const call = async (op: PeerOp, patch: Partial<Network>): Promise<void> => {
     await peerCall(op, () => runAsHuman('peers.setNetwork', patch))
@@ -346,6 +340,7 @@ function useNetworkControls(state: PeerState | null) {
       const now = usePeerStore.getState()
       return now.readFailed || now.state === null ? null : accessOf(now.state)
     },
+    off,
     noAnswerLabel: 'pcLink.noAnswerSwitch',
   })
   return { methods, name, master, phones, accessNotSaved, accepted }
@@ -357,11 +352,12 @@ export default function PcConnectionTab() {
   useLanguage()
   const state = usePeerStore(s => s.state)
   const readFailed = usePeerStore(s => s.readFailed)
-  const { notices, setNotice, act } = useHumanAct<Scope>()
-  const [cardGhosts, setCardGhosts] = useState<Ghost[]>([])
-  const [systemGhosts, setSystemGhosts] = useState<Ghost[]>([])
+  const block = usePageBlock(state)
+  const blocked = block !== null
+  const { notices, setNotice, act } = useHumanAct<Scope>(block)
+  const [askingKey, setAskingKey] = useState<AskedFrom | null>(null)
   const [dialog, setDialog] = useState<PcDialogRequest | null>(null)
-  const controls = useNetworkControls(state)
+  const controls = useNetworkControls(state, blocked)
   // A row's send outlives the row (a push can remove it first): its outcome is shown here while this panel is mounted.
   const mounted = useRef(false)
   useEffect(() => {
@@ -371,6 +367,7 @@ export default function PcConnectionTab() {
     }
   }, [])
   const panelMounted = useCallback(() => mounted.current, [])
+  const switchOff = controls.master.shown('enabled') === false
 
   // The tab's own read: makes this PC's ID the first time (ADR-0389 d3) and fills a window that missed the pushed state.
   useEffect(() => {
@@ -378,130 +375,143 @@ export default function PcConnectionTab() {
   }, [])
 
   const page = useRef<HTMLDivElement>(null)
-  const requests = state?.requests ?? []
-  const cards = requests.filter(r => !isSystemQuestion(r))
-  const system = requests.filter(isSystemQuestion)
-  useRevealNew(() => sectionOf(page, 'pc-requests'), cards)
-  // The request each section's line is about — set with the line by `RequestList`.
-  const lineAbout = useRef<{ requests?: string; system?: string }>({})
-  useClearOnNew(cards, () => lineAbout.current.requests, () => setNotice('requests', undefined))
-  useRevealNew(() => sectionOf(page, 'pc-system-questions'), system)
-  useClearOnNew(system, () => lineAbout.current.system, () => setNotice('system', undefined))
-
-  const run = (op: PeerOp, id: string, args: Record<string, unknown>, on: ActOn) => act(null, op, id, args, on)
+  // The line went with the focus on its button (ui-rules R44). After the commit: a new ID brings its [Copy] with it.
+  const lineLost = useRef(false)
+  useLayoutEffect(() => {
+    if (!lineLost.current) return
+    lineLost.current = false
+    ;(sectionOf(page, ID_COPY) ?? sectionOf(page, NEW_KEY))?.focus()
+  })
 
   return (
-    <div ref={page}>
-      <SettingsPage testId="settings-pc-connection">
-        {state === null ? (
-          <p className="text-muted">{readFailed ? t('peers.readFailed') : t('peers.loading')}</p>
-        ) : (
-          <>
-            {/* A failed read (the tab's own, or the one after an action) leaves the last state on screen — say it may be stale. */}
-            {readFailed && (
-              <p role="status" data-testid="pc-read-failed" className="mb-3 text-muted">
-                {t('pcLink.readFailedStale')}
-              </p>
-            )}
-            <SwitchSection state={state} controls={controls} />
-            <KnocksSection
-              kind="pc"
-              state={state}
-              page={page}
-              act={(...run) => act('knocks', ...run)}
-              notice={notices.knocks}
-              shownWhile={panelMounted}
-              // The name is only its editable label, and no address goes with it (ADR-0465 d4).
-              onAdd={knock => setDialog({ kind: 'add', prefill: { id: knock.id, name: knock.name } })}
-            />
-            <KnocksSection
-              kind="phone"
-              state={state}
-              page={page}
-              act={(...run) => act('phoneKnocks', ...run)}
-              notice={notices.phoneKnocks}
-              shownWhile={panelMounted}
-              onAdd={knock => setDialog({ kind: 'addPhone', id: knock.id })}
-            />
-            {/* Kept while its line is set: the card a failed answer belongs to may already be gone (the daemon consumes a request first). */}
-            {(cards.length > 0 || cardGhosts.length > 0 || notices.requests !== undefined) && (
-              <SettingsGroup title={t('pcLink.requests')} testId="pc-requests" note={notices.requests && <NoticeLine notice={notices.requests} />}>
-                {(cards.length > 0 || cardGhosts.length > 0) && (
-                  <RequestList
-                    requests={cards}
-                    ghosts={cardGhosts}
-                    setGhosts={setCardGhosts}
-                    shownWhile={panelMounted}
-                    run={run}
-                    setNotice={(notice, request) => {
-                      lineAbout.current.requests = request
-                      setNotice('requests', notice)
-                    }}
-                  />
-                )}
-              </SettingsGroup>
-            )}
-            <SettingsGroup title={t('pcLink.thisPc')} testId="pc-this" note={notices.my && <NoticeLine notice={notices.my} />}>
-              {state.state !== 'ready' && (
-                <SettingsRow
-                  name={
-                    <span role="alert" style={{ color: 'var(--status-blocked)' }}>
-                      <StateWord word={state.state} />
-                    </span>
-                  }
-                />
-              )}
-              {(system.length > 0 || systemGhosts.length > 0 || notices.system !== undefined) && (
-                <div role="group" aria-label={t('pcLink.systemQuestions')} data-testid="pc-system-questions" className="[&>*+*]:border-t [&>*+*]:border-[var(--border)]">
-                  <RequestList
-                    requests={system}
-                    ghosts={systemGhosts}
-                    setGhosts={setSystemGhosts}
-                    shownWhile={panelMounted}
-                    run={run}
-                    setNotice={(notice, request) => {
-                      lineAbout.current.system = request
-                      setNotice('system', notice)
-                    }}
-                  />
-                  {notices.system !== undefined && <SettingsRow name={<NoticeLine notice={notices.system} />} />}
-                </div>
-              )}
-              {state.network !== null && <NameRow control={controls.name} effective={state.name} />}
-              <SettingsRow
-                name={t('pcLink.id')}
-                description={
-                  state.id !== null ? (
-                    <span data-testid="pc-my-id">
-                      <Outside mono>{groupId(state.id)}</Outside>
-                    </span>
-                  ) : (
-                    t('peers.stateNoIdentity')
+    <PageBlockContext value={block}>
+      <div ref={page}>
+        <SettingsPage testId="settings-pc-connection">
+          {state === null ? (
+            <p className="text-muted">{readFailed ? t('peers.readFailed') : t('peers.loading')}</p>
+          ) : (
+            <>
+              <SwitchSection state={state} controls={controls} stale={readFailed} />
+              <AskingSection
+                state={state}
+                act={{ pc: (...run) => act('knocks', ...run), phone: (...run) => act('phoneKnocks', ...run) }}
+                notices={{ pc: notices.knocks, phone: notices.phoneKnocks }}
+                forget={() => {
+                  setNotice('knocks', undefined)
+                  setNotice('phoneKnocks', undefined)
+                }}
+                shownWhile={panelMounted}
+                switchOff={switchOff}
+                onAdd={knock =>
+                  setDialog(
+                    knock.kind === 'phone'
+                      ? { kind: 'addPhone', id: knock.id }
+                      : // The name is only its editable label, and no address goes with it (ADR-0465 d4).
+                        { kind: 'add', prefill: { id: knock.id, name: knock.name }, asking: true },
                   )
                 }
-                control={state.id !== null && <CopyButton text={state.id} />}
               />
-              {!NO_REGENERATE.has(state.state) && <NewKeyRow page={page} act={act} notice={notices.key} setNotice={setNotice} />}
-            </SettingsGroup>
-            <OtherPcsSection state={state} page={page} openDialog={setDialog} />
-            <NearbySection state={state} openDialog={setDialog} />
-            <PhonesSection
-              state={state}
-              page={page}
-              openDialog={setDialog}
-              access={<PhoneAccessSwitch state={state} controls={controls} />}
-              accessNotSaved={controls.accessNotSaved}
-            />
-            {state.network !== null && <MethodsSection network={state.network} controls={controls} />}
-            <PcDialogHost request={dialog} state={state} page={page} onClose={() => setDialog(null)} />
-          </>
-        )}
-      </SettingsPage>
-    </div>
+              <SettingsGroup title={t('pcLink.thisPc')} testId="pc-this" note={notices.my && <NoticeLine notice={notices.my} />}>
+                {block !== null && (
+                  <StateLine block={block} state={state} onNewKey={() => setAskingKey('line')} onFocusLost={() => (lineLost.current = true)} />
+                )}
+                <NameRow control={controls.name} known={state.network !== null} effective={state.name} />
+                <SettingsRow
+                  name={t('pcLink.id')}
+                  description={
+                    <OneCellText
+                      testId={state.id !== null ? 'pc-my-id' : 'pc-no-id'}
+                      texts={{
+                        id: <Outside mono>{groupId(state.id ?? '0'.repeat(64))}</Outside>,
+                        none: t('peers.stateNoIdentity'),
+                        unreadable: t('pcLink.idUnreadable'),
+                        loading: t('pcLink.idLoading'),
+                        unknown: '',
+                      }}
+                      shown={state.id !== null ? 'id' : (NO_ID.get(state.state) ?? 'unknown')}
+                    />
+                  }
+                  control={<CopyButton testId={ID_COPY} text={state.id} />}
+                />
+                <NewKeyRow
+                  page={page}
+                  act={act}
+                  notice={notices.key}
+                  setNotice={setNotice}
+                  block={block}
+                  asking={askingKey}
+                  setAsking={setAskingKey}
+                />
+              </SettingsGroup>
+              <OtherPcsSection state={state} page={page} openDialog={setDialog} switchOff={switchOff} />
+              <NearbySection state={state} page={page} switchOff={switchOff} openDialog={setDialog} />
+              <PhonesSection
+                state={state}
+                page={page}
+                openDialog={setDialog}
+                access={<PhoneAccessSwitch state={state} controls={controls} />}
+                accessNotSaved={controls.accessNotSaved}
+              />
+              <MethodsSection network={state.network} controls={controls} switchOff={switchOff} />
+              <PcDialogHost request={dialog} state={state} page={page} onClose={() => setDialog(null)} />
+            </>
+          )}
+        </SettingsPage>
+      </div>
+    </PageBlockContext>
   )
 }
 
-/** Ends the problem of a switch another field held back once that field no longer does, so its line does not come back. */
+const NEW_KEY = 'pc-new-key'
+
+/** What the ID row says without an ID, by the daemon's state word: "none yet" only where the daemon knows that. */
+const NO_ID: ReadonlyMap<string, 'none' | 'unreadable' | 'loading'> = new Map([
+  ['no_identity', 'none'],
+  ['adopt_or_fresh', 'none'],
+  ['list_refused', 'none'],
+  ['key_unreadable', 'unreadable'],
+  ['key_transient', 'unreadable'],
+  ['unavailable', 'unreadable'],
+  ['not_started', 'loading'],
+])
+
+const WAY_LABEL = {
+  acceptList: 'pcLink.reviewList',
+  adopt: 'pcLink.chooseId',
+  newKey: 'pcLink.makeNewKey',
+} as const satisfies Record<WayOut, StringKey>
+
+/** What blocks the page, with the button that ends it where a person can. */
+function StateLine({ block, state, onNewKey, onFocusLost }: { block: PageBlock; state: PeerState; onNewKey: () => void; onFocusLost: () => void }) {
+  return (
+    <SettingsRow
+      testId={STATE_LINE}
+      name={
+        <span role="alert" style={{ color: 'var(--status-blocked)' }}>
+          <StateWord word={block.word} retrying={block.retrying} />
+        </span>
+      }
+      control={block.way !== null && <WayOutButton way={block.way} state={state} onNewKey={onNewKey} onFocusLost={onFocusLost} />}
+    />
+  )
+}
+
+function WayOutButton({ way, state, onNewKey, onFocusLost }: { way: WayOut; state: PeerState; onNewKey: () => void; onFocusLost: () => void }) {
+  const button = useLostFocus(onFocusLost)
+  const open = useOpenedQuestion(s => s.open)
+  // An answer is being applied, or the question is asked again: it comes back with the question.
+  const busy = way !== 'newKey' && systemQuestion(state.requests) === undefined
+  return (
+    <span ref={button}>
+      <Button testId="pc-way-out" busy={busy} onClick={way === 'newKey' ? onNewKey : open}>
+        {t(WAY_LABEL[way])}
+      </Button>
+    </span>
+  )
+}
+
+
+/** Ends the problem of a switch that is about another field once that field is no longer in the way, so its line does not come back. */
 function useDismissSettled({ dismissProblem }: SettingSend<Network>, settled: boolean): void {
   useEffect(() => {
     if (settled) dismissProblem()
@@ -521,7 +531,10 @@ function LinkSwitch<F extends Record<string, SettingValue>>({
   controls: { methods, name, accepted },
   known,
   title,
-  lines,
+  line,
+  help,
+  stale,
+  state,
   linkError,
   testId,
 }: {
@@ -532,16 +545,48 @@ function LinkSwitch<F extends Record<string, SettingValue>>({
   /** The daemon's settings are known, so there is something to switch. */
   known: boolean
   title: string
-  lines: ReactNode
-  /** Why nothing links although it is on. */
-  linkError: string | null
+  line: string
+  /** The second line, while there is nothing else to say there. */
+  help: string
+  /** The page's state may be out of date; `undefined` = this row is not the one that says it. */
+  stale?: boolean
+  state: PeerState
+  /** This row is the one that says what keeps the endpoint down. */
+  linkError: boolean
   testId: string
 }) {
+  const [detail, setDetail] = useState(false)
+  const detailButton = useRef<HTMLDivElement>(null)
+  const cause = linkError ? endpointCause(state) : null
+  const shown = stale ? 'stale' : (cause ?? 'help')
+  const unknown = shown === 'unknown'
+  // The button to the detail goes with the failure: the focus on it goes to the switch, before the browser drops it.
+  useLayoutEffect(() => {
+    if (unknown) return
+    setDetail(false)
+    const row = detailButton.current?.contains(document.activeElement) ? detailButton.current.closest('.ui-settings-row') : null
+    row?.querySelector<HTMLElement>('[role="switch"]')?.focus()
+  }, [unknown])
+  const port = state.endpoint_reason?.port ?? state.network?.port ?? state.network?.listen_port ?? 0
+  const failure = (words: string) => (
+    <span role="alert" style={{ color: 'var(--status-danger)' }}>
+      {words}
+    </span>
+  )
   const refused = (held: HoldingField) => isRefused({ methods, name }, held)
   const heldField = notSavedField(control.problem?.refusal)
   const heldId = heldField === null ? undefined : METHOD_IDS.find(id => METHODS[id].on === heldField || (METHODS[id] as MethodSpec).value === heldField)
   const heldNow = heldField === 'lan_name' ? heldBackName(name) : heldId === undefined ? null : heldBackField(methods, heldId, accepted)
-  const settled = heldField !== null && heldNow === null
+  // The daemon refused the switch for the stored value of a method that is on: over once that value is another one, or the method off.
+  const valueField = refusedMethodValue(control.problem?.refusal)
+  const valueId = METHOD_IDS.find(id => valueField !== null && (METHODS[id] as MethodSpec).value === valueField)
+  const stored = valueField === null || state.network === null ? null : networkOf(state.network)[valueField]
+  const refusedAs = useRef<{ problem: SettingProblem; value: SettingValue } | null>(null)
+  if (valueField !== null && control.problem !== null && refusedAs.current?.problem !== control.problem) {
+    refusedAs.current = { problem: control.problem, value: stored }
+  }
+  const corrected = valueId !== undefined && (stored !== refusedAs.current?.value || methods[valueId].shown(METHODS[valueId].on) !== true)
+  const settled = heldField !== null ? heldNow === null : corrected
   useDismissSettled(control, settled)
   const problem = settled ? null : control.problem
   const lineSince = useRef(0)
@@ -560,29 +605,50 @@ function LinkSwitch<F extends Record<string, SettingValue>>({
     <SettingsRow
       name={title}
       testId={`${testId}-row`}
-      description={lines}
+      description={
+        <>
+          <div>{line}</div>
+          <OneCellText
+            testId={`${testId}-line`}
+            texts={{
+              help,
+              stale: stale === undefined ? '' : <span role="status">{t('pcLink.readFailedStale')}</span>,
+              relay: failure(endpointWords('relay', port)),
+              address_lookup: failure(endpointWords('address_lookup', port)),
+              port: failure(endpointWords('port', port)),
+              unknown: (
+                // Beside the sentence, so that the place needs no line more for it.
+                <div className="flex flex-wrap items-baseline gap-x-2.5">
+                  {failure(endpointWords('unknown', port))}
+                  <div ref={detailButton} className="flex-none">
+                    <DisclosureButton open={detail} className="w-auto whitespace-nowrap" onClick={() => setDetail(o => !o)}>
+                      {t('pcLink.details')}
+                    </DisclosureButton>
+                  </div>
+                </div>
+              ),
+            }}
+            shown={shown}
+          />
+          {unknown && detail && (
+            <div data-testid={`${testId}-detail`}>
+              <Outside>{state.endpoint_error ?? ''}</Outside>
+            </div>
+          )}
+        </>
+      }
       error={
-        (linkError !== null || problem !== null) && (
-          <>
-            {problem !== null && (
-              <div>
-                {heldNow !== null ? (
-                  <HeldBackText field={heldNow} refused={refused(heldNow)} />
-                ) : (
-                  <ProblemText problem={problem} noAnswer="pcLink.noAnswerSwitch" />
-                )}
-              </div>
-            )}
-            {linkError !== null && (
-              <div>
-                <Sentence text={t('peers.endpointError', { error: '{error}' })} values={{ error: linkError }} />
-              </div>
-            )}
-          </>
-        )
+        problem !== null &&
+        (heldNow !== null ? (
+          <HeldBackText field={heldNow} refused={refused(heldNow)} />
+        ) : (
+          <ProblemText problem={problem} noAnswer="pcLink.noAnswerSwitch" />
+        ))
       }
       control={ids =>
-        known && (
+        !known ? (
+          <SwitchPlace />
+        ) : (
           <BusySwitch
             control={control}
             checked={control.shown(field) === true}
@@ -597,23 +663,22 @@ function LinkSwitch<F extends Record<string, SettingValue>>({
   )
 }
 
-function SwitchSection({ state, controls }: { state: PeerState; controls: NetworkControls }) {
+function SwitchSection({ state, controls, stale }: { state: PeerState; controls: NetworkControls; stale: boolean }) {
   return (
-    <SettingsGroup aria-label={t('pcLink.switch')} testId="pc-switch-section">
+    <SettingsGroup aria-label={t('pcLink.switch')} testId="pc-switch-section" off={useBlocked()}>
       <LinkSwitch
         control={controls.master}
         field="enabled"
         controls={controls}
         known={state.network !== null}
         title={t('pcLink.switch')}
-        lines={
-          <>
-            <div>{t('pcLink.switchLine')}</div>
-            <div>{t('pcLink.switchHow')}</div>
-          </>
-        }
+        line={t('pcLink.switchLine')}
+        help={t('pcLink.switchHow')}
+        // A failed read (the tab's own, or the one after an action) leaves the last state on screen. Said once, on the row that is always first.
+        stale={stale}
         // With only the phones' switch on, the endpoint is theirs and its row says it.
-        linkError={state.phone_access === true && state.network?.enabled === false ? null : endpointError(state)}
+        state={state}
+        linkError={!(state.phone_access === true && state.network?.enabled === false)}
         testId="pc-switch"
       />
     </SettingsGroup>
@@ -629,30 +694,32 @@ function PhoneAccessSwitch({ state, controls }: { state: PeerState; controls: Ne
       controls={controls}
       known={state.network !== null}
       title={t('phones.access')}
-      lines={
-        <>
-          <div>{t('phones.accessLine')}</div>
-          <div>{t('phones.accessExposes')}</div>
-        </>
-      }
-      linkError={state.phone_access === true ? endpointError(state) : null}
+      line={t('phones.accessLine')}
+      help={t('phones.accessExposes')}
+      state={state}
+      linkError={state.phone_access === true}
       testId="phone-access"
     />
   )
 }
 
-const endpointError = (state: PeerState): string | null => (state.endpoint === 'error' ? state.endpoint_error : null)
-
 /**
  * This PC's name on the same network — the saved `lan_name` (empty = the computer name, `default` to the daemon). ★A name the daemon's name
  * rule refuses (`pcName.ts`) is never sent★: its line shows while the field holds it; a name the daemon still refuses shows its refusal.
  */
-function NameRow({ control, effective }: { control: NetworkControls['name']; effective: string | null }) {
-  const error = nameError(control)
+function NameRow({ control, known, effective }: { control: NetworkControls['name']; known: boolean; effective: string | null }) {
+  const error = known ? nameError(control) : null
+  const blocked = useBlocked()
   return (
     <SettingsRow
+      off={blocked || !known}
       name={t('pcLink.name')}
-      description={effective !== null && <Sentence text={t('pcLink.nameHint', { name: '{name}' })} values={{ name: effective }} />}
+      description={
+        <OneCellText
+          texts={{ hint: <Sentence text={t('pcLink.nameHint', { name: '{name}' })} values={{ name: effective ?? '' }} />, none: '' }}
+          shown={effective !== null ? 'hint' : 'none'}
+        />
+      }
       control={ids => (
         <SentField
           control={control}
@@ -669,38 +736,80 @@ function NameRow({ control, effective }: { control: NetworkControls['name']; eff
   )
 }
 
-function NearbySection({ state, openDialog }: { state: PeerState; openDialog: (request: PcDialogRequest) => void }) {
-  const none = state.network?.lan !== true ? t('pcLink.nearbyOff') : state.nearby.length === 0 ? t('pcLink.nearbyNone') : null
+function NearbySection({
+  state,
+  page,
+  switchOff,
+  openDialog,
+}: {
+  state: PeerState
+  page: RefObject<HTMLElement | null>
+  switchOff: boolean
+  openDialog: (request: PcDialogRequest) => void
+}) {
+  const blocked = useBlocked()
+  // A row that went with the focus in it (ui-rules R44): to its own row in the list of the other PCs when it was added, else to [Add PC], else — that is
+  //   off with the whole group — to the last ⋮ of that list or this PC's ID, which stay usable.
+  const lost = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    const id = lost.current
+    if (id === null) return
+    lost.current = null
+    const more = [...(page.current?.querySelectorAll<HTMLElement>(`[${PC_REMOVAL.row}] [data-testid="${PC_REMOVAL.more}"]`) ?? [])]
+    const own = more.find(el => el.closest(`[${PC_REMOVAL.row}]`)?.getAttribute(PC_REMOVAL.row) === id)
+    const add = sectionOf(page, PC_REMOVAL.heir)
+    ;(own ?? (add?.getAttribute('aria-disabled') === 'true' ? (more[more.length - 1] ?? sectionOf(page, ID_COPY)) : add))?.focus()
+  })
+  const none = blocked
+    ? t('pcLink.nearbyBlocked')
+    : switchOff
+      ? t('pcLink.nearbySwitchOff')
+      : state.network?.lan !== true
+        ? t('pcLink.nearbyOff')
+        : state.nearby.length === 0
+          ? t('pcLink.nearbyNone')
+          : null
   return (
-    <SettingsGroup title={t('pcLink.nearby')} testId="pc-nearby">
-      {none !== null ? (
-        <SettingsRow name={<span className="text-muted">{none}</span>} />
-      ) : (
-        state.nearby.map(n => (
-          <SettingsRow
-            key={n.id}
-            data-nearby={n.id}
-            name={<AnnouncedName name={n.name} id={n.id} />}
-            description={
-              <>
-                {t('pcLink.nearbyLine', { end: endOf(n.id) })}
-                {n.addresses.length > 0 && (
-                  <>
-                    {' · '}
-                    <Outside mono>{n.addresses[0]}</Outside>
-                  </>
-                )}
-              </>
-            }
-            control={
-              <Button testId="pc-nearby-add" onClick={() => openDialog({ kind: 'add', prefill: { id: n.id, name: n.name } })}>
-                {t('pcLink.add')}
-              </Button>
-            }
-          />
-        ))
-      )}
+    <SettingsGroup title={t('pcLink.nearby')} testId="pc-nearby" off={blocked || switchOff}>
+      <SettingsScrollList testId="pc-nearby-list">
+        {none !== null ? (
+          <EmptyRow>{none}</EmptyRow>
+        ) : (
+          state.nearby.map(n => (
+            <SettingsRow
+              key={n.id}
+              data-nearby={n.id}
+              name={<NearbyName pc={n} onFocusLost={() => (lost.current = n.id)} />}
+              description={
+                <>
+                  {announcedLine(n, end => t('pcLink.nearbyLine', { end }), () => t('pcLink.nearbyLineShort'))}
+                  {n.addresses.length > 0 && (
+                    <>
+                      {' · '}
+                      <Outside mono>{n.addresses[0]}</Outside>
+                    </>
+                  )}
+                </>
+              }
+              control={
+                <Button testId="pc-nearby-add" onClick={() => openDialog({ kind: 'add', prefill: { id: n.id, name: n.name } })}>
+                  {t('pcLink.add')}
+                </Button>
+              }
+            />
+          ))
+        )}
+      </SettingsScrollList>
     </SettingsGroup>
+  )
+}
+
+/** The name of a nearby PC, which tells when its row goes with the focus ([`useLostFocus`]). */
+function NearbyName({ pc, onFocusLost }: { pc: PeerState['nearby'][number]; onFocusLost: () => void }) {
+  return (
+    <span ref={useLostFocus(onFocusLost)}>
+      <AnnouncedName name={pc.name} id={pc.id} />
+    </span>
   )
 }
 
@@ -708,6 +817,8 @@ function NearbySection({ state, openDialog }: { state: PeerState; openDialog: (r
 function MethodRow({
   id,
   control,
+  known,
+  off,
   name,
   description,
   error,
@@ -715,6 +826,10 @@ function MethodRow({
 }: {
   id: MethodId
   control: SettingSend<Network>
+  /** The daemon's settings are known. */
+  known: boolean
+  /** Nothing uses the methods now, as neither switch is on, and neither names this one as what holds it back. */
+  off: boolean
   name: string
   description: ReactNode
   /** Instead of the control's own problem. */
@@ -724,26 +839,39 @@ function MethodRow({
 }) {
   const { on, value }: MethodSpec = METHODS[id]
   const { problem } = control
+  // A value typed here and not the daemon's keeps the row usable, or nothing could correct it. So does the focus in its field: what is typed can pass by
+  //   the saved value, or the switch go off elsewhere, and a field that turns off no longer sends when it is left.
+  const [typing, setTyping] = useState(false)
+  const isOff = !known || (off && !typing && (value === undefined || control.landed(value)))
   return (
     <SettingsRow
       data-method={id}
+      off={isOff}
+      onFocus={e => {
+        if (!isOff && e.target instanceof HTMLInputElement) setTyping(true)
+      }}
+      onBlur={() => setTyping(false)}
       name={name}
       description={description}
       // A problem of the value is under its field.
       error={
         error ?? (problem !== null && (value === undefined || !problem.fields.includes(value)) && <ProblemText problem={problem} noAnswer="pcLink.noAnswerMethods" />)
       }
-      control={ids => (
-        <BusySwitch
-          control={control}
-          checked={control.shown(on) === true}
-          labelledBy={ids.nameId}
-          describedBy={ids.descriptionId}
-          testId={`pc-method-${id}`}
-          // On with the value on screen, so the method never starts with a stored one the screen does not show.
-          onChange={checked => control.set(checked && value !== undefined ? { [on]: true, [value]: control.shown(value) } : { [on]: checked })}
-        />
-      )}
+      control={ids =>
+        !known ? (
+          <SwitchPlace />
+        ) : (
+          <BusySwitch
+            control={control}
+            checked={control.shown(on) === true}
+            labelledBy={ids.nameId}
+            describedBy={ids.descriptionId}
+            testId={`pc-method-${id}`}
+            // On with the value on screen, so the method never starts with a stored one the screen does not show.
+            onChange={checked => control.set(checked && value !== undefined ? { [on]: true, [value]: control.shown(value) } : { [on]: checked })}
+          />
+        )
+      }
     >
       {children}
     </SettingsRow>
@@ -751,41 +879,63 @@ function MethodRow({
 }
 
 /**
- * The connection methods (ADR-0463 d2: one switched off keeps its value, so the values stay editable whatever the switches say). A change
+ * The connection methods (ADR-0463 d2: one switched off keeps its value, which can be edited while either switch is on). A change
  * of a method that is on restarts this PC's link. What the Name holds back at Local network is said as it is now, as at the master switch.
  */
-function MethodsSection({ network, controls }: { network: PeerStateNetwork; controls: NetworkControls }) {
+function MethodsSection({ network, controls, switchOff }: { network: PeerStateNetwork | null; controls: NetworkControls; switchOff: boolean }) {
   const { methods, name, master, phones } = controls
   const lanHeld = notSavedField(methods.lan.problem?.refusal) !== null
   const phonesOn = phones.shown('phone_access') === true
   const nameHolds = (master.shown('enabled') === true || phonesOn) && !name.landed('lan_name')
   useDismissSettled(methods.lan, lanHeld && !nameHolds)
+  const refusedPort = refusedValue(methods.direct.problem, 'port')
+  const blocked = useBlocked()
+  const unused = switchOff && phones.shown('phone_access') === false
+  // What a link switch tells the person to look at under this group must be usable there, though nothing was typed.
+  const named = [master, phones].map(({ problem }) => notSavedField(problem?.refusal) ?? refusedMethodValue(problem?.refusal))
+  const row = (id: MethodId) => {
+    const { on, value }: MethodSpec = METHODS[id]
+    return { id, known: network !== null, off: unused && !named.some(field => field !== null && (field === on || field === value)) }
+  }
   return (
-    <SettingsGroup title={t('pcLink.methods')} testId="pc-methods" note={t('pcLink.methodsNote')}>
+    <SettingsGroup
+      title={t('pcLink.methods')}
+      testId="pc-methods"
+      off={blocked}
+      note={
+        <OneCellText
+          testId="pc-methods-note"
+          texts={{ none: '', note: t('pcLink.methodsNote'), off: t('pcLink.methodsOff') }}
+          shown={blocked ? 'none' : unused ? 'off' : 'note'}
+        />
+      }
+    >
       <MethodRow
-        id="lan"
+        {...row('lan')}
         control={methods.lan}
         name={t('pcLink.methodLan')}
         description={t('pcLink.descLan')}
         error={lanHeld ? nameHolds && <HeldBackText field="lan_name" refused={isRefused({ methods, name }, 'lan_name')} /> : undefined}
       />
       <MethodRow
-        id="relay"
+        {...row('relay')}
         control={methods.relay}
         name={t('pcLink.methodRelay')}
         description={
           <>
             <div>{t('pcLink.descRelay')}</div>
-            {phonesOn && methods.relay.shown('relay_on') !== true && <div data-testid="phone-relay-hint">{t('phones.relayLine')}</div>}
+            {/* ui-rules R31: nothing tells whether another device is on another network. */}
+            <div>{t('pcLink.relayNeeded')}</div>
           </>
         }
       >
         <ServerField control={methods.relay} field="relay" testId="pc-relay-value" />
       </MethodRow>
-      <MethodRow id="direct" control={methods.direct} name={t('pcLink.methodDirect')} description={t('pcLink.descDirect')}>
+      <MethodRow {...row('direct')} control={methods.direct} name={t('pcLink.methodDirect')} description={t('pcLink.descDirect')}>
         <SettingsField
           label={t('pcLink.port')}
-          help={t('pcLink.portHelp', { port: String(network.port ?? network.listen_port) })}
+          help={t('pcLink.portHelp', { port: String(network?.port ?? network?.listen_port ?? '') })}
+          error={refusedPort}
           testId="pc-port-value"
         >
           {({ id, helpId }) => (
@@ -797,14 +947,15 @@ function MethodsSection({ network, controls }: { network: PeerStateNetwork; cont
               id={id}
               aria-describedby={helpId}
               inputMode="numeric"
-              width={methods.direct.problem === null ? 80 : 290}
-              placeholder={String(network.listen_port)}
+              // Room for a problem that stands under it.
+              width={methods.direct.problem === null || refusedPort !== null ? 80 : 290}
+              placeholder={network === null ? '' : String(network.listen_port)}
             />
           )}
         </SettingsField>
       </MethodRow>
       <MethodRow
-        id="lookup"
+        {...row('lookup')}
         control={methods.lookup}
         name={t('pcLink.methodLookup')}
         description={
@@ -820,6 +971,9 @@ function MethodsSection({ network, controls }: { network: PeerStateNetwork; cont
   )
 }
 
+/** What opened the confirm of a new key: its row, or the line that says the key cannot be read. */
+type AskedFrom = 'row' | 'line'
+
 /**
  * The new-ID-key action. ★Its wait lives here, not in the confirm★, so the outcome shows when the confirm was cancelled meanwhile. The
  * confirm stays open while the key is made and closes on the outcome. A new key per call (not a repeat that does nothing), so after no
@@ -830,16 +984,32 @@ function NewKeyRow({
   act,
   notice,
   setNotice,
+  block,
+  asking,
+  setAsking,
 }: {
   page: RefObject<HTMLElement | null>
   act: Act
   notice: Notice | undefined
   setNotice: (scope: Scope, notice: Notice | undefined | ((shown: Notice | undefined) => Notice | undefined)) => void
+  block: PageBlock | null
+  /** Its confirm is open, and what opened it. */
+  asking: AskedFrom | null
+  setAsking: (from: AskedFrom | null) => void
 }) {
   const wait = useDaemonWait()
-  const [asking, setAsking] = useState(false)
-  useDialogReturn(asking, { fallback: () => sectionOf(page, 'pc-new-key') })
-  const close = () => setAsking(false)
+  // The daemon refuses a new key in this state: the row stays, off.
+  const off = block !== null && NO_REGENERATE.has(block.word)
+  const from = useRef<AskedFrom>('row')
+  if (asking !== null) from.current = asking
+  // The line's button goes with the block.
+  useDialogReturn(asking !== null, { fallback: () => (from.current === 'line' ? sectionOf(page, ID_COPY) : null) ?? sectionOf(page, NEW_KEY) })
+  const close = () => setAsking(null)
+  // Asked because the key cannot be read, and that is over: a new one would replace a good key.
+  const settled = asking === 'line' && !wait.waiting && block?.way !== 'newKey'
+  useLayoutEffect(() => {
+    if (settled) setAsking(null)
+  }, [settled, setAsking])
   const make = async () => {
     const done = await act(null, 'newKey', 'peers.regenerateKey', undefined, {
       wait,
@@ -856,22 +1026,25 @@ function NewKeyRow({
     <>
       <SettingsRow
         testId="pc-new-key-row"
+        off={off}
         name={t('pcLink.newKey')}
         description={t('pcLink.newKeyLine')}
         control={
-          <Button testId="pc-new-key" disabled={wait.waiting} onClick={() => setAsking(true)}>
+          <Button testId={NEW_KEY} disabled={wait.waiting} onClick={() => setAsking('row')}>
             {t('pcLink.newKeyButton')}
           </Button>
         }
       >
         {notice && <NoticeLine notice={notice} />}
       </SettingsRow>
-      {asking && (
+      {asking !== null && (
         <ConfirmDialog
-          testId="pc-new-key"
+          testId={NEW_KEY}
           title={t('pcLink.newKeyTitle')}
           body={t('pcLink.newKeyBody')}
           confirmLabel={t('pcLink.newKeyConfirm')}
+          actingOff={off}
+          notice={off && <DialogLine notice={undefined} />}
           onAnswer={answer => (answer === 'confirm' ? void make() : close())}
           waiting={{ wait, busyLabel: t('pcLink.makingNewKey') }}
         />

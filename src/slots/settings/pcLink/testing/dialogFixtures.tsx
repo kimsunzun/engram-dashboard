@@ -16,6 +16,7 @@ export const PC_ID = 'b'.repeat(56) + '12345678'
 export function state(over: Partial<PeerState> = {}): PeerState {
   return {
     state: 'ready',
+    retrying: false,
     reason: null,
     id: MY_ID,
     addresses: [],
@@ -34,6 +35,7 @@ export function state(over: Partial<PeerState> = {}): PeerState {
     name: 'DESKTOP-1',
     endpoint: 'up',
     endpoint_error: null,
+    endpoint_reason: null,
     pcs: [],
     knocks: [],
     nearby: [],

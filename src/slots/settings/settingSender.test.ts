@@ -16,7 +16,7 @@ const settle = async () => {
 
 /** A control over a daemon whose answers the test gives one by one. */
 function control(over: Partial<Host<Fields>> = {}) {
-  const daemon = { saved: { on: false, url: '' } as Fields | null }
+  const daemon = { saved: { on: false, url: '' } as Fields | null, off: false }
   const sends: Partial<Fields>[] = []
   const answers: { ok: () => Promise<void>; fail: (e: unknown) => Promise<void> }[] = []
   const runs: Promise<unknown>[] = []
@@ -27,6 +27,9 @@ function control(over: Partial<Host<Fields>> = {}) {
     typed: ['url'],
     word: (_field, value) => (typeof value !== 'string' ? value : value.trim() === '' ? 'default' : value.trim()),
     refuses: () => false,
+    get off() {
+      return daemon.off
+    },
     send: patch => {
       sends.push(patch)
       return new Promise<void>((resolve, reject) => {
@@ -381,6 +384,54 @@ describe('a send that gives up before anything goes out', () => {
     await settle()
     expect([sender.shown('on'), sender.shown('url'), sender.pending(), sender.sending()]).toEqual([false, 'https://a', true, false])
     await expect(runs[0]).resolves.toBe('ok')
+  })
+})
+
+// ADR-0586: in a block of the page a setting goes back to the saved value.
+describe('a control that is off', () => {
+  const offControl = () => {
+    const made = control()
+    const turn = (off: boolean) => {
+      made.daemon.off = off
+      if (off) made.sender.drop()
+    }
+    return { ...made, turn }
+  }
+
+  it('drops what was typed, and nothing sends it later: not a leave, not another field, not once it is on again', async () => {
+    const { sender, sends, turn } = offControl()
+    sender.type('url', 'https://a')
+    turn(true)
+    expect([sender.shown('url'), sender.pending()]).toEqual(['', false])
+    sender.commit()
+    turn(false)
+    sender.commit(true)
+    await settle()
+    expect(sends).toEqual([])
+  })
+
+  it('drops a refused value with its problem', async () => {
+    const { sender, answers, turn } = offControl()
+    sender.type('url', 'https://a')
+    sender.commit()
+    await answers[0].fail(refused())
+    expect(sender.problem).not.toBeNull()
+    turn(true)
+    expect([sender.shown('url'), sender.problem]).toEqual(['', null])
+  })
+
+  it.each([['url', 'https://a'], ['on', true]] as const)('a send of %s that comes back refused leaves nothing; one that lands stays', async (field, value) => {
+    const { sender, answers, turn } = offControl()
+    sender.set({ [field]: value })
+    turn(true)
+    expect(sender.shown(field)).toBe(value)
+    await answers[0].fail(refused())
+    expect([sender.shown(field), sender.problem]).toEqual([field === 'on' ? false : '', null])
+    turn(false)
+    sender.set({ [field]: value })
+    turn(true)
+    await answers[1].ok()
+    expect(sender.shown(field)).toBe(value)
   })
 })
 

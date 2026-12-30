@@ -101,6 +101,7 @@ pub(super) fn verb_settings_open(
         ports.windows.as_ref(),
         ports.labels.as_ref(),
         ports.control.as_ref(),
+        None,
         args.tab.as_deref(),
     )
     .map_err(|error| match error {

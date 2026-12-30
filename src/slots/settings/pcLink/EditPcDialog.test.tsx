@@ -67,6 +67,14 @@ describe('saving', () => {
     expect(screen.getByTestId('pc-edit-address-help').textContent).toBe(t('pcLink.addressHelp'))
   })
 
+  // ADR-0586 decision 9: the row has one line for both.
+  it('says the state of the PC and the whole warning about it', async () => {
+    await edit(state({ pcs: [pc('refused')] }))
+    expect(screen.getByTestId('pc-edit-state').textContent).toBe(t('pcLink.stateRequested', { name: 'office' }))
+    push(state({ pcs: [pc('duplicate_identity', { warning: 'two running copies of it' })] }))
+    expect(screen.getByTestId('pc-edit-state').textContent).toBe(`${t('peers.onlineDuplicateIdentity')}two running copies of it`)
+  })
+
   // ui-rules R36 · R37
   it('says how the link runs as the daemon says it now — nothing while that is not known — and the address found', async () => {
     await edit(state({ pcs: [pc('online')] }))

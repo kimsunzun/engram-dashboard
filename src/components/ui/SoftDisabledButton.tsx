@@ -1,11 +1,13 @@
 // The one raw `<button>` under every pressable shared part.
 // ★Unavailable = `aria-disabled`, not `disabled`★: a focused button that becomes `disabled` drops the focus to the body, out of its dialog, and
 //   shows no tooltip — so a reason can be given as `title` or `aria-describedby`. The press is refused here.
+// ★In a settings group that is off★ (`groupOff.ts`) it is unavailable too, whatever its caller says.
 // ★While the dialog around it holds presses★ (`pressHold.ts`, ui-rules R24) it looks and reads unavailable; the dialog refuses the press, not this button.
 
 import { useContext, type ButtonHTMLAttributes, type Ref } from 'react'
 
 import { cn } from '../../lib/utils'
+import { GroupOffContext } from './groupOff'
 import { PressHoldContext } from './pressHold'
 import './uiParts.css'
 
@@ -16,7 +18,8 @@ export interface SoftDisabledButtonProps extends Omit<ButtonHTMLAttributes<HTMLB
   ref?: Ref<HTMLButtonElement>
 }
 
-export function SoftDisabledButton({ disabled = false, testId, type = 'button', className, onClick, onDoubleClick, ...rest }: SoftDisabledButtonProps) {
+export function SoftDisabledButton({ disabled: ownDisabled = false, testId, type = 'button', className, onClick, onDoubleClick, ...rest }: SoftDisabledButtonProps) {
+  const disabled = useContext(GroupOffContext) || ownDisabled
   const held = useContext(PressHoldContext)
   return (
     <button

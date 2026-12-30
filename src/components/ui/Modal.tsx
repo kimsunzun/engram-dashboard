@@ -35,6 +35,7 @@ import { pauseKeybindings } from '../../commands/keybindings'
 import { useBackLayer, type BackAnswer } from '../../device/backLayers'
 import { longPressSelects } from '../../device/presses'
 import { topmostOpenPopup } from '../../keymap/openPopups'
+import { GroupOffContext } from './groupOff'
 import { useInputGate } from './inputGate'
 import { LAYER } from './layers'
 import { ModalBoxesContext, TITLE_ROW_HEIGHT_VAR, useModalLayer } from './modalStack'
@@ -234,7 +235,10 @@ export function Modal({
         }}
       >
         <ModalBoxesContext value={boxes}>
-          <PressHoldContext.Provider value={gate.held}>{children}</PressHoldContext.Provider>
+          {/* The settings group it was opened from can be off: its own answers are not (`groupOff.ts`). */}
+          <GroupOffContext value={false}>
+            <PressHoldContext.Provider value={gate.held}>{children}</PressHoldContext.Provider>
+          </GroupOffContext>
         </ModalBoxesContext>
       </div>
     </div>,

@@ -9,7 +9,7 @@ import { useLeaveControl } from './SettingsPanelHost'
 
 export interface SettingSendOptions<F extends SettingFields>
   extends Pick<Host<F>, 'saved' | 'send' | 'reread'>,
-    Partial<Pick<Host<F>, 'typed' | 'word' | 'refuses'>>,
+    Partial<Pick<Host<F>, 'typed' | 'word' | 'refuses' | 'off'>>,
     // The lines a leave shows when a send of this control did not land.
     Pick<RunLabels, 'noAnswerLabel' | 'failureLine'> {
   /** What `saved` was read from: a new object is a new state of the daemon, also when `saved` is the same. */
@@ -27,18 +27,22 @@ export interface SettingSend<F extends SettingFields>
 export function useSettingSend<F extends SettingFields>(options: SettingSendOptions<F>): SettingSend<F> {
   const wait = useDaemonWait()
   const [, render] = useReducer((n: number) => n + 1, 0)
-  const { typed = [], word = (_field, value) => value, refuses = () => false } = options
+  const { typed = [], word = (_field, value) => value, refuses = () => false, off = false } = options
   const host: Host<F> = {
     ...options,
     typed,
     word,
     refuses,
+    off,
     run: action => wait.run(action, undefined, { noAnswerLabel: options.noAnswerLabel, failureLine: options.failureLine }),
   }
   const latest = useRef(host)
   latest.current = host
   const [sender] = useState(() => new SettingSender<F>(() => latest.current, render))
   useLeaveControl(sender)
+  useLayoutEffect(() => {
+    if (off) sender.drop()
+  }, [sender, off])
   // Before paint: a confirmed value never shows for a frame over the newer state.
   useLayoutEffect(() => sender.savedChanged(), [sender, options.source])
   return {

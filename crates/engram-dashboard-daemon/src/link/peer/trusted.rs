@@ -23,6 +23,7 @@ use engram_dashboard_base::text::hex_lower;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::gate::Visitor;
 use super::id::{decode_hex32, PeerId};
 use super::runtime::LinkSettings;
 use crate::file_hooks::OS_HOOKS;
@@ -51,6 +52,93 @@ pub(crate) const SPEC: Spec = Spec {
     cap: 1 << 20,
     shape,
 };
+
+/// A field whose own rule can refuse a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Field {
+    Relay,
+    AddressLookup,
+    Port,
+    LanName,
+    /// A PC's or a phone's.
+    Name,
+    /// A PC's direct address.
+    Address,
+}
+
+impl Field {
+    /// The `field` word of a refusal and of `endpoint_reason`.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Relay => "relay",
+            Self::AddressLookup => "address_lookup",
+            Self::Port => "port",
+            Self::LanName => "lan_name",
+            Self::Name => "name",
+            Self::Address => "address",
+        }
+    }
+}
+
+/// A value its field's own rule refuses, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BadValue {
+    pub(crate) field: Field,
+    pub(crate) why: String,
+}
+
+impl BadValue {
+    pub(crate) fn new(field: Field, why: impl Into<String>) -> Self {
+        Self {
+            field,
+            why: why.into(),
+        }
+    }
+}
+
+impl fmt::Display for BadValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+/// Why a change to the list or the settings is refused. ★A reader words it by the variant, never by the text★ (`commands.rs` `refused`).
+// ADR-0586 decision 4
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Invalid {
+    BadValue(BadValue),
+    /// Another entry of that list has the name.
+    NameTaken {
+        kind: Visitor,
+        why: String,
+    },
+    /// The ID is on the list already, as an entry of this kind.
+    AlreadyListed {
+        kind: Visitor,
+        why: String,
+    },
+    /// This PC's own ID, given for an entry of this kind.
+    OwnId(Visitor),
+    Other(String),
+}
+
+impl From<BadValue> for Invalid {
+    fn from(bad: BadValue) -> Self {
+        Self::BadValue(bad)
+    }
+}
+
+impl fmt::Display for Invalid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadValue(bad) => bad.fmt(f),
+            Self::NameTaken { why, .. } | Self::AlreadyListed { why, .. } | Self::Other(why) => {
+                f.write_str(why)
+            }
+            Self::OwnId(_) => f.write_str("that is this PC's own ID"),
+        }
+    }
+}
 
 /// The list: the PCs, the phones and the network settings with both switches.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,9 +328,9 @@ impl NetworkSettings {
     /// The form rules a stored file is read by (the URLs' own form is [`Helper::parse`]'s, at deserialization). The LAN name is not
     ///   checked here — a stored name that breaks [`check_name`] is ignored where it is used ([`lan_name`]), so it cannot turn the
     ///   list corrupt.
-    fn check(&self) -> Result<(), String> {
+    fn check(&self) -> Result<(), BadValue> {
         if self.port == Some(0) {
-            return Err("the listen port must not be 0".to_string());
+            return Err(BadValue::new(Field::Port, "the listen port must not be 0"));
         }
         Ok(())
     }
@@ -255,7 +343,7 @@ impl NetworkSettings {
     ///   ★Run on writes, not on load★: a later adapter or `url` upgrade that parses more strictly must not turn a stored list corrupt
     ///   (peers dropped, settings reset) — the store calls it when the settings change, and the endpoint build is where a stored setting
     ///   the adapter refuses shows up (an endpoint error).
-    pub(crate) fn check_for_endpoint(&self, before: &NetworkSettings) -> Result<(), String> {
+    pub(crate) fn check_for_endpoint(&self, before: &NetworkSettings) -> Result<(), BadValue> {
         let only_pcs_off = NetworkSettings {
             enabled: false,
             ..before.clone()
@@ -272,12 +360,17 @@ impl NetworkSettings {
 }
 
 /// The relay and lookup URLs given through the link adapter's own parse for each role.
-pub(crate) fn check_helpers(relay: Option<&Helper>, lookup: Option<&Helper>) -> Result<(), String> {
+pub(crate) fn check_helpers(
+    relay: Option<&Helper>,
+    lookup: Option<&Helper>,
+) -> Result<(), BadValue> {
     if let Some(Helper::Url(url)) = relay {
-        engram_dashboard_transport::iroh::check_relay_url(url)?;
+        engram_dashboard_transport::iroh::check_relay_url(url)
+            .map_err(|why| BadValue::new(Field::Relay, why))?;
     }
     if let Some(Helper::Url(url)) = lookup {
-        engram_dashboard_transport::iroh::check_lookup_url(url)?;
+        engram_dashboard_transport::iroh::check_lookup_url(url)
+            .map_err(|why| BadValue::new(Field::AddressLookup, why))?;
     }
     Ok(())
 }
@@ -720,32 +813,47 @@ pub(crate) fn is_invisible(c: char) -> bool {
 }
 
 /// The entry rules over the whole list (module head).
-pub(crate) fn check_entries(list: &TrustedList) -> Result<(), String> {
+pub(crate) fn check_entries(list: &TrustedList) -> Result<(), Invalid> {
+    let bad_name = |why| BadValue::new(Field::Name, why);
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
     for peer in &list.peers {
-        check_name(&peer.name)?;
+        check_name(&peer.name).map_err(bad_name)?;
         if !ids.insert(peer.id) {
-            return Err(format!("the ID {} is listed twice", peer.id));
+            return Err(Invalid::AlreadyListed {
+                kind: Visitor::Pc,
+                why: format!("the ID {} is listed twice", peer.id),
+            });
         }
         if !names.insert(peer.name.to_lowercase()) {
-            return Err(format!("the name \"{}\" is listed twice", peer.name));
+            return Err(Invalid::NameTaken {
+                kind: Visitor::Pc,
+                why: format!("the name \"{}\" is listed twice", peer.name),
+            });
         }
         if peer.address.is_some_and(|a| a.port() == 0) {
-            return Err(format!("the address of \"{}\" has port 0", peer.name));
+            let why = format!("the address of \"{}\" has port 0", peer.name);
+            return Err(BadValue::new(Field::Address, why).into());
         }
     }
     let mut phone_names = HashSet::new();
     for phone in &list.phones {
-        check_phone_name(&phone.name)?;
+        check_phone_name(&phone.name).map_err(bad_name)?;
         if !ids.insert(phone.id) {
-            return Err(format!("the ID {} is listed twice", phone.id));
+            let a_pc = list.peers.iter().any(|peer| peer.id == phone.id);
+            return Err(Invalid::AlreadyListed {
+                kind: if a_pc { Visitor::Pc } else { Visitor::Phone },
+                why: format!("the ID {} is listed twice", phone.id),
+            });
         }
         if !phone_names.insert(phone.name.to_lowercase()) {
-            return Err(format!("the phone name \"{}\" is used twice", phone.name));
+            return Err(Invalid::NameTaken {
+                kind: Visitor::Phone,
+                why: format!("the phone name \"{}\" is used twice", phone.name),
+            });
         }
     }
-    list.network.check()
+    Ok(list.network.check()?)
 }
 
 /// A list file as found on disk.
@@ -824,7 +932,7 @@ fn signed_parts(doc: &Map<String, Value>) -> Result<(TrustedList, String, [u8; 3
         .ok_or("`body` is not a string")?;
     let list: TrustedList =
         serde_json::from_str(body).map_err(|e| format!("`body` is not a trusted list: {e}"))?;
-    check_entries(&list)?;
+    check_entries(&list).map_err(|e| e.to_string())?;
     Ok((list, body.to_string(), mac))
 }
 

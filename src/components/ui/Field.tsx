@@ -3,6 +3,8 @@
 // ★Only fields have the 3:1 border★ (R34), and a field is filled with the page's colour on every surface.
 // ★An unavailable field is `aria-disabled` and read-only, not `disabled`★ — it keeps the focus and its text can still be copied. A field that only
 //   waits for an answer takes `readOnly` and keeps its look.
+// ★In a settings group that is off★ (`groupOff.ts`) a field is unavailable whatever its caller says, and its caller hears neither its keys nor that it was left: Enter
+//   and leaving send the value (ui-rules R33). What has to land first keeps its group on, or stands in `StaysOn`.
 // With a `testId`, the help and error lines carry it with `-help` / `-error` added.
 
 import { useContext, useId, useRef, type ComponentPropsWithoutRef, type ReactNode, type Ref, type SyntheticEvent } from 'react'
@@ -13,10 +15,14 @@ import { cn } from '../../lib/utils'
 import { IconButton } from './Button'
 import { FieldErrorBox } from './FieldErrorBox'
 import type { Rect } from './floatingPlacement'
+import { GroupOffContext } from './groupOff'
 import { hasContent } from './hasContent'
 import { PressHoldContext } from './pressHold'
 import { SoftDisabledButton, type SoftDisabledButtonProps } from './SoftDisabledButton'
 import './uiParts.css'
+
+/** Over the caller's own handlers in a group that is off (head). */
+const UNHEARD = { onKeyDown: undefined, onBlur: undefined }
 
 interface FieldText {
   /** The visible label above the field. Without one the caller names the field (`aria-label`, `aria-labelledby`). */
@@ -25,6 +31,8 @@ interface FieldText {
   help?: ReactNode
   /** What is wrong with the value; set = the field is invalid. */
   error?: ReactNode
+  /** The value is wrong and the caller says why elsewhere (`SettingsField`'s `error`). */
+  invalid?: boolean
   /** The error is a box over what is below the field, for a field with no room under it; answers where the field can be seen, in window coordinates. */
   errorOver?: () => Rect
   /** Monospace, for an ID. */
@@ -90,17 +98,20 @@ export interface TextFieldProps extends FieldText, Omit<ComponentPropsWithoutRef
   ref?: Ref<HTMLInputElement>
 }
 
-export function TextField({ label, help, error, errorOver, mono, disabled, width, testId, className, readOnly, ...rest }: TextFieldProps) {
+export function TextField({ label, help, error, invalid, errorOver, mono, disabled, width, testId, className, readOnly, ...rest }: TextFieldProps) {
+  const groupOff = useContext(GroupOffContext)
+  const off = groupOff || disabled
   const { id, describedBy, frame } = useFieldFrame({ label, help, error, errorOver, width, testId }, { id: rest.id, describedBy: rest['aria-describedby'] })
   return frame(
     <input
       type="text"
       {...rest}
+      {...(groupOff && UNHEARD)}
       id={id}
       aria-describedby={describedBy}
-      aria-invalid={hasContent(error) || undefined}
-      aria-disabled={disabled || undefined}
-      readOnly={disabled || readOnly}
+      aria-invalid={invalid || hasContent(error) || undefined}
+      aria-disabled={off || undefined}
+      readOnly={off || readOnly}
       data-mono={mono ? '' : undefined}
       data-testid={testId}
       className={cn('ui-input row-own-fill', className)}
@@ -112,17 +123,20 @@ export interface TextAreaProps extends FieldText, Omit<ComponentPropsWithoutRef<
   ref?: Ref<HTMLTextAreaElement>
 }
 
-export function TextArea({ label, help, error, errorOver, mono, disabled, width, testId, className, readOnly, ...rest }: TextAreaProps) {
+export function TextArea({ label, help, error, invalid, errorOver, mono, disabled, width, testId, className, readOnly, ...rest }: TextAreaProps) {
+  const groupOff = useContext(GroupOffContext)
+  const off = groupOff || disabled
   const { id, describedBy, frame } = useFieldFrame({ label, help, error, errorOver, width, testId }, { id: rest.id, describedBy: rest['aria-describedby'] })
   return frame(
     <textarea
       rows={2}
       {...rest}
+      {...(groupOff && UNHEARD)}
       id={id}
       aria-describedby={describedBy}
-      aria-invalid={hasContent(error) || undefined}
-      aria-disabled={disabled || undefined}
-      readOnly={disabled || readOnly}
+      aria-invalid={invalid || hasContent(error) || undefined}
+      aria-disabled={off || undefined}
+      readOnly={off || readOnly}
       data-mono={mono ? '' : undefined}
       data-testid={testId}
       className={cn('ui-input row-own-fill', className)}
@@ -164,11 +178,14 @@ export interface SearchFieldProps extends Omit<ComponentPropsWithoutRef<'input'>
 
 export function SearchField({ label, value, onChange, disabled, readOnly, small, testId, className, placeholder = label, ref, ...rest }: SearchFieldProps) {
   const input = useRef<HTMLInputElement | null>(null)
+  const groupOff = useContext(GroupOffContext)
+  const off = groupOff || disabled
   return (
     <div className="ui-search" data-small={small ? '' : undefined}>
       <Search aria-hidden />
       <input
         {...rest}
+        {...(groupOff && UNHEARD)}
         ref={el => {
           input.current = el
           if (typeof ref === 'function') return ref(el)
@@ -176,15 +193,15 @@ export function SearchField({ label, value, onChange, disabled, readOnly, small,
         }}
         type="search"
         aria-label={label}
-        aria-disabled={disabled || undefined}
-        readOnly={disabled || readOnly}
+        aria-disabled={off || undefined}
+        readOnly={off || readOnly}
         placeholder={placeholder}
         value={value}
         data-testid={testId}
         className={cn('ui-input row-own-fill', className)}
         onChange={e => onChange(e.target.value)}
       />
-      {value !== '' && !disabled && !readOnly && (
+      {value !== '' && !off && !readOnly && (
         <IconButton
           small
           label={t('ui.clearSearch')}
@@ -242,7 +259,8 @@ export interface CheckboxProps
 
 const stop = (e: SyntheticEvent) => e.stopPropagation()
 
-export function Checkbox({ checked, onChange, disabled, testId, className, children, ...rest }: CheckboxProps) {
+export function Checkbox({ checked, onChange, disabled: ownDisabled, testId, className, children, ...rest }: CheckboxProps) {
+  const disabled = useContext(GroupOffContext) || ownDisabled
   // The look only, as in `SoftDisabledButton`: the dialog refuses the press.
   const looksOff = useContext(PressHoldContext) || disabled
   return (

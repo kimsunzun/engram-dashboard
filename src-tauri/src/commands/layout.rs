@@ -5,7 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, Window};
 use uuid::Uuid;
 
 use engram_dashboard_protocol::{
@@ -544,9 +544,12 @@ pub struct SettingsShown {
 
 /// ⚙ → `apply::open_settings` — the same function as the bus `settings.open` (ADR-0462). On the blocking pool: it may build a
 /// window (an `async fn` alone still runs the build on a runtime worker — the `window_control` reason) and waits for the raise job.
+/// The settings window opens over the calling window.
+// ADR-0587: that window is the webview's own — the page does not name it.
 #[tauri::command]
 pub async fn open_settings(
     app: AppHandle,
+    window: Window,
     host: State<'_, Arc<dyn WindowHost>>,
     control: State<'_, Arc<dyn WindowControl>>,
     tab: Option<String>,
@@ -582,6 +585,7 @@ pub async fn open_settings(
             &*host,
             &*counter,
             &*control,
+            Some(window.label()),
             tab.as_deref(),
         )
         .map_err(|e| e.to_string())?;

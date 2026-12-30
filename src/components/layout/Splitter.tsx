@@ -223,7 +223,7 @@ function createDrag(latest: { current: SplitterProps }, setDragging: (v: boolean
   return { onPointerDown, revalidate, dispose: abort }
 }
 
-// A divider takes no focus: the browser would put it on the body, and Ctrl+W meant for the terminal that wears the focus ring would close the tab. A finger's tap still
+// A divider takes no focus: the browser would put it on the body, and Ctrl+W meant for the terminal of the focused slot would close the tab. A finger's tap still
 //   ends the typing in a field.
 function keepFocus(e: ReactMouseEvent<HTMLElement>): void {
   if (!fingerPress()) e.preventDefault()

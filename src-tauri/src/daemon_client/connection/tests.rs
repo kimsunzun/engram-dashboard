@@ -2372,6 +2372,7 @@ async fn a_peer_state_broadcast_is_relayed_once() {
     endpoint.push(text(&AgentEvent::PeerStateUpdated {
         state: engram_dashboard_protocol::PeerState {
             state: "ready".into(),
+            retrying: false,
             reason: None,
             id: Some("me".into()),
             addresses: vec![],
@@ -2379,6 +2380,7 @@ async fn a_peer_state_broadcast_is_relayed_once() {
             name: None,
             endpoint: "off".into(),
             endpoint_error: None,
+            endpoint_reason: None,
             pcs: vec![],
             knocks: vec![],
             phone_access: false,
@@ -2401,6 +2403,7 @@ async fn a_peer_state_broadcast_is_relayed_once() {
 fn peer_state(word: &str) -> engram_dashboard_protocol::PeerState {
     engram_dashboard_protocol::PeerState {
         state: word.into(),
+        retrying: false,
         reason: None,
         id: None,
         addresses: vec![],
@@ -2408,6 +2411,7 @@ fn peer_state(word: &str) -> engram_dashboard_protocol::PeerState {
         name: None,
         endpoint: "off".into(),
         endpoint_error: None,
+        endpoint_reason: None,
         pcs: vec![],
         knocks: vec![],
         phone_access: false,
