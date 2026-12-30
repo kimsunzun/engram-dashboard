@@ -14,6 +14,8 @@ vi.mock('@tauri-apps/api/event', () => ({
   }),
 }))
 
+import { listen } from '@tauri-apps/api/event'
+
 import { phoneState } from '../slots/settings/phoneLink/testing/phoneLinkState'
 import { changePhoneMethods, hasNoPc, installPhoneLink, usePhoneLinkStore } from './phoneLinkStore'
 
@@ -52,6 +54,27 @@ describe('receiving', () => {
     release()
     expect(shell.stopped).toBe(1)
   })
+})
+
+it('a refused listening is tried again before the state is read', async () => {
+  vi.useFakeTimers()
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    vi.mocked(listen).mockRejectedValueOnce(new Error('not ready'))
+    shell.invoke.mockResolvedValue(phoneState({ version: 1 }))
+    const release = installPhoneLink()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(shell.invoke).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(link()?.version).toBe(1)
+    shell.changed!({ payload: phoneState({ version: 2 }) })
+    expect(link()?.version).toBe(2)
+    release()
+    expect(shell.stopped).toBe(1)
+  } finally {
+    warn.mockRestore()
+    vi.useRealTimers()
+  }
 })
 
 it('a change of one method goes after the one before it and keeps what that set; a refused one does not stop the next', async () => {

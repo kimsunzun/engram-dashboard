@@ -284,6 +284,32 @@ describe('keybindings.set', () => {
     expect(f.writes).toEqual([])
   })
 
+  it('null = not given: no filter, no area, and never an unbind', async () => {
+    const f = fakeShell([])
+    const all = await f.commands.list()
+    expect(await f.commands.list({ area: null, key: null, changed: null })).toEqual(all)
+    const refused = await failsWith(f.commands.set({ key: 'f1', command: null }), 'INVALID_ARGUMENT')
+    expect(refused.message).toMatch(/give exactly one of command/)
+    await failsWith(f.commands.reset({ key: null, area: null, all: null }), 'INVALID_ARGUMENT')
+    expect(f.writes).toEqual([])
+    const set = await f.commands.set({ key: 'f1', command: 'tab.next', unbind: null, area: null, args: null })
+    expect(set.row).toEqual({ key: 'f1', command: 'tab.next', area: 'global' })
+  })
+
+  it('command null, as a row says unbound, is no filter: list and reset refuse it, saying what to do, and nothing is written', async () => {
+    const f = fakeShell([
+      { key: 'ctrl+tab', command: null, area: 'terminal' },
+      { key: 'f1', command: 'tab.next', area: 'terminal' },
+    ])
+    const reset = await failsWith(f.commands.reset({ area: 'terminal', command: null }), 'INVALID_ARGUMENT')
+    expect(reset.message).toMatch(/\[keybindings\.reset\] command null .* name each by its key and area; leave command out/)
+    await failsWith(f.commands.reset({ all: true, command: null }), 'INVALID_ARGUMENT')
+    const list = await failsWith(f.commands.list({ command: null }), 'INVALID_ARGUMENT')
+    expect(list.message).toMatch(/leave command out and read the rows whose command is null/)
+    expect(f.writes).toEqual([])
+    expect(f.shell().bindings).toHaveLength(2)
+  })
+
   it('refuses malformed arguments with the expected form', async () => {
     const f = fakeShell([])
     expect((await failsWith(f.commands.set({ key: 'ctrl+k ctrl+s', command: 'tab.next' }), 'INVALID_ARGUMENT')).message).toMatch(

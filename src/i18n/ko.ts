@@ -1252,7 +1252,7 @@ export const ko = {
     moreAgents: '{count}개 더',
     copyMailAddress: '메일 주소 복사',
     copyMailAddressFailed: '메일 주소를 복사하지 못했습니다.',
-    // "Create agent" with no row to say it at — a band (`CreateFailureNotices`).
+    // "Create agent" with no row to say it at — a band (`createFailures.ts`).
     createFailed: '에이전트를 만들지 못했습니다: {err}',
     createdNotStarted: '에이전트를 만들었지만 시작하지 못했습니다: {err}',
     createMayFinish: '에이전트가 아직 만들어질 수 있습니다 — 에이전트 트리를 확인하세요.',

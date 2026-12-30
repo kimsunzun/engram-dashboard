@@ -1,5 +1,5 @@
 // TRD S21-slot-docking §3-9 "web": the waiting-mode watch of this window's webview (`watchSpareMode`, one per window). A window of the prewarmed pool (hidden) is drawn in waiting mode (empty frame), the rest as normal.
-// Listening attaches with `target` = its own label — the body has no window label, and the default `Any` would also receive events sent to another window (same clause as `src/commands/viewCommandBridge.ts`). `window_role` is asked after attaching, so events arriving between are not missed.
+// Listening attaches with `target` = its own label — the body has no window label, and the default `Any` would also receive events sent to another window (same clause as `windowIpc` in `src/api/shellMirror.ts`). `window_role` is asked after attaching, so events arriving between are not missed.
 // The mode is one-way (waiting → normal) — the `window_role` answer and `spare:adopted` come by different paths with no order; a late `spare` answer overwriting an adoption seen first would leave the adopted window an empty frame.
 
 import { invoke } from '@tauri-apps/api/core'

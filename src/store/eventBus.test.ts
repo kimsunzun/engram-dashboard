@@ -150,6 +150,35 @@ describe('eventBus → runtimeStore', () => {
   })
 })
 
+describe('eventBus → the lists on a connection', () => {
+  async function busOn(state: ConnectionState) {
+    const heard = stubClient()
+    holder.client.connectionState = state
+    holder.client.getAgents = vi.fn(async () => [{ id: 'a1' }])
+    vi.resetModules()
+    const bus = await import('./eventBus')
+    const { useAgentStore } = await import('./agentStore')
+    await bus.initEventBus()
+    return { heard, useAgentStore }
+  }
+
+  // The bus starts before the attach answers, and the boot load of `App` may still wait or have failed.
+  it('a first connection made after the bus started reads the agents and profiles', async () => {
+    const { heard, useAgentStore } = await busOn('down')
+    heard.state!('down')
+    expect(holder.client.getAgents).not.toHaveBeenCalled()
+    heard.state!('connected')
+    await vi.waitFor(() => expect(holder.client.listProfiles).toHaveBeenCalledTimes(1))
+    expect(useAgentStore.getState().agents.map(a => a.id)).toEqual(['a1'])
+  })
+
+  it('a link already up when the bus starts is left to the boot load', async () => {
+    const { heard } = await busOn('connected')
+    heard.state!('connected')
+    expect(holder.client.getAgents).not.toHaveBeenCalled()
+  })
+})
+
 // ADR-0475: the status notice's epoch is passed on to the store, which drops another incarnation's.
 describe('eventBus → agentStore status epoch', () => {
   it('passes the epoch of a status notice on', async () => {

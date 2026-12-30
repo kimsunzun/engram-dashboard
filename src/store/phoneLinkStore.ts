@@ -6,8 +6,8 @@ import { create } from 'zustand'
 
 import type { PhoneLinkMethods } from '../../src-tauri/bindings/PhoneLinkMethods'
 import type { PhoneLinkState } from '../../src-tauri/bindings/PhoneLinkState'
-import { phoneLink } from '../api/phoneLink'
-import { retryAsync } from '../util/retryInvoke'
+import { EVT_PHONE_LINK_CHANGED, phoneLink } from '../api/phoneLink'
+import { listenThen, readRetried } from '../api/shellMirror'
 
 interface PhoneLinkStore {
   link: PhoneLinkState | null
@@ -38,20 +38,19 @@ export const hasNoPc = (s: Pick<PhoneLinkStore, 'link'>): boolean => s.link !== 
 /** Listens first, then reads: a change in between comes by event, and the numbers sort the two. */
 export function installPhoneLink(): () => void {
   const { receive } = usePhoneLinkStore.getState()
-  let released = false
-  let release = () => {}
-  void (async () => {
-    const stop = await phoneLink.onChanged(receive)
-    if (released) stop()
-    else release = stop
-    receive(await retryAsync(phoneLink.state, { isCancelled: () => released }))
-  })().catch((e: unknown) => {
-    if (!released) console.error('[phoneLinkStore] the state of the phone\'s link could not be read:', e)
-  })
-  return () => {
-    released = true
-    release()
-  }
+  const tag = 'phoneLinkStore'
+  return listenThen(
+    {
+      tag,
+      event: EVT_PHONE_LINK_CHANGED,
+      listen: (_event, handler) => phoneLink.onChanged(handler),
+      onEvent: receive,
+      deaf: 'the state of the phone\'s link stays unknown',
+    },
+    (listening, isCancelled) =>
+      listening &&
+      readRetried({ tag, cmd: 'phone_link_state', read: phoneLink.state, onAnswer: receive, unread: 'the state of the phone\'s link is unknown', isCancelled }),
+  )
 }
 
 /** Runs one change and keeps the state it answers. */

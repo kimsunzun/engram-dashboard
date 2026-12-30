@@ -10,10 +10,10 @@
 // does not pull in tabs, and turns off 0-tab self-close. Measuring reports (canvas · metrics) are still sent. The mode is decided by `spareMode.ts`.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { listen } from '@tauri-apps/api/event'
 import { invoke } from '@tauri-apps/api/core'
 
 import type { ViewMeta, ViewSnapshot } from '../../api/layoutTypes'
+import { listenThen, readRetried, shellIpc } from '../../api/shellMirror'
 import { whereTabIs } from '../../commands/closeRefusal'
 import { reportClickFailure, runAutomatic } from '../../commands/dispatch'
 import { MAIN_WINDOW_LABEL, selectView, tabSlotIds, useViewStore, type WindowTabsPayload } from '../../store/viewStore'
@@ -133,45 +133,36 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
   // ADR-0299
   useEffect(() => {
     if (!normal) return
-    let disposed = false
-    let unlisten: (() => void) | null = null
-
-    // ADR-0102 (FIX-2): wrap ★the whole boot path★ in one try — formerly the listen() await was outside it, so a listener registration rejection during boot killed the async IIFE as unhandled and the list_tabs pull never started, bootFailed never set (loading stuck forever). A listen() failure now surfaces as bootFailed like a pull failure — the "no silent permanent stuck" invariant.
-    void (async () => {
-      try {
-        const off = await listen<WindowTabsPayload>('window:tabs-updated', e => {
-          if (e.payload.label !== label) return
-          applyWindowTabsUpdated(e.payload)
-        })
-        if (disposed) {
-          off() // If unmounted before registration completes, release immediately (leak guard)
-          return
-        }
-        unlisten = off
-        // ADR-0102: bounded retry for the initial pull — main has no event recovery path (window:tabs-updated fires only on tab mutation), so a one-shot early failure = stuck forever.
-        const payload = await retryAsync(
-          () => invoke<WindowTabsPayload>('list_tabs', { window: label }),
-          {
-            isCancelled: () => disposed,
-            onRetry: (err, attempt) =>
-              console.warn(`[WindowLayout] list_tabs(${label}) retry ${attempt}:`, err),
+    // ADR-0102 (FIX-2): a refused listen registration surfaces as bootFailed like a pull failure — the "no silent permanent stuck" invariant.
+    const fail = () => setBootFailed(true)
+    return listenThen(
+      {
+        tag: 'WindowLayout',
+        event: 'window:tabs-updated',
+        listen: shellIpc.listen,
+        onEvent: payload => {
+          const updated = payload as WindowTabsPayload
+          if (updated.label === label) applyWindowTabsUpdated(updated)
+        },
+        deaf: `boot failed (${label})`,
+      },
+      (listening, isCancelled) => {
+        if (!listening) return fail()
+        // ADR-0102: main has no event recovery path (window:tabs-updated fires only on tab mutation), so a one-shot early failure = stuck forever.
+        return readRetried({
+          tag: 'WindowLayout',
+          cmd: `list_tabs(${label})`,
+          read: () => invoke<WindowTabsPayload>('list_tabs', { window: label }),
+          onAnswer: tabs => {
+            applyWindowTabsUpdated(tabs)
+            setBootFailed(false)
           },
-        )
-        if (!disposed) {
-          applyWindowTabsUpdated(payload)
-          setBootFailed(false)
-        }
-      } catch (err) {
-        if (err instanceof RetryCancelledError) return
-        console.error(`[WindowLayout] boot failed (listen registration or list_tabs retries exhausted, ${label}):`, err)
-        if (!disposed) setBootFailed(true)
-      }
-    })()
-
-    return () => {
-      disposed = true
-      if (unlisten) unlisten()
-    }
+          unread: 'boot failed',
+          onUnread: fail,
+          isCancelled,
+        })
+      },
+    )
   }, [label, normal, adoption, applyWindowTabsUpdated])
 
   // Even if this window's entry fills again during waiting (the shell lifts the wait after announcing the tabs to take in — the global mirror receives them), do not draw before the wait is lifted.

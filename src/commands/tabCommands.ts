@@ -20,6 +20,7 @@ import { t } from '../i18n'
 import { AREA } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
 import { receiveLaunchNotices, receiveLaunchRefusal } from '../lib/launchFeedback'
+import { isUuid, quoteArg, requireText } from './args'
 import { closedIfNotFound, isAlreadyClosed, tabCloseRefusal } from './closeRefusal'
 import { matchDeclaredSpelling, optionalModeArg } from './enumArg'
 import { CommandFailure, register, type CommandArgs, type CommandArgSchema, type RunContext } from './registry'
@@ -33,19 +34,10 @@ function resolveWindow(cmd: string, args?: Record<string, unknown>): string {
   if (w === undefined || w === null) return readWindowLabelFromHash()
   if (typeof w !== 'string' || w.trim().length === 0) {
     throw new Error(
-      `[${cmd}] window must be a non-empty string — an empty argument is usually an unfilled shell variable (got: ${describeArg(w)})`,
+      `[${cmd}] window must be a non-empty string — an empty argument is usually an unfilled shell variable (got: ${quoteArg(w)})`,
     )
   }
   return w
-}
-
-// JSON.stringify throws on BigInt and cyclic objects — then that TypeError would go out instead of the error prefixed with `[<cmd>]`.
-function describeArg(v: unknown): string {
-  try {
-    return JSON.stringify(v) ?? String(v)
-  } catch {
-    return typeof v === 'bigint' ? `${String(v)}n` : typeof v
-  }
 }
 
 // Turns a shell refusal (invoke refuses with a string) into an Error carrying the command name, so a bus answer's error text shows which command it belongs to.
@@ -187,14 +179,14 @@ function readTabPlace(args: CommandArgs | undefined): number | 'last' {
   const invalid = (message: string) => new CommandFailure('INVALID_ARGUMENT', `[tab.switchByIndex] ${message}`)
   const index = args?.index ?? undefined
   const last = args?.last ?? undefined
-  if (last !== undefined && typeof last !== 'boolean') throw invalid(`last must be true or false (got: ${describeArg(last)})`)
+  if (last !== undefined && typeof last !== 'boolean') throw invalid(`last must be true or false (got: ${quoteArg(last)})`)
   if (last === true) {
     if (index !== undefined) throw invalid('give index or last, not both')
     return 'last'
   }
   if (index === undefined) throw invalid('give index (the first tab is 1) or last: true')
   if (typeof index !== 'number' || !Number.isInteger(index) || index < 1) {
-    throw invalid(`index must be a whole number from 1 (got: ${describeArg(index)})`)
+    throw invalid(`index must be a whole number from 1 (got: ${quoteArg(index)})`)
   }
   return index
 }
@@ -352,7 +344,7 @@ register({
   run: (args, context) => {
     const raw = args?.if_empty
     if (raw !== undefined && raw !== null && typeof raw !== 'boolean') {
-      throw new Error(`[window.close] if_empty must be a boolean (got: ${describeArg(raw)})`)
+      throw new Error(`[window.close] if_empty must be a boolean (got: ${quoteArg(raw)})`)
     }
     const ifEmpty = raw === true
     if (ifEmpty && (args?.window === undefined || args.window === null)) {
@@ -373,16 +365,13 @@ register({
   },
 })
 
-/** tab/slot are backend ViewId/slot ids (Uuid), so the format must match. */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
 /**
  * ★spawn_into argument normalization (FIX 5)★: tab/slot = a UUID string or unspecified (null). A wrong type (a number etc.) used to degrade silently to null ("spawned but placed wrong"), so present-but-invalid throws **before** invoke to block the side-effecting spawn.
  */
 function optionalUuidArg(v: unknown, name: string): string | null {
   if (v === undefined || v === null) return null
-  if (typeof v !== 'string' || !UUID_RE.test(v)) {
-    throw new Error(`[agent.spawnInto] ${name} must be a UUID string (got: ${JSON.stringify(v)})`)
+  if (!isUuid(v)) {
+    throw new Error(`[agent.spawnInto] ${name} must be a UUID string (got: ${quoteArg(v)})`)
   }
   return v
 }
@@ -434,14 +423,14 @@ register({
     const type = matchDeclaredSpelling((raw as { type?: unknown } | undefined)?.type, SLOT_CONTENT_TYPES)
     if (!type) {
       throw new Error(
-        `[layout.setSlotContent] content.type must be a SlotContent variant (got: ${JSON.stringify(raw)})`,
+        `[layout.setSlotContent] content.type must be a SlotContent variant (got: ${quoteArg(raw)})`,
       )
     }
     // The folded tag is put back — extra fields (agent_id etc.) pass through as the caller gave them, and only the tag is swapped.
     const content = { ...(raw as Record<string, unknown>), type }
     // Checked before the invoke: `{type:'agent'}` without its agent_id would fail late, in the shell's deserialization.
     const fieldError = SLOT_CONTENT_KINDS[type].fieldError?.(content) ?? null
-    if (fieldError !== null) throw new Error(`[layout.setSlotContent] ${fieldError} (got: ${JSON.stringify(content)})`)
+    if (fieldError !== null) throw new Error(`[layout.setSlotContent] ${fieldError} (got: ${quoteArg(content)})`)
     const sent = type === 'usage' ? mergeUsageShows(viewId, slotId, content) : content
     return useViewStore.getState().setSlotContent(viewId, slotId, sent as SlotContent)
   },
@@ -485,15 +474,14 @@ register({
   //   shell would keep `args` only for the codes of `WEBVIEW_ERROR_CODES`.
   // ★FIX 5★: tab/slot get UUID validation before invoke (bad value → throw before the spawn).
   run: args => {
-    const cwd = args?.cwd
-    if (typeof cwd !== 'string' || cwd.length === 0) throw new Error('[agent.spawnInto] cwd required')
+    const cwd = requireText(args, 'cwd', 'agent.spawnInto')
     const tab = optionalUuidArg(args?.tab, 'tab')
     const slot = optionalUuidArg(args?.slot, 'slot')
     // ADR-0448: the harness and mode words of the bus `agent.spawnInto --harness --mode`. The harness is required, as in `agent.spawn` — no
     //   creation door picks one, and the daemon refuses an id it does not accept; the mode folds to its declared spelling here (the shell
     //   reads it as an enum).
     const harness = args?.harness
-    if (typeof harness !== 'string' || !harness.trim()) throw new Error(`[agent.spawnInto] harness is required: ${describeArg(harness)}`)
+    if (typeof harness !== 'string' || !harness.trim()) throw new Error(`[agent.spawnInto] harness is required: ${quoteArg(harness)}`)
     const mode = optionalModeArg('[agent.spawnInto]', 'mode', args?.mode) ?? null
     return invoke<SpawnIntoAnswer>('spawn_into', {
       window: resolveWindow('agent.spawnInto', args),

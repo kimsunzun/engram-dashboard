@@ -1,15 +1,11 @@
 // Attaches the shell settings (`shell\config\settings.json`) to the screen — holds the last applied value and `rev` per key and passes changed values to subscribers (e.g. the chat style applier). The only writes are the shell commands `settings_set`/`settings_reset`/`settings_hide_confirm`.
 // ★Apply rule = `rev` per key★ — source of truth is the `SettingsSnapshot` doc (`src-tauri/src/settings/mod.rs`); notices · the boot pull · write answers all go through the same `apply`.
-// ★Calls invoke/listen directly★: the shell owns settings, not the daemon (same exception as `theme/uiSettings.ts`); cut at `SettingsIpc` so tests plug in a fake (ADR-0012).
 // ★`set`/`reset` before the shell `setup` opens writes are rejected with an error string★ — this module does not write during boot; the rejection comes back through the caller's promise.
 // ADR-0265
 
-import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
-
 import type { ResetOutcome } from '../../src-tauri/bindings/ResetOutcome'
 import type { SetOutcome } from '../../src-tauri/bindings/SetOutcome'
-import { retryAsync, RetryCancelledError } from '../util/retryInvoke'
+import { listenThen, readRetried, shellIpc, type ShellIpc } from './shellMirror'
 
 export type { ResetOutcome, SetOutcome }
 
@@ -19,11 +15,7 @@ const CMD_SET = 'settings_set'
 const CMD_RESET = 'settings_reset'
 const CMD_HIDE_CONFIRM = 'settings_hide_confirm'
 
-/** The contact point with Tauri. `listen` resolves to a function that releases the registration once it is done. */
-export interface SettingsIpc {
-  listen(event: string, handler: (payload: unknown) => void): Promise<() => void>
-  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>
-}
+export type SettingsIpc = ShellIpc
 
 export interface SettingChange {
   key: string
@@ -129,72 +121,28 @@ export function createSettingsClient(ipc: SettingsIpc): SettingsClient {
       return outcome
     },
 
-    install() {
-      let disposed = false
-      let unlisten: (() => void) | undefined
-
-      void (async () => {
-        // ★Pull **after** the subscription registration finishes — not side by side★ (same clause as `theme/uiSettings.ts`): reversed, a notice arriving before registration never reaches this window and a late answer may be older than it.
-        // ★Known residual★: if `listen()` never resolves without rejecting, the pull never goes out either (retry covers only rejections — same as `theme/uiSettings.ts`).
-        try {
-          const off = await retryAsync(
-            () =>
-              ipc.listen(EVT_SETTINGS_CHANGED, payload => {
-                // If dispose runs while waiting on `listen()`, delivery may happen before `off()` below — a dead install does not paint.
-                if (disposed) return
-                applyRaw(payload, EVT_SETTINGS_CHANGED)
-              }),
-            {
-              isCancelled: () => disposed,
-              onRetry: (err, attempt) => {
-                console.warn(`[settings] retrying the ${EVT_SETTINGS_CHANGED} subscription #${attempt}:`, err)
-              },
-            },
-          )
-          if (disposed) {
-            off()
-            return
-          }
-          unlisten = off
-        } catch (e) {
-          if (e instanceof RetryCancelledError) return
-          // Issue the pull even if the subscription died — even if later changes cannot be received, the current value must be right.
-          console.error(
-            `[settings] subscribing to ${EVT_SETTINGS_CHANGED} failed — this window will not receive later settings changes:`,
-            e,
-          )
-        }
-
-        try {
-          const answer = await retryAsync(() => ipc.invoke<unknown>(CMD_GET), {
-            isCancelled: () => disposed,
-            onRetry: (err, attempt) => {
-              console.warn(`[settings] retrying ${CMD_GET} #${attempt}:`, err)
-            },
-          })
-          if (disposed) return
-          applyRaw(answer, CMD_GET)
-        } catch (e) {
-          if (e instanceof RetryCancelledError) return
-          // A key not received stays at the screen's fallback (e.g. `--chat-*` in `theme.css`) — notices carry only changed keys, so it stays until that key changes again (or refresh).
-          console.error(`[settings] ${CMD_GET} finally failed:`, e)
-        }
-      })()
-
-      return () => {
-        disposed = true
-        unlisten?.()
-        unlisten = undefined
-      }
-    },
+    install: () =>
+      listenThen(
+        {
+          tag: 'settings',
+          event: EVT_SETTINGS_CHANGED,
+          listen: ipc.listen,
+          onEvent: payload => applyRaw(payload, EVT_SETTINGS_CHANGED),
+          deaf: 'this window will not receive later settings changes',
+        },
+        (_listening, isCancelled) =>
+          readRetried({
+            tag: 'settings',
+            cmd: CMD_GET,
+            read: () => ipc.invoke<unknown>(CMD_GET),
+            onAnswer: answer => applyRaw(answer, CMD_GET),
+            // A notice carries only changed keys, so the others stay at the screen's fallback (e.g. `--chat-*` in `theme.css`) until they change.
+            unread: 'each key stays unknown until it changes',
+            isCancelled,
+          }),
+      ),
   }
 }
 
-// ★Do not pass `target`★ — the shell sends this notice to every webview in one envelope (`emit`); unlike `ui:settings-updated`, sent per window with a different value, do not copy that window-label subscription.
-const tauriIpc: SettingsIpc = {
-  listen: (event, handler) => listen<unknown>(event, e => handler(e.payload)),
-  invoke: <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args),
-}
-
 /** One per window — `main.tsx` installs it. */
-export const settingsClient: SettingsClient = createSettingsClient(tauriIpc)
+export const settingsClient: SettingsClient = createSettingsClient(shellIpc)

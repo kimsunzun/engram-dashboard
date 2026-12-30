@@ -29,7 +29,7 @@ interface RuntimeState {
   merge(reading: RuntimeReading): void
   /** Asks `runtime.status` and `merge`s the answer (and sets `answered` when no newer ask round began meanwhile). A refusal or a dropped connection keeps the held snapshot (logged; does not throw). */
   refresh(): Promise<void>
-  /** A panel showing progress mounted: asks once now; returns the release. While one watches, each reconnect asks again (`connected`). */
+  /** A panel showing progress mounted: asks once now; returns the release. While one watches, each connection that comes up asks again (`connected`). */
   watch(): () => void
   /** The link came up: asks again when a panel watches — a push dropped while disconnected would otherwise leave the panel stale. */
   connected(): void

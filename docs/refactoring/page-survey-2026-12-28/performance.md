@@ -1,5 +1,7 @@
 # Page survey: performance and life cycle
 
+**State on 2026-12-30 (S90):** finding 1 (b) is built as a quiet time of 50 ms between two drawings, `../../process/S90-shell-refactor/measured-chat-quiet-time.md`; finding 2 was measured and left (0.05 to 0.8 ms a drawing up to 400 KB of thinking text, 5 to 6 ms at 4 MB); finding 5 is fixed (one boot order).
+
 Checkout I:/engram-qa/page-survey, master 6b576e2ba. Read only; nothing was run. Labels: [read] = seen in code, [measured] = a number recorded in the repo, [inferred] = my conclusion, not checked.
 Library sources (xterm 6.0.0, @tauri-apps/api 2.11.0) were read in node_modules of other worktrees, tauri 2.11.3 in the cargo registry.
 

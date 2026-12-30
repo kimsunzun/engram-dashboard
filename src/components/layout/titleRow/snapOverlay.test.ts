@@ -4,6 +4,11 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+const tauriListen = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => () => {}))
+vi.mock('@tauri-apps/api/event', () => ({ listen: tauriListen }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => undefined) }))
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'slot-popup-3' }) }))
+
 import { windowFrame, type WindowFrame } from '../dock/windowFrame'
 import { CMD_REPORT_MAX_BUTTON_RECT, EVT_SNAP_HOVER, physicalRect, useSnapOverlay, type SnapOverlayIpc } from './snapOverlay'
 
@@ -134,5 +139,13 @@ describe('useSnapOverlay', () => {
     await settle()
     unmount()
     expect(f.rects()).toEqual([null])
+  })
+})
+
+describe('useSnapOverlay — Tauri adapter', () => {
+  it('the hover event is listened to with its own window label as the target', async () => {
+    renderHook(() => useSnapOverlay(true, button({ x: 900, y: 0, width: 46, height: 34 }).ref))
+    await settle()
+    expect(tauriListen).toHaveBeenCalledWith(EVT_SNAP_HOVER, expect.any(Function), { target: 'slot-popup-3' })
   })
 })

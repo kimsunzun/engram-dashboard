@@ -160,7 +160,7 @@ pub trait ViewDispatch: Send + Sync {
     fn is_alive(&self, label: &str) -> bool;
 }
 
-/// Production implementation — sends only to the webview of that label. `emit_to` alone does not narrow to one window: Tauri wakes every listener registered as `Any` regardless of the filter (`match_any_or_filter`), and JS `listen()` defaults to `Any`. So the webview hooks with `{ target: getCurrentWindow().label }` (`src/commands/viewCommandBridge.ts`) — without it the command runs once per window with as many replies. The two lines are a pair.
+/// Production implementation — sends only to the webview of that label. `emit_to` alone does not narrow to one window: Tauri wakes every listener registered as `Any` regardless of the filter (`match_any_or_filter`), and JS `listen()` defaults to `Any`. So the webview hooks with `{ target: getCurrentWindow().label }` (`windowIpc` in `src/api/shellMirror.ts`) — without it the command runs once per window with as many replies. The two lines are a pair.
 pub struct TauriViewDispatch(pub AppHandle);
 
 impl ViewDispatch for TauriViewDispatch {

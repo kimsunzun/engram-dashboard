@@ -92,6 +92,9 @@ describe('the daemon command each runs', () => {
       { lan_name: 'desk-home', enabled: true, relay_on: false, direct: true, lookup_on: true },
     ],
     ['peers.setNetwork', { lan_name: 'default' }, 'peer.setNetwork', { lan_name: 'default' }],
+    // null = not given.
+    ['peers.setNetwork', { lan: true, enabled: null, relay: null }, 'peer.setNetwork', { lan: true }],
+    ['peers.approve', { request: 'r1', startFresh: null, presentation: null }, 'peer.approve', { request: 'r1' }],
     ['peers.regenerateKey', {}, 'peer.regenerateKey', {}],
     ['peers.redial', { id: ' abcd ' }, 'peer.redial', { id: 'abcd' }],
     ['peers.ignore', { id: ' abcd ' }, 'peer.ignore', { id: 'abcd' }],
@@ -107,8 +110,13 @@ describe('the daemon command each runs', () => {
     expect(client.peerCommand).not.toHaveBeenCalled()
   })
 
-  it('a given but blank entry is refused before anything is sent — never dropped into a plain remove', async () => {
-    await expect(runAsHuman('peers.remove', { id: 'abcd', entry: ' ' }) as Promise<unknown>).rejects.toThrow(/entry required/)
+  it.each([' ', null])('a given but blank entry (%j) is refused before anything is sent — never dropped into a plain remove', async entry => {
+    await expect(runAsHuman('peers.remove', { id: 'abcd', entry }) as Promise<unknown>).rejects.toThrow(/entry required/)
+    expect(client.peerCommand).not.toHaveBeenCalled()
+  })
+
+  it.each(['port', 'lan_name'])('setNetwork: %s null, as the state says the default is used, is refused before anything is sent', async key => {
+    await expect(runAsHuman('peers.setNetwork', { lan: true, [key]: null }) as Promise<unknown>).rejects.toThrow(/cannot be null.*give 'default'/)
     expect(client.peerCommand).not.toHaveBeenCalled()
   })
 

@@ -24,7 +24,7 @@ import { run } from '../../commands/registry'
 import '../../keymap/coreBindings' // side-effect register — the `textInput` unbind rows and `popup.close`, as in the app.
 import { __resetKeyFailuresForTest, keyFailures } from '../../keymap/keyFailures'
 import { registerOpenPopup } from '../../keymap/openPopups'
-import { KeyFailureNotices } from '../layout/KeybindingNotices'
+import { FailureNotices } from '../layout/FailureNotices'
 import { fakeKeybindingsClient, keybindingsSnapshot } from '../../api/testing/fakeKeybindingsClient'
 import { useToolGroupStore } from '../../store/toolGroupStore'
 import { pendingInterrupt, useInterruptStore } from '../../store/interruptStore'
@@ -2398,7 +2398,7 @@ describe('RichSlot(live) — Enter through the keymap', () => {
     clientMock.writeStdin = vi.fn(async () => {
       throw error()
     })
-    render(<KeyFailureNotices />)
+    render(<FailureNotices />)
     await mountWithDraft()
     act(() => captured.onState!('live'))
     fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter' })
@@ -2419,7 +2419,7 @@ describe('RichSlot(live) — Enter through the keymap', () => {
     clientMock.writeStdin = vi.fn(async () => {
       throw new OutcomeUnknownError('connection lost')
     })
-    render(<KeyFailureNotices />)
+    render(<FailureNotices />)
     await mountWithDraft()
     fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter' })
     await flush()
@@ -2429,7 +2429,7 @@ describe('RichSlot(live) — Enter through the keymap', () => {
   })
 
   it('a send that goes out shows no failure band', async () => {
-    render(<KeyFailureNotices />)
+    render(<FailureNotices />)
     await mountWithDraft()
     fireEvent.keyDown(input(), { key: 'Enter', code: 'Enter' })
     await flush()

@@ -1,13 +1,12 @@
 // Tells the shell this window's commands and passes envelopes the shell sends down into the registry (TRD §6 Step 4).
 // ★Not a second control surface★: execution still goes through the single `registry.run(id, args, context)` (ADR-0055 §5); no new global handle or registry — only the **outside path** to that entrance grows.
-// ★Calls invoke/listen directly★: an exception to "components and stores depend only on agentClient" — a backend-authority surface uses Tauri directly (as `theme/uiSettings.ts` · `store/viewStore.ts`; the command registry's owner is the daemon and the shell relays).
+// ★Calls invoke/listen directly★: an exception to "components and stores depend only on agentClient" — a backend-authority surface uses Tauri directly (as `api/shellMirror.ts` · `store/viewStore.ts`; the command registry's owner is the daemon and the shell relays).
 // ★The shell decides which window receives the envelope★: every window's App reports but the shell sends to one (`src-tauri/src/view_commands.rs`, "why the delivery target is one window"). Put no window-picking code here, or two places would believe in different destinations.
 
 import { invoke } from '@tauri-apps/api/core'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { getCurrentWindow } from '@tauri-apps/api/window'
 
 import { LaunchRefusedError } from '../api/agentClient'
+import { listenThen, windowIpc } from '../api/shellMirror'
 import { CommandFailure, list, run, type CommandHelp } from './registry'
 
 /** Shell → this window. Comes only to the window picked as the destination. */
@@ -85,44 +84,26 @@ function jsonSafe(value: unknown): unknown {
 
 /**
  * Attach the subscription and report this window's list; returns a disposer (prevents listener accumulation on unmount/HMR).
- * ★Attach the subscription **first**★ — an envelope can arrive as soon as the report fills the shell's registry; with no listener it never reaches this window and hangs until the shell's deadline (same ordering clause as `theme/uiSettings.ts`).
- * ★No retry★ — a failed subscription leaves only this window unable to receive; the shell fixes the destination to one window so other windows are unaffected, and the skipped report keeps the shell from picking this window.
+ * ★Attach the subscription **first**★ — an envelope can arrive as soon as the report fills the shell's registry; with no listener it never reaches this window and hangs until the shell's deadline.
+ * ★No report without a listener★ — the skipped report keeps the shell from picking a window that cannot hear it; other windows are unaffected.
  */
 export function installViewCommandBridge(): () => void {
-  let disposed = false
-  let unlisten: UnlistenFn | undefined
-
-  void (async () => {
-    try {
-      // ★★Do not drop `target` — else the same command runs once per window★★: `listen()` defaults to `Any`, and Tauri wakes **every** `Any` listener **regardless of the filter** (`match_any_or_filter`), so even with the shell's `emit_to(label, …)` main · tree · popout all receive and answer the same envelope (a TRD §4-⑤ violation: one reply per `request_id`). Registered with its own label, only the same-label listener among `AnyLabel` ones is hit. ★The label comes from Tauri★ — never infer it from the hash or settings.
-      const off = await listen<CommandRequest>(EVT_COMMAND_REQUEST, e => {
-        // Discard whatever arrives after cleanup — a dead instance (first StrictMode run · pre-HMR edition) would answer the same envelope twice (the shell leaves the second as a warning).
-        if (disposed) return
-        void settle(e.payload)
-      }, { target: getCurrentWindow().label })
-      if (disposed) {
-        off()
-        return
+  return listenThen(
+    {
+      tag: 'viewCommandBridge',
+      event: EVT_COMMAND_REQUEST,
+      // ★★Not `shellIpc` — else the same command runs once per window★★, and each answers the same envelope (a TRD §4-⑤ violation: one reply per `request_id`).
+      listen: windowIpc.listen,
+      onEvent: payload => void settle(payload as CommandRequest),
+      deaf: 'this window cannot receive bus commands',
+    },
+    async listening => {
+      if (!listening) return
+      try {
+        await invoke(CMD_REPORT_VIEW_COMMANDS, { commands: offeredCommands() })
+      } catch (e) {
+        console.warn(`[viewCommandBridge] ${CMD_REPORT_VIEW_COMMANDS} failed:`, e)
       }
-      unlisten = off
-    } catch (e) {
-      console.error(
-        `[viewCommandBridge] subscribing to ${EVT_COMMAND_REQUEST} failed — this window cannot receive bus commands:`,
-        e,
-      )
-      return
-    }
-
-    try {
-      await invoke(CMD_REPORT_VIEW_COMMANDS, { commands: offeredCommands() })
-    } catch (e) {
-      console.warn(`[viewCommandBridge] ${CMD_REPORT_VIEW_COMMANDS} failed:`, e)
-    }
-  })()
-
-  return () => {
-    disposed = true
-    unlisten?.()
-    unlisten = undefined
-  }
+    },
+  )
 }

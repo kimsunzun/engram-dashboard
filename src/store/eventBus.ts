@@ -27,16 +27,19 @@ export async function refreshProfiles(): Promise<void> {
 }
 
 /**
- * Resync right after a reconnect (Q2): only on a connected *re*-transition (first connection excluded — `lastState` guard in initEventBus). Pulls the authoritative lists and rewrites the store.
+ * Resync right after a connection comes up (Q2) — a reconnect, or a first connection made after the bus started (`lastConn` guard in initEventBus). Pulls the authoritative lists and rewrites the store.
  * ★This getAgents is **the main path** of output recovery (ADR-0046 amend)★: a disconnected view settles into detached and re-attaches only when its agent shows up in that roster (protocolClient.observeRoster). Without the roster pull, slots never attach after a reconnect — do not remove it as "just a list redraw".
  * ★Failures are swallowed★: no retry ladder; a manual reconnect reruns this path.
  */
 async function resyncAfterReconnect(): Promise<void> {
   // ★Usage is pulled again too★: the same snapshot twice is harmless (store merge rule filters it), and it fills the gap if the boot pull exhausted its retries or broadcasts were missed while disconnected. Runs after the usage broadcast hookup, so "hook up first, pull later" holds.
   void useUsageStore.getState().pull()
+  // ADR-0468 · ADR-0550: a page that missed this connection's start dropped the shell's copies it read while down, and the daemon does not push them again.
+  void usePeerStore.getState().fetchCached()
+  void usePeerStore.getState().fetchCachedAgents()
   // A harness notice dropped while disconnected — re-ask if a view holds the rows.
   useHarnessStore.getState().changed()
-  // ADR-0475: the runtime is re-asked on every reconnect while a panel shows it (the first connect is the panel's own mount ask).
+  // ADR-0475: the runtime is re-asked on every connection while a panel shows it (with the link already up, its first ask is the panel's own on mount).
   useRuntimeStore.getState().connected()
   try {
     const agents = await agentClient.getAgents()
@@ -81,7 +84,7 @@ export function initEventBus(): Promise<void> {
           unlistenFns.forEach(fn => fn())
           unlistenFns = []
           initPromise = null
-          // ★__engramCmd is not removed here★: the reinstall happens in initEventBus, which App runs only after attachDaemonAtBoot answers — on a phone once the transport is up (App.tsx) — so removing it would make cdp calls in between hit undefined until then. A dev-only HMR quirk; a full refresh clears it.
+          // ★__engramCmd is not removed here★: the reinstall happens in initEventBus, which App runs only once the transport is up (App.tsx) — so removing it would make cdp calls in between hit undefined until then. A dev-only HMR quirk; a full refresh clears it.
         })
       }
 
@@ -141,7 +144,7 @@ export function initEventBus(): Promise<void> {
         }),
       )
 
-      // Usage (TRD S21 usage-limit-slot §1-8): ★hook up the broadcast first, pull later★ — an inversion is resolved by the store's revision. ★Do not remove this pull★: this function runs after the daemon attach, on a phone after the transport is up (App.tsx), so a usage slot can mount earlier and its mount pull misses broadcasts before the hookup.
+      // Usage (TRD S21 usage-limit-slot §1-8): ★hook up the broadcast first, pull later★ — an inversion is resolved by the store's revision. ★Do not remove this pull★: this function runs only once the transport is up (App.tsx), so a usage slot can mount earlier and its mount pull misses broadcasts before the hookup.
       unlistenFns.push(
         agentClient.onUsageLimitsUpdated((snapshot, socketEpoch) => {
           useUsageStore.getState().merge(snapshot, socketEpoch)
@@ -168,7 +171,7 @@ export function initEventBus(): Promise<void> {
       )
       void usePeerStore.getState().fetchCachedAgents()
 
-      // Reconnect resync (Q2) + re-attach trigger for output views (see resyncAfterReconnect): without it the agent tree and profile list go stale on spawn/kill/profile broadcasts missed while disconnected. ★The first connected is skipped★ to avoid duplicating the App.tsx boot load. Same lastState guard as ProtocolClient (prev!=='connected' && cur==='connected'); the initial value is the current state so a first connected notification is not a re-transition.
+      // Reconnect resync (Q2) + re-attach trigger for output views (see resyncAfterReconnect): without it the agent tree and profile list go stale on spawn/kill/profile broadcasts missed while disconnected. Same lastState guard as ProtocolClient (prev!=='connected' && cur==='connected'); the initial value is the current state, so a link already up is left to the App.tsx boot load. ★A first connection made after this counts★: the boot load may have failed by then, or still waits for an attach that hangs; when it does not, the lists are read twice, which is harmless.
       let lastConn = agentClient.connectionState
       unlistenFns.push(
         agentClient.onConnectionStateChange(state => {

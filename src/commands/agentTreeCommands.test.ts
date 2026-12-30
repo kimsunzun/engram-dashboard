@@ -197,6 +197,12 @@ describe('the keys of the tree', () => {
     expect(runAsHuman(AGENT_TREE_COMMANDS.rename)).toBe(false)
   })
 
+  it('agent null = not given: the focused row', () => {
+    const one = tree()
+    expect(runAsHuman(AGENT_TREE_COMMANDS.rename, { agent: null })).toBe(true)
+    expect(one.handlers.rename.mock.calls).toEqual([[undefined, true]])
+  })
+
   it("an agent's rename names no person's, and waits while one names something in any tree; its delete is refused", () => {
     const one = tree()
     const other = tree()

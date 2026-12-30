@@ -6,23 +6,16 @@
 import { t } from '../i18n'
 import { RENDER_MODES, type RenderMode } from '../components/slot/renderMode'
 import { useViewStore } from '../store/viewStore'
+import { quoteArg, requireText } from './args'
 import { matchDeclaredSpelling } from './enumArg'
-import { register } from './registry'
-
-/** The execution context argument of the render mode commands (a single bag, ADR-0055). */
-interface RenderModeCtx {
-  slotId?: unknown
-  mode?: unknown
-}
+import { register, type CommandArgs } from './registry'
 
 /**
  * ★Does not take viewId★: the override key is the slot node.id (`LayoutLeaf`'s `renderModeOverride[slotId]`) and slotId is a globally unique UUID across windows (ADR-0035 invariant), so viewId narrows nothing; requiring it like the sibling slot.* would make the caller (LLM) fill a value the target action never writes.
  * ★Unknown fields are not rejected (extra keys ignored)★ — ADR-0055 "arguments = one object (a bag); each handler destructures only the keys it needs". So if these ids are **later** contributed to the slot menu (no contribution now — no registerSlotMenu call here), the menu's execution bag `{viewId, slotId, agentId, content}` (`commandArgs` of `SlotContextMenu`) fits as is. Do not transplant ADR-0157's "reject any field not in the declaration" — that list must be **derived from the argument declaration**, and these five attach no `help`, so there is nothing to derive from.
  */
-function requireSlotId(args: RenderModeCtx | undefined, cmd: string): string {
-  const slotId = args?.slotId
-  if (typeof slotId !== 'string' || slotId.length === 0) throw new Error(`[${cmd}] slotId required`)
-  return slotId
+function requireSlotId(args: CommandArgs | undefined, cmd: string): string {
+  return requireText(args, 'slotId', cmd)
 }
 
 /**
@@ -30,11 +23,11 @@ function requireSlotId(args: RenderModeCtx | undefined, cmd: string): string {
  * ★Not the ADR-0157 "unknown field" rule★ — that tells apart a **field whose name is unknown**; this catches a known field whose **value is outside the valid set**.
  * ★Case is folded, the valid set is left as is★ — whatever the caller writes, what reaches the store is an element of `RENDER_MODES` (rule for command argument enum words in general); an unknown word still throws, so an invalid value never reaches the store's `isRenderMode` guard.
  */
-function requireMode(args: RenderModeCtx | undefined, cmd: string): RenderMode {
+function requireMode(args: CommandArgs | undefined, cmd: string): RenderMode {
   const mode = matchDeclaredSpelling(args?.mode, RENDER_MODES)
   if (!mode) {
     throw new Error(
-      `[${cmd}] mode must be one of ${RENDER_MODES.join('|')} — got: ${JSON.stringify(args?.mode)}`,
+      `[${cmd}] mode must be one of ${RENDER_MODES.join('|')} — got: ${quoteArg(args?.mode)}`,
     )
   }
   return mode
