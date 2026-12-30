@@ -2,6 +2,8 @@
 //! A changed name, argument or answer of such an invoke changes in `crate::mobile::invokes` too: a PC build does not compile that file, `src/device/phoneInvokes.test.ts` compares the two.
 // ADR-0551
 
+// The person's way to an agent's preset window (`crate::agent_presets_window`).
+pub mod agent_presets;
 pub mod autostart;
 pub mod discovery;
 pub mod first_paint;

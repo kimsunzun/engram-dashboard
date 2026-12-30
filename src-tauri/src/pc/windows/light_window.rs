@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow};
 
+use crate::layout::tab_name::presets_label;
 use crate::layout::window_ctl::{self, OsWindowState, WindowAction, WindowControl, WindowOps};
 use crate::layout::LayoutState;
 use crate::light_window::{
@@ -51,6 +52,8 @@ impl TauriLightWindows {
 fn os_title(lang: Lang, key: &LightWindowKey, name: &str) -> String {
     match key {
         LightWindowKey::LaunchBlocked(_) => crate::pc::ui_text::launch_blocked_title(lang, name),
+        // The words of its slot's tab, and the app name last as in the other titles (PRD SD42).
+        LightWindowKey::AgentPresets(_) => format!("{} - Engram", presets_label(lang, Some(name))),
     }
 }
 
@@ -325,5 +328,13 @@ mod tests {
             ),
             "Launch blocked - reviewer - Engram"
         );
+        let presets = |lang, name| os_title(lang, &LightWindowKey::AgentPresets("id".into()), name);
+        assert_eq!(presets(Lang::En, "reviewer"), "Presets - reviewer - Engram");
+        assert_eq!(
+            presets(Lang::En, ""),
+            "Presets - Agent - Engram",
+            "a name the shell does not know"
+        );
+        assert_ne!(presets(Lang::Ko, "reviewer"), presets(Lang::En, "reviewer"));
     }
 }

@@ -1,7 +1,10 @@
 //! What the phone's invokes answer, apart from Tauri (`invokes.rs`).
 
+use engram_dashboard_command::{CommandError, ErrorCode};
+
 use crate::commands::daemon_link::DaemonStatusDto;
 use crate::daemon_client::{ConnectionState, DaemonClient};
+use crate::layout::apply::ShowSlotError;
 use crate::tab_drop::plan::{InputNow, TopAt};
 use crate::window_facts::{CaptionChrome, WindowFrame, WindowRole, WindowRoleReply, NO_INSETS};
 
@@ -22,6 +25,16 @@ pub(super) fn status_of(state: ConnectionState) -> DaemonStatusDto {
 pub(super) async fn ask_the_pc(link: &PhoneLink, client: &DaemonClient) -> Result<(), String> {
     link.retry_failed_endpoint();
     client.connect().await.map_err(|e| e.to_string())
+}
+
+/// `show_agent_presets`: the code and words the bus gives when a slot could not be shown (`crate::bus`).
+pub(super) fn presets_refused(error: ShowSlotError) -> CommandError {
+    match error {
+        ShowSlotError::NotRaised(text) => CommandError::internal(text),
+        refused @ (ShowSlotError::Target(_) | ShowSlotError::View(_)) => {
+            CommandError::of(ErrorCode::Conflict, refused.to_string())
+        }
+    }
 }
 
 pub(super) const ROLE: WindowRoleReply = WindowRoleReply {

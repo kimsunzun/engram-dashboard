@@ -230,7 +230,6 @@ fn screen_args(name: &str) -> Option<&'static [&'static str]> {
             "slot_id",
             "prefer_unlocked",
         ],
-        "agentPresets.open" => &["agent"],
         "agentPresets.setCollapse" => &["area", "collapsed"],
         _ => return None,
     })
@@ -277,8 +276,7 @@ mod tests {
     use engram_dashboard_command::ErrorCode;
 
     // Pinned apart from the production list: growing `SCREEN_COMMANDS` must be a decision that edits this test too.
-    const INTENDED: [&str; 12] = [
-        "agentPresets.open",
+    const INTENDED: [&str; 11] = [
         "agentPresets.setCollapse",
         "libraryView.back",
         "libraryView.forward",
@@ -312,6 +310,7 @@ mod tests {
         }
         for name in [
             "slot.openUnique",
+            "agentPresets.open",
             "libraryView.get",
             "window.close",
             "settings.set",
@@ -341,22 +340,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(refused.message().contains("\"x\""), "{}", refused.message());
-    }
-
-    #[test]
-    fn agent_presets_open_from_the_screen_takes_only_an_agent_id() {
-        let id = "6f1c2b8e-1d2a-4c3b-9e4f-0a1b2c3d4e5f";
-        assert!(
-            check_screen_command("agentPresets.open", &serde_json::json!({ "agent": id })).is_ok()
-        );
-        for args in [
-            serde_json::json!({ "agent": "reviewer" }),
-            serde_json::json!({ "agent": id, "slot_of": id }),
-            serde_json::json!({ "agent": id, "at": "left" }),
-        ] {
-            let refused = check_screen_command("agentPresets.open", &args).unwrap_err();
-            assert_eq!(refused.code(), ErrorCode::InvalidArgument, "{args}");
-        }
     }
 
     #[test]
@@ -506,10 +489,10 @@ mod tests {
                 "slot.focusLast"
             ]
         );
-        let refused = check_screen_window("light-1", "agentPresets.open").unwrap_err();
+        let refused = check_screen_window("light-1", "libraryView.open").unwrap_err();
         assert_eq!(refused.code(), ErrorCode::InvalidArgument);
         assert!(
-            refused.message().contains("agentPresets.open"),
+            refused.message().contains("libraryView.open"),
             "{}",
             refused.message()
         );

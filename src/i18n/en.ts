@@ -1340,7 +1340,7 @@ export const en = {
     whyOther: 'refused ({code})',
   },
   agentTree: {
-    presets: 'Presets…', // Agent tree row menu — opens the agent's preset slot (agentPresets.open).
+    presets: 'Presets…', // Agent tree row menu — opens the agent's preset window (on a phone a preset slot).
     showInGraph: 'Show in reference graph', // Agent tree row menu (PRD OD6).
     duplicate: 'Duplicate', // Agent tree row menu — the copy is named by the daemon '<name>(1)' (ADR-0386 d8).
     // The launch cue after about 0.3 s (PRD OD8) — the words on the row beside ⟳, its hover text and accessible name.

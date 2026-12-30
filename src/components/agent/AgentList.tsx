@@ -31,9 +31,10 @@ import { Tree, type NodeApi, type NodeRendererProps, type RowRendererProps, type
 
 import { BusCommandError, LaunchRefusedError } from '../../api/agentClient'
 import type { ProblemRow } from '../../api/busTypes'
+import { showAgentPresets } from '../../api/agentPresetsWindow'
 import { agentClient } from '../../api/clientFactory'
-import { showLaunchBlocked, type BlockAnchor } from '../../api/launchBlocked'
-import { runLibraryScreenCommand } from '../../api/libraryScreenCommand'
+import { showLaunchBlocked } from '../../api/launchBlocked'
+import type { BlockAnchor } from '../../api/windowAnchor'
 import { AGENT_TREE_COMMANDS, attachAgentTreeKeys, offerAgentRowSelect, type AgentTreeKeyHandlers } from '../../commands/agentTreeCommands'
 import { graphFailureText, showInReferenceGraph } from '../../commands/referenceGraphCommands'
 import MoveUnderPicker from '../../device/MoveUnderPicker'
@@ -203,7 +204,7 @@ function causeOf(e: unknown): string {
   return uncoded.replace(/^\[[^\]\s]+\] /, '').trim()
 }
 
-/** The rectangle of `row` in CSS px of this window's client area — the block window's anchor. */
+/** The rectangle of `row` in CSS px of this window's client area — the anchor of the light window opened from it. */
 function anchorOf(row: HTMLElement): BlockAnchor {
   const rect = row.getBoundingClientRect()
   return { x: rect.left, y: rect.top, w: rect.width, h: rect.height }
@@ -1179,8 +1180,8 @@ export default function AgentList() {
     return middle >= top && middle <= bottom
   }
 
-  // "Presets…" (agentPresets.open — one more preset slot per call), "Show in reference graph" (CP3) and "Duplicate" (agent.duplicate —
-  //   the daemon names the copy). The LLM sends the same commands; a failure shows at the row (failure-reporting rule a).
+  // "Presets…" (the agent's preset window beside the row; the LLM's agentPresets.open), "Show in reference graph" (CP3) and "Duplicate"
+  //   (agent.duplicate — the daemon names the copy). A failure shows at the row (failure-reporting rule a).
   const rowRequest = (agentId: string, tag: string, request: () => Promise<unknown>, failed: (e: unknown) => RowError) => {
     if (!beginInFlight(agentId)) return
     clearError(agentId)
@@ -1194,8 +1195,11 @@ export default function AgentList() {
   const openPresets = (agentId: string) =>
     rowRequest(
       agentId,
-      'agentPresets.open',
-      () => runLibraryScreenCommand('agentPresets.open', { agent: agentId }),
+      'show_agent_presets',
+      () => {
+        const row = rowElementOf(agentId)
+        return showAgentPresets(agentId, row ? anchorOf(row) : null)
+      },
       e => ({ key: 'agentTree.presetsFailed', err: errorText(e), cause: causeOf(e) }),
     )
   const showInGraph = (agentId: string) =>

@@ -47,6 +47,7 @@ impl World {
                 .await
                 .show("name", asker)
                 .await
+                .map(|show| show.shown)
         })
     }
 
@@ -80,7 +81,10 @@ fn a_label_carries_the_run_marker_and_the_view_names_the_kind() {
     assert!(is_light_label(&label));
     assert_eq!(label, format!("light-{}-1", run_marker()));
     let view = w.windows.view_of(&label).unwrap();
-    assert_eq!((view.key, view.closing), (key("a"), None));
+    assert_eq!(
+        (view.key, view.name.as_str(), view.closing),
+        (key("a"), "name", None)
+    );
     assert_eq!(w.windows.view_of("light-00000000-1"), None);
 }
 
@@ -89,11 +93,12 @@ fn a_label_carries_the_run_marker_and_the_view_names_the_kind() {
 fn the_view_goes_to_the_page_as_a_kind_and_its_agent() {
     let view = LightWindowView {
         key: key("a"),
+        name: "reviewer".into(),
         closing: Some(CloseAsk { ask: 3 }),
     };
     assert_eq!(
         serde_json::to_value(view).unwrap(),
-        serde_json::json!({ "key": { "kind": "launch-blocked", "agent": "a" }, "closing": { "ask": 3 } })
+        serde_json::json!({ "key": { "kind": "launch-blocked", "agent": "a" }, "name": "reviewer", "closing": { "ask": 3 } })
     );
 }
 
@@ -295,6 +300,64 @@ fn a_show_before_a_posted_destroy_runs_keeps_the_window() {
     w.host.run_destroys();
     assert!(w.destroyed().is_empty());
     assert!(w.windows.view_of(&label).is_some());
+}
+
+#[test]
+fn the_list_names_each_window_its_owner_and_its_kind_in_the_order_they_opened() {
+    let w = world();
+    for n in 1..=10 {
+        w.show(&format!("a{n}"), &person_in("slot-popup-1"))
+            .unwrap();
+    }
+    w.show("a1", &person_in("main")).unwrap();
+    let listed = w.windows.list();
+    let opened: Vec<String> = w.opened().into_iter().map(|o| o.label).collect();
+    assert_eq!(
+        listed.iter().map(|l| l.window.clone()).collect::<Vec<_>>(),
+        opened
+    );
+    assert_eq!(
+        listed[0],
+        ListedLightWindow {
+            window: opened[0].clone(),
+            key: key("a1"),
+            owner: "slot-popup-1".into()
+        }
+    );
+}
+
+// ADR-0591 decision 7: a command gets one answer, and a second request would drop the edits the page waits for.
+#[tokio::test(start_paused = true)]
+async fn a_commands_close_answers_closed_once_the_window_went_and_closing_when_the_page_still_waits(
+) {
+    let w = world();
+    assert_eq!(
+        w.windows.close("light-00000000-1").await,
+        CommandClose::Unknown
+    );
+    for agent in ["quick", "slow"] {
+        let turn = w.windows.turn(key(agent)).await;
+        turn.show("name", &Asker::default()).await.unwrap();
+    }
+    let labels: Vec<String> = w.opened().into_iter().map(|o| o.label).collect();
+
+    let page = async {
+        while w.closing(&labels[0]).is_none() {
+            tokio::task::yield_now().await;
+        }
+        let ask = w.closing(&labels[0]).unwrap();
+        w.windows.settle_close(&labels[0], ask, true);
+    };
+    let started = tokio::time::Instant::now();
+    let (answer, ()) = tokio::join!(w.windows.close(&labels[0]), page);
+    assert_eq!(answer, CommandClose::Closed);
+    assert_eq!(started.elapsed(), Duration::ZERO, "no wait once it went");
+
+    assert_eq!(w.windows.close(&labels[1]).await, CommandClose::Closing);
+    assert_eq!(started.elapsed(), CLOSE_WAIT);
+    assert_eq!(w.destroyed(), [labels[0].clone()], "it was only asked");
+    assert_eq!(w.windows.close(&labels[1]).await, CommandClose::Closed);
+    assert_eq!(w.destroyed(), labels);
 }
 
 // ── Placement ──

@@ -443,8 +443,8 @@ impl LaunchBlocks {
             self.write_view(agent, Some(&attached.name), &reasons);
         }
         match turn.show(&attached.name, asker).await {
-            Ok(shown) => Ok(Shown {
-                shown: match shown {
+            Ok(show) => Ok(Shown {
+                shown: match show.shown {
                     LightShown::Opened => BlockedShown::Opened,
                     LightShown::Reused => BlockedShown::Reused,
                 },
@@ -534,8 +534,12 @@ impl LaunchBlocks {
 
     /// The content of block window `label` — `None` for a label that is not an open block window.
     pub fn view_of(&self, label: &str) -> Option<BlockView> {
-        let LightWindowKey::LaunchBlocked(agent) = self.windows.view_of(label)?.key;
-        sync::lock(&self.views).by_agent.get(&agent).cloned()
+        match self.windows.view_of(label)?.key {
+            LightWindowKey::LaunchBlocked(agent) => {
+                sync::lock(&self.views).by_agent.get(&agent).cloned()
+            }
+            LightWindowKey::AgentPresets(_) => None,
+        }
     }
 }
 

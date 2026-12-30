@@ -1,6 +1,6 @@
 //! The light windows: small windows of the app's own with a title, a close button and one content, no tabs — the ledger of the open
 //! ones ([`LightWindows`]), the port to the OS windows ([`LightWindowHost`]) and where one is placed ([`place_light_window`]). What a window
-//! shows is its kind's own part (`crate::launch_block`).
+//! shows is its kind's own part (`crate::launch_block` · `crate::agent_presets_window`).
 //!
 //! - **One per key**: the shows of one key run one at a time ([`LightWindows::turn`]), so a second show finds the first one's window and
 //!   brings it forward. The entry goes in before the build and leaves when the build fails, when a show finds the window gone, when the
@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use engram_dashboard_base::sync;
 
@@ -37,6 +38,10 @@ pub const EVT_LIGHT_CLOSE: &str = "light-window:close";
 /// The smallest logical size: the title and the close button stay reachable. Our own value, no convention behind it.
 pub const LIGHT_WINDOW_MIN: (u32, u32) = (320, 240);
 
+/// How long a command's close waits for the window to go before it answers "closing" — long enough for a page with nothing on its way.
+/// Our own value, unverified.
+pub const CLOSE_WAIT: Duration = Duration::from_secs(1);
+
 pub fn is_light_label(label: &str) -> bool {
     label.starts_with(LIGHT_LABEL_PREFIX)
 }
@@ -53,12 +58,15 @@ fn light_label(n: u64) -> String {
 #[ts(export)]
 pub enum LightWindowKey {
     LaunchBlocked(String),
+    AgentPresets(String),
 }
 
 impl LightWindowKey {
     pub fn first_size(&self) -> WindowSize {
         match self {
-            LightWindowKey::LaunchBlocked(_) => WindowSize::Narrow,
+            LightWindowKey::LaunchBlocked(_) | LightWindowKey::AgentPresets(_) => {
+                WindowSize::Narrow
+            }
         }
     }
 }
@@ -107,7 +115,7 @@ pub struct Asker {
 pub struct OpenLightWindow {
     pub label: String,
     pub key: LightWindowKey,
-    /// What the OS title names beside the kind — the agent's name.
+    /// What the OS title names beside the kind — the agent's name; empty = not known.
     pub name: String,
     /// The tab window that owns it.
     pub owner: String,
@@ -132,6 +140,8 @@ pub struct CloseAsk {
 #[ts(export)]
 pub struct LightWindowView {
     pub key: LightWindowKey,
+    /// [`OpenLightWindow::name`], for a title before the page has read anything.
+    pub name: String,
     /// A close asked before the page listened for [`EVT_LIGHT_CLOSE`].
     pub closing: Option<CloseAsk>,
 }
@@ -144,6 +154,23 @@ pub enum LightShown {
     Reused,
 }
 
+/// The window a show ended with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LightShow {
+    pub shown: LightShown,
+    /// Its label.
+    pub window: String,
+}
+
+/// One open light window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedLightWindow {
+    pub window: String,
+    pub key: LightWindowKey,
+    /// The label of the tab window that owns it.
+    pub owner: String,
+}
+
 /// What a request to close did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseRequest {
@@ -153,6 +180,15 @@ pub enum CloseRequest {
     Asked,
     /// The second request: the window is destroyed without waiting.
     Destroyed,
+}
+
+/// How a command's close ended ([`LightWindows::close`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandClose {
+    Unknown,
+    Closed,
+    /// It was still open after [`CLOSE_WAIT`]: its page waits for an edit, has not loaded yet, or keeps it open over a failed edit.
+    Closing,
 }
 
 pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -184,6 +220,7 @@ pub trait LightWindowHost: Send + Sync {
 
 struct Entry {
     label: String,
+    name: String,
     owner: String,
     zoom_level: i8,
     /// The close the page is waiting to settle.
@@ -197,6 +234,8 @@ struct Ledger {
     labels: u64,
     /// The last [`CloseAsk::ask`] handed out.
     asks: u64,
+    /// Told each time an entry leaves.
+    left: tokio::sync::watch::Sender<()>,
 }
 
 impl Ledger {
@@ -210,6 +249,7 @@ impl Ledger {
 
     fn forget(&mut self, label: &str) {
         self.entries.retain(|_, entry| entry.label != label);
+        self.left.send_replace(());
     }
 }
 
@@ -259,8 +299,42 @@ impl LightWindows {
         let ledger = sync::lock(&self.ledger);
         ledger.by_label(label).map(|(key, entry)| LightWindowView {
             key: key.clone(),
+            name: entry.name.clone(),
             closing: entry.closing.map(|ask| CloseAsk { ask }),
         })
+    }
+
+    /// The open windows in the order they were opened.
+    pub fn list(&self) -> Vec<ListedLightWindow> {
+        let mut open: Vec<ListedLightWindow> = sync::lock(&self.ledger)
+            .entries
+            .iter()
+            .map(|(key, entry)| ListedLightWindow {
+                window: entry.label.clone(),
+                key: key.clone(),
+                owner: entry.owner.clone(),
+            })
+            .collect();
+        // Labels of one run differ in their number only, so this is the order of issue.
+        open.sort_unstable_by(|a, b| (a.window.len(), &a.window).cmp(&(b.window.len(), &b.window)));
+        open
+    }
+
+    /// [`Self::request_close`] for a command, which gets one answer: a first request waits up to [`CLOSE_WAIT`] for the window to go, so
+    /// that a window with nothing on its way is not asked twice — the second request would drop the edits of one that waits.
+    // ADR-0591 decision 7
+    pub async fn close(&self, label: &str) -> CommandClose {
+        let mut left = sync::lock(&self.ledger).left.subscribe();
+        match self.request_close(label) {
+            CloseRequest::Unknown => return CommandClose::Unknown,
+            CloseRequest::Destroyed => return CommandClose::Closed,
+            CloseRequest::Asked => {}
+        }
+        let gone = async { while self.view_of(label).is_some() && left.changed().await.is_ok() {} };
+        match tokio::time::timeout(CLOSE_WAIT, gone).await {
+            Ok(()) => CommandClose::Closed,
+            Err(_) => CommandClose::Closing,
+        }
     }
 
     /// Asks window `label` to close — the one way for ×, Esc and every command (module head).
@@ -380,7 +454,7 @@ impl LightTurn<'_> {
     ///
     /// Never call it on the main thread or block the main thread on it: the raise awaits a closure posted there.
     // ADR-0497
-    pub async fn show(&self, name: &str, asker: &Asker) -> Result<LightShown, String> {
+    pub async fn show(&self, name: &str, asker: &Asker) -> Result<LightShow, String> {
         let windows = self.windows;
         let open = sync::lock(&windows.ledger)
             .entries
@@ -395,15 +469,21 @@ impl LightTurn<'_> {
             let own = label.clone();
             let held = Box::new(move || sync::lock(&ledger).by_label(&own).is_some());
             if windows.host.raise(&label, asker.focus, held).await {
-                return Ok(LightShown::Reused);
+                return Ok(LightShow {
+                    shown: LightShown::Reused,
+                    window: label,
+                });
             }
             windows.forget(&label);
         }
-        self.open(name, asker).map(|()| LightShown::Opened)
+        self.open(name, asker).map(|window| LightShow {
+            shown: LightShown::Opened,
+            window,
+        })
     }
 
-    // The entry goes in before the build: the page reads its view as soon as it loads, which may be before `open` returns.
-    fn open(&self, name: &str, asker: &Asker) -> Result<(), String> {
+    // Answers the new window's label. The entry goes in before the build: the page reads its view as soon as it loads, which may be before `open` returns.
+    fn open(&self, name: &str, asker: &Asker) -> Result<String, String> {
         let windows = self.windows;
         let (owner, zoom_level) = windows.owner_and_zoom(asker.window.as_deref());
         windows.bring_owner(&owner);
@@ -415,6 +495,7 @@ impl LightTurn<'_> {
                 self.key.clone(),
                 Entry {
                     label: label.clone(),
+                    name: name.to_owned(),
                     owner: owner.clone(),
                     zoom_level,
                     closing: None,
@@ -434,7 +515,8 @@ impl LightTurn<'_> {
         windows
             .host
             .open(&request)
-            .inspect_err(|_| windows.forget(&label))
+            .inspect_err(|_| windows.forget(&label))?;
+        Ok(label)
     }
 
     /// Asks the key's window to close, if it is open ([`LightWindows::request_close`]).

@@ -12,7 +12,6 @@ import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 import type { CloseAsk } from '../../src-tauri/bindings/CloseAsk'
-import type { LightWindowKey } from '../../src-tauri/bindings/LightWindowKey'
 import type { LightWindowView } from '../../src-tauri/bindings/LightWindowView'
 import { attachDaemonAtBoot } from '../api/clientFactory'
 import { LightWindowContext, useLightWindowClose } from '../components/window/lightWindow'
@@ -22,6 +21,7 @@ import { useLanguage } from '../i18n/react'
 import { LibraryQueryProvider } from '../slots/library/libraryQueries'
 import { reportFirstPaint } from '../theme/firstPaint'
 import { installUiSettings } from '../theme/uiSettings'
+import AgentPresetsPage from './AgentPresetsPage'
 import LaunchBlockedPage from './LaunchBlockedPage'
 
 /** The hash route the shell opens a light window on (`LIGHT_WINDOW_URL`). */
@@ -34,15 +34,17 @@ export interface LightWindowKindProps {
   attached: boolean
 }
 
-function kindOf(key: LightWindowKey, props: LightWindowKindProps) {
+function kindOf({ key, name }: LightWindowView, props: LightWindowKindProps) {
   switch (key.kind) {
     case 'launch-blocked':
       return <LaunchBlockedPage {...props} />
+    case 'agent-presets':
+      return <AgentPresetsPage {...props} agentId={key.agent} name={name} />
   }
 }
 
 export default function LightWindowPage() {
-  const [key, setKey] = useState<LightWindowKey | null>(null)
+  const [view, setView] = useState<LightWindowView | null>(null)
   const [failed, setFailed] = useState(false)
   const [attached, setAttached] = useState(false)
   const { light, answer } = useLightWindowClose()
@@ -79,7 +81,7 @@ export default function LightWindowPage() {
       try {
         const view = await invoke<LightWindowView>('light_window_view')
         if (disposed) return
-        setKey(view.key)
+        setView(view)
         if (view.closing !== null) answer(view.closing)
       } catch (e) {
         console.warn('[lightWindow] view read failed:', e)
@@ -94,7 +96,7 @@ export default function LightWindowPage() {
 
   return (
     <LightWindowContext value={light}>
-      <LibraryQueryProvider>{key !== null ? kindOf(key, { attached }) : <NoKind failed={failed} />}</LibraryQueryProvider>
+      <LibraryQueryProvider>{view !== null ? kindOf(view, { attached }) : <NoKind failed={failed} />}</LibraryQueryProvider>
     </LightWindowContext>
   )
 }

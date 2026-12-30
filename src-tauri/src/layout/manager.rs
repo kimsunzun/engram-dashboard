@@ -689,7 +689,7 @@ impl ViewManager {
     }
 
     /// The display name of agent `agent_id` — `None` if not in the name ledger.
-    pub(super) fn agent_name(&self, agent_id: &str) -> Option<&str> {
+    pub(crate) fn agent_name(&self, agent_id: &str) -> Option<&str> {
         self.agent_names.get(agent_id).map(String::as_str)
     }
 

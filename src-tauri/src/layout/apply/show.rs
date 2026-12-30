@@ -278,8 +278,8 @@ pub fn open_unique(
     finish_reveal(events, view_events, control, revealed)
 }
 
-/// `agentPresets.open`: one more agent preset slot for `agent_id` (PRD R30 — even when one is open) in `target` (none = the
-/// first empty area of main's visible tab), shown and focused.
+/// `agentPresets.open` with an area: one more agent preset slot for `agent_id` (even when one is open) in `target`, shown and focused.
+/// None = the first empty area of main's visible tab — a phone's "Presets…", which has no window for it (ADR-0591).
 // ADR-0428
 #[allow(clippy::too_many_arguments)]
 pub fn open_agent_presets(

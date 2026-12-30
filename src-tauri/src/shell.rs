@@ -253,7 +253,7 @@ impl Shell {
                     Arc::new(crate::commands::launch_block::DaemonBlockedSource {
                         client: client.clone(),
                     }),
-                    light_windows,
+                    light_windows.clone(),
                     Arc::new(crate::commands::launch_block::TauriBlockViewPush {
                         app: app.clone(),
                     }),
@@ -294,6 +294,7 @@ impl Shell {
                             themes.clone(),
                             self.restore_coordinator.clone(),
                             launch_blocks,
+                            light_windows,
                             windows,
                             window_control,
                         )),

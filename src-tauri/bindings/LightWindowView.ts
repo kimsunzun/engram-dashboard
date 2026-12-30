@@ -7,6 +7,10 @@ import type { LightWindowKey } from "./LightWindowKey";
  */
 export type LightWindowView = { key: LightWindowKey, 
 /**
+ * [`OpenLightWindow::name`], for a title before the page has read anything.
+ */
+name: string, 
+/**
  * A close asked before the page listened for [`EVT_LIGHT_CLOSE`].
  */
 closing: CloseAsk | null, };

@@ -441,6 +441,8 @@ pub(crate) fn run() {
             // The launch-block window: the human show request (the same service as the bus `agentPresets.showBlocked`), its page's read.
             crate::pc::commands::launch_block::show_launch_blocked,
             crate::pc::commands::launch_block::launch_blocked_view,
+            // The preset window: the agent tree's "Presets…" (the same function as the bus `agentPresets.open` without an area).
+            crate::pc::commands::agent_presets::show_agent_presets,
             // Every light window's page: what it is, and its close (ADR-0591).
             crate::pc::commands::light_window::light_window_view,
             crate::pc::commands::light_window::close_light_window,

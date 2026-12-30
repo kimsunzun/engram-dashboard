@@ -7,6 +7,8 @@
 #![recursion_limit = "256"]
 
 // The declarations and thin bodies of every command the shell owns; it stands above the modules it calls (ADR-0155 decision 1).
+// The window with one agent's preset editor (ADR-0591).
+pub mod agent_presets_window;
 pub mod bus;
 pub mod commands;
 pub mod daemon_client;

@@ -88,12 +88,12 @@ export interface PresetEditorProps {
   target: EditorTarget
   /** A preset target shown without edits, buttons or `preset.check` (a built-in). */
   readOnly?: boolean
-  /** The block window (step 13 ④): a row press only selects, no card opens. */
+  /** A light window or a dialog (step 13 ④): a row press only selects, no card opens. */
   noCard?: boolean
   /** Draws the open detail card instead of `DetailFlyout`; called only when `noCard` is off and a row's card is open. */
   cardSlot?: (selected: SelectedRow) => ReactNode
   /**
-   * An agent target's host — its slot, or the block window's page: the detail card attaches outside its right edge from its top at
+   * An agent target's host — its slot, or a light window's page: the detail card attaches outside its right edge from its top at
    * its full height, and a press on its empty space clears the selected row (PRD L186); a press outside it keeps the row (PRD L203).
    * Absent = the editor's own root. Ignored for a preset target (the library: the card at the editor's left edge).
    */
@@ -102,7 +102,7 @@ export interface PresetEditorProps {
   agentEdits?: AgentTargetEdits
   /** Called when a press here has shown its target elsewhere: the reference graph, or an item's place in the library. Ignored for a preset target. */
   onShownElsewhere?: () => void
-  /** A library slot's lock (ADR-0524); absent = no lock (the agent preset slot, the block window). Ignored for an agent target. */
+  /** A library slot's lock (ADR-0524); absent = no lock (an agent's editor). Ignored for an agent target. */
   lock?: EditorLock
   /** The keybindings whose keys the head's tooltips show — a test plugs in a fake here (ADR-0012). Ignored for an agent target. */
   keybindings?: KeybindingsClient

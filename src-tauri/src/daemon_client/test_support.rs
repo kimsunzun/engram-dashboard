@@ -453,6 +453,9 @@ pub(crate) fn bus_table(state: &LayoutState, client: &Arc<DaemonClient>) -> Comm
         Arc::new(EffectiveThemes::new(Arc::clone(&settings), state.clone())),
         Arc::new(NoThemeWindows),
     );
+    let light_windows = Arc::new(crate::light_window::LightWindows::new(Arc::new(
+        NoBlockPorts,
+    )));
     make_table(ShellPorts {
         state: state.clone(),
         subs: Arc::new(OwnedSubs {
@@ -478,11 +481,10 @@ pub(crate) fn bus_table(state: &LayoutState, client: &Arc<DaemonClient>) -> Comm
         launch_blocks: Arc::new(crate::launch_block::LaunchBlocks::new(
             Arc::default(),
             Arc::new(NoBlockPorts),
-            Arc::new(crate::light_window::LightWindows::new(Arc::new(
-                NoBlockPorts,
-            ))),
+            Arc::clone(&light_windows),
             Arc::new(NoBlockPorts),
         )),
+        light_windows,
     })
 }
 

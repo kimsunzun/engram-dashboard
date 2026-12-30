@@ -4,7 +4,8 @@
 
 import { useRef } from 'react'
 
-import { BlockedAgent, WHOLE_REASONS } from '../components/launch/BlockedAgent'
+import { BlockedAgent } from '../components/launch/BlockedAgent'
+import { WHOLE_REASONS } from '../components/preset/ProblemList'
 import { Button } from '../components/ui/Button'
 import { Dialog } from '../components/ui/Dialog'
 import { t } from '../i18n'

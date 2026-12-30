@@ -401,7 +401,8 @@ fn agent_id(id: &str) -> uuid::Uuid {
 }
 
 /// Both launch-block ports: the daemon reads answer from `dry` · `presets` (per agent id; absent = no reason · no preset) and log
-/// what was asked; the window side records builds and raises and asks the window port's UI flag (`World::without_ui`).
+/// what was asked; the window side records builds, raises and destroys of every light window and asks the window port's UI flag
+/// (`World::without_ui`). Its pages never answer a close.
 struct BlockPorts {
     windows: Arc<Windows>,
     dry: Mutex<BTreeMap<String, Vec<serde_json::Value>>>,
@@ -409,6 +410,7 @@ struct BlockPorts {
     asked: Mutex<Vec<String>>,
     opened: Mutex<Vec<OpenLightWindow>>,
     raised: Mutex<Vec<(String, bool)>>,
+    destroyed: Mutex<Vec<String>>,
 }
 
 impl BlockPorts {
@@ -420,6 +422,7 @@ impl BlockPorts {
             asked: Mutex::default(),
             opened: Mutex::default(),
             raised: Mutex::default(),
+            destroyed: Mutex::default(),
         }
     }
 }
@@ -495,7 +498,11 @@ impl LightWindowHost for BlockPorts {
         Box::pin(async { true })
     }
     fn ask_close(&self, _label: &str, _ask: CloseAsk) {}
-    fn destroy(&self, _label: &str, _leaves: LedgerStep) {}
+    fn destroy(&self, label: &str, leaves: LedgerStep) {
+        if leaves() {
+            self.destroyed.lock().unwrap().push(label.to_owned());
+        }
+    }
 }
 
 /// Window-side stand-in of the theme push — fixed window list, records what was sent; `refuse` = windows that cannot receive.
@@ -827,6 +834,9 @@ impl World {
         let view_events = Arc::new(RecordingViewEvents::default());
         let blocks = Arc::new(BlockPorts::new(Arc::clone(&windows)));
         let launch_reasons = Arc::new(LaunchBlockedReasons::default());
+        let light_windows = Arc::new(LightWindows::new(
+            Arc::clone(&blocks) as Arc<dyn LightWindowHost>
+        ));
         let ports = ShellPorts {
             state: state.clone(),
             subs: Arc::new(Subs),
@@ -843,11 +853,10 @@ impl World {
             launch_blocks: Arc::new(LaunchBlocks::new(
                 Arc::clone(&launch_reasons),
                 Arc::clone(&blocks) as Arc<dyn BlockedSource>,
-                Arc::new(LightWindows::new(
-                    Arc::clone(&blocks) as Arc<dyn LightWindowHost>
-                )),
+                Arc::clone(&light_windows),
                 Arc::clone(&blocks) as Arc<dyn BlockViewPush>,
             )),
+            light_windows,
         };
         (
             World {
@@ -1122,7 +1131,9 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 45: `window.getZoom` · `window.setZoom` · `zoom_level` in the `window.list` row (ADR-0578).
     // 46: `window.enterFullScreen` · `window.exitFullScreen` · `fullscreen` in the `window.list` row (ADR-0580).
     // 47: `default_level` in the `window.getZoom` · `window.setZoom` answers (ADR-0589).
-    assert_eq!(CATALOG_VERSION, 47);
+    // 48: `agentPresets.open` without an area = the preset window, its answer's `shown` · `light_windows` in `window.list` · `Closing` in
+    //   `window.close` (ADR-0591).
+    assert_eq!(CATALOG_VERSION, 48);
     assert_eq!(COMMAND_SPECS.len(), 59);
     // ADR-0580
     assert_eq!(WindowEnterFullScreenArgs::SPEC.since, 46);
@@ -10538,29 +10549,130 @@ async fn focus_last_with_a_slot_id_shows_exactly_that_area() {
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
 }
 
+/// Without an area: one window per agent, for an LLM without the foreground and over the middle of main (no anchor); no area changes.
+// ADR-0591 decisions 1 and 4
 #[tokio::test]
-async fn agent_presets_open_adds_one_more_and_the_shared_headers_tell_the_preset_windows() {
+async fn agent_presets_open_without_an_area_shows_the_agents_one_window() {
     let (world, queue, receiver) = queued();
-    let (view, _, _) = world.two_areas();
-    let first = ok_of(
-        &receiver,
-        &queue,
-        "agentPresets.open",
-        json!({ "agent": BETA }),
-    )
-    .await;
-    let second = ok_of(
-        &receiver,
-        &queue,
-        "agentPresets.open",
-        json!({ "agent": BETA }),
-    )
-    .await;
-    assert_ne!(
-        first["slot_id"], second["slot_id"],
-        "one more even when one is open"
+    world.two_areas();
+    world.name(agent_id(BETA), "beta");
+    let version = world.version();
+    let open = |agent: &str| json!({ "agent": agent });
+    let first = ok_of(&receiver, &queue, "agentPresets.open", open(BETA)).await;
+    let opened = world.blocks.opened.lock().unwrap().clone();
+    assert_eq!(
+        first,
+        json!({ "shown": "Opened", "window": opened[0].label }),
+        "the fields of an area are left out"
     );
-    for answer in [&first, &second] {
+    assert_eq!(opened[0].name, "beta");
+    assert_eq!(opened[0].owner, MAIN_WINDOW_LABEL);
+    assert_eq!((opened[0].anchor.clone(), opened[0].focus), (None, false));
+
+    let again = ok_of(&receiver, &queue, "agentPresets.open", open(BETA)).await;
+    assert_eq!(
+        again,
+        json!({ "shown": "Reused", "window": opened[0].label })
+    );
+    assert_eq!(
+        world.blocks.raised.lock().unwrap().clone(),
+        [(opened[0].label.clone(), false)]
+    );
+    let other = ok_of(&receiver, &queue, "agentPresets.open", open(ALPHA)).await;
+    assert_eq!(other["shown"], "Opened");
+    assert_eq!(world.version(), version, "no layout change");
+
+    // Half an area is a mistake, not a request for the window.
+    for half in [
+        json!({ "window": MAIN_WINDOW_LABEL }),
+        json!({ "view_id": uuid::Uuid::new_v4().to_string() }),
+    ] {
+        let error = refused(
+            &receiver,
+            &queue,
+            "agentPresets.open",
+            with(&open(BETA), half),
+        )
+        .await;
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    }
+    assert_eq!(world.blocks.opened.lock().unwrap().len(), 2);
+}
+
+/// `window.list` tells an LLM which light windows are open, and `window.close` closes one: `Closing` while its page waits, at once when asked
+/// again; a label that is no open one is `CONFLICT`, one of an earlier run too.
+// ADR-0591 decision 7 · ADR-0302 decision 9
+#[tokio::test(start_paused = true)]
+async fn a_light_window_is_listed_and_closed_by_its_label() {
+    let (world, queue, receiver) = queued();
+    let label = ok_of(
+        &receiver,
+        &queue,
+        "agentPresets.open",
+        json!({ "agent": BETA }),
+    )
+    .await["window"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let listed = ok_of(&receiver, &queue, "window.list", json!({})).await;
+    assert_eq!(
+        listed["light_windows"],
+        json!([{ "window": label, "kind": "AgentPresets", "agent": BETA, "owner": MAIN_WINDOW_LABEL }])
+    );
+    assert_eq!(listed["windows"], json!([MAIN_WINDOW_LABEL]));
+
+    let close = |window: &str| json!({ "window": window });
+    let error = refused(
+        &receiver,
+        &queue,
+        "window.close",
+        with(&close(&label), json!({ "if_empty": true })),
+    )
+    .await;
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+
+    let first = ok_of(&receiver, &queue, "window.close", close(&label)).await;
+    assert_eq!(first, json!({ "outcome": "Closing" }));
+    assert!(world.blocks.destroyed.lock().unwrap().is_empty());
+    let second = ok_of(&receiver, &queue, "window.close", close(&label)).await;
+    assert_eq!(second, json!({ "outcome": "Closed" }));
+    assert_eq!(
+        world.blocks.destroyed.lock().unwrap().clone(),
+        [label.clone()]
+    );
+    let listed = ok_of(&receiver, &queue, "window.list", json!({})).await;
+    assert_eq!(listed["light_windows"], json!([]));
+
+    for gone in [label.as_str(), "light-00000000-1"] {
+        let error = refused(&receiver, &queue, "window.close", close(gone)).await;
+        assert_eq!(error.code(), ErrorCode::Conflict, "{gone}");
+        assert!(error.message().contains(gone), "{}", error.message());
+    }
+}
+
+/// With an area: one more area there even when one is open.
+#[tokio::test]
+async fn agent_presets_open_with_an_area_adds_one_more_and_the_shared_headers_tell_the_preset_windows(
+) {
+    let (world, queue, receiver) = queued();
+    let (view, a, b) = world.two_areas();
+    let mut answers = Vec::new();
+    for slot in [a, b] {
+        let answer = ok_of(
+            &receiver,
+            &queue,
+            "agentPresets.open",
+            json!({ "agent": BETA, "slot_id": slot.to_string() }),
+        )
+        .await;
+        assert_eq!(answer["shown"], "Opened");
+        assert_eq!(answer["window"], MAIN_WINDOW_LABEL);
+        assert_eq!(answer["slot_id"], slot.to_string());
+        answers.push(answer);
+    }
+    assert!(world.blocks.opened.lock().unwrap().is_empty(), "no window");
+    for answer in &answers {
         let slot: uuid::Uuid = answer["slot_id"].as_str().unwrap().parse().unwrap();
         assert_eq!(
             world.content(view, slot),
