@@ -8,6 +8,7 @@ Engram daemons on the user's own PCs (same LAN, or home ↔ office across NAT) l
 
 ## Documents
 
+- `code-structure.html` — the main modules and types of the network code and which file to open, to skim (Korean, 2026-12-31, read from the code).
 - `structure.html` — how the PC link is built and behaves, figure by figure, for people (Korean, 2026-12-30, checked against the code).
 - `network-ui.html` — every network screen of the app (Korean, 2026-12-30): captures of the app, and the app's own components with made-up data for the states with the link on.
 - `settings-look-background.html` — mock of the settings page in Chrome's style and the app at three background levels (2026-12-27); #1f1f1f chosen (ui-rules R26, R27).
