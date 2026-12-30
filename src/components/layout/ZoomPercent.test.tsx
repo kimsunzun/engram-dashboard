@@ -263,22 +263,28 @@ describe('its place', () => {
     return Object.fromEntries(Object.entries(place).map(([side, value]) => [side, inWindowPx(value)]))
   }
 
-  it('is 20 px from the title row and the right edge, whole in a smaller window, and the same at every step', () => {
+  /** Its `top` when it stands 20 px clear of what ends at `bottom` page px. */
+  const clearOf = (bottom: number) => `clamp(0px, ${(bottom * percent + 2000) / 100}px, 100vh - 42px)`
+
+  // At 400 % the title row reaches down to 160: a box that stayed at 60 would lie on the window's close button.
+  it('is 20 px from the title row and the right edge at every step while the pointer has not been on it, and whole in a smaller window', () => {
     document.documentElement.style.setProperty(TITLE_ROW_HEIGHT_VAR, '40px')
     render(<ZoomPercent />)
-    zoomTo(110)
     show()
+    expect(standsAt().top).toBe('clamp(0px, 60px, 100vh - 42px)')
     for (const step of ZOOM_STEPS) {
       zoomTo(step)
-      expect(standsAt(), `${step}%`).toEqual({ top: 'clamp(0px, 64px, 100vh - 42px)', right: 'clamp(0px, 20px, 100vw - 176px)' })
+      expect(standsAt(), `${step}%`).toEqual({ top: clearOf(40), right: 'clamp(0px, 20px, 100vw - 176px)' })
       const frame = place().firstElementChild as HTMLElement
       expect(frame.style.width).toBe('176px')
       expect(Number(frame.style.zoom) * (step / 100)).toBeCloseTo(1)
     }
+    zoomTo(400)
+    expect(standsAt().top).toBe('clamp(0px, 180px, 100vh - 42px)')
   })
 
-  // The box takes presses, and would keep a band's ✕ under it for as long as the pointer is there.
-  it('is 20 px under the notices while there are any, and stays there when they change', () => {
+  /** The box beside the notice layer, under a title row of 40; the answer sets where the bands end, in page px. */
+  const withBands = () => {
     document.documentElement.style.setProperty(TITLE_ROW_HEIGHT_VAR, '40px')
     render(
       <>
@@ -287,19 +293,61 @@ describe('its place', () => {
       </>,
     )
     const bands = vi.spyOn(screen.getByTestId('notice-overlay'), 'getBoundingClientRect')
-    const endAt = (bottom: number) => bands.mockReturnValue({ bottom } as DOMRect)
-    const box = () => {
+    return (bottom: number) => void bands.mockReturnValue({ bottom } as DOMRect)
+  }
+
+  // The box takes presses, and would keep a band's ✕ under it for as long as the pointer is there.
+  it('goes down with the notices at every further step while the pointer has not been on it', () => {
+    const endAt = withBands()
+    endAt(75)
+    show()
+    expect(standsAt().top).toBe('clamp(0px, 95px, 100vh - 42px)')
+    for (const step of [110, 125, 150, 175, 200]) {
+      zoomTo(step)
       show()
-      return standsAt().top
+      expect(standsAt().top, `${step}%`).toBe(clearOf(75))
     }
-    // Two bands under the title row.
-    endAt(110)
-    zoomTo(150)
-    expect(box()).toBe('clamp(0px, 185px, 100vh - 42px)')
+    expect(standsAt().top).toBe('clamp(0px, 170px, 100vh - 42px)')
+    // The bands are gone at the next step.
     endAt(40)
-    expect(box()).toBe('clamp(0px, 185px, 100vh - 42px)')
-    act(() => useZoomPercentStore.getState().hide())
-    expect(box()).toBe('clamp(0px, 80px, 100vh - 42px)')
+    zoomTo(250)
+    expect(standsAt().top).toBe('clamp(0px, 120px, 100vh - 42px)')
+  })
+
+  // A larger zoom leaves the page narrower, so a band can take a line more. The page may be laid out anew before or after the shell's word of the zoom.
+  it('is clear of the notices as they are laid out now, whichever comes first, the layout or the zoom', () => {
+    const endAt = withBands()
+    endAt(75)
+    show()
+    zoomTo(200)
+    endAt(95)
+    fireEvent(window, new Event('resize'))
+    expect(standsAt().top).toBe('clamp(0px, 210px, 100vh - 42px)')
+    endAt(115)
+    fireEvent(window, new Event('resize'))
+    zoomTo(250)
+    expect(standsAt().top).toBe('clamp(0px, 307.5px, 100vh - 42px)')
+  })
+
+  it('goes down no further once the pointer has come onto it', () => {
+    const endAt = withBands()
+    endAt(75)
+    show()
+    for (const step of [110, 125, 150]) zoomTo(step)
+    vi.spyOn(place(), 'getBoundingClientRect').mockReturnValue({ left: 400, top: 88 } as DOMRect)
+    fireEvent.pointerEnter(place())
+    const there = { top: 'clamp(0px, 132px, 100vh - 42px)', left: 'clamp(0px, 600px, 100vw - 176px)' }
+    expect(standsAt()).toEqual(there)
+    for (const step of [175, 200, 400]) {
+      zoomTo(step)
+      show()
+      expect(standsAt(), `${step}%`).toEqual(there)
+    }
+    fireEvent.pointerLeave(place())
+    endAt(110)
+    fireEvent(window, new Event('resize'))
+    zoomTo(500)
+    expect(standsAt()).toEqual(there)
   })
 
   /** The shell moves the window there; the page gets no event for it. */

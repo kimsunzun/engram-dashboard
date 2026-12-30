@@ -1,4 +1,4 @@
-// How large the zoom box (`ZoomPercent.tsx`) is and where it stands. ★In window px, the same at every zoom★: the page grows with the zoom, so it is told
+// How large the zoom box (`ZoomPercent.tsx`) is, the same at every zoom, and where it stands. ★In window px★: the page grows with the zoom, so it is told
 //   each length divided by it.
 // ADR-0595
 

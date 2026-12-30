@@ -1,15 +1,16 @@
 // The box after a person's zoom, "120%" [-] [+] [Reset], for a moment at the window's top right, under the notices. Once per window (`App`).
 // - ★It is in nobody's way★: it takes no focus, not from a press on it either, and is no popup of the keymap, so a terminal goes on getting the keys, Esc
 //   too. A press beside it and typing close it and go where they were meant for.
-// - ★It has one size in window px at every zoom, and [+] is under the pointer for the next press★: it scales itself against the page, stays where it came up
-//   although the title row grows above it, and from the moment the pointer is on it keeps its place on the screen (`held`).
+// - ★It has one size in window px at every zoom, and [+] is under the pointer for the next press★: it scales itself against the page, and from the moment the
+//   pointer is on it keeps its place on the screen (`held`). Until then it goes down as the title row and the notices grow with the zoom: a pointer on its way to
+//   a ✕ must not land on the box, which would then stay there.
 // - ★Its number is the zoom the window has★, whoever changed it, and each change starts its time again; only a person's own change brings it up.
 // ADR-0589
 // ADR-0595
 // ADR-0596
 
 import { Minus, Plus } from 'lucide-react'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 
 import { settingsClient } from '../../api/settingsClient'
 import { fireAndForget } from '../../commands/dispatch'
@@ -48,8 +49,7 @@ function Box({ shown }: { shown: object }) {
   const box = useRef<HTMLDivElement>(null)
   const zoom = useSyncExternalStore(windowFrame.subscribe, windowZoom)
   const defaultZoom = useSyncExternalStore(settingsClient.subscribe, () => settingsClient.get('zoom.default') ?? '100')
-  // Clear of the ✕ of every band shown now. One that comes later leaves the box where it is: it must not move under the pointer.
-  const [top] = useState(() => belowNotices() * windowZoom() + ZOOM_BOX_EDGE)
+  const [, onWindowResize] = useReducer((n: number) => n + 1, 0)
   // Its place on the screen, in window px; `null` until the pointer comes onto the box. A larger zoom raises the window's minimum size (`minSizeReport.ts`): the shell
   //   widens the window, and at an edge of the screen moves it too, a settings window also upwards (`fit_min_width`, `fit_settings_min` of `landing.rs`).
   const [held, setHeld] = useState<{ x: number; y: number } | null>(null)
@@ -57,6 +57,19 @@ function Box({ shown }: { shown: object }) {
   const [pointed, setPointed] = useState(false)
   const [time, setTime] = useState(SHOWN_MS)
   const percent = Math.round(zoom * 100)
+  const holds = held !== null
+
+  // Clear of the ✕ of every band, measured at each render until the pointer comes onto the box. `zoomBoxPlace` divides by the same `zoom`, so the measured part
+  //   comes out as the page px it was read in: right for the page as it is laid out now, also when `window:frame` is not here yet. A layout that comes after the render
+  //   is told by the resize below. A band that comes or goes between two renders is not followed: nothing tells the box of it.
+  const place = holds ? zoomBoxPlace(held.y - origin.y, held.x - origin.x, zoom) : zoomBoxPlace(belowNotices() * zoom + ZOOM_BOX_EDGE, null, zoom)
+
+  // A zoom changes the page's width and with it how the bands wrap, and full screen hides the title row (`TitleRow` sends the event then).
+  useLayoutEffect(() => {
+    if (holds) return
+    window.addEventListener('resize', onWindowResize)
+    return () => window.removeEventListener('resize', onWindowResize)
+  }, [holds])
 
   useEffect(() => {
     if (pointed) return
@@ -66,7 +79,6 @@ function Box({ shown }: { shown: object }) {
 
   // The page is not told of a move of its window, and the shell moves first and sizes after (`move_steps`), so no event says that the new place can be read. Hence each
   //   frame while the place is held, a few seconds: whenever the move comes, the next frame has it.
-  const holds = held !== null
   useEffect(() => {
     if (!holds) return
     let frame = 0
@@ -106,7 +118,7 @@ function Box({ shown }: { shown: object }) {
       ref={box}
       className="fixed"
       style={{
-        ...(held === null ? zoomBoxPlace(top, null, zoom) : zoomBoxPlace(held.y - origin.y, held.x - origin.x, zoom)),
+        ...place,
         fontFamily: 'var(--font-ui)',
         zIndex: LAYER.zoomPercent,
       }}
