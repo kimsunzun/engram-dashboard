@@ -905,8 +905,8 @@ function MethodsSection({ network, controls, switchOff }: { network: PeerStateNe
       note={
         <OneCellText
           testId="pc-methods-note"
-          texts={{ note: t('pcLink.methodsNote'), off: t('pcLink.methodsOff') }}
-          shown={unused && !blocked ? 'off' : 'note'}
+          texts={{ none: '', note: t('pcLink.methodsNote'), off: t('pcLink.methodsOff') }}
+          shown={blocked ? 'none' : unused ? 'off' : 'note'}
         />
       }
     >

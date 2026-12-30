@@ -38,5 +38,7 @@ While the trusted list was changed outside Engram the daemon refuses every chang
 - A new state word needs its line in `pageBlock`; an unknown one is a block without a button.
 - A new reason goes into the vocabulary on `refused()`, the page's union and `prompts/engram-help.md` together.
 - Nothing may take a system question out of the list while its state lasts.
+- With the switch off a PC that asks can be ignored but not added, and the dialog says why; a phone can be added.
+- A PC's warning is the daemon's own English: the wire does not tell two copies from a suspicion.
 - The grey of a group ends at a dialog opened from it (`Modal` resets the context).
 - Whoever changes the pace of decision 7 must keep a gap that an agent cannot fill (ADR-0467).

@@ -28,3 +28,4 @@ Seven products read from source; JetBrains 900 x 700, Zed 900 x 750, OBS 981 x 7
 - The asking window's label comes from the webview that called, never from the page's arguments.
 - The place is computed by one pure function in `state/landing.rs`; window and monitor reads stay outside the layout lock.
 - Other pop-outs keep the staircase.
+- At a default zoom (ADR-0589) of 173 % or more the page's minimum is larger than 970 x 750: the window is widened after it opened and may sit off the middle. Accepted; a size that follows the zoom needs a new decision.

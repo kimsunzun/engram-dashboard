@@ -2,6 +2,12 @@
 
 Of the items resolved or closed in tracking.md, only those that other docs or code point to by number are kept here, one line each. Full text = git history (before the simplification = `git show 8671e5c:docs/tracking.md`).
 
+- **T-377 · T-381 · T-384** PC connection page: what a switch that is off governs looked usable, one cause was shown as four errors, the page moved by itself — resolved 2026-12-30 by S100 (ADR-0586; leftovers = T-390) · ADR-0586, the S100 folder, the research reports of 2026-12-30 and ui-rules point to these numbers
+- **T-380** A new ID key locked the PC link and its settings — resolved 2026-12-30 by S100 (ADR-0585, ADR-0586) · both ADRs and the S100 folder point to this number
+- **T-378** The settings window opened small and away from main — resolved 2026-12-30 by S100 (ADR-0587) · the S100 folder and the research report point to this number
+- **T-379 · T-370** [Copy] stayed at "Copied"; the daemon's raw English under a field — resolved 2026-12-30 by S100 (`useCopyResult`, ADR-0586) · the S100 folder and `useCopyResult.ts` point to these numbers
+- **T-382 · T-383** The blue frame of the focused slot; "Starting…" left of the name — resolved 2026-12-30 by S100 (ADR-0588; ui-rules R59) · ADR-0588, `AgentList.tsx` and the S100 folder point to these numbers
+- **T-301** A PC removed from the list did not show under "PCs nearby" — resolved 2026-12-30 by S100: the daemon asks the mDNS library for the record it holds; the two-PC check is in `unverified-tests.md` · the S100 folder and the S37 pages point to this number
 - **T-355** Chat: the "Wait … Ns" row stayed on after claude wrote on its own — resolved 2026-12-29 by S94 (ADR-0575) · ADR-0565, ADR-0575, the S89 README, `map.rs` and `acp/tests.rs` point to this number
 - **T-356** The DOM-drawn terminal broke long lines and doubled a redrawn prompt — resolved 2026-12-29 by S94: it reads an xterm buffer; what is left = T-373 (1) · the S89 README and `DomSlot.test.tsx` point to this number
 - **T-362** Flaky `an_endpoint_on_its_way_out_lets_nobody_in` — resolved 2026-12-29 by S94: the test counter came after the sign it was read by · the S94 README points to this number

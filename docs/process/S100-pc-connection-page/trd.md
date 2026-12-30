@@ -1,6 +1,6 @@
 # S100 TRD — the PC connection page that says why, and a settings window that opens where the person is
 
-- Status: draft 4, reviewed · 2026-12-30 · canonical ADRs: ADR-0585 (piece 1) · ADR-0586 (part A) · ADR-0587 (part B) · ADR-0588 (T-382).
+- Status: draft 4, reviewed · **Implemented** 2026-12-30 · canonical ADRs: ADR-0585 (piece 1) · ADR-0586 (part A) · ADR-0587 (part B) · ADR-0588 (T-382).
 - What · why: `docs/tracking.md` T-377 – T-381, T-370, the PC-link part of T-228. No PRD: the user stated what is wanted there and on 2026-12-30 「ㅇㅇ 쭉 진행해」.
 - Evidence: `docs/research/settings-window-and-blocked-page-2026-12-30.md` (cited as RES + part). Pictures shown to the user: `settings-mocks.html`.
 - Piece 1 (a new key signs the verified list again) is coded and has its own review.
@@ -105,7 +105,7 @@ STILL = `docs/research/still-pages-and-active-pane-2026-12-30.md`; its part 1 ta
 - **One exception:** the state line of a block (A1, STILL rows 6 and 7).
 - `scrollbar-gutter: stable` on the settings panel.
 - Controls keep a fixed place: only text goes into a shared cell, since a hidden control loses the focus. A cell's `aria-describedby` sits on its visible wrapper. Tests find the shown text by a test id, since jsdom also finds the hidden ones.
-- The rule goes into `ui-rules.md` for every settings page. The phone's own page has the same parts and is not changed here: a tracking item.
+- The rule goes into `ui-rules.md` for every settings page. The phone's own page has the same parts and is not changed here: T-390 (1).
 
 ## Part B — the settings window (T-378)
 

@@ -126,7 +126,7 @@ describe('what is off', () => {
 
   it('a block says it once for the whole page: none of these lines', async () => {
     await mount(page({ state: 'list_changed_outside' }))
-    expect([text('pc-others-why'), text('pc-nearby-list'), text('pc-methods-note')]).toEqual(['', en.pcLink.nearbyBlocked, en.pcLink.methodsNote])
+    expect([text('pc-others-why'), text('pc-nearby-list'), text('pc-methods-note')]).toEqual(['', en.pcLink.nearbyBlocked, ''])
   })
 })
 
