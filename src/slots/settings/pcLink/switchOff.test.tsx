@@ -76,9 +76,9 @@ describe('what is off', () => {
   ])('with phone access %s: Other PCs and PCs nearby, and the methods only when neither uses them — values readable, one line for each group', async (_name, phone_access, methods, note) => {
     await mount(page({ phone_access }))
     expect(offOf(['pc-add', ...METHODS])).toEqual(['pc-add', ...methods])
-    expect(offOf(['pc-switch', 'pc-name', 'pc-id-copy', 'pc-new-key', 'phone-access', 'pc-asking-review'])).toEqual([])
+    expect(offOf(['pc-switch', 'pc-name', 'pc-id-copy', 'pc-new-key', 'phone-access', 'pc-knock-ignore'])).toEqual([])
     expect(value('pc-relay-value')).toBe('https://relay.example.com')
-    expect([text('pc-others-why'), text('pc-nearby-list'), text('pc-methods-note')]).toEqual([en.pcLink.othersOff, en.pcLink.nearbySwitchOff, note])
+    expect([text('pc-others-why'), text('pc-nearby-none'), text('pc-methods-note')]).toEqual([en.pcLink.othersOff, en.pcLink.nearbySwitchOff, note])
     push(on({ phone_access }))
     expect(offOf(['pc-add', 'pc-nearby-add', ...METHODS])).toEqual([])
     expect([text('pc-others-why'), text('pc-methods-note')]).toEqual(['', en.pcLink.methodsNote])
@@ -121,20 +121,20 @@ describe('what is off', () => {
     expect(daemon.sent(client.peerCommand, 'peer.remove')).toEqual([{ id: PC_ID }])
   })
 
-  it('a PC that asks can be ignored, not added, and the list says why; a phone can be added', async () => {
+  it('a PC that asks can be ignored, not added, and one line under them says why; a phone can be added', async () => {
     const base = page()
     await mount({ ...base, knocks: [...base.knocks, { id: 'e'.repeat(64), name: null, kind: 'phone', count: 1, last_at_ms: NOW }] })
-    await click(el('pc-asking-review'))
     expect(offOf(['pc-knock-add', 'pc-knock-ignore', 'phone-knock-add', 'phone-knock-ignore'])).toEqual(['pc-knock-add'])
-    expect(text('pc-asking-off')).toBe(en.pcLink.othersOff)
+    expect(text('pc-knocks-why')).toBe(en.pcLink.othersOff)
     push(on())
     expect(offOf(['pc-knock-add'])).toEqual([])
-    expect(screen.queryByTestId('pc-asking-off')).toBeNull()
+    // The place of the line stays (ui-rules R56).
+    expect(text('pc-knocks-why')).toBe('')
   })
 
   it('a block says it once for the whole page: none of these lines', async () => {
     await mount(page({ state: 'list_changed_outside' }))
-    expect([text('pc-others-why'), text('pc-nearby-list'), text('pc-methods-note')]).toEqual(['', en.pcLink.nearbyBlocked, ''])
+    expect([text('pc-others-why'), text('pc-nearby-none'), text('pc-methods-note')]).toEqual(['', en.pcLink.nearbyBlocked, ''])
   })
 })
 
@@ -229,7 +229,7 @@ describe('a method whose typed value has not landed', () => {
 
 describe('a warning about a PC', () => {
   const doubled = { pcs: [pc('online', { warning: 'two copies' })] }
-  const said = () => document.querySelector(`[data-pc="${PC_ID}"] .truncate`)!.textContent
+  const said = () => text('pc-state')
   it('stands after its state, and not while the switch is off or the page is blocked', async () => {
     await mount(on(doubled))
     expect(said()).toBe(`${en.pcLink.stateConnected} · two copies`)

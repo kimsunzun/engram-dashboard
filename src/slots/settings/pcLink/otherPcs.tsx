@@ -10,6 +10,7 @@ import { RowMenu } from '../../../components/ui/RowMenu'
 import { SettingsGroup, SettingsRow, StaysOn } from '../../../components/ui/SettingsParts'
 import { useCopyResult } from '../../../components/ui/useCopyResult'
 import { t } from '../../../i18n'
+import { ONLINE_WORDS } from '../../../lib/peerWords'
 import { useBlocked } from './pageBlock'
 import type { PcDialogRequest } from './PcDialogs'
 import { CopyFailed, notLinking, Outside } from './peerUi'
@@ -78,7 +79,7 @@ export function OtherPcsSection({
             key={pc.id}
             pc={pc}
             relayOff={!here && state.network?.relay_on === false}
-            oneLine={here}
+            still={here}
             switchOff={switchOff}
             onEdit={() => openDialog({ kind: 'edit', id: pc.id })}
             removal={removal}
@@ -94,7 +95,7 @@ export function OtherPcsSection({
 function PcRow({
   pc,
   relayOff,
-  oneLine,
+  still,
   switchOff,
   onEdit,
   removal,
@@ -104,8 +105,8 @@ function PcRow({
   pc: PeerStatePc
   /** On a phone's page: the PC it reads the list from does not use the relay server. */
   relayOff: boolean
-  /** The state and the daemon's warning after it take one line whatever they say; the Edit dialog has them whole. */
-  oneLine: boolean
+  /** The state keeps the row's height whatever it says, and the daemon's warning stands after it, cut; the Edit dialog has both whole. */
+  still: boolean
   switchOff: boolean
   onEdit: () => void
   removal: RowRemoval
@@ -115,7 +116,7 @@ function PcRow({
 }) {
   const inRow = useLostFocus(removal.onFocusLost)
   // It stays while the daemon runs, so it says nothing about a PC that does not link now.
-  const warning = oneLine && !switchOff && !blocked ? pc.warning : null
+  const warning = still && !switchOff && !blocked ? pc.warning : null
   return (
     <SettingsRow
       data-pc={pc.id}
@@ -126,24 +127,20 @@ function PcRow({
       }
       description={
         <>
-          <div className={oneLine ? 'truncate' : undefined}>
-            <StateDot online={warning !== null ? 'warning' : pc.online} />
-            <span data-online={pc.online}>
-              <PcState pc={pc} />
-            </span>
-            {warning !== null && (
-              <>
-                {' · '}
-                <span role="alert">
-                  <Outside>{warning}</Outside>
-                </span>
-              </>
-            )}
-          </div>
+          {still ? (
+            <StateCell pc={pc} warning={warning} />
+          ) : (
+            <div>
+              <StateDot online={pc.online} />
+              <span data-online={pc.online}>
+                <PcState pc={pc} />
+              </span>
+            </div>
+          )}
           {pc.online === 'offline' && relayOff && <div data-testid="pc-relay-hint">{t('pcLink.relayHint')}</div>}
         </>
       }
-      error={!oneLine && pc.warning !== null && <Outside>{pc.warning}</Outside>}
+      error={!still && pc.warning !== null && <Outside>{pc.warning}</Outside>}
       control={
         // Copy ID works while the page is blocked, all of them while the switch is off: they are about stored data (ui-rules R55).
         <StaysOn>
@@ -161,4 +158,35 @@ function PcRow({
       }
     />
   )
+}
+
+/** The state, in one cell with every other one it can have (ui-rules R56). The warning after the visible one has only the room left on its line, so it moves nothing. */
+function StateCell({ pc, warning }: { pc: PeerStatePc; warning: string | null }) {
+  // A word of a newer daemon stands beside the known ones.
+  const words = new Set([...ONLINE_WORDS, pc.online])
+  const texts = Object.fromEntries(
+    [...words].map(online => {
+      const visible = online === pc.online
+      return [
+        online,
+        <div className="flex items-baseline">
+          <div>
+            <StateDot online={visible && warning !== null ? 'warning' : online} />
+            <span data-online={visible ? online : undefined}>
+              <PcState pc={{ ...pc, online }} />
+            </span>
+          </div>
+          {visible && warning !== null && (
+            <div className="min-w-0 flex-1 truncate">
+              <span className="whitespace-pre">{' · '}</span>
+              <span role="alert">
+                <Outside>{warning}</Outside>
+              </span>
+            </div>
+          )}
+        </div>,
+      ]
+    }),
+  )
+  return <OneCellText testId="pc-state" texts={texts} shown={pc.online} />
 }

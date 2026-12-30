@@ -44,7 +44,6 @@ async function mount(s: PeerState) {
 }
 /** A dialog that follows another act takes no press in its first second. */
 const pastGuard = () => advance(MODAL_GUARD_MS)
-const review = () => click(el('pc-asking-review'))
 async function menu(item: string) {
   await click(within(document.querySelector<HTMLElement>(`[data-phone="${PHONE}"]`)!).getByTestId('phone-more'))
   await click(document.querySelector<HTMLElement>(`[data-phone-menu-item="${item}"]`)!)
@@ -63,7 +62,6 @@ afterEach(() => {
 describe('a phone that asks', () => {
   it('stands in a section of its own under the PCs that ask; one without a kind is a PC', async () => {
     await mount(state({ knocks: [asks(PHONE, 'phone'), asks(OTHER)] }))
-    await review()
     expect(el('phone-knocks').querySelectorAll('[data-knock]')).toHaveLength(1)
     expect(el('phone-knocks').querySelector(`[data-knock="${PHONE}"]`)?.textContent).toContain('Phone')
     expect(el('pc-knocks').querySelectorAll('[data-knock]')).toHaveLength(1)
@@ -74,7 +72,6 @@ describe('a phone that asks', () => {
 
   it('[Add] shows the whole ID and sends phone.add with the name — never peer.add', async () => {
     await mount(state({ knocks: [asks(PHONE, 'phone')] }))
-    await review()
     await click(el('phone-knock-add'))
     expect(screen.queryByTestId('pc-add-overlay')).toBeNull()
     expect(el('phone-add-id').textContent).toBe(groupId(PHONE))
@@ -88,7 +85,6 @@ describe('a phone that asks', () => {
 
   it('an empty name is the ID end; a name the daemon refuses is not sent', async () => {
     await mount(state({ knocks: [asks(PHONE, 'phone')] }))
-    await review()
     await click(el('phone-knock-add'))
     await pastGuard()
     type(el('phone-add-name'), 'me@home')
@@ -103,7 +99,6 @@ describe('a phone that asks', () => {
       throw new BusCommandError({ code: 'CONFLICT', message: 'it is on the list as a PC' })
     }
     await mount(state({ knocks: [asks(PHONE, 'phone')] }))
-    await review()
     await click(el('phone-knock-add'))
     await pastGuard()
     type(el('phone-add-name'), 'mine')
@@ -120,26 +115,26 @@ describe('a phone that asks', () => {
     expect(screen.queryByTestId('phone-add-overlay')).toBeNull()
   })
 
-  it.each(['the list, then the dialog', 'the dialog, then the list'])('added, the focus goes back to the row of those that ask: %s', async order => {
+  it.each(['the list, then the dialog', 'the dialog, then the list'])('added, its [Add] goes and the focus stays on the page: %s', async order => {
     let answer = (_: unknown) => {}
     daemon.answers['phone.add'] = () => new Promise(resolve => (answer = resolve))
     await mount(state({ knocks: [asks(PHONE, 'phone')] }))
-    pressButton(el('pc-asking-review'))
-    await act(async () => {})
     pressButton(el('phone-knock-add'))
     await act(async () => {})
-    await pastGuard()
-    // One dialog at a time.
-    expect(screen.queryByTestId('pc-asking-overlay')).toBeNull()
     await click(el('phone-add-submit'))
     const listed = () => push(state({ phones: [phone()] }))
-    if (order.startsWith('the list')) listed()
-    else await act(async () => answer({}))
-    expect(screen.queryByTestId('phone-add-overlay')).toBeNull()
-    expect(document.activeElement).toBe(el('pc-asking-review'))
-    listed()
-    expect(isOff(el('pc-asking-review'))).toBe(true)
-    expect(document.activeElement).toBe(el('pc-asking-review'))
+    if (order.startsWith('the list')) {
+      listed()
+      expect(screen.queryByTestId('phone-add-overlay')).toBeNull()
+      expect(document.activeElement).toBe(el('phone-more'))
+    } else {
+      await act(async () => answer({}))
+      expect(document.activeElement).toBe(el('phone-knock-add'))
+      listed()
+      expect(screen.queryByTestId('phone-knock-add')).toBeNull()
+      // The section hands it on by itself (`KnocksSection`).
+      expect(document.activeElement).toBe(within(el('phone-knocks')).getByRole('heading'))
+    }
   })
 
   it.each(['the list, then the dialog', 'the dialog, then the list'])('a PC nearby that was added: the focus goes to its row when its [Add] has gone: %s', async order => {
@@ -163,7 +158,6 @@ describe('a phone that asks', () => {
 
   it('[Ignore] sends phone.ignore', async () => {
     await mount(state({ knocks: [asks(PHONE, 'phone')] }))
-    await review()
     await click(el('phone-knock-ignore'))
     expect(sent('phone.ignore')).toEqual([{ id: PHONE }])
     expect(sent('peer.ignore')).toEqual([])
@@ -307,12 +301,8 @@ describe('Back', () => {
   ] as const)('closes the dialog as [Cancel] does, but not while the write is out: %s', async (kind, command) => {
     await mount(state({ knocks: [asks(OTHER, 'phone')], phones: [phone()] }))
     const open = async () => {
-      if (kind === 'add') {
-        await review()
-        // It follows another dialog.
-        await pastGuard()
-        await click(el('phone-knock-add'))
-      } else await menu('rename')
+      if (kind === 'add') await click(el('phone-knock-add'))
+      else await menu('rename')
       await pastGuard()
     }
     const overlay = `phone-${kind}-overlay`

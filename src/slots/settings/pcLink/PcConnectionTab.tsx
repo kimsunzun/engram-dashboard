@@ -1,10 +1,10 @@
 // ADR-0463 · ADR-0506 · ADR-0548: the PC connection tab of the settings slot, on the shared settings parts (ui-rules R26) — in the order of R31:
-//   the switch "Connect with other PCs", the row for PCs and phones asking to connect, This PC (what blocks the page, Name, ID, the new-ID-key action),
-//   Other PCs, PCs nearby, Phones and Connection methods.
-// ★The page keeps still★ (ADR-0586 decision 9): nothing that changes by itself — a link, the daemon, another PC, a phone — changes the page's height but the
-//   line that says a block. A place whose words change has them all in one cell (`OneCellText`); what comes and goes is counted in a fixed row or
-//   scrolls in a box. A text that only a state brings may not stand in a line of its own; what a person's press came to may.
-//   `docs/process/S100-pc-connection-page/capture-harness` measures it.
+//   the switch "Connect with other PCs", PCs and phones asking to connect (each only while something waits, or it holds a line or the focus), This PC
+//   (what blocks the page, Name, ID, the new-ID-key action), Other PCs, PCs nearby, Phones and Connection methods.
+// ★A text that changes by itself leaves the page as long as it is★ (ADR-0586 decision 9, ui-rules R56): a place whose words change with a link, the daemon,
+//   another PC or a phone has them all in one cell (`OneCellText`), and a text that only a state brings may not stand in a line of its own — but for the
+//   line that says a block. What a person's press came to may, and an entry that comes or goes (a PC or phone that asks, a PC nearby) makes the page
+//   longer or shorter. `docs/process/S100-pc-connection-page/capture-harness` measures it.
 // ★While "Connect with other PCs" is off★ (ADR-0586 decision 5) Other PCs and PCs nearby are off, with one line each that says so, and the connection
 //   methods unless phones may connect — but for a method whose value has to be corrected before the switch goes on: typed and
 //   not landed, or stored and named by the switch's last refusal.
@@ -40,7 +40,7 @@ import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { useDaemonWait } from '../../../components/ui/daemonWait'
 import { DisclosureButton } from '../../../components/ui/DisclosureButton'
 import { OneCellText } from '../../../components/ui/OneCellText'
-import { SettingsField, SettingsGroup, SettingsPage, SettingsRow, SettingsScrollList } from '../../../components/ui/SettingsParts'
+import { SettingsField, SettingsGroup, SettingsPage, SettingsRow } from '../../../components/ui/SettingsParts'
 import { useDialogReturn } from '../../../components/ui/useDialogReturn'
 import { t, type StringKey } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
@@ -48,7 +48,7 @@ import { usePeerStore } from '../../../store/peerStore'
 import { NOT_SENT, type SettingProblem, type SettingValue } from '../settingSender'
 import { useSettingSend, type SettingSend } from '../useSettingSend'
 import type { CardKey, Method } from './cardFields'
-import { AskingSection } from './knocks'
+import { KnocksSection } from './knocks'
 import { OtherPcsSection } from './otherPcs'
 import { systemQuestion, useOpenedQuestion } from './openedQuestion'
 import { PageBlockContext, useBlocked, usePageBlock, type PageBlock, type WayOut } from './pageBlock'
@@ -392,24 +392,25 @@ export default function PcConnectionTab() {
           ) : (
             <>
               <SwitchSection state={state} controls={controls} stale={readFailed} />
-              <AskingSection
+              <KnocksSection
+                kind="pc"
                 state={state}
-                act={{ pc: (...run) => act('knocks', ...run), phone: (...run) => act('phoneKnocks', ...run) }}
-                notices={{ pc: notices.knocks, phone: notices.phoneKnocks }}
-                forget={() => {
-                  setNotice('knocks', undefined)
-                  setNotice('phoneKnocks', undefined)
-                }}
+                page={page}
+                act={(...run) => act('knocks', ...run)}
+                notice={notices.knocks}
                 shownWhile={panelMounted}
                 switchOff={switchOff}
-                onAdd={knock =>
-                  setDialog(
-                    knock.kind === 'phone'
-                      ? { kind: 'addPhone', id: knock.id }
-                      : // The name is only its editable label, and no address goes with it (ADR-0465 d4).
-                        { kind: 'add', prefill: { id: knock.id, name: knock.name }, asking: true },
-                  )
-                }
+                // The name is only its editable label, and no address goes with it (ADR-0465 d4).
+                onAdd={knock => setDialog({ kind: 'add', prefill: { id: knock.id, name: knock.name } })}
+              />
+              <KnocksSection
+                kind="phone"
+                state={state}
+                page={page}
+                act={(...run) => act('phoneKnocks', ...run)}
+                notice={notices.phoneKnocks}
+                shownWhile={panelMounted}
+                onAdd={knock => setDialog({ kind: 'addPhone', id: knock.id })}
               />
               <SettingsGroup title={t('pcLink.thisPc')} testId="pc-this" note={notices.my && <NoticeLine notice={notices.my} />}>
                 {block !== null && (
@@ -760,46 +761,47 @@ function NearbySection({
     const add = sectionOf(page, PC_REMOVAL.heir)
     ;(own ?? (add?.getAttribute('aria-disabled') === 'true' ? (more[more.length - 1] ?? sectionOf(page, ID_COPY)) : add))?.focus()
   })
-  const none = blocked
-    ? t('pcLink.nearbyBlocked')
-    : switchOff
-      ? t('pcLink.nearbySwitchOff')
-      : state.network?.lan !== true
-        ? t('pcLink.nearbyOff')
-        : state.nearby.length === 0
-          ? t('pcLink.nearbyNone')
-          : null
+  const none = blocked ? 'blocked' : switchOff ? 'switchOff' : state.network?.lan !== true ? 'lanOff' : state.nearby.length === 0 ? 'none' : null
   return (
     <SettingsGroup title={t('pcLink.nearby')} testId="pc-nearby" off={blocked || switchOff}>
-      <SettingsScrollList testId="pc-nearby-list">
-        {none !== null ? (
-          <EmptyRow>{none}</EmptyRow>
-        ) : (
-          state.nearby.map(n => (
-            <SettingsRow
-              key={n.id}
-              data-nearby={n.id}
-              name={<NearbyName pc={n} onFocusLost={() => (lost.current = n.id)} />}
-              description={
-                <>
-                  {announcedLine(n, end => t('pcLink.nearbyLine', { end }), () => t('pcLink.nearbyLineShort'))}
-                  {n.addresses.length > 0 && (
-                    <>
-                      {' · '}
-                      <Outside mono>{n.addresses[0]}</Outside>
-                    </>
-                  )}
-                </>
-              }
-              control={
-                <Button testId="pc-nearby-add" onClick={() => openDialog({ kind: 'add', prefill: { id: n.id, name: n.name } })}>
-                  {t('pcLink.add')}
-                </Button>
-              }
-            />
-          ))
-        )}
-      </SettingsScrollList>
+      {none !== null ? (
+        <EmptyRow>
+          <OneCellText
+            testId="pc-nearby-none"
+            texts={{
+              blocked: t('pcLink.nearbyBlocked'),
+              switchOff: t('pcLink.nearbySwitchOff'),
+              lanOff: t('pcLink.nearbyOff'),
+              none: t('pcLink.nearbyNone'),
+            }}
+            shown={none}
+          />
+        </EmptyRow>
+      ) : (
+        state.nearby.map(n => (
+          <SettingsRow
+            key={n.id}
+            data-nearby={n.id}
+            name={<NearbyName pc={n} onFocusLost={() => (lost.current = n.id)} />}
+            description={
+              <>
+                {announcedLine(n, end => t('pcLink.nearbyLine', { end }), () => t('pcLink.nearbyLineShort'))}
+                {n.addresses.length > 0 && (
+                  <>
+                    {' · '}
+                    <Outside mono>{n.addresses[0]}</Outside>
+                  </>
+                )}
+              </>
+            }
+            control={
+              <Button testId="pc-nearby-add" onClick={() => openDialog({ kind: 'add', prefill: { id: n.id, name: n.name } })}>
+                {t('pcLink.add')}
+              </Button>
+            }
+          />
+        ))
+      )}
     </SettingsGroup>
   )
 }

@@ -34,8 +34,6 @@ export function idCopyBeside(el: Element | null): (() => HTMLElement | null) | n
 }
 export const STATE_LINE = 'pc-state-line'
 export const ID_COPY = 'pc-id-copy'
-/** The button that opens the list of those that ask to connect. */
-export const ASKING_REVIEW = 'pc-asking-review'
 
 /** What a list says when it has no row, dimmed one step — or as the rest of its group, when that is off. */
 export function EmptyRow({ children }: { children: ReactNode }) {

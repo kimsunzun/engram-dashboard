@@ -200,7 +200,7 @@ describe('the line', () => {
 })
 
 describe('what is off meanwhile', () => {
-  const REFUSED = ['pc-switch', 'pc-name', 'pc-asking-review', 'pc-add', 'phone-access', 'phone-more', 'pc-method-lan', 'pc-method-relay', 'pc-relay-value', 'pc-method-direct', 'pc-port-value', 'pc-method-lookup', 'pc-lookup-value']
+  const REFUSED = ['pc-switch', 'pc-name', 'pc-knock-add', 'pc-knock-ignore', 'pc-add', 'phone-access', 'phone-more', 'pc-method-lan', 'pc-method-relay', 'pc-relay-value', 'pc-method-direct', 'pc-port-value', 'pc-method-lookup', 'pc-lookup-value']
 
   it('everything the daemon refuses, its values readable and without a reason there; the ID, its [Copy], Copy ID and a new key stay', async () => {
     await mount(changed())
@@ -208,7 +208,8 @@ describe('what is off meanwhile', () => {
     expect([value('pc-name'), value('pc-relay-value')]).toEqual(['desk', 'https://relay.example.com'])
     expect(document.querySelectorAll('.ui-settings-error, .ui-field-error')).toHaveLength(0)
     expect(screen.getByTestId('pc-others-why').textContent).toBe('')
-    expect(screen.getByTestId('pc-nearby-list').textContent).toBe(en.pcLink.nearbyBlocked)
+    expect(screen.getByTestId('pc-knocks-why').textContent).toBe('')
+    expect(screen.getByTestId('pc-nearby-none').textContent).toBe(en.pcLink.nearbyBlocked)
     expect(isOff(screen.getByTestId('pc-id-copy'))).toBe(false)
     expect(isOff(screen.getByTestId('pc-new-key'))).toBe(false)
     await click(screen.getByTestId('pc-more'))
@@ -257,14 +258,13 @@ describe('a refusal `blocked`', () => {
 
   it.each([
     ['a switch', 'peer.setNetwork', 'pc-method-direct'],
-    ['[Ignore]', 'peer.ignore', 'pc-asking-review'],
+    ['[Ignore]', 'peer.ignore', 'pc-knock-ignore'],
   ])('one that comes while the line stands draws nothing: %s', async (_name, command, button) => {
     await mount(page())
     const answer = later<never>()
     const refusal = new BusCommandError({ code: 'CONFLICT', message: 'no', args: { reason: 'blocked', state: 'list_changed_outside' } })
     daemon.answers[command] = () => answer.promise.then(() => Promise.reject(refusal))
     await click(screen.getByTestId(button))
-    if (command === 'peer.ignore') await click(screen.getByTestId('pc-knock-ignore'))
     push(changed())
     await act(async () => answer.resolve(undefined as never))
     push(page())
