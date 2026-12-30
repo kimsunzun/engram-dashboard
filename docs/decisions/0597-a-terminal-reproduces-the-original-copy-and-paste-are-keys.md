@@ -1,7 +1,7 @@
 # ADR-0597: A terminal reproduces the original: copy and paste are keys only, and its menu holds only what Engram adds
 
 - Status: Accepted (2026-12-31, basis: user decisions quoted below)
-- Related: Amends ADR-0584 (decision 7 and the entries of the menu: copy and paste are keys only) · ADR-0055 (LLM control; the exception of ADR-0584 decision 5 stays) · ui-rules R51 · `docs/research/terminal-copy-paste-2026-12-29.md`
+- Related: Amends ADR-0584 (decision 7 and the entries of the menu: copy and paste are keys only) · ADR-0055 (LLM control; the exception of ADR-0584 decision 5 stays) · ui-rules R51 · `docs/research/terminal-copy-paste-2026-12-29.md` · Amends ADR-0505 (decision 6: a paste key of a terminal runs also while a syllable is composed)
 
 ## Context
 ADR-0584 gave a terminal slot's menu Copy and Paste, as VS Code's terminal has. The user, looking at it: 「우클릭 팝업 메뉴는 원래 없잖아」, and said what a terminal is for here: 「터미널은 기능을 좋게하고자 하는게 아니라 그냥 터미널 쓰고싶은 사람 쓰라고 하는거라서 재현이 중요함. 편의는 json에 다 때려박으면 되고.」
