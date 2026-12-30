@@ -144,7 +144,7 @@ pub(crate) const fn ui_failed_title(lang: Lang) -> &'static str {
 }
 
 /// The OS title of an agent's block window — "Launch blocked - <agent> - Engram" (PRD SD42: the content first, the app name
-/// last). Built once, when the window opens.
+/// last). Set at the build and again after a language change or a rename (`LightWindows::retitle_all`).
 pub(crate) fn launch_blocked_title(lang: Lang, agent: &str) -> String {
     let content = match lang {
         Lang::En => "Launch blocked",
