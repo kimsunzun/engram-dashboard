@@ -1,6 +1,6 @@
 # TRD — "Presets…" and the reference graph in light windows (S102)
 
-Status: draft 1 · 2026-12-30 · not reviewed · canonical ADRs: to be written after the review (changes ADR-0503 d7, PRD S25 R30; keeps ADR-0447, ADR-0497, ADR-0302)
+Status: draft 2 · 2026-12-30 · canonical ADRs: to be written after the review (changes ADR-0503 d7, ADR-0502 d9 and d10, ADR-0497 d4, ADR-0499 d1, PRD S25 R30; amends ADR-0493 for the graph window, which is chosen outside the shared chooser; keeps ADR-0447, the rest of ADR-0497, ADR-0302 with d9)
 
 ## What to read (and what not)
 
@@ -23,11 +23,11 @@ Lines marked (check) were concluded, not seen in the code or on the screen: the 
 
 "User" = decided by the user on 2026-12-30 (README). The rest is main's, with its basis.
 
-**D1. One shell part owns every light window.** New `src-tauri/src/light_window.rs` (no Tauri): the ledger `LightWindows` and the port `LightWindowHost` (`require_ui`, `open`, `raise`, `close`). Key = kind + its subject: `LaunchBlocked(agent)`, `AgentPresets(agent)`, `ReferenceGraph`. It keeps the promises of ADR-0497: one show at a time per key, the entry goes in before the build and leaves when the build fails, "reused" only for a window that `raise` found open on the main thread, never called on the main thread. The real host = `src-tauri/src/pc/windows/light_window.rs`, made from `block_window.rs`; it builds through `popout::build_runtime_webview` and `first_paint::hold_built`. `LaunchBlocks` keeps its reasons, its decision and its view, and asks this part for the window; `BlockWindowHost` and `block_window.rs` go.
+**D1. One shell part owns every light window.** New `src-tauri/src/light_window.rs` (no Tauri): the ledger `LightWindows` and the port `LightWindowHost` (`require_ui`, `open`, `raise`, `close`). Key = kind + its subject: `LaunchBlocked(agent)`, `AgentPresets(agent)`, `ReferenceGraph`. It keeps the promises of ADR-0497: one show at a time per key, the entry goes in before the build and leaves when the build fails, "reused" only for a window that `raise` found open on the main thread, never called on the main thread. The real host = `src-tauri/src/pc/windows/light_window.rs`, made from `block_window.rs`; it builds through `popout::build_runtime_webview` and `first_paint::hold_built`. `LaunchBlocks` keeps its reasons, its decision and its view, and asks this part for the window; `BlockWindowHost` and `block_window.rs` go. Its push of a new view (`refresh`, event `launch-blocked:updated`, the rising revision) stays with `LaunchBlocks` behind a small port of its own: published before the page can read it, sent on a reuse and when a dry run clears the reasons.
 
-**D2. One label prefix, one capability file, one page.** Labels `light-<n>`, never reused in a run; the kind comes from the ledger, not from the label. `capabilities/light-window.json` replaces `launch-blocked.json` and adds `core:window:allow-start-dragging`; no close permission, × and Esc go through the invoke `close_light_window`, which closes only the calling window. `src/main.tsx` picks `LightWindowPage` by its route before the app root. The page asks `light_window_view` which kind it is. Places that name launch-blocked labels today and move to the new prefix: `check_screen_window` and `with_block_windows` (`commands/library_view.rs`), the `Destroyed` arm (`pc/run.rs`), `mobile/window.rs`. The commands open to a light window = today's three (`libraryView.reveal`, `slot.focusLast`, `agentPresets.setCollapse`).
+**D2. One label prefix, one capability file, one page.** Labels `light-<run marker>-<n>`, as the pop-outs' (`layout/labels.rs`, whose `run_marker` is opened for it): a label is an argument on the bus, and one of an earlier run answers `CONFLICT` (ADR-0302 d9). The kind comes from the ledger, not from the label. `capabilities/light-window.json` replaces `launch-blocked.json` and adds `core:window:allow-start-dragging`; no close permission, × and Esc go through the invoke `close_light_window`, which closes only the calling window. `src/main.tsx` picks `LightWindowPage` by its route before the app root. The page asks `light_window_view` which kind it is. Places that name launch-blocked labels today and move to the new prefix: `check_screen_window` and `with_block_windows` (`commands/library_view.rs`), the `Destroyed` arm (`pc/run.rs`), `mobile/window.rs`. The commands open to a light window = today's three (`libraryView.reveal`, `slot.focusLast`, `agentPresets.setCollapse`).
 
-**D3. The frame** (user: a thin title row with title and close; movable). `src/components/window/LightWindowFrame.tsx`: title row 32 px, `dragProps`, the exported `CaptionButton` with the closing look, content below. Esc closes unless a control inside used it; a press elsewhere does not close. The first focus goes into the content, never `<body>`. A kind gives title, size, content. Resizable at the edges like a pop-out: the frame that `caption_style::finish` chooses is kept, today's `decorations(false)` and `resizable(false)` go (check: that frame leaves no system title bar). No minimize or maximize button.
+**D3. The frame** (user: a thin title row with title and close; movable). `src/components/window/LightWindowFrame.tsx`: title row 32 px, `dragProps`, the exported `CaptionButton` with the closing look, content below. Esc closes unless a control inside used it; a press elsewhere does not close. The first focus goes into the content, never `<body>`. A kind gives title, size, content. Resizable at the edges like a pop-out: the frame that `caption_style::finish` chooses is kept, today's `decorations(false)` and `resizable(false)` go (`caption_style::style` removes the system title bar itself). Smallest size = 320 x 240, so the title and × stay reachable (own value, unverified). No minimize or maximize button.
 
 | Kind | Title in the row | First size | How many |
 |---|---|---|---|
@@ -45,31 +45,46 @@ The OS title adds " - Engram" (PRD S25 SD42). Sizes = the mocks the user chose f
 - Changed against today: with no room on either side the window is centred, not pushed over the row; the taskbar is left out (today `placement::monitors` gives the full screen).
 - Already open = brought forward where it stands (user).
 
-**D5. Owner** = the tab window it was asked from; a light window passes its own owner on; an LLM's = main. Windows cannot change an owner later, so a window whose owner is minimized or hidden is not raised but closed and opened anew under the window that asks now. Basis: Win32 owned windows, research report section 4.
+**D5. Owner** = the tab window it was asked from; a light window passes its own owner on; an LLM's = main. Basis: Win32 owned windows, research report section 4. Windows cannot change an owner later, so **an open window keeps its owner whoever asks next, and is never closed and built anew to be shown**: if its owner is minimized or hidden, bringing it forward first raises the owner by the existing `WindowAction::Raise` (which also shows the other hidden windows and keeps the usage display right), then the window. The same goes for a first open under such an owner. An LLM's `agentPresets.open` and `agentPresets.showBlocked` do it without taking the foreground; an LLM's `referenceGraph.show` raises nothing that is open (ADR-0502 d10): it only hands over the request. This is the user's "open again = brought to the front where it stands", and no edit is lost on the way.
 
-**D6. Hide all, show all, Close windows.** `ui_windows` takes light windows in, before their owners' turn, so main stays last and keeps the focus; hidden ones come back with a show. Close windows destroys them and the rebuild does not bring them back, as launch-blocked today. Fixes the launch-blocked window left on the screen (check: seen in code only).
+**D6. Hide all, show all, Close windows.** `ui_windows` takes light windows in, before their owners' turn, so main stays last and keeps the focus; hidden ones come back with a show. Close windows destroys them and the rebuild does not bring them back, as launch-blocked today. Fixes the launch-blocked window left on the screen (confirmed in the code: `ui_windows` keeps only main and pop-outs).
 
-**D7. Zoom.** A light window opens with the zoom level of the window that asked, its first size times that zoom, cut to the work area. Zoom keys do not work in it. Basis: ADR-0578 (zoom belongs to a window); otherwise its text would be smaller than the tree beside it. Convention unverified.
+**D7. Zoom.** A light window opens with the zoom level of the window that asked (ADR-0589 allows the source window's), its first size times that zoom, cut to the work area. Zoom keys do not work in it. The scaled size and the missing keys are S102's own policy, convention unverified: without the first the content would not fit, and the keys belong to the keymap that is not installed (D13).
 
-**D8. The graph view without a slot.** `GraphView` takes a viewer id instead of a slot id. A slot's viewer id = its slot id; the window's = an id the shell makes when it opens the window. `GraphViewers` (`layout/reference_graph.rs`) gets one entry for the window: id, label, last touch. Registering, taking, touching and queueing accept it when the caller is that window; pruning after a layout change leaves it alone; it goes when the window is destroyed. The last touch is compared with that of `find_focus`, which stays for slots only.
+**D8. The graph view without a slot.** `GraphView` takes a viewer id instead of a slot id. A slot's viewer id = its slot id; the window's = an id the shell makes for it. `GraphViewers` (`layout/reference_graph.rs`) gets one entry for the window: id, label, last touch, pending request. Registering, taking and touching accept it when the caller is that window; pruning after a layout change leaves it alone. The last touch is compared with that of `find_focus`, which stays for slots only.
 
-**D9. Which viewer shows it.** The choice moves into the shell: one async invoke `reference_graph_show` chooses, opens if needed, queues the request and tells the viewer. `readLayouts`, `graphSlotsInOrder` and `chooseViewer` in `referenceGraphCommands.ts` go, and with them a second copy of the shell's order. The bridge's deadline is checked before a window is built and again before the request is queued.
+**D9. Which viewer shows it, and in which order.** The choice moves into the shell: one async invoke `reference_graph_show`. `readLayouts`, `graphSlotsInOrder` and `chooseViewer` in `referenceGraphCommands.ts` go, and with them a second copy of the shell's order. `resolveNode` stays the first step, so an unknown target is refused before anything opens.
+1. Take the turn of the graph window's key (D1), so two first calls open one window.
+2. Under one layout lock: check the deadline, choose, and store the request with the viewer. For a window not open yet, its entry (id, label, request) goes in here, before the build, so a page that registers early finds it. This is the commit point: after it nothing asks the deadline again.
+3. Lock released: build, or bring forward for a person, then tell the viewer. No OS window call under the layout lock (ADR-0006). If the window turns out to be gone, the request moves under the lock to a new entry with a new id and label, which is then built.
+4. A failed build removes the entry with its request and is the answer. Every removal names the label, so a late `Destroyed` of an earlier window takes nothing from a new one. A newer request replaces a waiting one, as today.
+
+Who is served:
 - A person's "Show in reference graph" = always the graph window, also when a graph stands in a slot (told to the user, not objected to). It takes the focus.
 - `referenceGraph.show` from an LLM = the viewer touched last, else the first graph slot, else the graph window; `viewer=window` asks for the window. No focus (ADR-0302). It keeps "exactly one viewer changes" (user 2026-11-27, ADR-0427).
+- Person or LLM = `RunContext.human`, passed on explicitly. A missing request id proves nothing: an `__engramCmd` call has none either.
 
 **D10. LLM commands** (a new command generation in `bus/mod.rs`, `prompts/engram-help.md`):
 - `agentPresets.open` without an area = the preset window; answer `shown` (Opened, Reused) and `window`. With an area = an area as today, with today's answer fields; they are optional from now on.
 - `referenceGraph.show`: `slot` is null for the window; `no-empty-slot` is gone on a PC.
-- `window.list` also lists light windows (label, kind, agent, owner) apart from the tab windows, and `window.close` takes such a label. Basis: LLM-first control; what an LLM opens it must be able to find and close.
+- `window.list` gains a list of its own, `light_windows` (`window`, `kind`, `agent`, `owner`); the rows of the tab windows stay as they are. `window.close` takes such a label and goes the way of × (D11); `if_empty` with it is `INVALID_ARGUMENT`. Basis: LLM-first control; what an LLM opens it must be able to find and close.
+- `viewer` is declared and checked in `referenceGraphCommands.ts` (`parseShowArgs`, the registered help). The answer means "sent there", as today.
 - `layout.setSlotContent` still puts presets or a graph into a slot.
 
-**D11. Edits when the preset window closes.** Edits go out one at a time, so one may still wait. × and Esc wait until the edits already made are answered; a failed one keeps the window open with its line. A second press closes at once. Bound = the time limit each edit already has, no new number. A folder typed but not applied counts as left (R33: applied when left); Esc in the field only cancels the typing (check `WorkspaceField.tsx`). Closed by its owner or by Close windows = waiting edits are lost, as in a slot today; known limit.
+**D11. Edits when the preset window closes.** One way to close: the page finishes what was sent, then closes itself. ×, Esc, `window.close` and the launch-blocked window's `NoWindow` answer all go that way (the shell asks the page by an event). The page waits for the edit queue (`useAgentPresetEdits`) and for a working-folder change on its way (`agent.setWorkspace` runs outside that queue); a failed one keeps the window open with its line. A second request to close closes at once. Bound = the time limit each edit already has, no new number.
+- "Closing" is a state of the ledger entry. The entry stays while the page waits, so no second window of that key opens meanwhile, and leaves in the same main-thread step that issues the destroy (ADR-0497 d2: a destroy only posts, and a show in that gap must not find the dying window). The page listens, then reads the state with `light_window_view`, so a request sent before it listened is not lost. A show that comes meanwhile ends the state, and the shell then refuses the page's late close.
+- The second request is the shell's own destroy, so a page that hangs closes too; edits still running are then lost.
+- `window.close` answers a new outcome `Closing` when the window did not go at once; asking again closes it.
+- A folder typed but not applied is dropped, as today: that field applies only on Enter, [Apply] or a pick, and a half-typed path may name a wrong folder. Esc in the field cancels the typing first (seen in `WorkspaceField.tsx`).
+- Still lossy: a second close, closed with its owner, Close windows, a killed process (the last three as a slot is today).
 
-**D12. Phone: unchanged.** It has no other windows, so both keep going into an empty slot, with today's refusal. Goes with the rework of the phone's screens (user: 「터치 관련된건 나중에 얘기하는게 좋을텐데」). One line in `docs/tracking.md`.
+**D12. Phone: unchanged.** It has no other windows, so both keep going into an empty slot, with today's refusal. Both new invokes have a phone twin under the same name, as `show_launch_blocked` has (`mobile/invokes.rs`, `mobile/run.rs`): `show_agent_presets` fills the first empty slot, `reference_graph_show` uses an open graph slot or fills an empty one, for a person too. `src/device/phoneInvokes.test.ts` compares the two sides. Goes with the rework of the phone's screens (user: 「터치 관련된건 나중에 얘기하는게 좋을텐데」). One line in `docs/tracking.md`.
 
 **D13. Keys.** Light windows install no keymap, as launch-blocked today: its commands act on tabs. The graph's nodes answer Enter, Shift+Enter and Space themselves when `isKeymapInstalled()` is false, the way that function's comment describes. Known limit: keys the user changed for the graph do not apply in the window.
 
-**D14. "Go to location" on an agent in the graph window.** Today: that agent's preset slot, else its row in the tree of the same page. New order: its preset window if open, its preset slot, its tree row. The graph window has no tree, so it asks for the row through the bus (`agentTree.select`; check that main's page answers it). PRD S25 SD17 stays: nothing new is opened.
+**D14. "Go to location" on an agent in the graph window.** Order: its preset window if open, its preset slot, its row in a tree; nothing new is opened (PRD S25 SD17). A bus call cannot do the last step: it always goes to main and moves no focus. So one shell invoke for light windows, `show_agent_place {agent}`, does all three: raises the preset window only if it is open, else the slot (`slot.focusLast`), else asks the pages for the row, the graph window's owner first, then main: an event of its own, `agent-tree:show-row {agent, ask}`, answered by the invoke `agent_row_shown {ask, shown}`; the page treats it as a person's. No answer in 1 s (own value, unverified; the page only looks in its tree) counts as "not here". It brings the window that answered forward. None = the graph says so, as today.
+
+**D15. The person's way to ask.** "Presets…" today goes through `library_screen_command`, which hands on neither the calling window nor a rectangle. New invoke `show_agent_presets {agent, anchor}`, built like `show_launch_blocked`: the calling window comes from Tauri, the rectangle is checked, the focus is a person's. `agentPresets.open` leaves the screen's command list; on the bus it stays the LLM's way to the same function.
 
 ## S100
 
@@ -78,7 +93,7 @@ The OS title adds " - Engram" (PRD S25 SD42). Sizes = the mocks the user chose f
 ## Units (one after the other; build and tests green after each)
 
 1. **Shared part + launch-blocked** — D1 to D7. Seen: the launch-blocked window has a title row, moves, stands clear of the taskbar.
-2. **Preset window** — `agentPresets.open`, `AgentList.tsx` `openPresets` with the row's rectangle, D11, `window.list` and `window.close`. No detail card (`noCard`); all four edits on. Ends T-371 on a PC.
+2. **Preset window** — `agentPresets.open`, D15 with `AgentList.tsx` `openPresets`, D11, `window.list` and `window.close`. No detail card (`noCard`); all four edits on. Ends T-371 on a PC.
 3. **Graph window** — D8, D9, D13, D14 and every caller of `showInReferenceGraph`.
 
 The guidance (`ui-rules.md`), new convention rows and help texts go with the unit that makes them true. Comments to correct: heads of `launch_block.rs`, `LaunchBlockedPage.tsx`, `reference_graph.rs`, `isKeymapInstalled`.
@@ -88,14 +103,15 @@ The guidance (`ui-rules.md`), new convention rows and help texts go with the uni
 | What | By |
 |---|---|
 | Placement: right, left, middle, taskbar, two monitors with different scale, larger than the work area, no rectangle | unit tests of the pure function (move the ones of `place_block_window`) |
-| One per key, reuse, gone window, failed build, owner minimized | ledger tests with a fake host (move the ones of `LaunchBlocks`) |
-| Viewer choice, touch, request only to the right window, pruning | shell tests in `reference_graph.rs` |
+| One per key, reuse, gone window, failed build, owner minimized or hidden, close asked and cancelled by a show | ledger tests with a fake host (move the ones of `LaunchBlocks`) |
+| Viewer choice, touch, request only to the right window, pruning, early registration, failed build, late `Destroyed`, deadline passed | shell tests in `reference_graph.rs` |
 | Command answers with and without an area | `layout_commands.rs`, `layout_apply.rs`: the tests that pin "one more" and `no-empty-slot` change on purpose |
 | Frame: Esc order, first focus, close waits for edits | component tests |
 | Move, resize, owner minimized or closed, hide and show all, a narrow tree window at both screen edges | live app, on a test result page |
 
 ## Risks
 
+- Whether Windows shows a new window whose owner is minimized or hidden is not known; try it in unit 1 with an LLM's call while main is hidden.
 - An owned window with the pop-outs' frame has not been built here yet: try it first in unit 1.
 - A page of its own per window costs memory and a moment until the first paint; measure the time to the first paint of the preset window in unit 2.
 
@@ -105,4 +121,4 @@ Nothing blocks. To tell: D9 (an LLM uses the graph the user touched last, the me
 
 ## Review record
 
-None yet.
+2026-12-30 · full (Claude lead + Codex, then a checker) · PASS after two rounds of fixes · reviewed version = the commit that adds this line.
