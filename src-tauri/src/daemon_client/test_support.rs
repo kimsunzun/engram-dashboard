@@ -532,6 +532,9 @@ impl crate::light_window::LightWindowHost for NoBlockPorts {
     fn zoom_level(&self, _window: &str) -> i8 {
         0
     }
+    fn agent_name(&self, _agent: &str) -> Option<String> {
+        None
+    }
     fn owner_state(&self, _owner: &str) -> Option<crate::layout::window_ctl::OsWindowState> {
         None
     }
@@ -549,6 +552,7 @@ impl crate::light_window::LightWindowHost for NoBlockPorts {
     ) -> crate::light_window::PortFuture<'a, bool> {
         Box::pin(async { false })
     }
+    fn retitle(&self, _label: &str, _named: crate::light_window::TitleStep) {}
     fn ask_close(&self, _label: &str, _ask: crate::light_window::CloseAsk) {}
     fn destroy(&self, _label: &str, _leaves: crate::light_window::LedgerStep) {}
 }

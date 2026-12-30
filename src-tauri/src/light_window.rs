@@ -7,6 +7,8 @@
 //!   window is destroyed, and in the main-thread step that destroys it after a close.
 //! - **A close goes through the page**: the first request marks the entry and asks the page, which waits for the edits it sent and
 //!   settles ([`LightWindows::settle_close`]). A second request destroys without waiting. A show meanwhile ends the close.
+//! - **The OS title follows** the UI language and the agent's name ([`LightWindows::retitle_all`]): language and name are read on the main
+//!   thread in the step that sets the title, so of two changes the later one stands. The entry's name follows with it.
 //! - A light window is not in the layout model: it is not saved, not restored, and Close windows destroys it for good.
 // ADR-0591 · ADR-0497
 
@@ -69,6 +71,15 @@ impl LightWindowKey {
                 WindowSize::Narrow
             }
             LightWindowKey::ReferenceGraph => WindowSize::Large,
+        }
+    }
+
+    fn agent(&self) -> Option<&str> {
+        match self {
+            LightWindowKey::LaunchBlocked(agent) | LightWindowKey::AgentPresets(agent) => {
+                Some(agent)
+            }
+            LightWindowKey::ReferenceGraph => None,
         }
     }
 }
@@ -198,12 +209,17 @@ pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// A question to the ledger that the host asks on the main thread, in the same step as its OS call.
 pub type LedgerStep = Box<dyn FnOnce() -> bool + Send>;
 
+/// What the OS title of a window names now — its kind and the agent's name; `None` = the ledger no longer holds the window.
+pub type TitleStep = Box<dyn FnOnce() -> Option<(LightWindowKey, String)> + Send>;
+
 /// The OS-window side. Real one = `pc::windows::light_window::TauriLightWindows`.
 pub trait LightWindowHost: Send + Sync {
     /// ADR-0447: `Err` = no UI (its text is the refusal).
     fn require_ui(&self) -> Result<(), String>;
     /// `WindowAttrs::zoom_level` of a tab window; 0 = not in the model.
     fn zoom_level(&self, window: &str) -> i8;
+    /// The agent's name in the shell's name ledger; `None` = not in it. It takes the layout lock.
+    fn agent_name(&self, agent: &str) -> Option<String>;
     fn owner_state(&self, owner: &str) -> Option<OsWindowState>;
     /// `WindowAction::Raise` on a tab window: it takes no foreground from another app.
     fn raise_owner(&self, owner: &str) -> Result<(), String>;
@@ -213,6 +229,9 @@ pub trait LightWindowHost: Send + Sync {
     /// `Destroyed` run on the main thread too, so none falls between the check and the raise. `false` also when the main thread could not
     /// be reached (the event loop ended), in which case the window may still exist.
     fn raise<'a>(&'a self, label: &'a str, focus: bool, held: LedgerStep) -> PortFuture<'a, bool>;
+    /// On the main thread, in one step: asks `named` and sets the OS title of the window in the UI language of that moment; a window not
+    /// built yet has none to set. Posted, not waited for.
+    fn retitle(&self, label: &str, named: TitleStep);
     /// Sends [`EVT_LIGHT_CLOSE`] to the window.
     fn ask_close(&self, label: &str, ask: CloseAsk);
     /// On the main thread, in one step: if `leaves`, destroys the window.
@@ -389,6 +408,37 @@ impl LightWindows {
         sync::lock(&self.ledger).forget(label);
     }
 
+    /// Brings the OS title of every open window, and the name its entry holds, up to the UI language and the agent names of now. Call it after
+    /// either changed, without any lock held.
+    pub fn retitle_all(&self) {
+        let labels: Vec<String> = sync::lock(&self.ledger)
+            .entries
+            .values()
+            .map(|entry| entry.label.clone())
+            .collect();
+        for label in labels {
+            self.retitle(&label);
+        }
+    }
+
+    fn retitle(&self, label: &str) {
+        let (host, ledger) = (Arc::clone(&self.host), Arc::clone(&self.ledger));
+        let own = label.to_owned();
+        self.host.retitle(
+            label,
+            Box::new(move || {
+                let key = sync::lock(&ledger).by_label(&own)?.0.clone();
+                let known = key.agent().and_then(|agent| host.agent_name(agent));
+                let mut ledger = sync::lock(&ledger);
+                let entry = ledger.by_label_mut(&own)?;
+                if let Some(name) = known {
+                    entry.name = name;
+                }
+                Some((key, entry.name.clone()))
+            }),
+        );
+    }
+
     fn destroy(&self, label: &str, ask: u64) {
         let ledger = Arc::clone(&self.ledger);
         let own = label.to_owned();
@@ -556,6 +606,8 @@ impl LightTurn<'_> {
             .host
             .open(&request)
             .inspect_err(|_| windows.forget(&request.label))?;
+        // A name or language that changed since the caller read it found no window to retitle.
+        windows.retitle(&request.label);
         Ok(request.label)
     }
 

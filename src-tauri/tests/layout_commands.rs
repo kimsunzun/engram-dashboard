@@ -71,7 +71,7 @@ use engram_dashboard_lib::layout::{
 };
 use engram_dashboard_lib::light_window::{
     Asker, CloseAsk, LedgerStep, LightWindowHost, LightWindowKey, LightWindows, OpenLightWindow,
-    PortFuture,
+    PortFuture, TitleStep,
 };
 use engram_dashboard_lib::settings::{
     SettingItem, SettingsEvents, SettingsService, SettingsSnapshot, THEME_DEFAULT, ZOOM_DEFAULT,
@@ -484,6 +484,9 @@ impl LightWindowHost for BlockPorts {
     fn zoom_level(&self, _window: &str) -> i8 {
         0
     }
+    fn agent_name(&self, _agent: &str) -> Option<String> {
+        None
+    }
     fn owner_state(&self, _owner: &str) -> Option<OsWindowState> {
         None
     }
@@ -498,6 +501,7 @@ impl LightWindowHost for BlockPorts {
         self.raised.lock().unwrap().push((label.to_owned(), focus));
         Box::pin(async { true })
     }
+    fn retitle(&self, _label: &str, _named: TitleStep) {}
     fn ask_close(&self, _label: &str, _ask: CloseAsk) {}
     fn destroy(&self, label: &str, leaves: LedgerStep) {
         if leaves() {

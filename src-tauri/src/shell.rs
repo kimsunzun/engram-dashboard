@@ -14,6 +14,7 @@ use crate::daemon_client::{DaemonClient, LinkParts};
 use crate::data_layout::DataLayout;
 use crate::keybindings::KeybindingsService;
 use crate::launch_block::LaunchBlockedReasons;
+use crate::layout::apply::LayoutEvents;
 use crate::layout::labels::PopupCounter;
 use crate::layout::window_ctl::WindowControl;
 use crate::layout::{LayoutState, WindowHost};
@@ -243,7 +244,9 @@ impl Shell {
                     app.clone(),
                     Arc::new(LayoutAgentNames {
                         layout: self.layout.clone(),
-                        app: app.clone(),
+                        events: crate::commands::layout::OwnedEvents { app: app.clone() },
+                        reasons: self.launch_reasons.clone(),
+                        light_windows: light_windows.clone(),
                     }),
                 ));
                 // The launch-block windows — one instance for the bus table and the webview invokes; its reasons store is the one
@@ -431,37 +434,33 @@ macro_rules! invoke_handler {
 pub(crate) use invoke_handler;
 
 // Daemon agent list and `agent.list` answers → the tab auto-name ledger; the connection task calls it after the frontend notice. The layout must be the same instance as human clicks and the bus (ADR-0035: one layout authority). (TRD S26-window-chrome §4-3)
-struct LayoutAgentNames {
-    layout: crate::layout::LayoutState,
-    app: tauri::AppHandle,
+struct LayoutAgentNames<E> {
+    layout: LayoutState,
+    events: E,
+    reasons: Arc<LaunchBlockedReasons>,
+    light_windows: Arc<LightWindows>,
 }
 
-impl crate::daemon_client::AgentNamesSink for LayoutAgentNames {
+impl<E: LayoutEvents> crate::daemon_client::AgentNamesSink for LayoutAgentNames<E> {
     fn agents(&self, agents: &[engram_dashboard_protocol::AgentInfo]) {
         // A running agent's last screen launch no longer blocks — whoever started it (`crate::launch_block`).
-        if let Some(reasons) = self
-            .app
-            .try_state::<std::sync::Arc<crate::launch_block::LaunchBlockedReasons>>()
-        {
-            reasons.forget_started(
-                crate::launch_block::running_agents(agents)
-                    .iter()
-                    .map(String::as_str),
-            );
-        }
+        self.reasons.forget_started(
+            crate::launch_block::running_agents(agents)
+                .iter()
+                .map(String::as_str),
+        );
         let names: Vec<(String, String)> = agents
             .iter()
             .map(|agent| (agent.id.to_string(), agent.name.clone()))
             .collect();
-        if let Err(e) = crate::layout::apply::agent_names_updated(
-            &self.layout,
-            &crate::commands::layout::TauriEvents { app: &self.app },
-            &names,
-        ) {
+        if let Err(e) =
+            crate::layout::apply::agent_names_updated(&self.layout, &self.events, &names)
+        {
             tracing::warn!(
                 "could not update the agent name ledger (tab names follow from the next list): {e}"
             );
         }
+        self.light_windows.retitle_all();
     }
 
     fn ask_roster(&self, new_link: bool) -> Option<u64> {
@@ -475,14 +474,12 @@ impl crate::daemon_client::AgentNamesSink for LayoutAgentNames {
     }
 
     fn roster(&self, ask: u64, names: &[(String, String)]) {
-        if let Err(e) = crate::layout::apply::agent_roster_answered(
-            &self.layout,
-            &crate::commands::layout::TauriEvents { app: &self.app },
-            ask,
-            names,
-        ) {
+        if let Err(e) =
+            crate::layout::apply::agent_roster_answered(&self.layout, &self.events, ask, names)
+        {
             tracing::warn!("agent.list answer not applied to the agent name ledger (roster): {e}");
         }
+        self.light_windows.retitle_all();
     }
 }
 
@@ -561,6 +558,38 @@ mod tests {
             let is_empty = std::fs::read_dir(dir.path()).unwrap().next().is_none();
             assert_eq!(is_empty, !writes);
         }
+    }
+
+    // A running agent's name comes with the live list, a stopped one's only with the `agent.list` answer.
+    #[tokio::test]
+    async fn a_renamed_agent_reaches_its_light_windows_from_the_live_list_and_from_the_roster() {
+        use crate::daemon_client::test_support::{wire_agent, NoLayoutEvents};
+        use crate::daemon_client::AgentNamesSink;
+        use crate::light_window::testing::FakeHost;
+        use crate::light_window::{Asker, LightWindowKey};
+
+        let host = Arc::new(FakeHost::default());
+        let light_windows = Arc::new(LightWindows::new(host.clone()));
+        let names = LayoutAgentNames {
+            layout: host.layout.clone(),
+            events: NoLayoutEvents,
+            reasons: Arc::default(),
+            light_windows: light_windows.clone(),
+        };
+        let agent = uuid::Uuid::new_v4();
+        let id = agent.to_string();
+        let turn = light_windows
+            .turn(LightWindowKey::AgentPresets(id.clone()))
+            .await;
+        let window = turn.show("old", &Asker::default()).await.unwrap().window;
+        let shown = || light_windows.view_of(&window).unwrap().name;
+
+        names.agents(&[wire_agent(agent, "live")]);
+        assert_eq!(shown(), "live");
+        names.agents(&[]);
+        let ask = names.ask_roster(false).unwrap();
+        names.roster(ask, &[(id, "asleep".into())]);
+        assert_eq!(shown(), "asleep");
     }
 
     // The log half of the handle's registration; that Tauri answers `false` to a second value of one type is its contract, not measured here.

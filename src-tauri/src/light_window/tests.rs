@@ -704,6 +704,85 @@ fn a_huge_but_finite_anchor_is_clamped_into_the_monitor_of_its_window() {
     );
 }
 
+// ── The OS title ──
+
+fn titles(w: &World) -> Vec<(String, LightWindowKey, String)> {
+    std::mem::take(&mut *sync::lock(&w.host.retitled))
+}
+
+fn renamed(w: &World, agent: &str, name: &str) {
+    sync::lock(&w.host.layout.0).update_agent_names(&[(agent.into(), name.into())]);
+}
+
+#[test]
+fn a_retitle_reaches_every_kind_and_the_new_name_stays_in_the_entry() {
+    let w = world();
+    let kinds = [
+        LightWindowKey::LaunchBlocked("a".into()),
+        LightWindowKey::AgentPresets("a".into()),
+        LightWindowKey::AgentPresets("b".into()),
+        LightWindowKey::ReferenceGraph,
+    ];
+    let labels = kinds.clone().map(|kind| {
+        run(async {
+            let turn = w.windows.turn(kind).await;
+            turn.show("old", &Asker::default()).await.unwrap().window
+        })
+    });
+    titles(&w);
+    renamed(&w, "a", "new");
+
+    w.windows.retitle_all();
+    let mut set = titles(&w);
+    set.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    // The name ledger does not know "b": its window keeps the name it has. The graph is no agent's.
+    let names = ["new", "new", "old", "old"];
+    let expected: Vec<_> = labels
+        .iter()
+        .cloned()
+        .zip(kinds)
+        .zip(names)
+        .map(|((label, kind), name)| (label, kind, name.to_owned()))
+        .collect();
+    assert_eq!(set, expected);
+    for (label, name) in labels.iter().zip(names) {
+        assert_eq!(w.windows.view_of(label).unwrap().name, name);
+    }
+
+    w.show("a", &person_in("main")).unwrap();
+    assert_eq!(
+        w.windows.view_of(&labels[0]).unwrap().name,
+        "new",
+        "a reuse brings no old name back"
+    );
+}
+
+// The change ran before the window existed, so no retitle of its own could reach it.
+#[test]
+fn a_window_whose_agent_was_renamed_during_the_build_gets_the_new_name_after_it() {
+    let w = world();
+    renamed(&w, "a", "new");
+    w.show("a", &person_in("main")).unwrap();
+    let label = w.last_label();
+    assert_eq!(
+        w.opened()[0].name,
+        "name",
+        "built with what the caller read"
+    );
+    assert_eq!(titles(&w), [(label.clone(), key("a"), "new".to_owned())]);
+    assert_eq!(w.windows.view_of(&label).unwrap().name, "new");
+}
+
+#[test]
+fn a_window_that_went_gets_no_title() {
+    let w = world();
+    w.show("a", &person_in("main")).unwrap();
+    titles(&w);
+    w.windows.forget(&w.last_label());
+    w.windows.retitle_all();
+    assert_eq!(titles(&w), []);
+}
+
 // ── A kind that stores something for its page between the label and the build ──
 
 #[test]

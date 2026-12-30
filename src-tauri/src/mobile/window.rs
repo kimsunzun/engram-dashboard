@@ -10,7 +10,9 @@ use crate::layout::window_ctl::{
     WindowControl,
 };
 use crate::layout::{SpareClaim, WindowBounds, WindowHost, MAIN_WINDOW_LABEL};
-use crate::light_window::{CloseAsk, LedgerStep, LightWindowHost, OpenLightWindow, PortFuture};
+use crate::light_window::{
+    CloseAsk, LedgerStep, LightWindowHost, OpenLightWindow, PortFuture, TitleStep,
+};
 use crate::state::landing::{Landing, MonitorArea};
 use crate::state::restore::RestoreWindows;
 
@@ -142,6 +144,10 @@ impl LightWindowHost for NoLightWindows {
         0
     }
 
+    fn agent_name(&self, _agent: &str) -> Option<String> {
+        None
+    }
+
     fn owner_state(&self, _owner: &str) -> Option<OsWindowState> {
         None
     }
@@ -162,6 +168,8 @@ impl LightWindowHost for NoLightWindows {
     ) -> PortFuture<'a, bool> {
         Box::pin(async { false })
     }
+
+    fn retitle(&self, _label: &str, _named: TitleStep) {}
 
     fn ask_close(&self, _label: &str, _ask: CloseAsk) {}
 

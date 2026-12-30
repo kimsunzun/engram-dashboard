@@ -1,4 +1,4 @@
-//! The PC's [`ShellSurface`]: the OS window titles (`crate::pc::chrome`) and the tray menu (`crate::pc::tray`). It gets the `AppHandle` once,
+//! The PC's [`ShellSurface`]: the OS window titles (`crate::pc::chrome` · `crate::pc::windows::light_window`) and the tray menu (`crate::pc::tray`). It gets the `AppHandle` once,
 //! first thing in the boot plugin's setup ([`DesktopSurface::attach`]); a call before that does nothing — no window and no tray
 //! exists yet.
 // ADR-0551
@@ -16,6 +16,8 @@ pub(crate) trait TitlesAndTray: Send + Sync {
     fn push_title(&self, tabs: &WindowTabsPayload);
     fn render_tray(&self);
     fn render_tray_in(&self, lang: Lang);
+    /// The light windows' titles are no tab notices, so a language change brings them no [`Self::push_title`].
+    fn retitle_light_windows(&self);
 }
 
 impl TitlesAndTray for AppHandle {
@@ -29,6 +31,10 @@ impl TitlesAndTray for AppHandle {
 
     fn render_tray_in(&self, lang: Lang) {
         crate::pc::tray::post_render_in(self, lang);
+    }
+
+    fn retitle_light_windows(&self) {
+        crate::pc::windows::light_window::retitle_all(self);
     }
 }
 
@@ -65,6 +71,7 @@ impl<T: TitlesAndTray> ShellSurface for DesktopSurface<T> {
     fn language_changed(&self, lang: Lang) {
         if let Some(target) = self.target.get() {
             target.render_tray_in(lang);
+            target.retitle_light_windows();
         }
     }
 }
@@ -103,6 +110,10 @@ mod tests {
         fn render_tray_in(&self, lang: Lang) {
             self.note(format!("render:{}", lang.code()));
         }
+
+        fn retitle_light_windows(&self) {
+            self.note("light titles".into());
+        }
     }
 
     fn main_tabs() -> WindowTabsPayload {
@@ -133,6 +144,7 @@ mod tests {
                 format!("title:{MAIN_WINDOW_LABEL}:{}", tabs.version),
                 "render".to_owned(),
                 "render:ko".to_owned(),
+                "light titles".to_owned(),
             ]
         );
     }

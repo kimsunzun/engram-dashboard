@@ -148,6 +148,58 @@ describe('LightWindowFrame', () => {
     }
   })
 
+  // Ctrl+A: `getClientRects` of a range answers the boxes of the elements it holds next to those of its text. jsdom has none, so this stands for it:
+  //   every element 0..200 by 0..200, and each text node's selected characters 10 wide each from 10, on a line of its own.
+  describe('with everything selected', () => {
+    const LINES = ['first', 'second', 'fixed']
+
+    afterEach(() => {
+      document.getSelection()!.removeAllRanges()
+      delete (Range.prototype as Partial<Range>).getClientRects
+    })
+
+    function open() {
+      Range.prototype.getClientRects = function (this: Range) {
+        const { startContainer: node, startOffset, endOffset } = this
+        if (!(node instanceof Text)) return [new DOMRect(0, 0, 200, 200)] as unknown as DOMRectList
+        const line = LINES.indexOf(node.data)
+        if (line < 0) return [] as unknown as DOMRectList
+        return [new DOMRect(10 + startOffset * 10, 20 * (line + 1), (endOffset - startOffset) * 10, 10)] as unknown as DOMRectList
+      }
+      render(
+        <Window>
+          <p>first</p>
+          <p>second</p>
+          <p style={{ userSelect: 'none' }}>fixed</p>
+        </Window>,
+      )
+    }
+    /** Whether the browser's menu comes up there. */
+    const menuAt = (clientX: number, clientY: number) => fireEvent.contextMenu(content()!, { clientX, clientY })
+
+    it("brings the browser's menu up on the text only, not on blank space or on text that cannot be selected", () => {
+      open()
+      document.getSelection()!.selectAllChildren(document.body)
+      expect(menuAt(15, 25), 'the first line').toBe(true)
+      expect(menuAt(15, 45), 'the second line').toBe(true)
+      expect(menuAt(150, 25), 'right of a line').toBe(false)
+      expect(menuAt(15, 150), 'below the text').toBe(false)
+      expect(menuAt(15, 65), 'user-select: none').toBe(false)
+    })
+
+    it('counts only the selected part of the first and the last text', () => {
+      open()
+      const [first, second] = LINES.map(line => screen.getByText(line).firstChild!)
+      document.getSelection()!.setBaseAndExtent(first, 2, second, 3)
+      expect(menuAt(15, 25), 'before the start').toBe(false)
+      expect(menuAt(35, 25)).toBe(true)
+      expect(menuAt(35, 45)).toBe(true)
+      expect(menuAt(55, 45), 'after the end').toBe(false)
+      document.getSelection()!.setBaseAndExtent(first, 1, first, 2)
+      expect([menuAt(25, 25), menuAt(45, 25)], 'inside one text').toEqual([true, false])
+    })
+  })
+
   // ADR-0540
   it('under a dialog the title still moves the window, × is blocked, and Esc answers the dialog', () => {
     const answered = vi.fn()

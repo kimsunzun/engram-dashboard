@@ -17,7 +17,7 @@ import { WHOLE_REASONS } from '../components/preset/ProblemList'
 import LightWindowFrame from '../components/window/LightWindowFrame'
 import { t } from '../i18n'
 import { useLanguage } from '../i18n/react'
-import { invalidateLibrary } from '../slots/library/libraryQueries'
+import { invalidateLibrary, useAgentPresetsView } from '../slots/library/libraryQueries'
 import { reportFirstPaint } from '../theme/firstPaint'
 import type { LightWindowKindProps } from './LightWindowPage'
 
@@ -75,6 +75,9 @@ export default function LaunchBlockedPage({ attached }: LightWindowKindProps) {
     }
   }, [])
 
+  // The editor's own read, whose name follows a rename; the shell's view keeps the one it was made with.
+  const read = useAgentPresetsView(attached && view !== null ? view.agent_id : null).data
+
   // The shell shows this window at its first paint — after the agent (or the failure line) is committed.
   useEffect(() => {
     if (view !== null || failed) reportFirstPaint(null)
@@ -82,7 +85,7 @@ export default function LaunchBlockedPage({ attached }: LightWindowKindProps) {
 
   return (
     <LightWindowFrame
-      title={view === null ? t('launchBlocked.title') : t('launchBlocked.windowTitle', { agent: view.agent_name })}
+      title={view === null ? t('launchBlocked.title') : t('launchBlocked.windowTitle', { agent: read?.name ?? view.agent_name })}
       contentRef={rootRef}
       className={`launch-blocked p-[12px] gap-[8px] ${WHOLE_REASONS}`}
     >

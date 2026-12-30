@@ -6,8 +6,11 @@ use std::sync::Mutex;
 
 use engram_dashboard_base::sync;
 
-use super::{CloseAsk, LedgerStep, LightWindowHost, OpenLightWindow, PortFuture};
+use super::{
+    CloseAsk, LedgerStep, LightWindowHost, LightWindowKey, OpenLightWindow, PortFuture, TitleStep,
+};
 use crate::layout::window_ctl::OsWindowState;
+use crate::layout::LayoutState;
 
 #[derive(Default)]
 pub(crate) struct FakeHost {
@@ -21,7 +24,11 @@ pub(crate) struct FakeHost {
     /// A tab window not in here is on screen.
     pub(crate) owners: Mutex<HashMap<String, OsWindowState>>,
     pub(crate) zooms: Mutex<HashMap<String, i8>>,
+    /// Its agent names are the ones the windows are titled after.
+    pub(crate) layout: LayoutState,
     pub(crate) opened: Mutex<Vec<OpenLightWindow>>,
+    /// The label, kind and name of each title set.
+    pub(crate) retitled: Mutex<Vec<(String, LightWindowKey, String)>>,
     pub(crate) raised: Mutex<Vec<(String, bool)>>,
     pub(crate) asked_close: Mutex<Vec<(String, CloseAsk)>>,
     pub(crate) destroyed: Mutex<Vec<String>>,
@@ -60,6 +67,10 @@ impl LightWindowHost for FakeHost {
             .unwrap_or_default()
     }
 
+    fn agent_name(&self, agent: &str) -> Option<String> {
+        crate::agent_presets_window::name_of(&self.layout, agent)
+    }
+
     fn owner_state(&self, owner: &str) -> Option<OsWindowState> {
         let on_screen = OsWindowState {
             visible: true,
@@ -92,6 +103,12 @@ impl LightWindowHost for FakeHost {
         sync::lock(&self.raised).push((label.to_owned(), focus));
         let raised = held() && !self.gone_on_raise.load(Ordering::SeqCst);
         Box::pin(async move { raised })
+    }
+
+    fn retitle(&self, label: &str, named: TitleStep) {
+        if let Some((key, name)) = named() {
+            sync::lock(&self.retitled).push((label.to_owned(), key, name));
+        }
     }
 
     fn ask_close(&self, label: &str, ask: CloseAsk) {

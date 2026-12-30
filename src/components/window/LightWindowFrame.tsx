@@ -104,9 +104,29 @@ function isOnText({ target, clientX, clientY }: MouseEvent): boolean {
   if (target instanceof HTMLElement && (target.matches(TEXT_FIELD) || target.isContentEditable)) return true
   const selection = document.getSelection()
   if (selection === null || selection.isCollapsed || selection.rangeCount === 0) return false
-  return Array.from(selection.getRangeAt(0).getClientRects()).some(
+  return selectedTextRects(selection.getRangeAt(0)).some(
     r => clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom,
   )
+}
+
+/**
+ * The boxes of the text in `range`, text node by text node: `getClientRects` of the whole range also answers the boxes of the elements it
+ * holds, blank space included. Text that cannot be selected (`user-select: none`) can still lie in the range.
+ */
+function selectedTextRects(range: Range): DOMRect[] {
+  const texts = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT)
+  const rects: DOMRect[] = []
+  // The walker's `nextNode` leaves its root out, which is the text itself when the range lies in one text node.
+  for (let node = texts.root instanceof Text ? texts.root : texts.nextNode(); node !== null; node = texts.nextNode()) {
+    if (!range.intersectsNode(node)) continue
+    if (node.parentElement !== null && getComputedStyle(node.parentElement).userSelect === 'none') continue
+    const part = document.createRange()
+    part.selectNodeContents(node)
+    if (node === range.startContainer) part.setStart(node, range.startOffset)
+    if (node === range.endContainer) part.setEnd(node, range.endOffset)
+    rects.push(...part.getClientRects())
+  }
+  return rects
 }
 
 const FRAME: CSSProperties = {

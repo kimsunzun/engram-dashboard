@@ -12,7 +12,7 @@ use crate::layout::LayoutState;
 use crate::light_window::{
     is_light_label, place_light_window, ClientFrame, CloseAsk, CloseRequest, LedgerStep,
     LightPlace, LightWindowHost, LightWindowKey, LightWindows, OpenLightWindow, PortFuture,
-    EVT_LIGHT_CLOSE, LIGHT_WINDOW_MIN, LIGHT_WINDOW_URL,
+    TitleStep, EVT_LIGHT_CLOSE, LIGHT_WINDOW_MIN, LIGHT_WINDOW_URL,
 };
 use crate::output_channel::WindowChannelRegistry;
 use crate::pc::windows::window_ctl::{TauriOps, TauriWindowControl};
@@ -92,6 +92,11 @@ impl LightWindowHost for TauriLightWindows {
                 mgr.window_attrs(window).ok().map(|attrs| attrs.zoom_level)
             })
             .unwrap_or_default()
+    }
+
+    fn agent_name(&self, agent: &str) -> Option<String> {
+        let layout = self.app.try_state::<LayoutState>()?;
+        crate::agent_presets_window::name_of(&layout, agent)
     }
 
     fn owner_state(&self, owner: &str) -> Option<OsWindowState> {
@@ -195,6 +200,26 @@ impl LightWindowHost for TauriLightWindows {
         })
     }
 
+    fn retitle(&self, label: &str, named: TitleStep) {
+        let app = self.app.clone();
+        let own = label.to_owned();
+        if let Err(e) = self.app.run_on_main_thread(move || {
+            let (Some((key, name)), Some(window)) = (named(), app.get_webview_window(&own)) else {
+                return;
+            };
+            let title = os_title(crate::ui_language::current(&app), &key, &name);
+            // Every agent list asks for a retitle, and most change nothing.
+            if window.title().is_ok_and(|shown| shown == title) {
+                return;
+            }
+            if let Err(e) = window.set_title(&title) {
+                tracing::warn!(label = own, error = %e, "light window: title not applied");
+            }
+        }) {
+            tracing::warn!(label, error = %e, "light window: title not posted to the main thread");
+        }
+    }
+
     fn ask_close(&self, label: &str, ask: CloseAsk) {
         if let Err(e) = self.app.emit_to(label, EVT_LIGHT_CLOSE, ask) {
             tracing::warn!(label, error = %e, "light window: {EVT_LIGHT_CLOSE} emit failed");
@@ -235,6 +260,13 @@ fn raise_on_main(app: &AppHandle, label: &str, focus: bool) -> bool {
         ops.set_focus(label);
     }
     true
+}
+
+/// [`LightWindows::retitle_all`]; before the ledger is managed there is no light window.
+pub(crate) fn retitle_all(app: &AppHandle) {
+    if let Some(windows) = app.try_state::<Arc<LightWindows>>() {
+        windows.retitle_all();
+    }
 }
 
 /// Asks light window `label` to close — ×, Esc and the system's close (Alt+F4, the `CloseRequested` arm of `pc::run`). Main thread.

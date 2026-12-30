@@ -23,19 +23,18 @@ pub async fn show(
     windows
         .require_ui()
         .map_err(|text| CommandError::of(ErrorCode::Conflict, text))?;
-    turn.show(&name_of(state, &agent), asker)
+    turn.show(&name_of(state, &agent).unwrap_or_default(), asker)
         .await
         .map_err(|why| CommandError::internal(format!("the preset window did not open: {why}")))
 }
 
-/// For the titles only; empty = not in the name ledger.
-fn name_of(state: &LayoutState, agent: &str) -> String {
+/// For the titles only; `None` = not in the name ledger.
+pub(crate) fn name_of(state: &LayoutState, agent: &str) -> Option<String> {
     state
         .0
         .lock()
         .ok()
         .and_then(|mgr| mgr.agent_name(agent).map(str::to_owned))
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -49,7 +49,7 @@ import { __resetRegistryForTest } from '../commands/registry'
 import { PROBLEM_LIST_MAX_HEIGHT } from '../components/preset/ProblemList'
 import { SEARCH_DELAY_MS } from '../components/preset/SearchList'
 import { resetAgentPresetsCollapseForTest } from '../slots/agent-presets/agentPresetsCollapse'
-import { clearLibraryQueriesForTest } from '../slots/library/libraryQueries'
+import { clearLibraryQueriesForTest, invalidateLibrary } from '../slots/library/libraryQueries'
 import LightWindowPage from './LightWindowPage'
 
 const AGENT = 'bbbbbbbb-0000-4000-8000-000000000002'
@@ -385,6 +385,18 @@ describe('LaunchBlockedPage — the agent it shows', () => {
     await act(async () => answer({ ...view, revision: 4 }))
     await advance()
     expect(editor()?.getAttribute('data-agent-target')).toBe(OTHER)
+  })
+})
+
+describe('LaunchBlockedPage — the title', () => {
+  it("follows the agent's new name with the editor's next read, without a new view of the shell", async () => {
+    await mount()
+    const title = () => screen.getByRole('heading', { level: 1 }).textContent
+    expect(title()).toBe('Launch blocked - reviewer')
+    daemon.answers.set(`agent.presets ${AGENT}`, agentView(AGENT, 'renamed'))
+    await act(() => invalidateLibrary())
+    await advance()
+    expect(title()).toBe('Launch blocked - renamed')
   })
 })
 
