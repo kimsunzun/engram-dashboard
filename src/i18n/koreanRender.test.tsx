@@ -492,12 +492,7 @@ describe('Korean render shows no English table text', () => {
     render(<PcConnectionTab />)
     await waitFor(() => expect(document.querySelector('[data-testid="pc-switch-section"]')).not.toBeNull())
     expectNoEnglish()
-    if (name.endsWith('nothing blocked')) {
-      fireEvent.click(document.querySelector('[data-testid="pc-asking-review"]') as HTMLElement)
-      expect(document.querySelector('[data-knock]')).not.toBeNull()
-      expectNoEnglish()
-      fireEvent.click(document.querySelector('[data-testid="pc-asking-close"]') as HTMLElement)
-    }
+    if (name !== 'a fresh install') expect(document.querySelector('[data-knock]')).not.toBeNull()
     fireEvent.click(document.querySelector('[data-testid="pc-new-key"]') as HTMLElement)
     expect(document.querySelector('[role="alertdialog"]')).not.toBeNull()
     expectNoEnglish()

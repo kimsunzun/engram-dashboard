@@ -39,7 +39,7 @@ Basis: KDE HIG "Switches take effect the moment they're clicked. CheckBoxes only
 
 After a refusal or no answer a typed value stays in its field with the error under it — until a block of the page drops it (rule 3) — and a switch goes back to the daemon's state with the error under its row. What the value has to be stands in place of the field's help line; any other outcome of a press has a line of its own under the control. A failure that came by itself (the connection does not start) is no refusal: it takes the row's second line, so the page does not move (`ui-rules.md` R56). After no answer the state is read again before anything is said. Nothing marks a value as "changed" and nothing says "saved": what the control shows is what is set.
 
-Basis: ADR-0548 decision 2, ADR-0586 decisions 4 and 9; rule 6 for the words after no answer.
+Basis: ADR-0548 decision 2, ADR-0586 decision 4, ADR-0592; rule 6 for the words after no answer.
 
 ### 6. Waiting for the daemon: off at once, "<Verb>ing…" after 1 s, bounded by the deadline
 
@@ -69,9 +69,9 @@ Basis: Windows Community Toolkit SettingsCard — "Windows 11 style settings exp
 
 ### 9. Order on a page
 
-From the top: the feature's master on/off switch; what needs the person's action (devices asking to connect), as one row that is always there and opens the list in a dialog (`ui-rules.md` R56) — a question of the daemon is asked in a dialog, never on the page (ADR-0586 decision 2); this device's own identity; lists; how it connects (methods, servers) last.
+From the top: the feature's master on/off switch; what needs the person's action (devices asking to connect), as a list for each kind, only while there are any — a question of the daemon is asked in a dialog, never on the page (ADR-0586 decision 2); this device's own identity; lists; how it connects (methods, servers) last.
 
-Basis: `ui-rules.md` R31 and `ui-conventions.md` C22 — PowerToys Mouse Without Borders starts with the switch, then this device; Syncthing shows a pending device above "This Device" (`gui/default/index.html`) and keeps connection settings in a modal of their own. That the row stays when no one waits: ADR-0586 decision 9. Until 2026-12-27 this device stood above what waits for the person (user 2026-12-12).
+Basis: `ui-rules.md` R31 and `ui-conventions.md` C22 — PowerToys Mouse Without Borders starts with the switch, then this device; Syncthing shows a pending device above "This Device" (`gui/default/index.html`) and keeps connection settings in a modal of their own. That these lists come and go with their entries: ADR-0592 decision 2. Until 2026-12-27 this device stood above what waits for the person (user 2026-12-12).
 
 ### 10. Actions act at once
 
