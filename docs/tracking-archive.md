@@ -2,6 +2,7 @@
 
 Of the items resolved or closed in tracking.md, only those that other docs or code point to by number are kept here, one line each. Full text = git history (before the simplification = `git show 8671e5c:docs/tracking.md`).
 
+- **T-397 · T-398** Finds of the two-PC run of 2026-12-31: "Connected" without a daemon, "Done" that stayed, the wrong "Last connected", raw keys and English, times that stood still, an address that could not be cleared — resolved 2027-01-01 by S100 (ADR-0600; left = T-403); T-398 (7), an agent listed twice under a PC's old and new ID, is closed as not changed there · ADR-0600, ui-conventions C82 and `unverified-tests.md` point to these numbers
 - **T-377 · T-381 · T-384** PC connection page: what a switch that is off governs looked usable, one cause was shown as four errors, the page moved by itself — resolved 2026-12-30 by S100 (ADR-0586; leftovers = T-390) · ADR-0586, the S100 folder, the research reports of 2026-12-30 and ui-rules point to these numbers
 - **T-380** A new ID key locked the PC link and its settings — resolved 2026-12-30 by S100 (ADR-0585, ADR-0586) · both ADRs and the S100 folder point to this number
 - **T-378** The settings window opened small and away from main — resolved 2026-12-30 by S100 (ADR-0587) · the S100 folder and the research report point to this number

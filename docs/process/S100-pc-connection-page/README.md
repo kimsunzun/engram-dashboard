@@ -15,5 +15,6 @@ All implemented, 2026-12-30. Result page = in the QA repository · design = `trd
 2. PC connection page and the daemon words behind it: one line for a block with the button that ends it, questions in a dialog only, refusals in the page's own words, grey while the switch is off, a page that keeps still, the copy button (T-377, T-379, T-380 (3) – (5), T-381, T-384, T-370; ADR-0586).
 3. Shell: the settings window's size, place, remembered size and minimum (T-378; ADR-0587).
 4. From the two-PC test: "Starting…" right of the name (T-383), the focus frame (T-382; ADR-0588), a removed PC under PCs nearby (T-301).
+5. After the user's look at the result page and the two-PC run of 2026-12-31 (2027-01-01): the relay row says one thing once, no empty line under a list, no link claimed while the daemon is gone, the end of a link as "last connected", and the small finds of T-398 (ADR-0600; leftovers = T-403).
 
 `capture-harness/` renders the app's own components with made-up states (link on, blocked, off) for mocks and result pages.
