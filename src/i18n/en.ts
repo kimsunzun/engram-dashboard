@@ -577,7 +577,7 @@ export const en = {
     descRelay: 'Needed when the other PC or phone is on another network.',
     descDirect: 'Connects over the internet without a server. Needs UDP port forwarding on the router.',
     descLookup: 'You can normally leave this off. If two PCs use different relay servers, turn it on for both.',
-    descLookupExposes: 'The server gets this PC’s ID and relay address, and its operator can see its IP address.',
+    descLookupExposes: 'The server gets this PC’s ID and relay address.',
     methodsNote: 'Changes reconnect this PC.',
     methodsOff: 'Turn on “Connect with other PCs” or “Allow phones to connect” to change these.',
     newKey: 'Make a new ID key',
@@ -843,7 +843,6 @@ export const en = {
     // After a fresh start (the daemon answered `id_change: fresh`): the saved identity stays.
     startedFresh: 'This PC’s ID is now {id}. Add the PCs you want to connect to here, then add this PC’s new ID on each of them.',
     networkMoved: 'Applied — these settings had changed since the request and were replaced: {fields}',
-    done: 'Done',
     stateNotStarted: 'PC connection has not started yet.',
     stateNoIdentity: 'This PC has no ID yet.',
     stateKeyUnreadable: 'This PC’s ID key cannot be read. With a new key, every other PC must add this PC again.',

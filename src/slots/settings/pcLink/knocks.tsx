@@ -9,10 +9,11 @@ import { Button } from '../../../components/ui/Button'
 import { useDaemonWait } from '../../../components/ui/daemonWait'
 import { SendButton } from '../../../components/ui/SendButton'
 import { SettingsGroup, SettingsRow } from '../../../components/ui/SettingsParts'
+import { useNow } from '../../../components/ui/useNow'
 import { t } from '../../../i18n'
 import { useBlocked } from './pageBlock'
 import { HOLD_MS, NoticeLine, noKeyRepeat, Outside, type Notice, type RunCommand } from './peerUi'
-import { ago, AnnouncedName, announcedLine, endOf, sectionOf, useLostFocus } from './rowParts'
+import { ago, AnnouncedName, announcedLine, endOf, ID_COPY, sectionOf, useLostFocus } from './rowParts'
 
 export type Knock = PeerState['knocks'][number]
 
@@ -27,10 +28,9 @@ export type AskingKind = keyof typeof ASKING
 const kindOf = (knock: Knock): AskingKind => (knock.kind === 'phone' ? 'phone' : 'pc')
 
 /**
- * PCs or phones asking to connect — a section for each (ui-rules R31, R35), shown while it lists a row, holds its line or holds the focus: an
- * ignored row goes with the push, often before the answer brings the line, and the focus it held is handed to the section's heading, so the
- * section stays until the focus leaves it. The line that says why no PC can be added is there only while the switch is off: a person turns that, so
- * it may move the page (ui-rules R56), and a place kept for it would be a gap under this list only.
+ * PCs or phones asking to connect — a section for each (ui-rules R31, R35), shown while it lists a row or holds the line of an [Ignore] that did not
+ * work; one that did says nothing, and the section goes with its last row (ADR-0600 decision 5). The line that says why no PC can be added is there only
+ * while the switch is off: a person turns that, so it may move the page (ui-rules R56), and a place kept for it would be a gap under this list only.
  */
 export function KnocksSection({
   kind,
@@ -47,7 +47,7 @@ export function KnocksSection({
   page: RefObject<HTMLElement | null>
   /** Runs an [Ignore] and keeps what it came to as `notice`. */
   act: RunCommand
-  /** What the last [Ignore] came to — below the rows, so it stays when its row has gone. */
+  /** Why the last [Ignore] did not work — below the rows, so it stays when its row has gone. */
   notice: Notice | undefined
   /** While the panel showing `notice` is mounted — a knock row's run outlives the row ([`DaemonWaitOptions.shownWhile`]). */
   shownWhile: () => boolean
@@ -60,12 +60,11 @@ export function KnocksSection({
   const blocked = useBlocked()
   const knocks = state.knocks.filter(knock => kindOf(knock) === kind)
   // A knock row that goes with the focus in it (ignored, added, evicted) hands the focus on instead of dropping it to the page: the
-  //   [Ignore] of the nearest row still listed — the first after it in the old order, else the nearest before — else the section's
-  //   first button, else its heading (focusable only until it loses the focus).
+  //   [Ignore] of the nearest row still listed — the first after it in the old order, else the nearest before. With the last row
+  //   it goes to the first button that can be pressed in the section of the other kind that asks, else to this PC's [Copy].
   const lost = useRef<string | null>(null)
   // The rows' order as last shown — read when the focused row has gone, before this render's order replaces it.
   const shownOrder = useRef<string[]>([])
-  const [holdsFocus, setHoldsFocus] = useState(false)
   // ★A row keeps its place from the press of its [Ignore]★: the push that answers the ignore takes the
   //   row away, often before the reply, and the second click of a double click would ignore the next PC.
   const [held, setHeld] = useState<{ knock: Knock; index: number }[]>([])
@@ -88,23 +87,19 @@ export function KnocksSection({
     const before = shownOrder.current
     shownOrder.current = rows.map(row => row.knock.id)
     const gone = lost.current
-    const box = sectionOf(page, words.testId)
-    if (gone === null || box === null) return
+    if (gone === null) return
     lost.current = null
     const listed = new Set(shownOrder.current)
     const at = before.indexOf(gone)
     const heir = [...before.slice(at + 1), ...before.slice(0, Math.max(at, 0)).reverse()].find(id => listed.has(id))
-    const rowButton = heir === undefined ? null : box.querySelector<HTMLElement>(`[data-knock="${heir}"] [data-testid="${kind}-knock-ignore"]`)
-    const next = rowButton ?? box.querySelector<HTMLElement>('button')
-    const heading = box.querySelector<HTMLElement>('h3')
-    if (next) next.focus({ preventScroll: true })
-    else if (heading) {
-      heading.tabIndex = -1
-      heading.addEventListener('blur', () => heading.removeAttribute('tabindex'), { once: true })
-      heading.focus({ preventScroll: true })
-    }
+    const next =
+      heir !== undefined
+        ? sectionOf(page, words.testId)?.querySelector<HTMLElement>(`[data-knock="${heir}"] [data-testid="${kind}-knock-ignore"]`)
+        : (sectionOf(page, ASKING[kind === 'pc' ? 'phone' : 'pc'].testId)?.querySelector<HTMLElement>('button:not([aria-disabled="true"])') ??
+          sectionOf(page, ID_COPY))
+    next?.focus({ preventScroll: true })
   })
-  if (rows.length === 0 && notice === undefined && !holdsFocus) return null
+  if (rows.length === 0 && notice === undefined) return null
   const why = kind === 'pc' && rows.length > 0 && switchOff && !blocked && <div data-testid="pc-knocks-why">{t('pcLink.knocksOff')}</div>
   return (
     <SettingsGroup
@@ -119,10 +114,6 @@ export function KnocksSection({
           </>
         )
       }
-      onFocus={() => setHoldsFocus(true)}
-      onBlur={e => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setHoldsFocus(false)
-      }}
     >
       {rows.map(({ knock: k, gone }, index) => (
         <KnockRow
@@ -146,7 +137,7 @@ export function KnocksSection({
 /**
  * A PC or a phone asking to connect. A PC shows its announced name and an address heard for the same ID on the same network — both
  * unauthenticated, so only with the ID end (ADR-0465 d4); a phone sends no name and gets one when it is added. [Add] and [Ignore] are one lock
- * group; the outcome shows below the rows (the row goes with the push that answers an ignore), so the run outlives the row in the panel's
+ * group; why an ignore did not work shows below the rows (its row may have gone with a push), so the run outlives the row in the panel's
  * wait scope.
  */
 function KnockRow({
@@ -177,8 +168,6 @@ function KnockRow({
   const words = ASKING[kind]
   const wait = useDaemonWait({ shownWhile })
   const inRow = useLostFocus(onFocusLost)
-  const when = ago(k.last_at_ms)
-  const line = (end: string) => t('pcLink.knockLine', { when, end })
   return (
     <SettingsRow
       data-knock={k.id}
@@ -189,7 +178,7 @@ function KnockRow({
       }
       description={
         <>
-          {kind === 'phone' ? line(endOf(k.id)) : announcedLine(k, line, () => t('pcLink.knockLineShort', { when }))}
+          <AskedAgo knock={k} />
           {address !== undefined && (
             <>
               {' · '}
@@ -226,4 +215,11 @@ function KnockRow({
       }
     />
   )
+}
+
+/** When it last asked, with the ID end — a part of its own, so that time passing draws nothing else anew. */
+function AskedAgo({ knock: k }: { knock: Knock }) {
+  const when = ago(k.last_at_ms, useNow(k.last_at_ms))
+  const line = (end: string) => t('pcLink.knockLine', { when, end })
+  return <>{kindOf(k) === 'phone' ? line(endOf(k.id)) : announcedLine(k, line, () => t('pcLink.knockLineShort', { when }))}</>
 }

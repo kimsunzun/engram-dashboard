@@ -9,6 +9,10 @@
 // The agent tree's two values (ADR-0550): `listedPcs` = the PCs of the state, which alone says who is listed, under what name and in what
 //   state; `agentsByPc` = their agent rows, a message of its own whose every push is a whole snapshot. The rows can be behind the state, so
 //   they only fill the PCs the state lists. Both stay while the connection is not up; the next one starts from pushes of its own.
+// ★What only the daemon can know is no claim of this store without it★ (ADR-0600 decisions 1, 2): once the daemon has not been reached for
+//   [`SHOW_AFTER_MS`] (`unreached`) every PC of the state and of `listedPcs` is offline and every phone not connected, without a last time, route or
+//   warning. ★This is the one place of that rule★: the PC connection page, a phone's list of the other PCs and the agent tree read the store and ask no
+//   connection. It ends with the connection; what the PCs are then comes with the daemon's next state.
 // ★A daemon still loading its peer link does not know its list yet★ (`not_started`, no PC): `listedPcs` keeps the ones it had, none of them
 //   connected.
 // The store calls only `agentClient` (ADR-0011).
@@ -21,6 +25,7 @@ import type { PeerAgentsPc } from '../../crates/engram-dashboard-protocol/bindin
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { PeerStatePc } from '../../crates/engram-dashboard-protocol/bindings/PeerStatePc'
 import { agentClient } from '../api/clientFactory'
+import { SHOW_AFTER_MS } from '../components/ui/daemonWait'
 
 export type ListedPc = Pick<PeerStatePc, 'id' | 'name' | 'online'>
 
@@ -36,6 +41,8 @@ interface PeerStoreState {
   readFailed: boolean
   /** Times the waiting requests were dropped — a read started before the latest drop does not bring them back. */
   drops: number
+  /** The daemon has not been reached for [`SHOW_AFTER_MS`] (module head). */
+  unreached: boolean
   /** The other PCs on the list, in its order; empty = none, or nothing has come yet. */
   listedPcs: readonly ListedPc[]
   /** The last agent rows by PC id. */
@@ -61,6 +68,9 @@ interface PeerStoreState {
    * flight then is not kept (`drops`).
    */
   dropRequests(): void
+  /** Whether the daemon connection is up, on every change of it. */
+  // ADR-0600
+  connection(up: boolean): void
   /** The link stands for another daemon: its PCs, phones and requests go, and nothing still being read of it is kept. */
   // ADR-0554
   daemonReplaced(): void
@@ -70,11 +80,25 @@ function byId({ pcs }: PeerAgents): ReadonlyMap<string, PeerAgentsPc> {
   return new Map(pcs.map(pc => [pc.id, pc]))
 }
 
+/** `state` with no PC and no phone connected, and nothing said of a link. */
+// ADR-0600 decision 2
+function unlinked(state: PeerState): PeerState {
+  return {
+    ...state,
+    pcs: state.pcs.map(pc => ({ ...pc, online: 'offline', warning: null, last_connected_ms: null, route: null, address_in_use: null })),
+    ...(state.phones && { phones: state.phones.map(phone => ({ ...phone, connected: false, last_connected_ms: null })) }),
+  }
+}
+
 /** The state and the list it names (module head). */
-function withList(state: PeerState, { listedPcs }: PeerStoreState): Pick<PeerStoreState, 'state' | 'listedPcs'> {
+function withList(came: PeerState, { listedPcs, unreached }: Pick<PeerStoreState, 'listedPcs' | 'unreached'>): Pick<PeerStoreState, 'state' | 'listedPcs'> {
+  const state = unreached ? unlinked(came) : came
   const unknown = state.state === 'not_started'
   return { state, listedPcs: unknown ? listedPcs.map(pc => ({ ...pc, online: 'offline' })) : state.pcs }
 }
+
+/** Runs from the connection's end until `unreached`. */
+let unreachedTimer: ReturnType<typeof setTimeout> | undefined
 
 /** Reads sent, and the latest whose outcome was taken: one sent before it is older, whenever its answer comes. */
 let sent = 0
@@ -85,6 +109,7 @@ export const usePeerStore = create<PeerStoreState>()((set, get) => ({
   broadcasts: 0,
   readFailed: false,
   drops: 0,
+  unreached: false,
   listedPcs: [],
   agentsByPc: new Map(),
 
@@ -134,6 +159,19 @@ export const usePeerStore = create<PeerStoreState>()((set, get) => ({
   daemonReplaced: () => {
     taken = ++sent
     set(s => ({ state: null, readFailed: false, drops: s.drops + 1, listedPcs: [], agentsByPc: new Map() }))
+  },
+
+  connection: up => {
+    if (up) {
+      clearTimeout(unreachedTimer)
+      unreachedTimer = undefined
+      set({ unreached: false })
+    } else if (unreachedTimer === undefined && !get().unreached) {
+      unreachedTimer = setTimeout(() => {
+        unreachedTimer = undefined
+        set(({ state, listedPcs }) => ({ unreached: true, ...(state !== null && withList(state, { listedPcs, unreached: true })) }))
+      }, SHOW_AFTER_MS)
+    }
   },
 
   dropRequests: () => {

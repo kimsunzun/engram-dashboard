@@ -278,9 +278,9 @@ interface Removals {
  * sent it and counts in the panel's wait scope. A guard is placed for every one in `ids` and stays while its Remove waits — also after
  * the push that drops the row (the daemon drops the entry before it saves). ★Where the outcome shows★: in the remove confirm open
  * for it then (`listen`) — a refusal or no answer; removed (saved or not) or no longer listed (`NOT_FOUND`) closes it.
- * `showLine` gets every outcome while no confirm for that entry is open, and "not saved" / "no longer in the list" always; a send clears
- * it. Removed but not saved is not a failure (a leave waiting on it goes on), so it is also logged — the line goes with the panel such a
- * leave removes (`docs/conventions/failure-reporting-conventions.md` exception).
+ * `showLine` gets a refusal or no answer while no confirm for that entry is open, and "not saved" / "no longer in the list" always; a send clears
+ * it. Removed and saved says nothing: the row has gone (ADR-0600 decision 5). Removed but not saved is not a failure (a leave waiting on it goes
+ * on), so it is also logged — the line goes with the panel such a leave removes (`docs/conventions/failure-reporting-conventions.md` exception).
  */
 function RemoveGuards({
   what,
@@ -339,7 +339,7 @@ function RemoveGuards({
             if (!saved) {
               console.warn(`[RemoveGuards] ${what.command}: removed for this run, not saved:`, JSON.stringify(id))
               line.current({ kind: 'removeNotSaved' })
-            } else if (show === undefined) line.current({ kind: 'done' })
+            }
           } else if (notFound) {
             show?.({ close: true })
             line.current({ kind: 'line', key: what.gone })

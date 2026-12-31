@@ -133,8 +133,9 @@ describe('a phone that asks', () => {
       expect(document.activeElement).toBe(el('phone-knock-add'))
       listed()
       expect(screen.queryByTestId('phone-knock-add')).toBeNull()
-      // The section hands it on by itself (`KnocksSection`).
-      expect(document.activeElement).toBe(within(el('phone-knocks')).getByRole('heading'))
+      // The section hands it on by itself, and goes (`KnocksSection`).
+      expect(screen.queryByTestId('phone-knocks')).toBeNull()
+      expect(document.activeElement).toBe(el('pc-id-copy'))
     }
   })
 

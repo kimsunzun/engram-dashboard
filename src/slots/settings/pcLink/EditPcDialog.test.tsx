@@ -54,17 +54,32 @@ describe('saving', () => {
   })
 
   // ui-rules R37
-  it('the address field is always there: unavailable with the reason and its value while External direct is off, usable while it is on', async () => {
-    const listed = [pc('online', { address: '10.0.0.2:47120' })]
+  it('the address field is always there: empty, unavailable with the reason while External direct is off, usable while it is on', async () => {
+    const listed = [pc('online')]
     await edit(state({ pcs: listed }))
     const field = screen.getByTestId('pc-edit-address') as HTMLInputElement
     expect(field.getAttribute('aria-disabled')).toBe('true')
-    expect(field.value).toBe('10.0.0.2:47120')
+    expect(field.value).toBe('')
     expect(screen.getByTestId('pc-edit-address-help').textContent).toBe(t('pcLink.addressOff'))
     expect(field.getAttribute('aria-describedby')).toContain(screen.getByTestId('pc-edit-address-help').id)
     push(direct({ pcs: listed }))
     expect(field.hasAttribute('aria-disabled')).toBe(false)
     expect(screen.getByTestId('pc-edit-address-help').textContent).toBe(t('pcLink.addressHelp'))
+  })
+
+  // ADR-0600 decision 6
+  it('a saved address can be cleared and changed while External direct is off, under the same reason; the field stays usable while it is empty', async () => {
+    await edit(state({ pcs: [pc('online', { address: '10.0.0.2:47120' })] }))
+    const field = screen.getByTestId('pc-edit-address') as HTMLInputElement
+    expect(field.value).toBe('10.0.0.2:47120')
+    expect(isOff(field)).toBe(false)
+    expect(screen.getByTestId('pc-edit-address-help').textContent).toBe(t('pcLink.addressOff'))
+    type(field, '')
+    expect(isOff(field)).toBe(false)
+    type(field, '10.0.0.3:47120')
+    type(field, '')
+    await click(screen.getByTestId('pc-edit-save'))
+    expect(sent('peer.edit')).toEqual([{ id: PC_ID, address: 'none' }])
   })
 
   // ui-rules R56: in the row the warning has what is left of one line.

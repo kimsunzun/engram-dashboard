@@ -10,8 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
 import { BusCommandError } from '../../../api/agentClient'
 import type { DaemonWait } from '../../../components/ui/daemonWait'
-import { t } from '../../../i18n'
+import { setLanguage, t } from '../../../i18n'
 import { en } from '../../../i18n/en'
+import { ko } from '../../../i18n/ko'
 import {
   CONFIRM_MS,
   ConfirmButton,
@@ -229,7 +230,49 @@ describe('the notice for a new ID — by the operation the daemon names (`id_cha
   })
 })
 
+describe('settings that had changed since the request', () => {
+  const said = (moved: string[]) => {
+    render(<NoticeLine notice={noticeOf('peers.approve', { moved })} />)
+    return screen.getByRole('status').textContent
+  }
+
+  it('are named as the page names them, each name once', () => {
+    const { switch: master, methodLan, methodRelay, methodDirect, port, methodLookup, name } = en.pcLink
+    const names = [master, methodLan, methodRelay, methodDirect, port, methodLookup, name, en.phones.access]
+    const fields = ['enabled', 'lan', 'relay_on', 'relay', 'direct', 'port', 'lookup_on', 'address_lookup', 'lan_name', 'phone_access']
+    expect(said(fields)).toBe(en.peers.networkMoved.replace('{fields}', names.join(', ')))
+  })
+
+  it('one this build does not know stays as it came', () => {
+    expect(said(['lan_name', 'constructor'])).toBe(en.peers.networkMoved.replace('{fields}', `${en.pcLink.name}, constructor`))
+  })
+
+  it('follow a language switch', () => {
+    const notice = noticeOf('peers.approve', { moved: ['lan_name'] })
+    try {
+      act(() => setLanguage('ko'))
+      render(<NoticeLine notice={notice} />)
+      expect(screen.getByRole('status').textContent).toBe(ko.peers.networkMoved.replace('{fields}', ko.pcLink.name))
+    } finally {
+      act(() => setLanguage('en'))
+    }
+  })
+})
+
 describe('a refusal line (ADR-0519)', () => {
+  // ADR-0600 decision 4
+  it.each([
+    ['link_off', { code: 'CONFLICT', args: { reason: 'link_off' } }, `${en.pcLink.refusedRedial} ${en.pcLink.refusalLinkOff}`],
+    ['link_down', { code: 'CONFLICT', args: { reason: 'link_down' } }, `${en.pcLink.refusedRedial} ${en.pcLink.refusalLinkDown}`],
+    ['no such entry', { code: 'NOT_FOUND' }, `${en.pcLink.refusedRedial} ${en.pcLink.refusalNotListed}`],
+    ['asked again', { code: 'CONFLICT', args: { reason: 'reasked', reask: 'asked' } }, en.pcLink.reaskedAsked],
+    ['asked again in a way this build does not know', { code: 'CONFLICT', args: { reason: 'reasked', reask: 'later' } }, `${en.pcLink.refusedRedial} the daemon's words`],
+    ['a refusal without a reason', { code: 'CONFLICT' }, `${en.pcLink.refusedRedial} the daemon's words`],
+  ])('%s: the daemon\'s words follow only where the page\'s do not say it all', (_name, refusal, text) => {
+    render(<NoticeLine notice={{ kind: 'failed', refusal: { ...refusal, detail: "the daemon's words", tag: 'redial' } }} />)
+    expect(screen.getByRole('status').textContent).toBe(text)
+  })
+
   it.each([
     ['add', 'pcLink.refusedAdd'],
     ['redial', 'pcLink.refusedRedial'],

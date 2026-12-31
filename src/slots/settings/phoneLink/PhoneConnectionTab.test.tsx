@@ -448,6 +448,18 @@ describe('the other PCs of the PC', () => {
     expect(screen.queryByTestId('pc-others-why')).toBeNull()
   })
 
+  // ADR-0600 decision 2: the phone hears of them from its PC alone.
+  it('none counts as connected once that PC has not been reached for a second', async () => {
+    daemon.listed = state({ pcs: [pc('online', { warning: 'two copies' })] })
+    await mount()
+    act(() => usePeerStore.getState().connection(false))
+    await advance(SHOW_AFTER_MS - 1)
+    expect(el('pc-others').textContent).toContain('Connected')
+    await advance(1)
+    expect(el('pc-others').textContent).toBe('Other PCs of deskofficeDisconnected')
+    act(() => usePeerStore.getState().connection(true))
+  })
+
   it('a warning about one shows while that PC links with others, not while it cannot', async () => {
     const warned = { pcs: [pc('online', { warning: 'two copies' })] }
     daemon.listed = state(warned)

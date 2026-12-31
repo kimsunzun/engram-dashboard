@@ -231,11 +231,12 @@ export function AddPcDialog({
 
   // The wait: from the answer of `peers.add` (or `peers.redial`, or the push that took the added path) to CONNECT_WAIT_MS later.
   const connecting = phase === 'connecting'
+  // While the page is blocked nothing here can tell whether that PC answers: the wait starts over after it.
   useEffect(() => {
-    if (!connecting) return
+    if (!connecting || blocked) return
     const timer = setTimeout(() => setPhase(p => (p === 'connecting' ? 'noResponse' : p)), CONNECT_WAIT_MS)
     return () => clearTimeout(timer)
-  }, [connecting, round])
+  }, [connecting, round, blocked])
 
   const startWait = (pc: { id: string; entry: string | null }) => {
     take(pc)
@@ -498,6 +499,7 @@ export function AddPcDialog({
                 tag="cancel"
                 label={t('pcLink.cancelAdd')}
                 busyLabel={t('pcLink.cancelling')}
+                disabled={blocked}
                 onClick={() => void cancel()}
               />
             )}

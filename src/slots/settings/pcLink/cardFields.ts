@@ -1,4 +1,5 @@
-// The fields of the Connection methods group, in `peers.setNetwork` field names, and their labels — a method's value goes by its method's name.
+// The settings of the page in the daemon's field names (`NetworkPatch::fields` in its `trusted.rs`) and their labels, those of the Connection methods group
+//   apart — a method's value goes by its method's name.
 
 import { t } from '../../../i18n'
 
@@ -23,4 +24,15 @@ export function isCardKey(field: string): field is CardKey {
 
 export function cardFieldLabel(key: CardKey): string {
   return LABEL[key]()
+}
+
+const OTHER_LABEL: ReadonlyMap<string, () => string> = new Map([
+  ['enabled', () => t('pcLink.switch')],
+  ['phone_access', () => t('phones.access')],
+  ['lan_name', () => t('pcLink.name')],
+])
+
+/** What the page calls the daemon's setting `field`; one this build does not know as it came. */
+export function settingLabel(field: string): string {
+  return isCardKey(field) ? cardFieldLabel(field) : (OTHER_LABEL.get(field)?.() ?? field)
 }

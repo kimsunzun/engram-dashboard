@@ -482,7 +482,7 @@ async fn a_late_clean_up_leaves_what_was_added_again() {
     a.add_phone(phone.clone()).unwrap();
     phone_linked(&a, phone.id);
     a.add(other_pc.clone()).unwrap();
-    a.core.note_link_up(other_pc.id);
+    a.core.note_linked(&[other_pc.id]);
     for of_a_phone in [true, false] {
         let id = if of_a_phone { phone.id } else { other_pc.id };
         assert!(seen(&a, &id).is_some());
@@ -500,7 +500,7 @@ async fn a_late_clean_up_leaves_what_was_added_again() {
             phone_linked(&a, id);
         } else {
             a.add(other_pc.clone()).unwrap();
-            a.core.note_link_up(id);
+            a.core.note_linked(&[id]);
         }
         held.release();
         removal.await.unwrap().unwrap().unwrap();
@@ -1211,7 +1211,124 @@ async fn redial_with_the_actor_gone_is_down() {
     a.stop().await;
 }
 
-/// ADR-0464 decision 4: a link-up notes its time and the other PC's direct addresses in the addresses file, kept across a restart.
+/// "Last connected" as the running daemon has it.
+fn last_linked(link: &PeerLink, id: &PeerId) -> Option<i64> {
+    lock(&link.core.addrs).last_connected_ms(id)
+}
+
+/// Makes "last connected" of `id` a time long ago, so that the next note of it shows.
+fn long_ago(link: &PeerLink, id: PeerId) {
+    lock(&link.core.addrs).note_linked(id, 1);
+}
+
+fn addrs_file(dir: &TempDir) -> std::path::PathBuf {
+    dir.path()
+        .join(format!("peer-addrs.{ACCOUNT}.{MACHINE}.json"))
+}
+
+/// ADR-0600 decision 3: "last connected" is when the last link ended, whichever side ended it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_end_of_a_link_is_a_pcs_last_time() {
+    let (da, db) = (TempDir::new(), TempDir::new());
+    let (a, _, _, b, b_id) = linked_pair(&da, &db).await;
+    long_ago(&a, b_id);
+    a.core.bump();
+    settled(&a).await;
+    assert_eq!(last_linked(&a, &b_id), Some(1), "nothing in between");
+    b.stop().await;
+    wait_until(&a, "A sees B gone", PATIENCE, |s| {
+        online_of(s, &b_id) != Some(Online::Online)
+    })
+    .await;
+    assert_ne!(last_linked(&a, &b_id), Some(1), "B went");
+    a.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_switch_going_off_is_the_last_time_of_the_pcs_linked_until_then() {
+    let (da, db) = (TempDir::new(), TempDir::new());
+    let (a, _, _, b, b_id) = linked_pair(&da, &db).await;
+    long_ago(&a, b_id);
+    a.patch_network(&NetworkPatch {
+        enabled: Some(false),
+        ..NetworkPatch::default()
+    })
+    .unwrap();
+    settled(&a).await;
+    assert_ne!(last_linked(&a, &b_id), Some(1));
+    assert_eq!(last_linked(&a, &bystander(90).id), None, "never linked");
+    // Not linked any more, so the stop is not its last time.
+    long_ago(&a, b_id);
+    a.stop().await;
+    assert_eq!(last_linked(&a, &b_id), Some(1));
+    b.stop().await;
+}
+
+/// The daemon exits right after the stop: what the stop ended is in the file by then, and nothing writes that file afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_has_written_the_last_time_of_what_it_ended() {
+    let (da, db) = (TempDir::new(), TempDir::new());
+    let (a, _, _, b, b_id) = linked_pair(&da, &db).await;
+    let phone = TrustedPhone {
+        id: PeerId::from_bytes([0x91; 32]),
+        name: "Galaxy S24".to_string(),
+    };
+    a.add_phone(phone.clone()).unwrap();
+    let admission = a.core.phones.admissions.admit(phone.id);
+    // Cleaned up after the stop, as a connection that hangs is.
+    let connection = a.core.clone().linked(&admission);
+    long_ago(&a, b_id);
+    long_ago(&a, phone.id);
+    a.stop().await;
+    let text = std::fs::read_to_string(addrs_file(&da)).unwrap();
+    let (book, why) = AddrBook::load(&addrs_file(&da));
+    assert_eq!(why, None);
+    for id in [b_id, phone.id] {
+        assert!(book.last_connected_ms(&id) > Some(1), "{id}: {text}");
+    }
+
+    drop(connection);
+    let core = a.core.clone();
+    tokio::task::spawn_blocking(move || core.save_addrs())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(addrs_file(&da)).unwrap(), text);
+    b.stop().await;
+}
+
+/// ADR-0600 decision 3: a phone's too, and only when its last link goes. One that was removed takes nothing to an entry made since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_end_of_the_last_link_is_a_phones_last_time() {
+    let dir = TempDir::new();
+    let a = start(dir.path()).await;
+    let phone = TrustedPhone {
+        id: PeerId::from_bytes([0x91; 32]),
+        name: "Galaxy S24".to_string(),
+    };
+    a.add_phone(phone.clone()).unwrap();
+    let admissions = &a.core.phones.admissions;
+    let (first, second) = (admissions.admit(phone.id), admissions.admit(phone.id));
+    let (one, other) = (
+        a.core.clone().linked(&first),
+        a.core.clone().linked(&second),
+    );
+    long_ago(&a, phone.id);
+    drop(one);
+    assert_eq!(last_linked(&a, &phone.id), Some(1), "one is left");
+    drop(other);
+    assert_ne!(last_linked(&a, &phone.id), Some(1));
+
+    let third = admissions.admit(phone.id);
+    let link = a.core.clone().linked(&third);
+    a.remove_phone(&phone.id).unwrap();
+    a.add_phone(phone.clone()).unwrap();
+    drop(link);
+    assert_eq!(last_linked(&a, &phone.id), None, "the new entry's");
+    a.stop().await;
+}
+
+/// ADR-0464 decision 4: a link-up notes its time and the other PC's direct addresses in the addresses file; both are there after a restart, the time
+///   as the stop left it (ADR-0600 decision 3).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_link_up_notes_the_time_and_the_direct_addresses_in_the_addresses_file() {
     let (da, db) = (TempDir::new(), TempDir::new());
@@ -1241,9 +1358,7 @@ async fn a_link_up_notes_the_time_and_the_direct_addresses_in_the_addresses_file
         noted.iter().all(|addr| addr.ip().is_loopback()),
         "{noted:?}"
     );
-    let path = da
-        .path()
-        .join(format!("peer-addrs.{ACCOUNT}.{MACHINE}.json"));
+    let path = addrs_file(&da);
     let deadline = tokio::time::Instant::now() + PATIENCE;
     while !std::fs::read_to_string(&path).is_ok_and(|text| text.contains(&noted[0].to_string())) {
         assert!(
@@ -1253,12 +1368,14 @@ async fn a_link_up_notes_the_time_and_the_direct_addresses_in_the_addresses_file
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     a.stop().await;
+    let stopped = last_linked(&a, &b_id);
+    assert!(stopped >= at, "the stop ended the link");
     b.stop().await;
     drop(a);
     let again = start(da.path()).await;
     let row = again.snapshot();
     let kept = row.peers.iter().find(|p| p.peer.id == b_id).unwrap();
-    assert_eq!(kept.last_connected_ms, at, "kept across a restart");
+    assert_eq!(kept.last_connected_ms, stopped, "kept across a restart");
     assert_eq!(lock(&again.core.addrs).addrs(&b_id), noted);
     again.stop().await;
 }

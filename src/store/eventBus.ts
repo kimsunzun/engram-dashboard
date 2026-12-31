@@ -182,6 +182,7 @@ export function initEventBus(): Promise<void> {
           }
           // ADR-0468: off the daemon no answer can go, so the waiting questions (and main's popup) go until the daemon pushes them again.
           if (state !== 'connected') usePeerStore.getState().dropRequests()
+          usePeerStore.getState().connection(state === 'connected')
         }),
       )
     } catch (err) {

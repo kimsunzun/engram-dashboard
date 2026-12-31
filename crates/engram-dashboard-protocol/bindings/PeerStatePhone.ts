@@ -13,6 +13,6 @@ id: string,
  */
 name: string, connected: boolean, 
 /**
- * The last time it connected (milliseconds since the Unix epoch, kept across restarts); absent = never.
+ * When it was last linked, as [`PeerStatePc::last_connected_ms`]; absent = never.
  */
 last_connected_ms: number | null, };

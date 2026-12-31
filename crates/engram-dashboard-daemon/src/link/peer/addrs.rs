@@ -1,4 +1,4 @@
-//! The last direct addresses each listed PC was reached at, and when this PC last linked with it — `peer-addrs.<account>.<machine>.json`
+//! The last direct addresses each listed PC was reached at, and when it was last linked — `peer-addrs.<account>.<machine>.json`
 //!   in the daemon state folder, beside the trusted list. Dialing tries these addresses beside the relay map (ADR-0464 decision 3), and
 //!   the time is a PC row's "last connected". A listed phone has an entry too, with the time only (ADR-0552): it always dials.
 //!
@@ -43,6 +43,7 @@ struct Entry {
     #[serde(default)]
     addrs: Vec<SocketAddr>,
     /// Milliseconds since the Unix epoch.
+    // ADR-0600 decision 3
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_connected_ms: Option<i64>,
 }
@@ -53,6 +54,8 @@ pub(crate) struct AddrBook {
     pcs: BTreeMap<PeerId, Entry>,
     /// The file as found at load: written over only per base `file`'s table.
     claim: Claim,
+    /// It holds something the file does not have yet.
+    due: bool,
 }
 
 impl Default for AddrBook {
@@ -60,6 +63,7 @@ impl Default for AddrBook {
         Self {
             pcs: BTreeMap::new(),
             claim: Claim::NotYet,
+            due: false,
         }
     }
 }
@@ -82,6 +86,7 @@ impl AddrBook {
                 Self {
                     pcs: entries(&doc),
                     claim: Claim::Adopted,
+                    due: false,
                 },
                 None,
             ),
@@ -111,19 +116,28 @@ impl AddrBook {
         }
         let changed = next != entry.addrs;
         entry.addrs = next;
+        self.due |= changed;
         changed
     }
 
-    /// A link with `id` came up at `at_ms`.
-    pub(crate) fn note_link_up(&mut self, id: PeerId, at_ms: i64) {
+    /// `id` was linked at `at_ms`: a link came up then, or its last one ended.
+    pub(crate) fn note_linked(&mut self, id: PeerId, at_ms: i64) {
         self.pcs.entry(id).or_default().last_connected_ms = Some(at_ms);
+        self.due = true;
     }
 
     /// Keeps only the PCs and phones `listed` says yes to. Returns whether any went.
     pub(crate) fn retain(&mut self, listed: impl Fn(&PeerId) -> bool) -> bool {
         let before = self.pcs.len();
         self.pcs.retain(|id, _| listed(id));
-        self.pcs.len() != before
+        let went = self.pcs.len() != before;
+        self.due |= went;
+        went
+    }
+
+    /// Whether the file is due, once: the caller writes it.
+    pub(crate) fn take_due(&mut self) -> bool {
+        std::mem::take(&mut self.due)
     }
 
     /// The whole file text.
@@ -237,8 +251,8 @@ mod tests {
         let dir = Dir::new();
         let mut book = AddrBook::default();
         book.note_addrs(id(1), &[addr(1)]);
-        book.note_link_up(id(1), 1_700_000_000_000);
-        book.note_link_up(id(2), 5);
+        book.note_linked(id(1), 1_700_000_000_000);
+        book.note_linked(id(2), 5);
         write(&dir.file(), &book.text().unwrap(), book.claim()).unwrap();
         let (again, why) = AddrBook::load(&dir.file());
         assert_eq!(why, None);
@@ -251,8 +265,8 @@ mod tests {
     #[test]
     fn removed_pcs_leave() {
         let mut book = AddrBook::default();
-        book.note_link_up(id(1), 1);
-        book.note_link_up(id(2), 2);
+        book.note_linked(id(1), 1);
+        book.note_linked(id(2), 2);
         assert!(book.retain(|pc| *pc == id(2)));
         assert!(!book.retain(|pc| *pc == id(2)));
         assert_eq!(book.last_connected_ms(&id(1)), None);
@@ -280,7 +294,7 @@ mod tests {
         std::fs::write(dir.file(), "not json").unwrap();
         let (mut book, why) = AddrBook::load(&dir.file());
         assert!(why.is_some());
-        book.note_link_up(id(1), 1);
+        book.note_linked(id(1), 1);
         write(&dir.file(), &book.text().unwrap(), book.claim()).unwrap();
         assert!(dir.0.join("peer-addrs.a.m.json.corrupt").exists());
         assert_eq!(

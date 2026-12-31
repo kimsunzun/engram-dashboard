@@ -3,7 +3,8 @@
 //   dialog at a time (ADR-0518 d2).
 // ★It says the PC's state and the daemon's warning about it whole★: in the row the warning has only what is left of one line (ui-rules R56). Neither says
 //   one while no PC can link (`warningAbout`).
-// ★The address field is always there★ (ui-rules R37): unavailable, with the reason, while External direct is off. The address the link runs on
+// ★The address field is always there★ (ui-rules R37): unavailable, with the reason, while External direct is off, unless an address is saved: that one can
+//   still be changed or cleared (ADR-0600 decision 6). The address the link runs on
 //   shows under it, said to be found automatically unless it is the one typed in. ★The route is what the daemon says now★ (R36): a link can start
 //   over the relay and turn direct while the dialog is open; nothing said = nothing shown.
 // ★[Save] sends only the values on screen, and only those that differ★ (`peers.rename`, then `peers.setAddress` — an empty address
@@ -74,7 +75,10 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
   const direct = state.network?.direct === true
   const warning = pc === null ? null : warningAbout(pc, state)
   const name = useDraft(pc?.name ?? null)
-  const address = useDraft(pc === null ? null : (pc.address ?? ''))
+  const savedAddress = pc?.address ?? ''
+  const address = useDraft(pc === null ? null : savedAddress)
+  // By the saved address, not the text: the field must not turn off under the last character deleted.
+  const addressUsable = direct || savedAddress !== ''
   const [readFailed, setReadFailed] = useState(false)
   const nameField = useRef<HTMLInputElement>(null)
   const modalBox = useRef<HTMLDivElement>(null)
@@ -94,7 +98,7 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
   }
   useEffect(lead, [gone]) // eslint-disable-line react-hooks/exhaustive-deps
   const newName = name.pending()
-  const newAddress = direct ? address.pending() : undefined
+  const newAddress = addressUsable ? address.pending() : undefined
   const nameError = newName !== undefined ? pcNameError(newName) : null
   const canSave =
     !gone && (newName !== undefined || newAddress !== undefined) && name.text.trim() !== '' && nameError === null
@@ -183,7 +187,7 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
           </>
         }
         error={refusedAddress}
-        disabled={!direct}
+        disabled={!addressUsable}
         readOnly={gone || save.waiting}
         value={address.text}
         onBlur={address.blur}

@@ -1,5 +1,5 @@
 // ADR-0463 · ADR-0506 · ADR-0548: the PC connection tab of the settings slot, on the shared settings parts (ui-rules R26) — in the order of R31:
-//   the switch "Connect with other PCs", PCs and phones asking to connect (each only while something waits, or it holds a line or the focus), This PC
+//   the switch "Connect with other PCs", PCs and phones asking to connect (each only while something waits, or it holds a line), This PC
 //   (what blocks the page, Name, ID, the new-ID-key action), Other PCs, PCs nearby, Phones and Connection methods.
 // ★A text that changes by itself leaves the page as long as it is★ (ADR-0592, ui-rules R56): a place whose words change with a link, the daemon,
 //   another PC or a phone has them all in one cell (`OneCellText`), and a text that only a state brings may not stand in a line of its own — but for the
@@ -15,7 +15,8 @@
 //   arrives only while the shell subscribes (`daemon_client::peer_watch`).
 // ADR-0586: ★a state that blocks the whole page is said once★ (`pageBlock.ts`), in the line at the top of This PC with the button that ends it. While that
 //   line shows, everything the daemon refuses is off with its values readable (`PageBlockContext` tells the sections and the dialogs), a setting shows the
-//   saved value again, and a refusal `blocked` is not drawn. Without it every refusal is drawn at its control.
+//   saved value again, and a refusal `blocked` is not drawn. Without it every refusal is drawn at its control. While the daemon is not reached all of it holds
+//   but the line: the window's connection band says the cause (ADR-0600).
 // ★No question is answered here★ (ADR-0586 decision 2): the line's button opens Engram's own question in the approval popup's dialog
 //   (`ApprovalPopup.tsx`), which each window has once. An agent's request is asked by main's alone.
 // ★Every button works on the first press★ (ADR-0547): no control of the page is held; what keeps a stray press from saying yes is in `peerUi.tsx`.
@@ -51,7 +52,7 @@ import type { CardKey, Method } from './cardFields'
 import { KnocksSection } from './knocks'
 import { OtherPcsSection } from './otherPcs'
 import { systemQuestion, useOpenedQuestion } from './openedQuestion'
-import { PageBlockContext, useBlocked, usePageBlock, type PageBlock, type WayOut } from './pageBlock'
+import { PageBlockContext, UNREACHED, useBlocked, usePageBlock, type PageBlock, type WayOut } from './pageBlock'
 import { PcDialogHost, type PcDialogRequest } from './PcDialogs'
 import { pcNameError } from './pcName'
 import {
@@ -413,7 +414,7 @@ export default function PcConnectionTab() {
                 onAdd={knock => setDialog({ kind: 'addPhone', id: knock.id })}
               />
               <SettingsGroup title={t('pcLink.thisPc')} testId="pc-this" note={notices.my && <NoticeLine notice={notices.my} />}>
-                {block !== null && (
+                {block !== null && block.word !== UNREACHED && (
                   <StateLine block={block} state={state} onNewKey={() => setAskingKey('line')} onFocusLost={() => (lineLost.current = true)} />
                 )}
                 <NameRow control={controls.name} known={state.network !== null} effective={state.name} />
@@ -995,15 +996,15 @@ function NewKeyRow({
   setAsking: (from: AskedFrom | null) => void
 }) {
   const wait = useDaemonWait()
-  // The daemon refuses a new key in this state: the row stays, off.
+  // No new key can be made in this state: the row stays, off.
   const off = block !== null && NO_REGENERATE.has(block.word)
   const from = useRef<AskedFrom>('row')
   if (asking !== null) from.current = asking
   // The line's button goes with the block.
   useDialogReturn(asking !== null, { fallback: () => (from.current === 'line' ? sectionOf(page, ID_COPY) : null) ?? sectionOf(page, NEW_KEY) })
   const close = () => setAsking(null)
-  // Asked because the key cannot be read, and that is over: a new one would replace a good key.
-  const settled = asking === 'line' && !wait.waiting && block?.way !== 'newKey'
+  // Asked because the key cannot be read, and that is over: a new one would replace a good key. A daemon that is not reached says neither.
+  const settled = asking === 'line' && !wait.waiting && block?.way !== 'newKey' && block?.word !== UNREACHED
   useLayoutEffect(() => {
     if (settled) setAsking(null)
   }, [settled, setAsking])

@@ -11,11 +11,12 @@ import { SettingsGroup, SettingsRow, StaysOn } from '../../../components/ui/Sett
 import { useCopyResult } from '../../../components/ui/useCopyResult'
 import { t } from '../../../i18n'
 import { ONLINE_WORDS } from '../../../lib/peerWords'
+import { usePeerStore } from '../../../store/peerStore'
 import { useBlocked } from './pageBlock'
 import type { PcDialogRequest } from './PcDialogs'
 import { CopyFailed, notLinking, Outside, warningAbout } from './peerUi'
 import { PC_REMOVAL, RemovableRows, RemovalNotice, type RemovalLine, type RowRemoval } from './removal'
-import { EmptyRow, PcState, StateDot, useLostFocus } from './rowParts'
+import { Disconnected, EmptyRow, PcState, StateDot, useLastKnown, useLostFocus } from './rowParts'
 
 /**
  * The listed PCs, each row with its ⋮ menu: Edit…, Copy ID, Remove… (ui-rules R34). Remove… opens one confirm from the page
@@ -42,6 +43,7 @@ export function OtherPcsSection({
   const [line, setLine] = useState<RemovalLine | undefined>(undefined)
   const copied = useCopyResult('pcLink')
   const blocked = useBlocked()
+  const unreached = usePeerStore(s => s.unreached)
   const here = readFrom === undefined
   const why = blocked ? null : switchOff ? t('pcLink.othersOff') : notLinking(state) === 'noMethod' ? t('pcLink.othersNoMethod') : null
   const copyFailed = copied.result === 'failed' && <CopyFailed />
@@ -73,7 +75,8 @@ export function OtherPcsSection({
           <PcRow
             key={pc.id}
             pc={pc}
-            relayOff={!here && state.network?.relay_on === false}
+            // Not while nothing is known of any link (`peerStore.ts`): the hint is about a PC that this one cannot reach.
+            relayHint={!here && !unreached && state.network?.relay_on === false}
             still={here}
             warning={warningAbout(pc, state)}
             onEdit={() => openDialog({ kind: 'edit', id: pc.id })}
@@ -89,7 +92,7 @@ export function OtherPcsSection({
 
 function PcRow({
   pc,
-  relayOff,
+  relayHint,
   still,
   warning,
   onEdit,
@@ -98,8 +101,8 @@ function PcRow({
   onCopyId,
 }: {
   pc: PeerStatePc
-  /** On a phone's page: the PC it reads the list from does not use the relay server. */
-  relayOff: boolean
+  /** On a phone's page: the PC it reads the list from does not use the relay server, which can be why this one is not connected. */
+  relayHint: boolean
   /** The state keeps the row's height whatever it says, and the daemon's warning stands after it, cut; the Edit dialog has both whole. */
   still: boolean
   warning: string | null
@@ -130,7 +133,7 @@ function PcRow({
               </span>
             </div>
           )}
-          {pc.online === 'offline' && relayOff && <div data-testid="pc-relay-hint">{t('pcLink.relayHint')}</div>}
+          {pc.online === 'offline' && relayHint && <div data-testid="pc-relay-hint">{t('pcLink.relayHint')}</div>}
         </>
       }
       error={!still && warning !== null && <Outside>{warning}</Outside>}
@@ -155,6 +158,7 @@ function PcRow({
 
 /** The state, in one cell with every other one it can have (ui-rules R56). The warning after the visible one has only the room left on its line, so it moves nothing. */
 function StateCell({ pc, warning }: { pc: PeerStatePc; warning: string | null }) {
+  const lastKnown = useLastKnown(pc.last_connected_ms)
   // A word of a newer daemon stands beside the known ones.
   const words = new Set([...ONLINE_WORDS, pc.online])
   const texts = Object.fromEntries(
@@ -181,5 +185,13 @@ function StateCell({ pc, warning }: { pc: PeerStatePc; warning: string | null })
       ]
     }),
   )
+  if (lastKnown !== pc.last_connected_ms) {
+    texts.lastKnown = (
+      <>
+        <StateDot online="offline" />
+        <Disconnected lastConnectedMs={lastKnown} />
+      </>
+    )
+  }
   return <OneCellText testId="pc-state" texts={texts} shown={pc.online} />
 }

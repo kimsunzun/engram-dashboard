@@ -1,6 +1,6 @@
 // Real app components with made-up states, in headless Edge. Never starts a daemon, never turns the PC link on. Copy this folder to a scratch folder first: it writes out/, .vite/ and edge-profile/ beside itself.
 // node shoot.mjs heights  — checks that a text which changes by itself leaves the PC connection page as long as it is (ADR-0592): the panel's scrollHeight in every
-//   state of `HEIGHTS` and `BLOCKS` (`states.js`, a new state goes there) at 970 and 580 px, in English and Korean, with each list of `ENTRIES`. A state is
+//   state of `HEIGHTS` and `BLOCKS` (`states.js`, a new state goes there) and while the daemon is not reached (ADR-0600), at 970 and 580 px, in English and Korean, with each list of `ENTRIES`. A state is
 //   compared only with those that show the same entries. Prints each one that differs; exit 1 = one did.
 // node shoot.mjs [name ...]  — starts its own dev server and headless Edge, writes out/<name>.png, stops both. "serve" = the dev server only.
 import { spawn, execFileSync } from 'node:child_process'
@@ -121,6 +121,11 @@ const APP_SHOTS = {
   },
 }
 
+/** The daemon is not reached any more, and the page has taken it in. */
+const gone = async () => { await js('__shots.connection(false)'); await until(OFF('pc-new-key'), 5000); await wait(120) }
+const back = async () => { await js('__shots.connection(true)'); await until('!(' + OFF('pc-new-key') + ')', 5000) }
+const OFF = id => T(id) + '.getAttribute("aria-disabled") === "true"'
+
 const heights = async () => {
   const HEIGHT = PANEL + '.scrollHeight'
   // Without the line of a block, which is the one exception, and the border between it and the next row; and without the lines under a list that a
@@ -135,10 +140,7 @@ const heights = async () => {
     const wanted = new Map()
     const load = stale => open('plain&lang=' + lang + (stale ? '&stale=1' : ''), w, 750)
     await load(false)
-    for (const more of await js('Object.keys(__shots.ENTRIES)')) for (const [group, wants] of [['HEIGHTS', false], ['BLOCKS', true]]) for (const name of await js('Object.keys(__shots.' + group + ')')) {
-      await js('__shots.push({ ...__shots.' + group + '[' + JSON.stringify(name) + '](), ...__shots.ENTRIES[' + JSON.stringify(more) + '] })')
-      if (wants) await until(T('pc-state-line'), 5000); else await until('!' + T('pc-state-line'), 5000)
-      await wait(120)
+    const measure = async (more, name) => {
       const { shown, listed } = await js(ROWS)
       // PCs nearby is emptied in some states; every other list shows what it holds.
       if (!listed) { bad++; console.log(w, lang, more, '·', name, 'does not show its entries') }
@@ -146,6 +148,17 @@ const heights = async () => {
       measured++
       if (first === undefined) wanted.set(shown, { name: more + ' · ' + name, h, states: 1 })
       else { first.states++; if (h !== first.h) { bad++; console.log(w, lang, more, '·', name, h, 'not', first.h, 'as', first.name) } }
+    }
+    for (const more of await js('Object.keys(__shots.ENTRIES)')) {
+      const show = set => js('__shots.push({ ...' + set + ', ...__shots.ENTRIES[' + JSON.stringify(more) + '] })')
+      for (const [group, wants] of [['HEIGHTS', false], ['BLOCKS', true]]) for (const name of await js('Object.keys(__shots.' + group + ')')) {
+        await show('__shots.' + group + '[' + JSON.stringify(name) + ']()')
+        if (wants) await until(T('pc-state-line'), 5000); else await until('!' + T('pc-state-line'), 5000)
+        await wait(120)
+        await measure(more, name)
+      }
+      await show(H('as listed')); await until('!' + T('pc-state-line'), 5000)
+      await gone(); await measure(more, 'daemon not reached'); await back()
     }
     await js('__shots.push(__shots.HEIGHTS["as listed"]())'); await wait(120)
     const texts = await js(T('pc-switch-line') + '.textContent')
@@ -187,6 +200,8 @@ const SHOTS = Object.fromEntries([
   pageShot('page-dropped', H('all dropped')),
   pageShot('page-asking', withEntries('as listed', ASK, 'five nearby')),
   pageShot('page-asking-off', withEntries('switch off', ASK)),
+  pageShot('page-unreached', withEntries('all linked', ASK), gone),
+  ['tree-unreached', async () => { await open('tree', 460, 420, 'tree'); await js('__shots.connection(false)'); await wait(1300); await blur(); await shot('tree-unreached') }],
   pageShot('page-block', '__shots.BLOCKS["list changed outside"]()'),
   pageShot('page-endpoint', H('endpoint: no known cause'), () => click(T('pc-switch-line') + '.querySelector("button")')),
   pageShot('page-warning', H('two copies')),

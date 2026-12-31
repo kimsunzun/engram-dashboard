@@ -6,6 +6,7 @@ import { useContext, useLayoutEffect, useRef, type ReactNode, type RefObject } f
 import type { PeerStatePc } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStatePc'
 import { GroupOffContext } from '../../../components/ui/groupOff'
 import { SettingsRow } from '../../../components/ui/SettingsParts'
+import { useNow } from '../../../components/ui/useNow'
 import { t } from '../../../i18n'
 import { perLanguage } from '../../../i18n/intlLocale'
 import { idEnd, OnlineWord, Outside, Sentence } from './peerUi'
@@ -13,8 +14,8 @@ import { idEnd, OnlineWord, Outside, Sentence } from './peerUi'
 // ADR-0373: in the locale of the UI language.
 const relative = perLanguage(locale => new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }))
 
-/** How long ago `ms` (Unix milliseconds) was, in the UI language — a time ahead of this PC's clock reads as now. */
-export function ago(ms: number, now: number = Date.now()): string {
+/** How long before `now` (`useNow`) `ms` (Unix milliseconds) was, in the UI language — a time ahead of this PC's clock reads as now. */
+export function ago(ms: number, now: number): string {
   const s = Math.max(0, Math.round((now - ms) / 1000))
   if (s < 60) return relative().format(-s, 'second')
   if (s < 3600) return relative().format(-Math.floor(s / 60), 'minute')
@@ -85,16 +86,25 @@ export function PcState({ pc }: { pc: PeerStatePc }) {
     case 'refused':
       return <Sentence text={t('pcLink.stateRequested', { name: '{name}' })} values={{ name: pc.name }} />
     case 'offline':
-      return <>{disconnected(pc.last_connected_ms)}</>
+      return <Disconnected lastConnectedMs={pc.last_connected_ms} />
     default:
       return <OnlineWord word={pc.online} />
   }
 }
 
 /** "Disconnected", with when it was last connected where that is known. */
-export function disconnected(lastConnectedMs: number | null): string {
+export function Disconnected({ lastConnectedMs }: { lastConnectedMs: number | null }) {
+  const now = useNow(lastConnectedMs)
   const word = t('pcLink.stateDisconnected')
-  return lastConnectedMs === null ? word : `${word} · ${t('pcLink.lastConnected', { when: ago(lastConnectedMs) })}`
+  return <>{lastConnectedMs === null ? word : `${word} · ${t('pcLink.lastConnected', { when: ago(lastConnectedMs, now) })}`}</>
+}
+
+/** The last time a row had: `lastConnectedMs`, or, while the daemon is not reached and that has gone (`peerStore.ts`), the one before — for a hidden text that
+ *  keeps the row's height (ui-rules R56), never to be shown. */
+export function useLastKnown(lastConnectedMs: number | null): number | null {
+  const known = useRef(lastConnectedMs)
+  known.current = lastConnectedMs ?? known.current
+  return known.current
 }
 
 /** The ID end in a sentence that calls it that. */

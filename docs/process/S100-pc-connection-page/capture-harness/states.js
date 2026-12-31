@@ -122,6 +122,8 @@ let n = 0
 const emit = (event, payload) => { for (const [eid, l] of listeners) if (l.event === event) cbs.get(l.handler)?.({ event, id: eid, payload }) }
 const unhandled = []
 const push = next => { peer = next; emit('peer-state-updated', peer) }
+// The daemon gone and back, as the shell tells every window; while it is gone the last state pushed is all the page has.
+const connection = up => emit('daemon-connection-state', { state: up ? 'connected' : 'down', band: up ? null : { kind: 'not_connected', refused: false }, cause: null })
 const reply = (request_id, outcome) => ({ CommandReply: { reply: { request_id, outcome }, socket_epoch: 1 } })
 function bus({ name, request_id, args }) {
   if (name === 'peer.list' && q.get('stale')) return reply(request_id, { Err: { code: 'INTERNAL', message: 'no answer', args: null } })
@@ -216,4 +218,4 @@ const ENTRIES = {
   'two that ask, heard nearby': { knocks: asking(2, 'pc'), nearby: nearBy(2, true) },
   'the same, heard at more addresses': { knocks: asking(2, 'pc'), nearby: nearBy(2, true).map(n => ({ ...n, addresses: [...n.addresses, '[fe80::1c2d:3e4f:5a6b:7c8d]:50962', '10.0.0.7:50962'] })) },
 }
-window.__shots = { STATES, HEIGHTS, BLOCKS, ENTRIES, full, askList, unhandled, push, ID, group, get peer() { return peer } }
+window.__shots = { STATES, HEIGHTS, BLOCKS, ENTRIES, full, askList, unhandled, push, connection, ID, group, get peer() { return peer } }

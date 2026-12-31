@@ -16,7 +16,7 @@
 // ★Notices are kept as data and translated at render★ (ADR-0373) — a language switch re-words them.
 // ADR-0519: ★every peer command is called through [`peerCall`]★, which tags its rejection with the operation ([`PeerOp`]). ADR-0586 decision 4: a
 //   refusal whose reason the daemon types has the page's own sentence ([`ownWords`]); any other reads as that operation's head, an action chosen
-//   by code and reason, and the daemon's detail as the cause ([`refusalLine`]). One about a value stands at its field ([`refusedAt`]).
+//   by code and reason, and the daemon's detail as the cause ([`refusalLine`]), unless the page's words say all of it (ADR-0600 decision 4). One about a value stands at its field ([`refusedAt`]).
 // ADR-0394
 
 import { useContext, useEffect, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
@@ -39,8 +39,8 @@ import type { PlainKey, StringKey } from '../../../i18n'
 import { lookup, onlineKey } from '../../../lib/peerWords'
 import { usePeerStore } from '../../../store/peerStore'
 import type { SettingProblem } from '../settingSender'
-import { cardFieldLabel, isCardKey, type CardKey } from './cardFields'
-import { PageBlockContext, useForgetBlocked, type PageBlock } from './pageBlock'
+import { cardFieldLabel, isCardKey, settingLabel, type CardKey } from './cardFields'
+import { PageBlockContext, UNREACHED, useForgetBlocked, type PageBlock } from './pageBlock'
 import { pcNameError } from './pcName'
 
 /** A setting that can keep the switch from going on: one under Connection methods, or this PC's Name (ADR-0548 decision 3). */
@@ -51,8 +51,8 @@ export const HOLD_MS = MODAL_GUARD_MS
 /** How long an armed two-step button waits for its second click. */
 export const CONFIRM_MS = 4000
 
-/** States in which the daemon refuses a new key. */
-export const NO_REGENERATE = new Set(['key_transient', 'adopt_or_fresh', 'unavailable', 'not_started'])
+/** Blocks in which no new key can be made: the daemon refuses it, or is not reached. */
+export const NO_REGENERATE = new Set(['key_transient', 'adopt_or_fresh', 'unavailable', 'not_started', UNREACHED])
 
 /** Other PCs can link now: the endpoint runs, and not for phones alone (ADR-0552). */
 export function pcsMayLink(state: PeerState): boolean {
@@ -137,8 +137,10 @@ export function StateWord({ word, retrying }: { word: string; retrying?: boolean
 // ── notices: data, translated at render ──────────────────────────────────────
 
 export type Notice =
+  /** The command worked and there is nothing to say: what it changed shows (ADR-0600 decision 5). */
   | { kind: 'done' }
-  | { kind: 'moved'; fields: string }
+  /** The settings that had changed since the request, by the daemon's names of them. */
+  | { kind: 'moved'; fields: readonly string[] }
   /** A new ID from a new key that replaced this PC's key (`id_change: new_key`) — every other PC must remove the old ID. */
   | { kind: 'regenerated'; id: string }
   /** A new ID from a fresh start (`id_change: fresh`) — the identity saved under the other machine stays, so no old ID is to be removed. */
@@ -166,14 +168,12 @@ export function useForgetNotice(notice: Notice | undefined, forget: () => void):
 }
 
 export function NoticeLine({ notice }: { notice: Notice | undefined }) {
-  if (!notice) return null
+  if (!notice || notice.kind === 'done') return null
   let body: ReactNode
   switch (notice.kind) {
-    case 'done':
-      body = t('peers.done')
-      break
     case 'moved':
-      body = <Sentence text={t('peers.networkMoved', { fields: '{fields}' })} values={{ fields: notice.fields }} />
+      // A switch and its value have one name.
+      body = <Sentence text={t('peers.networkMoved', { fields: '{fields}' })} values={{ fields: [...new Set(notice.fields.map(settingLabel))].join(', ') }} />
       break
     case 'regenerated':
       body = <Sentence text={t('peers.regenerated', { id: '{id}' })} values={{ id: groupId(notice.id) }} />
@@ -202,7 +202,7 @@ export function DialogLine({ notice }: { notice: Notice | undefined }) {
   if (block === null) return <NoticeLine notice={notice} />
   return (
     <div role="alert" data-testid="dialog-blocked" style={{ color: 'var(--status-danger)' }}>
-      <StateWord word={block.word} retrying={block.retrying} />
+      {block.word === UNREACHED ? t('connection.head') : <StateWord word={block.word} retrying={block.retrying} />}
     </div>
   )
 }
@@ -479,20 +479,31 @@ export function refusalLine(refusal: Refusal): { head: PlainKey; action?: PlainK
   return action === undefined ? { head } : { head, action }
 }
 
-/** A refusal's line: the page's own sentence, else its head, its action, then the daemon's detail. */
+/**
+ * The lines that say all the daemon's detail does that a person can act on: no English after them. Not the one of an approval used up: there the detail has
+ * the cause of the failure.
+ */
+// ADR-0600 decision 4
+const SAYS_ALL: ReadonlySet<PlainKey> = new Set<PlainKey>([
+  'pcLink.questionChanged',
+  ...Object.values(REASK_HEAD),
+  'pcLink.refusalLinkOff',
+  'pcLink.refusalLinkDown',
+  'pcLink.refusalNotListed',
+])
+
+/** A refusal's line: the page's own sentence, else its head, its action, then the daemon's detail unless one of them [`SAYS_ALL`]. */
 function RefusalText({ refusal }: { refusal: Refusal }) {
   const field = notSavedField(refusal)
   if (field !== null) return <HeldBackText field={field} refused={refusal.args?.refused === true} />
   const own = ownWords(refusal)
   if (own !== null) return <>{own}</>
   const { head, action } = refusalLine(refusal)
-  // The daemon's words for a changed question add nothing a person can act on.
-  if (head === 'pcLink.questionChanged') return <>{t(head)}</>
   return (
     <>
       {t(head)}
       {action !== undefined && ` ${t(action)}`}
-      <Detail refusal={refusal} />
+      {!SAYS_ALL.has(action ?? head) && <Detail refusal={refusal} />}
     </>
   )
 }
@@ -592,7 +603,7 @@ export function noticeOf(command: string, answer: unknown): Notice {
   switch (command) {
     case 'peers.regenerateKey':
     case 'peers.approve':
-      if (Array.isArray(a.moved) && a.moved.length > 0) return { kind: 'moved', fields: a.moved.join(', ') }
+      if (Array.isArray(a.moved) && a.moved.length > 0) return { kind: 'moved', fields: a.moved.map(String) }
       // A new key and a fresh identity answer the new ID with its `id_change` (`new_key` | `fresh`); no other answer carries one.
       if (typeof a.id === 'string') return a.id_change === 'fresh' ? { kind: 'fresh', id: a.id } : { kind: 'regenerated', id: a.id }
       return { kind: 'done' }
@@ -701,7 +712,7 @@ export type RunCommand = (op: PeerOp, id: string, args: Record<string, unknown>,
 
 /**
  * The actions of a screen: `act(scope, op, id, args, on)` runs one human-only command as operation `op` ([`peerCall`]) through
- * `runAsHuman` on the lock group of `on` and keeps what it came to as the notice of `scope` (`null` = the caller shows it). It never
+ * `runAsHuman` on the lock group of `on` and keeps what it came to, when that says something, as the notice of `scope` (`null` = the caller shows it). It never
  * throws — a failure is a `failed` outcome; `null` when the group already waits (nothing sent, no notice touched). `block` = what the page's own line says
  * now: a refusal for it is no notice.
  */
@@ -733,7 +744,7 @@ export function useHumanAct<S extends string>(block: PageBlock | null = null) {
     } else done = { outcome: 'failed', notice: result.failed }
     // The new question is on its way by push too; the read brings it when this window missed that.
     if (questionChanged(done.notice)) void usePeerStore.getState().read()
-    if (scope) setNotice(scope, done.notice)
+    if (scope && done.notice.kind !== 'done') setNotice(scope, done.notice)
     return done
   }
   return { notices, setNotice, act }

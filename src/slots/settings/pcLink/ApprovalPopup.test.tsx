@@ -533,9 +533,9 @@ describe('a refused answer', () => {
     ['asked', 'pcLink.reaskedAsked'],
     ['pending', 'pcLink.reaskedPending'],
     ['not_asked', 'pcLink.reaskedNotAsked'],
-  ] as const)('a re-asked request (%s) says nothing was changed and why', async (reask, key) => {
+  ] as const)('a re-asked request (%s) says nothing was changed and why, in the page\'s words alone (ADR-0600)', async (reask, key) => {
     const status = await refusedWith(new BusCommandError({ code: 'CONFLICT', message: 'asked again', args: { reason: 'reasked', reask, request: 'r9' } }))
-    expect(status.textContent).toBe(`${t(key)} asked again`)
+    expect(status.textContent).toBe(t(key))
   })
 
   it('a language switch re-words the kept refusal; the cause stays as the daemon wrote it', async () => {
@@ -825,7 +825,7 @@ const refusedAs = (args: Record<string, unknown>) => () => Promise.reject(new Bu
 
 describe('a success that says something (ADR-0586)', () => {
   it.each([
-    ['settings that had moved', { moved: ['relay'] }, en.peers.networkMoved.replace('{fields}', 'relay')],
+    ['settings that had moved', { moved: ['relay'] }, en.peers.networkMoved.replace('{fields}', en.pcLink.methodRelay)],
     ['a new ID', { id: NEW_ID, id_change: 'new_key' }, en.peers.regenerated.replace('{id}', groupId(NEW_ID))],
   ])('%s: it stays with [Close], also when the row has gone, and the next question waits for it', async (_name, answered, line) => {
     render(<ApprovalPopup />)

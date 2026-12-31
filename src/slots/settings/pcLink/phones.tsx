@@ -13,7 +13,7 @@ import { useBlocked } from './pageBlock'
 import type { PcDialogRequest } from './PcDialogs'
 import { Outside } from './peerUi'
 import { PHONE_REMOVAL, RemovableRows, RemovalNotice, type RemovalLine, type RowRemoval } from './removal'
-import { disconnected, EmptyRow, StateDot, useLostFocus } from './rowParts'
+import { Disconnected, EmptyRow, StateDot, useLastKnown, useLostFocus } from './rowParts'
 
 export function PhonesSection({
   state,
@@ -62,7 +62,7 @@ export function PhonesSection({
   )
 }
 
-function stateLine(online: string, text: string): ReactNode {
+function stateLine(online: string, text: ReactNode): ReactNode {
   return (
     <>
       <StateDot online={online} />
@@ -74,6 +74,7 @@ function stateLine(online: string, text: string): ReactNode {
 function PhoneRow({ phone, onRename, removal }: { phone: PeerStatePhone; onRename: () => void; removal: RowRemoval }) {
   const inRow = useLostFocus(removal.onFocusLost)
   const online = phone.connected ? 'online' : 'offline'
+  const lastKnown = useLastKnown(phone.last_connected_ms)
   return (
     <SettingsRow
       data-phone={phone.id}
@@ -84,7 +85,11 @@ function PhoneRow({ phone, onRename, removal }: { phone: PeerStatePhone; onRenam
       }
       description={
         <OneCellText
-          texts={{ online: stateLine('online', t('pcLink.stateConnected')), offline: stateLine('offline', disconnected(phone.last_connected_ms)) }}
+          texts={{
+            online: stateLine('online', t('pcLink.stateConnected')),
+            offline: stateLine('offline', <Disconnected lastConnectedMs={phone.last_connected_ms} />),
+            lastKnown: lastKnown === phone.last_connected_ms ? '' : stateLine('offline', <Disconnected lastConnectedMs={lastKnown} />),
+          }}
           shown={online}
           testId="phone-state"
         />

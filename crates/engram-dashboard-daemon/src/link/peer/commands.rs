@@ -130,7 +130,8 @@ declare_commands! {
         directory: String,
         /// Its agents, sorted by name — reach one as `name@pc` (or by bare name when no other PC has it). Empty with `--agents false`.
         agents: Vec<PeerAgentRow>,
-        /// The last link-up with it (milliseconds since the Unix epoch, kept across restarts); absent = never linked.
+        /// When it was last linked: the end of the last link, or its start while it runs and after a daemon that died with it (milliseconds since
+        /// the Unix epoch, kept across restarts); absent = never linked.
         last_connected_ms: Option<i64>,
         /// How its live link runs now: direct | relay; absent = not linked, or not known yet.
         route: Option<String>,
@@ -143,7 +144,7 @@ declare_commands! {
         id: String,
         name: String,
         connected: bool,
-        /// The last time it connected (milliseconds since the Unix epoch, kept across restarts); absent = never.
+        /// When it was last linked, as a PC's; absent = never.
         last_connected_ms: Option<i64>,
     }
 
@@ -227,7 +228,7 @@ declare_commands! {
     }
 
     /// The peer area in one query — this PC's ID, name and direct addresses, the network settings, the endpoint, every trusted PC with
-    /// its link state, warnings, agents and last link-up, the phones, PCs nearby on the local network, refused PCs and phones, requests
+    /// its link state, warnings, agents and when it was last linked, the phones, PCs nearby on the local network, refused PCs and phones, requests
     /// waiting for a human, and the actions a human must take. `--name` / `--id` narrow it to one PC (`--id` also to one phone);
     /// `--agents false` leaves the agent rows out.
     #[effect(Read)]

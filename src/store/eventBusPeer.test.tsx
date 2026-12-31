@@ -1,6 +1,7 @@
 // eventBus — the peer state (ADR-0468): every window hooks up the broadcast first and then takes the shell's copy of the last one
 // (never `peer.list`, which would make this PC's ID — ADR-0389 d3); the copy is kept only if no broadcast came meanwhile, an empty copy
-// changes nothing; off the daemon the waiting requests go, so main's approval popup cannot lock main with every way out failing.
+// changes nothing; off the daemon the waiting requests go, so main's approval popup cannot lock main with every way out failing, and after a
+// second nothing counts as connected (ADR-0600).
 
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -297,6 +298,81 @@ describe('eventBus — off the daemon', () => {
     act(() => rec.connection('connected'))
     act(() => rec.broadcast(peerState('ready', [asked])))
     expect(screen.getByTestId('approval-popup-overlay')).toBeTruthy()
+  })
+})
+
+// ADR-0600 decisions 1, 2.
+describe('eventBus — a daemon that is not reached', () => {
+  const linked = {
+    state: 'ready',
+    requests: [],
+    knocks: [{ id: 'k', name: null, count: 1, last_at_ms: 1 }],
+    pcs: [{ id: 'office', name: 'office', online: 'online', warning: 'two copies', last_connected_ms: 5, route: 'direct', address_in_use: '10.0.0.5:1' }],
+    phones: [{ id: 'p', name: 'pixel', connected: true, last_connected_ms: 5 }],
+  } as unknown as PeerState
+  const none = {
+    ...linked,
+    pcs: [{ id: 'office', name: 'office', online: 'offline', warning: null, last_connected_ms: null, route: null, address_in_use: null }],
+    phones: [{ id: 'p', name: 'pixel', connected: false, last_connected_ms: null }],
+  }
+
+  async function connected() {
+    const { initEventBus, usePeerStore } = await freshModules()
+    const rec = recordingClient(async () => null)
+    holder.client = rec.client
+    await initEventBus()
+    await flush()
+    rec.broadcast(linked)
+    return { rec, store: usePeerStore.getState }
+  }
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('after a second no PC and no phone counts as connected, for the page and for the agent tree, and the rest stays', async () => {
+    const { rec, store } = await connected()
+    rec.connection('reconnecting')
+    vi.advanceTimersByTime(999)
+    expect(store()).toMatchObject({ unreached: false, state: linked, listedPcs: linked.pcs })
+    // Another state of a connection that is down does not start it over.
+    rec.connection('down')
+    vi.advanceTimersByTime(1)
+    expect(store().unreached).toBe(true)
+    expect(store().state).toStrictEqual(none)
+    expect(store().listedPcs).toStrictEqual(none.pcs)
+  })
+
+  it('it ends at once with the connection; what the PCs are then comes with the next state of the daemon', async () => {
+    const { rec, store } = await connected()
+    rec.connection('down')
+    vi.advanceTimersByTime(1000)
+    rec.connection('connected')
+    expect(store().unreached).toBe(false)
+    expect(store().state).toStrictEqual(none)
+    rec.broadcast(linked)
+    expect(store()).toMatchObject({ state: linked, listedPcs: linked.pcs })
+  })
+
+  it('a drop shorter than a second changes nothing, however many follow each other', async () => {
+    const { rec, store } = await connected()
+    for (let i = 0; i < 3; i++) {
+      rec.connection('reconnecting')
+      vi.advanceTimersByTime(999)
+      rec.connection('connected')
+    }
+    vi.advanceTimersByTime(5000)
+    expect(store()).toMatchObject({ unreached: false, state: linked })
+  })
+
+  it('a state that is taken meanwhile claims no link either', async () => {
+    const { rec, store } = await connected()
+    rec.connection('down')
+    vi.advanceTimersByTime(1000)
+    store().receive(linked)
+    expect(store().state).toStrictEqual(none)
   })
 })
 

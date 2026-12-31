@@ -123,7 +123,9 @@ pub struct PeerStatePc {
     /// daemon's broadcast leaves them empty (`peer.list --agents false`): the app gets them in [`PeerAgents`].
     #[serde(default)]
     pub agents: Vec<PeerStateAgent>,
-    /// The last time a link with it came up (milliseconds since the Unix epoch, kept across restarts); absent = never.
+    /// When it was last linked: the end of the last link, or its start while it runs and after a daemon that died with it (milliseconds since the
+    /// Unix epoch, kept across restarts); absent = never.
+    // ADR-0600 decision 3
     #[serde(default)]
     #[ts(type = "number | null")]
     pub last_connected_ms: Option<i64>,
@@ -178,7 +180,7 @@ pub struct PeerStatePhone {
     /// Chosen by the person at the PC — render as text only.
     pub name: String,
     pub connected: bool,
-    /// The last time it connected (milliseconds since the Unix epoch, kept across restarts); absent = never.
+    /// When it was last linked, as [`PeerStatePc::last_connected_ms`]; absent = never.
     #[serde(default)]
     #[ts(type = "number | null")]
     pub last_connected_ms: Option<i64>,

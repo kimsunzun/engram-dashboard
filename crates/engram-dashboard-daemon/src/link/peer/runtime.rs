@@ -30,9 +30,10 @@
 //! Around a running endpoint: its same-network events fill the nearby list ([`super::nearby`]; subscribed right after the bind, cleared
 //!   with the endpoint) and, like the refused knocks at the accept gate, ring the change signal only through the network ring limiter
 //!   ([`super::gate::NetRing`], ADR-0506); a change of this PC's own addresses makes the dialing handles waiting out a backoff dial now
-//!   ([`RedialGate`], [`LinkBook::waiting_dials`]); each link-up notes the time and, a few times after it, the other PC's direct addresses in the
-//!   addresses file ([`super::addrs`], written on the blocking pool), which the next dials try ([`dial_addrs`]). How each link runs —
-//!   directly, and at which address, or over a relay — is watched while the endpoint runs ([`Actor::read_paths`]) and shown on its row.
+//!   ([`RedialGate`], [`LinkBook::waiting_dials`]); each link-up, and the end of a PC's or a phone's last link, notes the time in the addresses
+//!   file ([`super::addrs`], written on the blocking pool; ADR-0600 decision 3), and so are, a few times after a link-up, the other PC's direct
+//!   addresses, which the next dials try ([`dial_addrs`]). How each link runs — directly, and at which address, or over a relay — is watched
+//!   while the endpoint runs ([`Actor::read_paths`]) and shown on its row.
 //!
 //! Who does what:
 //! - ★Trust operations are blocking★ (disk, DPAPI) — call them on the blocking pool; they finish without waiting for any link (endpoint and
@@ -287,7 +288,8 @@ pub(crate) struct PeerRow {
     pub(crate) warning: Option<Warning>,
     /// The copy of its agent directory, sorted by name — `None` = unknown this run (no copy since this daemon started).
     pub(crate) agents: Option<Vec<DirAgent>>,
-    /// The last link-up with it, in milliseconds since the Unix epoch (the addresses file) — `None` = never linked.
+    /// While it is linked, when a link last came up; else when the last one ended, or came up where the daemon died with it. Milliseconds since the Unix
+    ///   epoch (the addresses file) — `None` = never linked.
     pub(crate) last_connected_ms: Option<i64>,
     /// How its live link runs now — `None` while it is not online or iroh has not said yet; ★never read as "over a relay"★.
     pub(crate) path: Option<LinkPath>,
@@ -298,7 +300,7 @@ pub(crate) struct PeerRow {
 pub(crate) struct PhoneRow {
     pub(crate) phone: TrustedPhone,
     pub(crate) connected: bool,
-    /// The last time it was let in, in milliseconds since the Unix epoch — `None` = never.
+    /// As [`PeerRow::last_connected_ms`].
     pub(crate) last_connected_ms: Option<i64>,
 }
 
@@ -629,12 +631,13 @@ struct Core {
     nearby: Mutex<Nearby>,
     /// Same-network events waiting for the actor — bounded ([`LanInbox`]).
     lan_inbox: Mutex<LanInbox>,
-    /// The last direct addresses and link-up times, as in the addresses file.
+    /// The last direct addresses and when each PC and phone was last linked, as in the addresses file.
     addrs: Mutex<AddrBook>,
     /// That file — `None` where no peer files can exist (nothing is written).
     addrs_path: Option<PathBuf>,
-    /// Held across one write of the addresses file, so writes land in the order their text was taken.
-    addrs_write: Mutex<()>,
+    /// Held across one write of the addresses file, so writes land in the order their text was taken. `true` = the last write of this run was made
+    ///   ([`PeerLink::stop`]) and nothing writes the file any more: the next run may have it.
+    addrs_write: Mutex<bool>,
     endpoint: Mutex<EndpointView>,
     /// This daemon run — the `Hello` instance.
     instance: Instance,
@@ -884,7 +887,7 @@ impl Core {
         self.is_trusted(node) && lock(&self.book).last_run(node) == Some(run)
     }
 
-    /// The rows of the listed PCs: link state, warning, directory copy, last link-up.
+    /// The rows of the listed PCs: link state, warning, directory copy, when last linked.
     fn rows(&self, published: &Published, endpoint: &EndpointView) -> Vec<PeerRow> {
         let last_connected: Vec<Option<i64>> = {
             let addrs = lock(&self.addrs);
@@ -947,22 +950,30 @@ impl Core {
             .collect()
     }
 
-    /// A link with the PC or phone `node` came up now — its time goes to the addresses file (while it is listed).
-    fn note_link_up(self: &Arc<Self>, node: PeerId) {
+    /// Each of `nodes`, PCs or phones, is linked now or was until now: the time goes to the addresses file, for those that are listed.
+    // ADR-0600 decision 3: a link's end as well as its start, so "last connected" is right after a daemon that died too; no write in between.
+    fn note_linked(self: &Arc<Self>, nodes: &[PeerId]) {
         let at_ms = SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
         let noted = {
             let mut addrs = lock(&self.addrs);
-            let listed = self.published().lists(&node);
-            if listed {
-                addrs.note_link_up(node, at_ms);
+            let published = self.published();
+            let mut noted = false;
+            for node in nodes.iter().filter(|node| published.lists(node)) {
+                addrs.note_linked(*node, at_ms);
+                noted = true;
             }
-            listed
+            noted
         };
         if noted {
             self.save_addrs_later();
         }
+    }
+
+    /// A link with the PC `node` is up.
+    fn is_linked(&self, node: &PeerId) -> bool {
+        lock(&self.book).online(node) == Online::Online
     }
 
     /// Notes `addrs` as `node`'s last direct addresses — only while it is listed. ★Read under the addresses lock★: a removal publishes
@@ -987,17 +998,32 @@ impl Core {
     /// Writes the addresses file on the blocking pool (disk).
     fn save_addrs_later(self: &Arc<Self>) {
         let core = self.clone();
-        tokio::task::spawn_blocking(move || core.save_addrs());
+        // Also from a drop outside the runtime.
+        self.runtime.spawn_blocking(move || core.save_addrs());
     }
 
-    /// Writes the addresses file as the book is now — blocking. A refused or failed write is logged; the book in memory stays.
+    /// Writes the addresses file as the book is now, if it is due — blocking. A refused or failed write is logged; the book in memory stays.
     fn save_addrs(&self) {
-        let Some(path) = &self.addrs_path else {
+        self.write_addrs(&mut lock(&self.addrs_write));
+    }
+
+    /// The last [`Core::save_addrs`] of this run.
+    fn save_addrs_last(&self) {
+        let mut closed = lock(&self.addrs_write);
+        self.write_addrs(&mut closed);
+        *closed = true;
+    }
+
+    /// `closed` = what [`Core::addrs_write`] guards.
+    fn write_addrs(&self, closed: &mut bool) {
+        let Some(path) = self.addrs_path.as_ref().filter(|_| !*closed) else {
             return;
         };
-        let _order = lock(&self.addrs_write);
         let (text, claim) = {
-            let book = lock(&self.addrs);
+            let mut book = lock(&self.addrs);
+            if !book.take_due() {
+                return;
+            }
             (book.text(), book.claim())
         };
         let written = text.and_then(|text| addrs::write(path, &text, claim));
@@ -1157,7 +1183,7 @@ impl Core {
         self.phones.admissions.cut_all(PhoneCut::GoingAway);
     }
 
-    /// Drops the last addresses and link-up times of what is not listed. The list is read under the addresses lock, so an entry made since something
+    /// Drops the last addresses and link times of what is not listed. The list is read under the addresses lock, so an entry made since something
     ///   was added is never taken for the old one's. Returns whether any went (then the file is due).
     fn forget_unlisted_addrs(&self) -> bool {
         let mut addrs = lock(&self.addrs);
@@ -1221,7 +1247,7 @@ impl PhoneGate for Core {
     fn linked(self: Arc<Self>, admission: &Admission) -> Box<dyn Any + Send> {
         let phone = *admission.phone();
         lock(&self.linked_phones).insert(admission.number(), (phone, admission.mark_only()));
-        self.note_link_up(phone);
+        self.note_linked(&[phone]);
         self.bump();
         Box::new(LinkedPhone {
             core: self,
@@ -1239,7 +1265,18 @@ struct LinkedPhone {
 
 impl Drop for LinkedPhone {
     fn drop(&mut self) {
-        lock(&self.core.linked_phones).remove(&self.number);
+        let ended = {
+            let mut links = lock(&self.core.linked_phones);
+            links
+                .remove(&self.number)
+                .filter(|(phone, _)| !links.values().any(|(other, _)| other == phone))
+        };
+        // A removed phone may be listed anew by now, and that entry has not been linked. The mark is looked at outside the lock (module head).
+        if let Some((phone, mark)) = ended {
+            if mark.get() != Some(PhoneCut::NotAdded) {
+                self.core.note_linked(&[phone]);
+            }
+        }
         self.core.bump();
     }
 }
@@ -1322,7 +1359,7 @@ impl PeerLink {
             lan_inbox: Mutex::new(LanInbox::default()),
             addrs: Mutex::new(addrs),
             addrs_path,
-            addrs_write: Mutex::new(()),
+            addrs_write: Mutex::new(false),
             endpoint: Mutex::new(EndpointView::Off),
             instance,
             clock,
@@ -1410,7 +1447,8 @@ impl PeerLink {
 
     /// Closes every link (letting each send what it holds, within a short deadline) and the endpoint, and ends the runtime — within
     ///   [`STOP_DEADLINE`]: past it the runtime is cut off (the endpoint then closes without telling the other PCs; they notice at their
-    ///   idle-out). Trust operations are refused from the moment it is called (a store operation already running finishes).
+    ///   idle-out). Trust operations are refused from the moment it is called (a store operation already running finishes). The addresses file is
+    ///   written before it returns, unless the disk takes longer than that deadline again.
     pub(crate) async fn stop(&self) {
         self.core
             .stopped
@@ -1438,6 +1476,23 @@ impl PeerLink {
                 let _ = actor.await;
             }
             self.core.set_endpoint(EndpointView::Off);
+        }
+        // The PCs' links noted their end as they went ([`PcLinks`]). A phone's is cut by now, but its connection may be cleaned up after this.
+        let phones: Vec<PeerId> = lock(&self.core.linked_phones)
+            .values()
+            .map(|(phone, _)| *phone)
+            .collect();
+        self.core.note_linked(&phones);
+        let core = self.core.clone();
+        let saved = tokio::task::spawn_blocking(move || core.save_addrs_last());
+        if with_deadline(&*self.core.clock, STOP_DEADLINE, saved)
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                deadline_ms = STOP_DEADLINE.as_millis() as u64,
+                "the peer addresses file was not written within the deadline"
+            );
         }
         tracing::info!("peer link stopped");
     }
@@ -2306,16 +2361,25 @@ struct PcLinks {
     addresses: HashMap<PeerId, Option<SocketAddr>>,
     /// When to read a linked PC's direct addresses ([`ADDR_CHECKS`]).
     addr_checks: Vec<(Instant, PeerId)>,
+    core: Arc<Core>,
 }
 
 /// ★No link outlives its `PcLinks`★: every handle is cut at once and its drain task aborted (a drain task's `Peer` clone would otherwise
-///   keep its supervisor alive). After [`Actor::stop_pcs`] only what did not finish within the flush is left to cut.
+///   keep its supervisor alive). After [`Actor::stop_pcs`] only what did not finish within the flush is left to cut. The events of links that end
+///   with it reach nobody, so their end is noted here; the link book has them up until it starts over.
 impl Drop for PcLinks {
     fn drop(&mut self) {
         for handle in self.handles.values() {
             handle.peer.abort(CloseCode::GOING_AWAY, "going away");
             handle.drain.abort();
         }
+        let linked: Vec<PeerId> = self
+            .handles
+            .values()
+            .map(|handle| handle.node)
+            .filter(|node| self.core.is_linked(node))
+            .collect();
+        self.core.note_linked(&linked);
     }
 }
 
@@ -3020,6 +3084,7 @@ impl Actor {
             handles: HashMap::new(),
             addresses: HashMap::new(),
             addr_checks: Vec::new(),
+            core: self.core.clone(),
         });
         self.execute(restarted);
     }
@@ -3320,12 +3385,14 @@ impl Actor {
         };
         let (node, dir) = (handle.node, handle.dir);
         let now = core.clock.now();
+        let was_linked = core.is_linked(&node);
         let actions = match event {
             LinkEvent::Up => match handle.notes.take_run() {
                 Some(run) => {
                     tracing::info!(pc = %node, ?dir, %run, "peer link up");
-                    // ADR-0464 decision 4: the time once per link-up; the addresses now and again later (it may be relay-only yet).
-                    core.note_link_up(node);
+                    // ADR-0464 decision 4: the time now, and again when the last link ends (ADR-0600 decision 3); the addresses now and again later (it
+                    //   may be relay-only yet).
+                    core.note_linked(&[node]);
                     pcs.addr_checks
                         .extend(ADDR_CHECKS.iter().map(|delay| (now + *delay, node)));
                     let mut book = lock(&core.book);
@@ -3372,6 +3439,9 @@ impl Actor {
                 Vec::new()
             }
         };
+        if was_linked && !core.is_linked(&node) {
+            core.note_linked(&[node]);
+        }
         self.execute(actions);
         self.core.bump();
     }
@@ -3380,9 +3450,13 @@ impl Actor {
         let Some(pcs) = self.pcs_of(epoch) else {
             return;
         };
-        pcs.handles.remove(&key);
+        let node = pcs.handles.remove(&key).map(|handle| handle.node);
         lock(&self.core.resyncs).links.remove(&key);
+        let linked = node.filter(|node| self.core.is_linked(node));
         let actions = lock(&self.core.book).handle_ended(key, self.core.clock.now());
+        if let Some(node) = linked.filter(|node| !self.core.is_linked(node)) {
+            self.core.note_linked(&[node]);
+        }
         self.execute(actions);
         self.core.bump();
     }

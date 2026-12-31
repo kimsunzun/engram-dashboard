@@ -1,6 +1,7 @@
 // ADR-0586 — a state that blocks the whole PC connection page: what `pageBlock` makes of each state word, and the page over the real peer store, the real
 // `peers.*` commands, the real dialogs and main's popup (only the daemon call and the clipboard are fakes): the one line and its button, when it comes,
 // what is off meanwhile and what stays, what a refusal `blocked` does, what was typed, the dialogs open then, and where the focus goes as the block ends.
+// And the block of a daemon that is not reached (ADR-0600), which has no line.
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,8 +18,10 @@ vi.mock('../../../api/clientFactory', () => ({ agentClient: client }))
 import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
 import { en } from '../../../i18n/en'
+import { usePeerStore } from '../../../store/peerStore'
 import { registrationOf } from '../leaveCheck'
 import { SettingsPanelHost } from '../SettingsPanelHost'
+import { CONNECT_WAIT_MS } from './AddPcDialog'
 import ApprovalPopup from './ApprovalPopup'
 import { useOpenedQuestion } from './openedQuestion'
 import { pageBlock, type WayOut } from './pageBlock'
@@ -99,6 +102,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  usePeerStore.getState().connection(true)
   window.location.hash = ''
   vi.useRealTimers()
 })
@@ -203,9 +207,9 @@ describe('the line', () => {
   })
 })
 
-describe('what is off meanwhile', () => {
-  const REFUSED = ['pc-switch', 'pc-name', 'pc-knock-add', 'pc-knock-ignore', 'phone-knock-add', 'phone-knock-ignore', 'pc-add', 'phone-access', 'phone-more', 'pc-method-lan', 'pc-method-relay', 'pc-relay-value', 'pc-method-direct', 'pc-port-value', 'pc-method-lookup', 'pc-lookup-value']
+const REFUSED = ['pc-switch', 'pc-name', 'pc-knock-add', 'pc-knock-ignore', 'phone-knock-add', 'phone-knock-ignore', 'pc-add', 'phone-access', 'phone-more', 'pc-method-lan', 'pc-method-relay', 'pc-relay-value', 'pc-method-direct', 'pc-port-value', 'pc-method-lookup', 'pc-lookup-value']
 
+describe('what is off meanwhile', () => {
   it('everything the daemon refuses, its values readable and without a reason there; the ID, its [Copy], Copy ID and a new key stay', async () => {
     await mount(changed())
     expect(REFUSED.filter(id => !isOff(screen.getByTestId(id)))).toEqual([])
@@ -240,6 +244,137 @@ describe('what is off meanwhile', () => {
     registrationOf('s1')!.commit()
     await act(async () => {})
     expect(sent('peer.setNetwork')).toEqual([])
+  })
+})
+
+// ADR-0600 decisions 1, 2
+describe('a daemon that is not reached', () => {
+  const connection = (up: boolean) => act(() => usePeerStore.getState().connection(up))
+  const linked = () =>
+    page({
+      pcs: [pc('online', { last_connected_ms: NOW, route: 'direct', address_in_use: '10.0.0.5:47120' })],
+      phones: [{ id: PHONE, name: 'pixel', connected: true, last_connected_ms: NOW }],
+    })
+  const states = () => [...document.querySelectorAll('[data-online]')].map(el => el.textContent)
+  async function gone() {
+    connection(false)
+    await advance(SHOW_AFTER_MS)
+  }
+
+  it('after a second everything the daemon would answer is off, a new key too, without a line; nothing is connected; [Copy] and Copy ID stay', async () => {
+    await mount(linked())
+    expect(states()).toContain(en.pcLink.stateConnected)
+    connection(false)
+    await advance(SHOW_AFTER_MS - 1)
+    expect(REFUSED.filter(id => isOff(screen.getByTestId(id)))).toEqual([])
+    await advance(1)
+    expect([...REFUSED, 'pc-new-key'].filter(id => !isOff(screen.getByTestId(id)))).toEqual([])
+    expect([line(), wayOut()]).toEqual([null, null])
+    expect(within(screen.getByTestId('settings-pc-connection')).queryAllByRole('alert')).toEqual([])
+    expect([value('pc-name'), value('pc-relay-value')]).toEqual(['desk', 'https://relay.example.com'])
+    expect([screen.getByTestId('pc-state'), screen.getByTestId('phone-state')].map(el => el.textContent)).toEqual([en.pcLink.stateDisconnected, en.pcLink.stateDisconnected])
+    expect(isOff(screen.getByTestId('pc-id-copy'))).toBe(false)
+    await click(screen.getByTestId('pc-more'))
+    const items = [...document.querySelectorAll<HTMLElement>('[data-pc-menu-item]')]
+    expect(items.filter(el => !el.hasAttribute('data-pc-menu-disabled')).map(el => el.dataset.pcMenuItem)).toEqual(['copy-id'])
+  })
+
+  // ui-rules R56: in a narrow window that text takes two lines.
+  it('the row of a phone keeps the room of the last time it had', async () => {
+    const s = linked()
+    await mount({ ...s, phones: [{ ...s.phones![0], connected: false, last_connected_ms: NOW - 3 * 3_600_000 }] })
+    await gone()
+    expect(screen.getByTestId('phone-state').textContent).toBe(en.pcLink.stateDisconnected)
+    expect(screen.getByTestId('phone-state').parentElement!.textContent).toContain('Last connected 3 hours ago')
+  })
+
+  it('it ends as soon as the connection is back', async () => {
+    await mount(linked())
+    await gone()
+    connection(true)
+    expect([...REFUSED, 'pc-new-key'].filter(id => isOff(screen.getByTestId(id)))).toEqual([])
+    push(linked())
+    expect(screen.getByTestId('pc-state').textContent).toBe(en.pcLink.stateConnected)
+  })
+
+  it('a drop under a second loses no typed value', async () => {
+    await mount(page())
+    type(screen.getByTestId('pc-relay-value'), 'https://other.example.com')
+    connection(false)
+    await advance(SHOW_AFTER_MS - 1)
+    connection(true)
+    await advance(SHOW_AFTER_MS)
+    expect(value('pc-relay-value')).toBe('https://other.example.com')
+  })
+
+  it('it goes before a state of the daemon: that line and its button go too, the focus to [Copy], and they are back with the connection', async () => {
+    await mount(changed())
+    wayOut()!.focus()
+    await gone()
+    expect(line()).toBeNull()
+    expect(document.activeElement).toBe(screen.getByTestId('pc-id-copy'))
+    connection(true)
+    expect(line()).not.toBeNull()
+  })
+
+  it('a page without a state keeps its one line of text', async () => {
+    daemon.listed = null as never
+    usePeerStore.setState({ state: null })
+    await gone()
+    render(<PcConnectionTab />)
+    expect(screen.getByTestId('settings-pc-connection').textContent).toBe(en.peers.loading)
+  })
+
+  it.each([
+    ['Edit', async () => {
+      await click(screen.getByTestId('pc-more'))
+      await click(document.querySelector<HTMLElement>('[data-pc-menu-item="edit"]')!)
+      type(screen.getByTestId('pc-edit-name'), 'kitchen')
+    }, 'pc-edit-save'],
+    ['a new key', () => click(screen.getByTestId('pc-new-key')), 'pc-new-key-confirm'],
+    ['a new key asked for at the line of the block', async () => {
+      push(page({ state: 'key_unreadable' }))
+      await click(wayOut()!)
+    }, 'pc-new-key-confirm'],
+    ['a phone that asks', () => click(screen.getByTestId('phone-knock-add')), 'phone-add-submit'],
+  ] as const)('an open dialog stays, says that the daemon cannot be reached and sends nothing: %s', async (_name, open, main) => {
+    await mount(linked())
+    await open()
+    await gone()
+    expect(screen.getByTestId('dialog-blocked').textContent).toBe(en.connection.head)
+    expect(isOff(screen.getByTestId(main))).toBe(true)
+    connection(true)
+    expect(screen.queryByTestId('dialog-blocked')).toBeNull()
+    expect(isOff(screen.getByTestId(main))).toBe(false)
+  })
+
+  it('the Edit dialog says no way in use, and no last time', async () => {
+    await mount(linked())
+    await click(screen.getByTestId('pc-more'))
+    await click(document.querySelector<HTMLElement>('[data-pc-menu-item="edit"]')!)
+    expect(screen.getByTestId('pc-edit-route')).toBeTruthy()
+    await gone()
+    expect(screen.getByTestId('pc-edit-state').textContent).toBe(en.pcLink.stateDisconnected)
+    expect(screen.queryByTestId('pc-edit-route')).toBeNull()
+    expect(screen.queryByTestId('pc-edit-address-in-use')).toBeNull()
+  })
+
+  it('Add PC, waiting for the new PC: it does not say that this one did not answer, and adding cannot be cancelled', async () => {
+    const id = '9'.repeat(64)
+    daemon.answers['peer.add'] = () => ({ outcome: 'applied', request: null, message: 'm', entry: 'e1' })
+    await mount(page())
+    await click(screen.getByTestId('pc-add'))
+    type(screen.getByTestId('pc-add-id'), id)
+    await click(screen.getByTestId('pc-add-submit'))
+    expect(screen.getByTestId('pc-add-connecting')).toBeTruthy()
+    await gone()
+    expect(screen.getByTestId('dialog-blocked').textContent).toBe(en.connection.head)
+    expect(isOff(screen.getByTestId('pc-add-cancel'))).toBe(true)
+    await advance(CONNECT_WAIT_MS)
+    expect(screen.queryByTestId('pc-add-no-response')).toBeNull()
+    connection(true)
+    await advance(CONNECT_WAIT_MS)
+    expect(screen.getByTestId('pc-add-no-response')).toBeTruthy()
   })
 })
 

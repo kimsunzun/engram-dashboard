@@ -327,7 +327,7 @@ function MethodsSection({ methods }: { methods: PhoneLinkMethods }) {
   )
 }
 
-/** The other PCs of the PC in use, read from it; what was read stays while the connection is down. */
+/** The other PCs of the PC in use, read from it; what was read stays while the connection is down, none of them connected (`peerStore.ts`). */
 function PcsOfThePc({ pc, page }: { pc: PhoneLinkPc; page: RefObject<HTMLElement | null> }) {
   const state = usePeerStore(s => s.state)
   const readFailed = usePeerStore(s => s.readFailed)

@@ -68,7 +68,7 @@ pub(crate) struct FakeState {
     pub(crate) online: HashMap<PeerId, Online>,
     /// Directory copies, per PC (none = unknown).
     pub(crate) agents: HashMap<PeerId, Vec<DirAgent>>,
-    /// Last link-ups, per PC (none = never).
+    /// When each PC or phone was last linked (none = never).
     pub(crate) last_connected: HashMap<PeerId, i64>,
     /// How each PC's link runs (none = not known).
     pub(crate) paths: HashMap<PeerId, LinkPath>,

@@ -23,7 +23,8 @@ directory: string,
  */
 agents: Array<PeerStateAgent>, 
 /**
- * The last time a link with it came up (milliseconds since the Unix epoch, kept across restarts); absent = never.
+ * When it was last linked: the end of the last link, or its start while it runs and after a daemon that died with it (milliseconds since the
+ * Unix epoch, kept across restarts); absent = never.
  */
 last_connected_ms: number | null, 
 /**

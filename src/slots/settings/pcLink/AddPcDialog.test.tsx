@@ -279,7 +279,7 @@ describe('waiting for the new PC', () => {
     await connecting()
     await noResponse()
     await click(screen.getByTestId('pc-add-retry'))
-    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedRedial')} ${t('pcLink.refusalNotListed')} no trusted PC has the ID`)
+    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedRedial')} ${t('pcLink.refusalNotListed')}`)
     expect(screen.getByTestId('pc-add-retry')).toBeTruthy()
   })
 
@@ -455,7 +455,7 @@ describe("the daemon's refusals", () => {
     }
     await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
     await click(screen.getByTestId('pc-add-submit'))
-    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedAdd')} ${t('pcLink.refusalLinkOff')} the peer link is off`)
+    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedAdd')} ${t('pcLink.refusalLinkOff')}`)
   })
 
   it('after a refusal the focus is on the ID field and the next press of [Add] sends again', async () => {
