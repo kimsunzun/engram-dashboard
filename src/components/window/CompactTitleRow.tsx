@@ -8,10 +8,10 @@ import type { LucideIcon } from 'lucide-react'
 import { CloseWindowButton } from '../layout/titleRow/CaptionButtons'
 import { dragProps } from '../layout/titleRow/dragRegion'
 import { MODAL_LIVE } from '../ui/modalStack'
-import { COMPACT_GLYPH, COMPACT_GLYPH_STROKE, COMPACT_INSET, COMPACT_ROW, COMPACT_TITLE_BOX, COMPACT_TITLE_TEXT, COMPACT_TOP_GAP } from './compactTitle'
+import { COMPACT_GLYPH, COMPACT_GLYPH_STROKE, COMPACT_ICON, COMPACT_INSET, COMPACT_ROW, COMPACT_TITLE_BOX, COMPACT_TITLE_TEXT, COMPACT_TOP_GAP } from './compactTitle'
 
 export function CompactTitleIcon({ icon: Icon }: { icon: LucideIcon }) {
-  return <Icon aria-hidden data-testid="compact-title-icon" size={COMPACT_GLYPH} strokeWidth={COMPACT_GLYPH_STROKE} style={ICON} />
+  return <Icon aria-hidden data-testid="compact-title-icon" size={COMPACT_GLYPH} strokeWidth={COMPACT_GLYPH_STROKE} style={COMPACT_ICON} />
 }
 
 export interface CompactTitleRowProps {
@@ -37,9 +37,6 @@ export default function CompactTitleRow({ icon, title, focused, onClose }: Compa
   )
 }
 
-// A press on the icon goes to the box or the tab it stands in: a drag area counts only when it is itself what is pressed (`dragRegion.ts`).
-const ICON: CSSProperties = { flexShrink: 0, color: 'var(--tab-text-inactive)', pointerEvents: 'none' }
-
 const ROW: CSSProperties = { ...COMPACT_ROW, display: 'flex', alignItems: 'flex-start' }
 
 const BOX: CSSProperties = {
@@ -47,5 +44,4 @@ const BOX: CSSProperties = {
   flex: '1 1 0px',
   minWidth: 0,
   margin: `${COMPACT_TOP_GAP}px 0 0 ${COMPACT_INSET}px`,
-  color: 'var(--tab-text)',
 }

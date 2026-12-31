@@ -16,6 +16,7 @@ import type { LightWindowView } from '../../src-tauri/bindings/LightWindowView'
 import { attachDaemonAtBoot } from '../api/clientFactory'
 import { LightWindowContext, useLightWindowClose } from '../components/window/lightWindow'
 import LightWindowFrame from '../components/window/LightWindowFrame'
+import { useWindowFocused, WindowFocusedContext } from '../components/window/useWindowFocused'
 import { t } from '../i18n'
 import { useLanguage } from '../i18n/react'
 import { LibraryQueryProvider } from '../slots/library/libraryQueries'
@@ -48,6 +49,7 @@ export default function LightWindowPage() {
   const [failed, setFailed] = useState(false)
   const [attached, setAttached] = useState(false)
   const { light, answer } = useLightWindowClose()
+  const focused = useWindowFocused(view?.activated)
 
   useEffect(() => installUiSettings(), [])
 
@@ -96,7 +98,9 @@ export default function LightWindowPage() {
 
   return (
     <LightWindowContext value={light}>
-      <LibraryQueryProvider>{view !== null ? kindOf(view, { attached }) : <NoKind failed={failed} />}</LibraryQueryProvider>
+      <WindowFocusedContext value={focused}>
+        <LibraryQueryProvider>{view !== null ? kindOf(view, { attached }) : <NoKind failed={failed} />}</LibraryQueryProvider>
+      </WindowFocusedContext>
     </LightWindowContext>
   )
 }

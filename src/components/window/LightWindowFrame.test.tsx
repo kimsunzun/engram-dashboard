@@ -1,28 +1,17 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { Layers } from 'lucide-react'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: async () => undefined }))
-interface Target {
-  kind: string
-  label: string
-}
-const listeners = vi.hoisted(() => new Map<string, { handler: (e: { payload: unknown }) => void; target?: Target }>())
-vi.mock('@tauri-apps/api/event', () => ({
-  listen: async (event: string, handler: (e: { payload: unknown }) => void, options?: { target?: Target }) => {
-    listeners.set(event, { handler, target: options?.target })
-    return () => listeners.delete(event)
-  },
-}))
-vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ label: 'light-1' }) }))
 vi.mock('../../api/clientFactory', () => ({ agentClient: {} }))
 
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { TITLE_ROW_HEIGHT_VAR } from '../ui/modalStack'
 import { LightWindowContext } from './lightWindow'
 import LightWindowFrame from './LightWindowFrame'
+import { WindowFocusedContext } from './useWindowFocused'
 
 const close = vi.fn()
 
@@ -44,31 +33,19 @@ const x = () => screen.getByRole('button', { name: 'Close window' })
 afterEach(() => {
   cleanup()
   close.mockReset()
-  vi.restoreAllMocks()
 })
 
 describe('LightWindowFrame', () => {
   // ADR-0599
-  it('dims its row while the window has not the focus, by the events Tauri sends this window', async () => {
-    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
-    const { unmount } = render(<Window />)
-    await act(async () => {})
+  it('dims its row while the window has not the focus', () => {
+    const at = (focused: boolean) => (
+      <WindowFocusedContext value={focused}>
+        <Window />
+      </WindowFocusedContext>
+    )
+    const view = render(at(true))
     expect(row().dataset.windowActive).toBe('true')
-    const tell = (event: string) => act(() => listeners.get(event)!.handler({ payload: null }))
-    // Tauri sends them to a target of this kind only.
-    for (const event of ['tauri://focus', 'tauri://blur']) expect(listeners.get(event)!.target).toEqual({ kind: 'Window', label: 'light-1' })
-    tell('tauri://blur')
-    expect(row().dataset.windowActive).toBe('false')
-    tell('tauri://focus')
-    expect(row().dataset.windowActive).toBe('true')
-    unmount()
-    await act(async () => {})
-    expect([...listeners.keys()]).toEqual([])
-
-    // Opened behind another window it is told nothing.
-    hasFocus.mockReturnValue(false)
-    render(<Window />)
-    await act(async () => {})
+    view.rerender(at(false))
     expect(row().dataset.windowActive).toBe('false')
   })
 

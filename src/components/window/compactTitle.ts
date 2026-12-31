@@ -1,7 +1,7 @@
 // The look of the title row of every small window: a light window (`CompactTitleRow.tsx`) and a pop-out while its row is compact (`../layout/titleRow/TitleRow.tsx`,
 //   `../layout/titleRow/CaptionButtons.tsx`, `../layout/TabBar.tsx`: the same nodes as the full row, dressed from here).
 // ★A size or a colour of that row is written here and nowhere else★. Sizes are page px. The colours are the tab row's tokens, so the row dims with them under
-//   `data-window-active="false"` (`styles/theme.css`).
+//   `data-window-active="false"` (`styles/theme.css`). The one part from elsewhere: × has the colours of the window buttons (`BUTTON_CLASS` in `CaptionButtons.tsx`).
 // ADR-0599
 
 import type { CSSProperties } from 'react'
@@ -41,6 +41,13 @@ export const COMPACT_ROW: CSSProperties = {
   userSelect: 'none',
 }
 
+export const COMPACT_ICON: CSSProperties = {
+  flexShrink: 0,
+  color: 'var(--tab-text-inactive)',
+  // A press on it goes to the box or the tab it stands in: a drag area counts only when it is itself what is pressed (`dragRegion.ts`).
+  pointerEvents: 'none',
+}
+
 export const COMPACT_TITLE_BOX: CSSProperties = {
   height: BOX_H,
   boxSizing: 'border-box',
@@ -49,9 +56,9 @@ export const COMPACT_TITLE_BOX: CSSProperties = {
   gap: ICON_GAP,
   padding: `0 ${BOX_PAD_RIGHT}px 0 ${BOX_PAD_LEFT}px`,
   whiteSpace: 'nowrap',
+  color: 'var(--tab-text)',
 }
 
-/** Without a colour: it takes the box's (`--tab-text`). */
 export const COMPACT_TITLE_TEXT: CSSProperties = {
   minWidth: 0,
   margin: 0,
@@ -73,10 +80,23 @@ export const COMPACT_TITLE_HOVER: CSSProperties = {
   pointerEvents: 'none',
 }
 
+/** From the drawn circle of × to the window's right edge. */
+const CLOSE_INSET = 6
+
 export const COMPACT_CLOSE: CSSProperties = {
+  position: 'relative',
   flexShrink: 0,
   width: BOX_H,
   height: BOX_H,
-  margin: `${COMPACT_TOP_GAP}px 6px 0 0`,
+  margin: `${COMPACT_TOP_GAP}px ${CLOSE_INSET}px 0 0`,
   borderRadius: '50%',
+}
+
+/** Lies in × and takes the press between its circle and the window's top and right edges, so the corner of the window closes it, as in the full row; × is hovered there too. */
+export const COMPACT_CLOSE_PRESS: CSSProperties = {
+  position: 'absolute',
+  top: -COMPACT_TOP_GAP,
+  right: -CLOSE_INSET,
+  bottom: 0,
+  left: 0,
 }

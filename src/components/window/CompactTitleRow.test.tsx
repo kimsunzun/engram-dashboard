@@ -128,9 +128,19 @@ describe.each(Object.keys(USERS))('the small windows\' title row: %s', name => {
     expect(close.querySelector('svg')!.getAttribute('width')).toBe('15')
     expect(close.getAttribute('aria-label')).toBe('Close window')
     const classes = close.className.split(' ')
-    expect(classes).toEqual(expect.arrayContaining(['hover:bg-[var(--caption-hover-bg)]', 'text-[color:var(--caption-fg)]', 'focus-visible:outline']))
+    expect(classes).toEqual(expect.arrayContaining(['hover:bg-[var(--caption-hover-bg)]', 'hover:text-[color:var(--text)]', 'text-[color:var(--caption-fg)]', 'focus-visible:outline']))
     expect(close.className).not.toContain('close-hover')
     expect(close.style.background).toBe('')
+  })
+
+  // The corner of a maximized window closes it. A press on the area is a press on ×, which is hovered there too, and no press on the row, which would move the window.
+  it('× also takes the press between its circle and the top and right edges of the window', async () => {
+    const { close } = await draw()
+    const area = screen.getByTestId('close-press-area')
+    expect(area.parentElement).toBe(close)
+    expect([area.style.position, close.style.position]).toEqual(['absolute', 'relative'])
+    expect([area.style.top, area.style.right, area.style.bottom, area.style.left]).toEqual([`-${close.style.marginTop}`, `-${close.style.marginRight}`, '0px', '0px'])
+    expect([area.style.pointerEvents, area.hasAttribute('data-tauri-drag-region'), close.style.overflow]).toEqual(['', false, ''])
   })
 
   // The browser presses a focused button at every Enter keydown that is not prevented; jsdom does not.
@@ -148,9 +158,9 @@ describe.each(Object.keys(USERS))('the small windows\' title row: %s', name => {
 })
 
 describe("a pop-out's compact row", () => {
-  it('closes the window by the mouse, and moves it by the bare row around ×', async () => {
+  it('closes the window by the mouse, in its corner too, and moves it by the bare row below ×', async () => {
     const { close } = await USERS["a pop-out's compact row"]()
-    fireEvent.click(close)
+    fireEvent.click(screen.getByTestId('close-press-area'))
     await act(async () => {})
     expect(invokeMock.mock.calls.filter(c => c[0] === 'window_control')).toHaveLength(1)
     expect(close.parentElement!.hasAttribute('data-tauri-drag-region')).toBe(true)

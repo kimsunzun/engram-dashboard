@@ -7,7 +7,7 @@ import { Copy, EyeOff, Minus, Square, X } from 'lucide-react'
 import { fireAndForget } from '../../../commands/dispatch'
 import { t } from '../../../i18n'
 import { MODAL_LIVE } from '../../ui/modalStack'
-import { COMPACT_CLOSE, COMPACT_GLYPH, COMPACT_GLYPH_STROKE } from '../../window/compactTitle'
+import { COMPACT_CLOSE, COMPACT_CLOSE_PRESS, COMPACT_GLYPH, COMPACT_GLYPH_STROKE } from '../../window/compactTitle'
 import { dragProps } from './dragRegion'
 import { CAPTION_BUTTON_W } from './metrics'
 import { useSnapOverlay, type SnapOverlayIpc } from './snapOverlay'
@@ -33,7 +33,7 @@ export default function CaptionButtons({ label, main, maximized, snapOverlay = f
   return (
     <div
       data-testid="caption-buttons"
-      // The small × leaves some of the row bare around it, which moves the window as the rest of the row does.
+      // The small × leaves some of the row bare below it, which moves the window as the rest of the row does.
       {...(closeOnly ? dragProps() : {})}
       style={{ display: 'flex', flex: '0 0 auto', alignSelf: 'stretch', borderBottom: closeOnly ? undefined : '1px solid var(--tab-bar-edge)' }}
     >
@@ -65,7 +65,7 @@ export default function CaptionButtons({ label, main, maximized, snapOverlay = f
   )
 }
 
-/** The × that closes this window. `compact` = the small windows' (`window/compactTitle.ts`): round, a quiet hover, and an Enter held on it is one press. */
+/** The × that closes this window. `compact` = the small windows' (`window/compactTitle.ts`): round, a quiet hover, pressed up to the window's top and right edges, and an Enter held on it is one press. */
 // ADR-0599
 export function CloseWindowButton({
   testId,
@@ -79,6 +79,7 @@ export function CloseWindowButton({
   return (
     <CaptionButton testId={testId} name={t('window.captionClose')} closesWindow compact={compact} onPress={onPress}>
       <X aria-hidden size={compact ? COMPACT_GLYPH : GLYPH} strokeWidth={compact ? COMPACT_GLYPH_STROKE : GLYPH_STROKE} />
+      {compact && <span aria-hidden data-testid="close-press-area" style={COMPACT_CLOSE_PRESS} />}
     </CaptionButton>
   )
 }
@@ -132,9 +133,9 @@ const GLYPH = 14
 const GLYPH_BOX = 12
 const GLYPH_STROKE = 1.5
 
-// ★Keep class names as whole strings★ — Tailwind scans source text, so joined fragments generate no classes. No color · hover background in inline style — inline beats the hover class and the hover disappears. The focus border is drawn inside (the rightmost button touches the window edge and an outer border is clipped). `data-snap-hover` hover is on the maximize button only.
+// ★Keep class names as whole strings★ — Tailwind scans source text, so joined fragments generate no classes. No color · hover background in inline style — inline beats the hover class and the hover disappears. The focus border is drawn inside (the rightmost button touches the window edge and an outer border is clipped). `data-snap-hover` hover is on the maximize button only. A hovered glyph takes `--text`: the dimmed `--caption-fg` of a window without the focus does not reach 3:1 on the hover fill (`styles/contrast.test.ts`).
 const BUTTON_CLASS =
-  'bg-transparent text-[color:var(--caption-fg)] hover:bg-[var(--caption-hover-bg)] data-[snap-hover=true]:bg-[var(--caption-hover-bg)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent focus-visible:-outline-offset-2'
+  'bg-transparent text-[color:var(--caption-fg)] hover:bg-[var(--caption-hover-bg)] hover:text-[color:var(--text)] data-[snap-hover=true]:bg-[var(--caption-hover-bg)] data-[snap-hover=true]:text-[color:var(--text)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent focus-visible:-outline-offset-2'
 const DANGER_CLASS =
   'bg-transparent text-[color:var(--caption-fg)] hover:bg-[var(--caption-close-hover-bg)] hover:text-[color:var(--caption-close-hover-fg)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent focus-visible:-outline-offset-2'
 

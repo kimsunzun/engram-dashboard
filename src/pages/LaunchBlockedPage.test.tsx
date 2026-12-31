@@ -102,7 +102,7 @@ const ATTACHED_VIEW: PresetGetOk = {
 }
 
 /** What the shell says the window is. */
-const LIGHT_VIEW = { key: { kind: 'launch-blocked', agent: AGENT }, name: 'reviewer', closing: null }
+const LIGHT_VIEW = { key: { kind: 'launch-blocked', agent: AGENT }, name: 'reviewer', closing: null, activated: true }
 
 function emitTo(label: string, payload: unknown, event = 'launch-blocked:updated'): void {
   for (const l of shell.listeners.filter(l => l.event === event && (l.target === undefined || l.target === label))) {

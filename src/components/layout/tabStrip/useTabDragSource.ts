@@ -308,7 +308,7 @@ function plan(
     chrome: scaled(chromeOf(o.canvas?.() ?? null, viewport), zoom),
     single,
   })
-  // W1 of `dragGrab` = the single-tab head width in the new window's tab bar: the popout tab bar is the whole inner width, its row starts `TAB_STRIP_INSET` in, and `+` has the same width as here (no other chrome left/right of the tab bar — `PopoutPage` · [untested] TRD §9-2 · M2 measures it). A maximized single-tab popout uses the restored window width (TRD §3-5).
+  // W1 of `dragGrab` = the single-tab head width in the new window's tab bar: the popout tab bar is the whole inner width, its row starts `TAB_STRIP_INSET` in, and `+` has the same width as here (no other chrome left/right of the tab bar — `PopoutPage` · [untested] TRD §9-2 · M2 measures it). A window that gets the compact row has neither that inset nor `+`: a title's own width is W1 there (`compact`), and for a tab dragged out of a full row this is an estimate. A maximized single-tab popout uses the restored window width (TRD §3-5).
   const newWidth = sizes.size !== null ? sizes.size.w : maximized && restored !== null ? restored.w : null
   const addW = o.add.current?.getBoundingClientRect().width ?? 0
   // `TAB_STRIP_INSET` and `addW` are page px, so the new width is taken to page px first.

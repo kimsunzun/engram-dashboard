@@ -279,6 +279,16 @@ describe('TitleRow — settings button', () => {
     expect(gear().className.split(' ')).toContain('text-[color:var(--caption-fg)]')
     expect([gear().style.color, gear().style.background]).toEqual(['', ''])
   })
+
+  // `contrast.test.ts`: the glyph dimmed for a window that is not in front is under 3:1 on the hover fill.
+  it('a hovered button that fills quietly shows its glyph undimmed: settings, minimize, maximize, hide all', () => {
+    renderRow()
+    const buttons = [gear(), ...(['caption-minimize', 'caption-maximize', 'caption-close'] as const).map(button)]
+    for (const b of buttons) {
+      expect(b.className.split(' '), b.title).toEqual(expect.arrayContaining(['hover:bg-[var(--caption-hover-bg)]', 'hover:text-[color:var(--text)]']))
+    }
+    expect(button('caption-maximize').className.split(' ')).toContain('data-[snap-hover=true]:text-[color:var(--text)]')
+  })
 })
 
 describe('TitleRow — window buttons', () => {

@@ -13,4 +13,9 @@ name: string,
 /**
  * A close asked before the page listened for [`EVT_LIGHT_CLOSE`].
  */
-closing: CloseAsk | null, };
+closing: CloseAsk | null, 
+/**
+ * Whether the window comes up with the focus: a person asked for it ([`Asker::focus`]). One that comes up without it is sent no focus event, so its page
+ * has to read that here.
+ */
+activated: boolean, };

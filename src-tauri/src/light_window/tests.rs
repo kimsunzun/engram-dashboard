@@ -95,11 +95,28 @@ fn the_view_goes_to_the_page_as_a_kind_and_its_agent() {
         key: key("a"),
         name: "reviewer".into(),
         closing: Some(CloseAsk { ask: 3 }),
+        activated: true,
     };
     assert_eq!(
         serde_json::to_value(view).unwrap(),
-        serde_json::json!({ "key": { "kind": "launch-blocked", "agent": "a" }, "name": "reviewer", "closing": { "ask": 3 } })
+        serde_json::json!({ "key": { "kind": "launch-blocked", "agent": "a" }, "name": "reviewer", "closing": { "ask": 3 }, "activated": true })
     );
+}
+
+// ADR-0599: the page dims the title row of a window that comes up without the focus.
+#[test]
+fn the_view_says_whether_the_window_comes_up_with_the_focus() {
+    let w = world();
+    let activated = |label: &str| w.windows.view_of(label).unwrap().activated;
+    w.show("a", &person_in("main")).unwrap();
+    assert!(activated(&w.last_label()));
+    w.show("b", &Asker::default()).unwrap();
+    let asked_by_llm = w.last_label();
+    assert!(!activated(&asked_by_llm));
+    w.show("b", &Asker::default()).unwrap();
+    assert!(!activated(&asked_by_llm));
+    w.show("b", &person_in("main")).unwrap();
+    assert!(activated(&asked_by_llm));
 }
 
 // ADR-0591 decision 6

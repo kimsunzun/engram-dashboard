@@ -23,7 +23,7 @@ export interface SourceWindow {
   /** Work area of that window's monitor (`screen.availWidth` · `availHeight` — the limit of the outer size). */
   work: SizeCss
   /**
-   * Chrome of the new window = viewport − tab canvas — the source's own, since the title row is as high maximized as it is in normal state.
+   * Chrome of the new window = viewport − tab canvas — the source's own, since the title row is as high maximized as it is in normal state. A tab whose new window gets the compact row (ADR-0599) finds 8 px less chrome there than counted here.
    */
   chrome: SizeCss
   /** A single-tab popout — that window is moved without a new window (Q34). */
@@ -88,9 +88,9 @@ export interface GrabInput {
 }
 
 /**
- * The point where the cursor will be in the new window viewport (`DropTo.new_window.grab` · Chrome `GetTabOffsetForDetachedWindow`) = (tab bar left + r × W1, pressed y) — r = the width ratio of the pressed point inside the head, W1 = the single-tab head width in the new window's tab bar (a title is as wide there as here). A non-maximized single-tab popout is the pressed point as is (already the first tab, W1 = current head width — the shell `Reuse` moves the window by the drag amount · Q34).
+ * The point where the cursor will be in the new window viewport (`DropTo.new_window.grab` · Chrome `GetTabOffsetForDetachedWindow`) = (tab bar left + r × W1, pressed y; into a lower row `toCompact` scales that y) — r = the width ratio of the pressed point inside the head, W1 = the single-tab head width in the new window's tab bar (a title is as wide there as here). A non-maximized single-tab popout is the pressed point as is (already the first tab, W1 = current head width — the shell `Reuse` moves the window by the drag amount · Q34).
  */
-// The new window's tab bar left · vertical position is taken as the source tab bar's — the new window is a popout, so with main as source that chrome may differ ([untested]; if off the new window comes up shifted from the cursor by that amount).
+// The new window's tab bar left is taken as the source tab bar's (a compact row's stands 7 px further left, and its title may be narrower than W1), and so is its vertical position unless `toCompact` — the new window is a popout, so with main as source that chrome may differ ([untested]; if off the new window comes up shifted from the cursor by that amount).
 export function dragGrab(g: GrabInput): PointCss {
   if (g.single && !g.maximized) return { x: g.pressed.x, y: g.pressed.y }
   const width = g.head.x1 - g.head.x0

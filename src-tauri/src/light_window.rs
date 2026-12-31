@@ -162,6 +162,10 @@ pub struct LightWindowView {
     pub name: String,
     /// A close asked before the page listened for [`EVT_LIGHT_CLOSE`].
     pub closing: Option<CloseAsk>,
+    /// Whether the window comes up with the focus: a person asked for it ([`Asker::focus`]). One that comes up without it is sent no focus event, so its page
+    /// has to read that here.
+    // ADR-0599
+    pub activated: bool,
 }
 
 /// How a show ended.
@@ -251,6 +255,8 @@ struct Entry {
     zoom_level: i8,
     /// The close the page is waiting to settle.
     closing: Option<u64>,
+    /// [`LightWindowView::activated`].
+    activated: bool,
 }
 
 #[derive(Default)]
@@ -327,6 +333,7 @@ impl LightWindows {
             key: key.clone(),
             name: entry.name.clone(),
             closing: entry.closing.map(|ask| CloseAsk { ask }),
+            activated: entry.activated,
         })
     }
 
@@ -556,6 +563,16 @@ impl LightTurn<'_> {
             return false;
         };
         windows.bring_owner(&owner);
+        if focus {
+            // A page that has not loaded yet reads its view after this.
+            if let Some(entry) = sync::lock(&windows.ledger)
+                .entries
+                .values_mut()
+                .find(|entry| entry.label == label)
+            {
+                entry.activated = true;
+            }
+        }
         let ledger = Arc::clone(&windows.ledger);
         let own = label.to_owned();
         let held = Box::new(move || sync::lock(&ledger).by_label(&own).is_some());
@@ -583,6 +600,7 @@ impl LightTurn<'_> {
                     owner: owner.clone(),
                     zoom_level,
                     closing: None,
+                    activated: asker.focus,
                 },
             );
             label

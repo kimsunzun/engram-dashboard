@@ -14,7 +14,7 @@ import { TITLE_ROW_HEIGHT_VAR } from '../ui/modalStack'
 import { COMPACT_ROW_H } from './compactTitle'
 import CompactTitleRow from './CompactTitleRow'
 import { LightWindowContext } from './lightWindow'
-import { useWindowFocused } from './useWindowFocused'
+import { WindowFocusedContext } from './useWindowFocused'
 
 export interface LightWindowFrameProps {
   /** The kind's icon; `null` = the kind is not known. */
@@ -29,7 +29,7 @@ export interface LightWindowFrameProps {
 
 export default function LightWindowFrame({ icon, title, contentRef, className, children }: LightWindowFrameProps) {
   const { close } = useContext(LightWindowContext)
-  const focused = useWindowFocused()
+  const focused = useContext(WindowFocusedContext)
 
   // A layout effect: a content that takes the focus as it appears has done so by now, and no focus-entry trigger is registered yet.
   useLayoutEffect(() => {

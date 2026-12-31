@@ -35,7 +35,7 @@ export default function SettingsButton({ keybindings }: { keybindings?: Keybindi
 }
 
 // The colours and glyph size of the window buttons beside it (`CaptionButtons`), which dim with an inactive window.
-const LOOK = 'text-[color:var(--caption-fg)] hover:bg-[var(--caption-hover-bg)] [&>svg]:size-3.5'
+const LOOK = 'text-[color:var(--caption-fg)] hover:bg-[var(--caption-hover-bg)] hover:text-[color:var(--text)] [&>svg]:size-3.5'
 
 const CELL: CSSProperties = {
   flex: `0 0 ${SETTINGS_W}px`,

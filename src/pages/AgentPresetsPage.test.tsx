@@ -110,7 +110,7 @@ beforeEach(() => {
   __resetRegistryForTest()
   resetLibraryViewStoreForTest()
   Element.prototype.scrollIntoView = vi.fn()
-  lightView = { key: { kind: 'agent-presets', agent: AGENT }, name: 'reviewer', closing: null }
+  lightView = { key: { kind: 'agent-presets', agent: AGENT }, name: 'reviewer', closing: null, activated: true }
   firstPaint.mockReset()
   daemon.attach.mockReset()
   daemon.attach.mockImplementation(async () => {})
@@ -169,8 +169,28 @@ describe('AgentPresetsPage (ADR-0591)', () => {
     expect(daemon.busCommand.mock.calls.filter(([name]) => name === 'agent.presets')).toEqual([['agent.presets', { target: AGENT }]])
   })
 
+  // ADR-0599: the first row stands before the shell has said what the window is; nothing that is told by then may be lost with it.
+  it('dims its title row when an LLM opened the window without the focus, and not when the focus came before the view was read', async () => {
+    const dimmed = () => screen.getByTestId('light-title-row').dataset.windowActive === 'false'
+    lightView = { ...(lightView as object), activated: false }
+    await mount()
+    expect(dimmed()).toBe(true)
+    cleanup()
+
+    let read: (view: unknown) => void = () => {}
+    const plain = shell.invoke.getMockImplementation()!
+    shell.invoke.mockImplementation((cmd, args) => (cmd === 'light_window_view' ? new Promise(resolve => (read = resolve)) : plain(cmd, args)))
+    await mount()
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Engram')
+    act(() => shell.listeners.filter(l => l.event === 'tauri://focus').forEach(l => l.handler({ payload: null })))
+    await act(async () => read(lightView))
+    await advance()
+    expect(title()).toBe('Presets - reviewer')
+    expect(dimmed()).toBe(false)
+  })
+
   it('names an agent the shell does not know as its tab does, and follows a rename (a re-fetch cause of the preset slot)', async () => {
-    lightView = { key: { kind: 'agent-presets', agent: AGENT }, name: '', closing: null }
+    lightView = { key: { kind: 'agent-presets', agent: AGENT }, name: '', closing: null, activated: true }
     let attached: () => void = () => {}
     daemon.attach.mockImplementation(() => new Promise<void>(resolve => (attached = resolve)))
     await mount()
