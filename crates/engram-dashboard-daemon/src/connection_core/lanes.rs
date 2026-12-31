@@ -140,6 +140,14 @@ pub(crate) fn dispatch_order(cmd: &AgentCommand) -> DispatchOrder {
         // The last language sent wins — in the lane so two in a row keep their order. No await.
         | AgentCommand::SetUiLanguage { .. }
         // A peer subscription is a full replacement too: the last must win. No await.
-        | AgentCommand::PeerSubscribe { .. } => DispatchOrder::InOrder,
+        | AgentCommand::PeerSubscribe { .. }
+        // ADR-0603: a terminal's open, start and close take their place in its line here, in arrival order, and then run and answer off the
+        //   lane by themselves (`ConnectionCore::in_its_turn`). `Detached` would take the place later, in any order.
+        | AgentCommand::OpenTerminal { .. }
+        | AgentCommand::StartTerminal { .. }
+        | AgentCommand::CloseTerminal { .. }
+        // Runs off the lane the same way.
+        | AgentCommand::TerminalsBusy { .. }
+        | AgentCommand::ListTerminals { .. } => DispatchOrder::InOrder,
     }
 }

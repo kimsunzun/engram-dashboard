@@ -3,7 +3,7 @@ use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
 use engram_dashboard_agent::backend::stand_in::StandInHarnesses;
-use engram_dashboard_agent::commands::{blank_program_refusal, MISSING_HARNESS};
+use engram_dashboard_agent::commands::MISSING_HARNESS;
 use engram_dashboard_agent::failure::AgentFailureKind as CoreFailureKind;
 use engram_dashboard_agent::harness_lookup::{
     door_ids, HarnessHandle, HarnessListing, HarnessUnavailable,
@@ -82,7 +82,9 @@ fn production_source() -> &'static str {
             ("replies", include_str!("replies.rs")),
             ("session", include_str!("session.rs")),
             ("stop", include_str!("stop.rs")),
+            ("stream_owner", include_str!("stream_owner.rs")),
             ("subscribe", include_str!("subscribe.rs")),
+            ("terminals", include_str!("terminals.rs")),
             ("usage", include_str!("usage.rs")),
             ("wire", include_str!("wire.rs")),
         ];
@@ -160,6 +162,10 @@ fn only_kill_jumps_the_queue_when_it_is_saturated() {
         AgentCommand::UsageSubscribe { vendors: vec![] },
         AgentCommand::RefreshUsageLimits {
             vendor: WireBackendKind::Codex,
+            request_id: rid(),
+        },
+        AgentCommand::CloseTerminal {
+            id: agent_id,
             request_id: rid(),
         },
     ];
@@ -266,6 +272,22 @@ fn only_the_activations_and_the_usage_refresh_leave_the_arrival_queue() {
         // A usage subscription — a full replacement, so the last must win.
         AgentCommand::UsageSubscribe {
             vendors: vec![WireBackendKind::Claude],
+        },
+        // ADR-0603: the place in the terminal's line is taken in the lane.
+        AgentCommand::OpenTerminal {
+            id: agent_id,
+            shell: engram_dashboard_protocol::ShellKind::Cmd,
+            cwd: None,
+            request_id: rid(),
+        },
+        AgentCommand::StartTerminal {
+            id: agent_id,
+            after_epoch: None,
+            request_id: rid(),
+        },
+        AgentCommand::CloseTerminal {
+            id: agent_id,
+            request_id: rid(),
         },
     ];
     for cmd in &in_order {
@@ -388,6 +410,7 @@ fn the_default_preset_check_runs_on_the_blocking_pool() {
 const REPLAY_ROOM: usize = 4_096 + 512;
 
 /// The output plane is not mocked — it flows to the real frame outlet (conn_tx), riding the same single-writer queue as control so FIFO order is observable.
+#[derive(Clone)]
 struct MockOutboundSink {
     events: Arc<StdMutex<Vec<AgentEvent>>>,
     conn_tx: crate::test_doubles::FrameTx,
@@ -431,6 +454,9 @@ impl OutboundSink for MockOutboundSink {
         )));
         let flag = sink.replay_dropped_flag();
         (sink, flag)
+    }
+    fn for_later(&self) -> Arc<dyn OutboundSink> {
+        Arc::new(self.clone())
     }
 }
 
@@ -667,10 +693,12 @@ fn test_core_on_stores(
     let control_registry = Arc::new(ControlRegistry::new());
     let size_notice = PhoneSizeNotice::new(
         Arc::new(engram_dashboard_transport::SystemClock),
-        Box::new(|| None),
+        Box::new(Vec::new),
     );
+    let terminals = crate::test_doubles::fake_terminals(&Arc::default(), fanout.clone());
     let core = ConnectionCore::new(
         manager,
+        terminals,
         multiview,
         fanout,
         control_registry,
@@ -680,6 +708,7 @@ fn test_core_on_stores(
         locals,
         crate::usage_service::fakes::idle_service(),
         PeerStateHub::new(),
+        PhoneViews::default(),
         size_notice,
         shutdown_tx,
         Arc::default(),
@@ -967,6 +996,9 @@ async fn subscribe_closes_the_connection_when_replay_complete_cannot_be_queued()
         fn make_output_sink(&self) -> (Arc<dyn OutputSink>, Arc<AtomicBool>) {
             self.0.make_output_sink()
         }
+        fn for_later(&self) -> Arc<dyn OutboundSink> {
+            unreachable!("a subscription is answered in the lane")
+        }
     }
 
     let (core, _rx) = test_core();
@@ -1083,6 +1115,9 @@ fn refuse_subscribe_survives_full_queue() {
             Err(SinkError)
         }
         fn make_output_sink(&self) -> (Arc<dyn OutputSink>, Arc<AtomicBool>) {
+            unreachable!("this test runs only the enqueue")
+        }
+        fn for_later(&self) -> Arc<dyn OutboundSink> {
             unreachable!("this test runs only the enqueue")
         }
     }
@@ -3075,7 +3110,6 @@ async fn list_commands_merges_the_daemons_own_names_and_wins_on_a_clash() {
                     "agent.move",
                     "agent.new",
                     "agent.newAgentPreset",
-                    "agent.newProgram",
                     "agent.noticesShown",
                     "agent.presets",
                     "agent.rename",
@@ -3998,40 +4032,6 @@ async fn create_profile_attaches_the_new_agent_preset() {
     assert!(!created[0].default_preset);
     let attached: Vec<&str> = created[0].presets.iter().map(|p| p.path.as_str()).collect();
     assert_eq!(attached, ["library/P.yaml"]);
-}
-
-// A Program profile from the tree's create menu gets no preset from the setting, as on every other creation route.
-#[tokio::test]
-async fn create_profile_attaches_no_preset_to_a_program() {
-    let (core, _rx) = test_core();
-    core.manager
-        .try_set_new_agent_preset(engram_dashboard_agent::profile::NewAgentPreset::Path(
-            "library/P.yaml".into(),
-        ))
-        .unwrap();
-    let (tx, _rx2) = crate::test_doubles::frame_channel(16);
-    let mock = MockOutboundSink::new(tx);
-    let session = ConnectionSession::new(1);
-    core.dispatch(
-        AgentCommand::CreateProfile {
-            name: "p".into(),
-            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
-            env: vec![],
-            auto_restore: false,
-            launch: Some(WireSpawnCommand::Program {
-                program: "cmd.exe".into(),
-                args: vec![],
-            }),
-            request_id: rid(),
-        },
-        &session,
-        &mock,
-    )
-    .await;
-    let created = core.manager.agent_snapshots();
-    assert_eq!(created.len(), 1);
-    assert!(!created[0].default_preset);
-    assert!(created[0].presets.is_empty(), "{:?}", created[0].presets);
 }
 
 // FIX 5 · ADR-0520 decision 6: the tree's create menu asks the launch-material source too — the setting unset, a new
@@ -6911,113 +6911,103 @@ mod launch_replies {
         );
     }
 
-    /// `SpawnByCwd` carries the launch shape as sent into the stored profile: a harness with its extra arguments, and a
-    /// program by its kind (no registry lookup) — the row left by a block after the add shows what the start ran with.
+    /// `SpawnByCwd` carries the launch as sent into the stored profile, its extra arguments too — the row left by a block after the add shows
+    /// what the start ran with.
     // ADR-0441
     #[tokio::test]
-    async fn a_ws_spawn_by_cwd_carries_extra_args_and_programs_into_the_stored_launch() {
-        for (launch, stored) in [
-            (
-                WireSpawnCommand::Harness {
+    async fn a_ws_spawn_by_cwd_carries_extra_args_into_the_stored_launch() {
+        let (core, _fanout) = test_core_with_kits(Arc::new(BlocksAfterTheAdd {
+            blocked: blocked(),
+            passed_once: StdMutex::default(),
+        }));
+        // The registry lists the built-in ids' terminal mode (the built-in plugin's); the native port alone lists chat only.
+        let core = core.with_harnesses(Arc::new(crate::TestServerHarnesses));
+        let events = dispatch_events(
+            &core,
+            AgentCommand::SpawnByCwd {
+                cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+                launch: Some(WireSpawnCommand::Harness {
                     harness: " Codex ".into(),
                     mode: Some(WireAgentOutputFormat::Terminal),
                     extra_args: vec!["--foo".into(), "bar baz".into()],
-                },
-                CoreSpawnCommand::harness(
-                    "codex",
-                    CoreAgentOutputFormat::Terminal,
-                    vec!["--foo".into(), "bar baz".into()],
-                ),
+                }),
+                request_id: rid(),
+                delivery: SpawnDelivery::Withheld,
+            },
+        )
+        .await;
+        assert!(
+            matches!(
+                events.as_slice(),
+                [AgentEvent::Error {
+                    created_agent_id: Some(_),
+                    ..
+                }]
             ),
-            (
-                WireSpawnCommand::Program {
-                    program: "cmd.exe".into(),
-                    args: vec!["/k".into(), "echo hi".into()],
-                },
-                CoreSpawnCommand::program("cmd.exe", vec!["/k".into(), "echo hi".into()]),
-            ),
-        ] {
-            let (core, _fanout) = test_core_with_kits(Arc::new(BlocksAfterTheAdd {
-                blocked: blocked(),
-                passed_once: StdMutex::default(),
-            }));
-            // The registry lists the built-in ids' terminal mode (the built-in plugin's); the native port alone lists chat only.
-            let core = core.with_harnesses(Arc::new(crate::TestServerHarnesses));
-            let events = dispatch_events(
-                &core,
-                AgentCommand::SpawnByCwd {
-                    cwd: std::env::temp_dir().to_string_lossy().into_owned(),
-                    launch: Some(launch),
-                    request_id: rid(),
-                    delivery: SpawnDelivery::Withheld,
-                },
+            "{events:?}"
+        );
+        let rows = core.manager.agent_snapshots();
+        let [row] = rows.as_slice() else {
+            panic!("one registered row expected: {rows:?}");
+        };
+        assert_eq!(
+            row.command,
+            CoreSpawnCommand::harness(
+                "codex",
+                CoreAgentOutputFormat::Terminal,
+                vec!["--foo".into(), "bar baz".into()],
             )
-            .await;
-            assert!(
-                matches!(
-                    events.as_slice(),
-                    [AgentEvent::Error {
-                        created_agent_id: Some(_),
-                        ..
-                    }]
-                ),
-                "{stored:?}: {events:?}"
-            );
-            let rows = core.manager.agent_snapshots();
-            let [row] = rows.as_slice() else {
-                panic!("one registered row expected: {rows:?}");
-            };
-            assert_eq!(row.command, stored);
-            assert!(core.manager.list_agents().is_empty(), "nothing started");
-        }
+        );
+        assert!(core.manager.list_agents().is_empty(), "nothing started");
     }
 
-    /// A blank program is refused at both creation packets like `agent.newProgram` refuses it — nothing stored.
-    // ADR-0441
+    /// A plain program is refused at both create packets, before anything is asked or stored: a shell is a terminal.
+    // ADR-0603
     #[tokio::test]
-    async fn a_ws_blank_program_is_refused_at_both_creation_packets() {
+    async fn a_ws_plain_program_is_refused_at_both_create_packets() {
         for door in ["SpawnByCwd", "CreateProfile"] {
-            let (core, _fanout) = test_core_with_kits(Arc::new(BlocksAfterTheAdd {
-                blocked: blocked(),
-                passed_once: StdMutex::default(),
-            }));
+            let (core, fanout) = test_core_recording();
             let launch = Some(WireSpawnCommand::Program {
-                program: "  ".into(),
+                program: "cmd.exe".into(),
                 args: vec![],
             });
-            let command = match door {
-                "SpawnByCwd" => AgentCommand::SpawnByCwd {
-                    cwd: std::env::temp_dir().to_string_lossy().into_owned(),
-                    launch,
-                    request_id: rid(),
-                    delivery: SpawnDelivery::Withheld,
-                },
-                _ => AgentCommand::CreateProfile {
-                    name: "p".into(),
-                    cwd: std::env::temp_dir().to_string_lossy().into_owned(),
-                    env: vec![],
-                    auto_restore: false,
-                    launch,
-                    request_id: rid(),
-                },
-            };
-            let tail = if door == "SpawnByCwd" {
-                "Not spawned."
-            } else {
-                "Not created."
+            let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+            let (command, tail) = match door {
+                "SpawnByCwd" => (
+                    AgentCommand::SpawnByCwd {
+                        cwd,
+                        launch,
+                        request_id: rid(),
+                        delivery: SpawnDelivery::Withheld,
+                    },
+                    "Not spawned.",
+                ),
+                _ => (
+                    AgentCommand::CreateProfile {
+                        name: "p".into(),
+                        cwd,
+                        env: vec![],
+                        auto_restore: false,
+                        launch,
+                        request_id: rid(),
+                    },
+                    "Not created.",
+                ),
             };
             match dispatch_events(&core, command).await.as_slice() {
-                [AgentEvent::Error { message, .. }] => assert_eq!(
-                    message.as_str(),
-                    format!("{} {tail}", blank_program_refusal("  ").expect("blank")),
-                    "{door}"
+                [AgentEvent::Error {
+                    request_id: Some(_),
+                    message,
+                    ..
+                }] => assert!(
+                    message.contains("terminal") && message.ends_with(tail),
+                    "{door}: {message}"
                 ),
                 other => panic!("{door}: one Error expected: {other:?}"),
             }
-            assert!(
-                core.manager.agent_snapshots().is_empty(),
-                "{door}: nothing stored"
-            );
+            assert!(core.manager.agent_snapshots().is_empty(), "{door}");
+            assert!(core.manager.list_agents().is_empty(), "{door}");
+            assert!(fanout.texts().is_empty(), "{door}: {:?}", fanout.texts());
         }
     }
 

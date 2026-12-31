@@ -13,29 +13,30 @@ use engram_dashboard_agent::commands::{
     AgentDuplicateOk, AgentInterruptArgs, AgentInterruptOk, AgentLaunchBlocksArgs,
     AgentLaunchBlocksOk, AgentListArgs, AgentListOk, AgentListQueuedInputsArgs,
     AgentListQueuedInputsOk, AgentMoveArgs, AgentMoveOk, AgentNewAgentPresetArgs,
-    AgentNewAgentPresetOk, AgentNewArgs, AgentNewOk, AgentNewProgramArgs, AgentNewProgramOk,
-    AgentNoticesShownArgs, AgentNoticesShownOk, AgentPresetsArgs, AgentPresetsOk, AgentRenameArgs,
-    AgentRenameOk, AgentReorderPresetsArgs, AgentReorderPresetsOk, AgentResolveArgs,
-    AgentResolveOk, AgentRosterSummaryArgs, AgentRosterSummaryOk, AgentSetNewAgentPresetArgs,
-    AgentSetNewAgentPresetOk, AgentSetWorkspaceArgs, AgentSetWorkspaceOk, AgentSpawnArgs,
-    AgentSpawnOk, HarnessListArgs, HarnessListOk, LibraryAddMountArgs, LibraryAddMountOk,
-    LibraryCopyArgs, LibraryCopyOk, LibraryDeleteArgs, LibraryDeleteOk, LibraryDeletePlanArgs,
-    LibraryDeletePlanOk, LibraryEmptyTrashArgs, LibraryEmptyTrashOk, LibraryFoldersArgs,
-    LibraryFoldersOk, LibraryListArgs, LibraryListOk, LibraryListTrashArgs, LibraryListTrashOk,
-    LibraryMoveArgs, LibraryMoveOk, LibraryNewFileArgs, LibraryNewFileOk, LibraryNewFolderArgs,
-    LibraryNewFolderOk, LibraryReadArgs, LibraryReadOk, LibraryReferenceGraphArgs,
-    LibraryReferenceGraphOk, LibraryRefreshArgs, LibraryRefreshOk, LibraryRelinkArgs,
-    LibraryRelinkOk, LibraryRelocateMountArgs, LibraryRelocateMountOk, LibraryRemoveMountArgs,
-    LibraryRemoveMountOk, LibraryRenameArgs, LibraryRenameMountArgs, LibraryRenameMountOk,
-    LibraryRenameOk, LibraryRestoreArgs, LibraryRestoreDefaultArgs, LibraryRestoreDefaultOk,
+    AgentNewAgentPresetOk, AgentNewArgs, AgentNewOk, AgentNoticesShownArgs, AgentNoticesShownOk,
+    AgentPresetsArgs, AgentPresetsOk, AgentRenameArgs, AgentRenameOk, AgentReorderPresetsArgs,
+    AgentReorderPresetsOk, AgentResolveArgs, AgentResolveOk, AgentRosterSummaryArgs,
+    AgentRosterSummaryOk, AgentSetNewAgentPresetArgs, AgentSetNewAgentPresetOk,
+    AgentSetWorkspaceArgs, AgentSetWorkspaceOk, AgentSpawnArgs, AgentSpawnOk, HarnessListArgs,
+    HarnessListOk, LibraryAddMountArgs, LibraryAddMountOk, LibraryCopyArgs, LibraryCopyOk,
+    LibraryDeleteArgs, LibraryDeleteOk, LibraryDeletePlanArgs, LibraryDeletePlanOk,
+    LibraryEmptyTrashArgs, LibraryEmptyTrashOk, LibraryFoldersArgs, LibraryFoldersOk,
+    LibraryListArgs, LibraryListOk, LibraryListTrashArgs, LibraryListTrashOk, LibraryMoveArgs,
+    LibraryMoveOk, LibraryNewFileArgs, LibraryNewFileOk, LibraryNewFolderArgs, LibraryNewFolderOk,
+    LibraryReadArgs, LibraryReadOk, LibraryReferenceGraphArgs, LibraryReferenceGraphOk,
+    LibraryRefreshArgs, LibraryRefreshOk, LibraryRelinkArgs, LibraryRelinkOk,
+    LibraryRelocateMountArgs, LibraryRelocateMountOk, LibraryRemoveMountArgs, LibraryRemoveMountOk,
+    LibraryRenameArgs, LibraryRenameMountArgs, LibraryRenameMountOk, LibraryRenameOk,
+    LibraryRestoreArgs, LibraryRestoreDefaultArgs, LibraryRestoreDefaultOk,
     LibraryRestoreDeletedDefaultsArgs, LibraryRestoreDeletedDefaultsOk, LibraryRestoreOk,
     LibrarySkillMemberArgs, LibrarySkillMemberOk, LibrarySkillMembersArgs, LibrarySkillMembersOk,
     LibraryStatusArgs, LibraryStatusOk, PresetAddArgs, PresetAddOk, PresetCheckArgs, PresetCheckOk,
     PresetGetArgs, PresetGetOk, PresetHarnessTagsArgs, PresetHarnessTagsOk,
     PresetPreviewFolderArgs, PresetPreviewFolderOk, PresetRemoveArgs, PresetRemoveOk,
     PresetReorderArgs, PresetReorderOk, PresetSaveArgs, PresetSaveOk, PresetSetHarnessArgs,
-    PresetSetHarnessOk, RuntimeStatusArgs, RuntimeStatusOk, UsageGetArgs, UsageRefreshArgs,
-    UsageRefreshOk, UsageVendorRow, CATALOG_VERSION,
+    PresetSetHarnessOk, RuntimeStatusArgs, RuntimeStatusOk, TerminalCloseArgs, TerminalCloseOk,
+    TerminalListArgs, TerminalListOk, UsageGetArgs, UsageRefreshArgs, UsageRefreshOk,
+    UsageVendorRow, CATALOG_VERSION,
 };
 use engram_dashboard_command::{catalog_json, command_specs, CommandSpec};
 use ts_rs::TS;
@@ -186,9 +187,10 @@ fn export_typescript_bindings() {
     AgentDuplicateArgs::export_all_to(out)
         .expect("failed to export the AgentDuplicateArgs bindings");
     AgentDuplicateOk::export_all_to(out).expect("failed to export the AgentDuplicateOk bindings");
-    AgentNewProgramArgs::export_all_to(out)
-        .expect("failed to export the AgentNewProgramArgs bindings");
-    AgentNewProgramOk::export_all_to(out).expect("failed to export the AgentNewProgramOk bindings");
+    TerminalCloseArgs::export_all_to(out).expect("failed to export the TerminalCloseArgs bindings");
+    TerminalCloseOk::export_all_to(out).expect("failed to export the TerminalCloseOk bindings");
+    TerminalListArgs::export_all_to(out).expect("failed to export the TerminalListArgs bindings");
+    TerminalListOk::export_all_to(out).expect("failed to export the TerminalListOk bindings");
     AgentNoticesShownArgs::export_all_to(out)
         .expect("failed to export the AgentNoticesShownArgs bindings");
     AgentNoticesShownOk::export_all_to(out)

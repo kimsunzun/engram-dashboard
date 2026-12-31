@@ -25,6 +25,11 @@ pub(super) fn unknown_harness_text(
     )
 }
 
+/// The refusal of a create packet that names a plain program — what the door did not do is added behind it, as in [`unknown_harness_text`].
+// ADR-0603
+pub(super) const PROGRAM_REFUSED: &str =
+    "a plain program is no agent — open PowerShell or Command Prompt as a terminal in a slot.";
+
 /// The store did not accept this request's change → `Error` wording (`CODE: wording`). The code split (refusal = `CONFLICT`, write
 /// failure = `INTERNAL`) and reason wording match the command bus (agent `store_command_error` · `store_error_reason`); the WS wording
 /// carries no retry instruction, so "try again shortly" comes from that reason. `what` = what failed · `file` = the file that did not accept.

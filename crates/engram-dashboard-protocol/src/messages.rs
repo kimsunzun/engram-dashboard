@@ -11,8 +11,9 @@ use crate::domain::{
     AgentBackendKind, AgentInfo, AgentProfile, AgentSpawnCommand, AgentStatus, Capabilities,
     EnvelopeFormat, RestoreReport, RuntimeSnapshot, SnapshotChunk, UsageLimitSnapshot,
 };
-use crate::ids::{AgentId, OwnerToken, ProfileId, RequestId};
+use crate::ids::{AgentId, OwnerToken, ProfileId, RequestId, TerminalId};
 use crate::peer::{PeerAgents, PeerState};
+use crate::terminal::{ShellKind, TerminalInfo};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, TS)]
 #[ts(export)]
@@ -68,6 +69,7 @@ pub enum AgentCommand {
         agent_id: AgentId,
         request_id: RequestId,
     },
+    /// `agent_id` carries a plain terminal's id too, here and in `Resize`, `Subscribe`, `Unsubscribe` and `GetSnapshot` (ADR-0603).
     WriteStdin {
         #[ts(type = "string")]
         agent_id: AgentId,
@@ -410,6 +412,51 @@ pub enum AgentCommand {
         #[serde(default)]
         agents: bool,
     },
+
+    // ── Plain terminals (ADR-0603) ──────────────────────────────────────────────────
+    // Open, start and close of one terminal take effect in the order they were sent, whichever connection they come on, and each is answered
+    //   once it is through: a later command of the same connection can be answered first. Their output, input and size go by the five stream
+    //   messages.
+    /// Opens a terminal and starts its shell; the sender makes the `id`. A known `id` = nothing is opened and its row is answered. Either way
+    /// the app shows it from now on ([`Self::CloseTerminal`]). Answer = [`AgentEvent::TerminalOpened`], also when the shell did not start —
+    /// the row then says so; `Error` = nothing was opened. Refused from a phone.
+    OpenTerminal {
+        #[ts(type = "string")]
+        id: TerminalId,
+        shell: ShellKind,
+        /// The folder to start in. Absent = the user's home.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        cwd: Option<String>,
+        request_id: RequestId,
+    },
+    /// Starts the shell of a terminal that is `Stored` or `Failed`, and of one that `Ended` only when `after_epoch` is the epoch of that end, so
+    /// that two devices start it once. Any other is left as it is. Answer = [`AgentEvent::TerminalOpened`] with the row it then has.
+    StartTerminal {
+        #[ts(type = "string")]
+        id: TerminalId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        after_epoch: Option<u32>,
+        request_id: RequestId,
+    },
+    /// No slot of the sender shows the terminal any more. It ends unless somebody else shows it: the app of this PC until it says this itself,
+    /// connected or not, and every connected phone that is subscribed to it. Answer = `Ack` once that is through — also for an id that is not
+    /// there; after an `Error` or without an answer the sender sends it again.
+    CloseTerminal {
+        #[ts(type = "string")]
+        id: TerminalId,
+        request_id: RequestId,
+    },
+    /// Which of `ids` would end now if the sender closed them, and have something running in them? Answer = [`AgentEvent::TerminalsBusy`].
+    TerminalsBusy {
+        #[ts(type = "Array<string>")]
+        ids: Vec<TerminalId>,
+        request_id: RequestId,
+    },
+    /// Answer = one [`AgentEvent::TerminalListUpdated`] to this connection. It carries no `request_id`: a client keeps the newest list, whatever
+    /// it was sent for.
+    ListTerminals {},
 }
 
 /// One row of the daemon registry's **client projection** (an element of [`AgentEvent::CommandList`]).
@@ -508,7 +555,12 @@ impl AgentCommand {
             // ADR-0231
             | Self::ListQueuedInputs { request_id, .. }
             | Self::CancelQueuedInput { request_id, .. }
-            | Self::RefreshUsageLimits { request_id, .. } => RequestIdAt::Own(*request_id),
+            | Self::RefreshUsageLimits { request_id, .. }
+            // ADR-0603
+            | Self::OpenTerminal { request_id, .. }
+            | Self::StartTerminal { request_id, .. }
+            | Self::CloseTerminal { request_id, .. }
+            | Self::TerminalsBusy { request_id, .. } => RequestIdAt::Own(*request_id),
             Self::Command { envelope } => RequestIdAt::InEnvelope(envelope),
             Self::Resize { .. }
             | Self::Subscribe { .. }
@@ -517,6 +569,8 @@ impl AgentCommand {
             | Self::SetUiLanguage { .. }
             // ADR-0394: a full replacement with no answer.
             | Self::PeerSubscribe { .. }
+            // ADR-0603: answered by the list, which names no request.
+            | Self::ListTerminals {}
             // The sender's reply: the key inside belongs to a request the receiver issued, so the sender has no wait slot — a number here would
             // leave an empty one until the connection drops.
             | Self::CommandOutcome { .. } => RequestIdAt::Absent,
@@ -909,6 +963,34 @@ pub enum AgentEvent {
         agents: PeerAgents,
     },
 
+    /// Every plain terminal, in every state, in the order they were opened — an id that is not in it is gone, never "not there yet". Sent after
+    /// `Hello`, to every connection after every change, and as the answer to [`AgentCommand::ListTerminals`]. A size that changed is told to
+    /// phones only (ADR-0555).
+    /// ★Lists can arrive out of order★: `rev` grows with every change while a daemon runs — a client ignores a list older than the newest `rev` it
+    ///   has seen on this connection, and starts anew with the next connection.
+    // ADR-0603
+    TerminalListUpdated {
+        #[ts(type = "number")]
+        rev: u64,
+        terminals: Vec<TerminalInfo>,
+    },
+    /// The answer to [`AgentCommand::OpenTerminal`] and [`AgentCommand::StartTerminal`]: the terminal's row, and the `rev` of the first list that has
+    /// it so. ★Look at `state`★: a shell that did not start answers here too.
+    // ADR-0603
+    TerminalOpened {
+        request_id: RequestId,
+        #[ts(type = "number")]
+        rev: u64,
+        terminal: TerminalInfo,
+    },
+    /// The answer to [`AgentCommand::TerminalsBusy`]: the ones that would end and are busy. One whose processes could not be read counts as busy.
+    // ADR-0603
+    TerminalsBusy {
+        request_id: RequestId,
+        #[ts(type = "Array<string>")]
+        ids: Vec<TerminalId>,
+    },
+
     /// With request_id, a specific command failed.
     Error {
         request_id: Option<RequestId>,
@@ -1260,6 +1342,7 @@ pub enum OutputChunk {
 mod tests {
     use super::*;
     use crate::peer::{PeerAgentsPc, PeerStateAgent};
+    use crate::terminal::TerminalState;
     use uuid::Uuid;
 
     #[test]
@@ -2212,10 +2295,164 @@ mod tests {
         }
     }
 
-    /// The version a bump changes on purpose — move it with the newest line of `PROTOCOL_VERSION`'s list (v18, S100).
+    /// The version a bump changes on purpose — move it with the newest line of `PROTOCOL_VERSION`'s list (v19, S103).
     #[test]
     fn the_protocol_version_is_the_last_listed_bump() {
-        assert_eq!(crate::PROTOCOL_VERSION, 18);
+        assert_eq!(crate::PROTOCOL_VERSION, 19);
+    }
+
+    // ADR-0603
+    #[test]
+    fn the_terminal_commands_json_golden_and_roundtrip() {
+        const NIL: &str = "00000000-0000-0000-0000-000000000000";
+        let (id, request_id) = (TerminalId::nil(), RequestId(uuid::Uuid::nil()));
+        let open = |shell, cwd| AgentCommand::OpenTerminal {
+            id,
+            shell,
+            cwd,
+            request_id,
+        };
+        for (command, wire) in [
+            (
+                open(ShellKind::PowerShell, None),
+                format!(
+                    r#"{{"OpenTerminal":{{"id":"{NIL}","shell":"PowerShell","request_id":"{NIL}"}}}}"#
+                ),
+            ),
+            (
+                open(ShellKind::Cmd, Some("C:/work".into())),
+                format!(
+                    r#"{{"OpenTerminal":{{"id":"{NIL}","shell":"Cmd","cwd":"C:/work","request_id":"{NIL}"}}}}"#
+                ),
+            ),
+            (
+                AgentCommand::StartTerminal {
+                    id,
+                    after_epoch: None,
+                    request_id,
+                },
+                format!(r#"{{"StartTerminal":{{"id":"{NIL}","request_id":"{NIL}"}}}}"#),
+            ),
+            (
+                AgentCommand::StartTerminal {
+                    id,
+                    after_epoch: Some(7),
+                    request_id,
+                },
+                format!(
+                    r#"{{"StartTerminal":{{"id":"{NIL}","after_epoch":7,"request_id":"{NIL}"}}}}"#
+                ),
+            ),
+            (
+                AgentCommand::CloseTerminal { id, request_id },
+                format!(r#"{{"CloseTerminal":{{"id":"{NIL}","request_id":"{NIL}"}}}}"#),
+            ),
+            (
+                AgentCommand::TerminalsBusy {
+                    ids: vec![id],
+                    request_id,
+                },
+                format!(r#"{{"TerminalsBusy":{{"ids":["{NIL}"],"request_id":"{NIL}"}}}}"#),
+            ),
+            (
+                AgentCommand::ListTerminals {},
+                r#"{"ListTerminals":{}}"#.to_string(),
+            ),
+        ] {
+            let json = serde_json::to_string(&command).unwrap();
+            assert_eq!(json, wire);
+            let back: AgentCommand = serde_json::from_str(&json).unwrap();
+            assert_eq!(serde_json::to_string(&back).unwrap(), json);
+            match command.request_id_at() {
+                RequestIdAt::Own(own) => assert_eq!(own, request_id, "{wire}"),
+                RequestIdAt::Absent => assert!(matches!(command, AgentCommand::ListTerminals {})),
+                RequestIdAt::InEnvelope(_) => panic!("{wire}"),
+            }
+        }
+    }
+
+    // ADR-0603
+    #[test]
+    fn the_terminal_list_and_the_answers_json_golden_and_roundtrip() {
+        const NIL: &str = "00000000-0000-0000-0000-000000000000";
+        let row = |state| TerminalInfo {
+            id: TerminalId::nil(),
+            shell: ShellKind::Cmd,
+            cwd: "C:/work".into(),
+            cols: 80,
+            rows: 24,
+            opened_at: 1_700_000_000_000,
+            state,
+        };
+        let row_text = |state: &str| {
+            format!(
+                r#"{{"id":"{NIL}","shell":"Cmd","cwd":"C:/work","cols":80,"rows":24,"opened_at":1700000000000,"state":{state}}}"#
+            )
+        };
+        let states = [
+            (
+                TerminalState::Running { epoch: 7 },
+                r#"{"type":"Running","epoch":7}"#,
+            ),
+            (
+                TerminalState::Ended {
+                    epoch: 7,
+                    code: Some(1),
+                },
+                r#"{"type":"Ended","epoch":7,"code":1}"#,
+            ),
+            (
+                TerminalState::Ended {
+                    epoch: 7,
+                    code: None,
+                },
+                r#"{"type":"Ended","epoch":7,"code":null}"#,
+            ),
+            (
+                TerminalState::Failed {
+                    reason: "gone".into(),
+                },
+                r#"{"type":"Failed","reason":"gone"}"#,
+            ),
+            (TerminalState::Stored, r#"{"type":"Stored"}"#),
+        ];
+        let rows: Vec<String> = states.iter().map(|(_, text)| row_text(text)).collect();
+        let request_id = RequestId(uuid::Uuid::nil());
+        for (event, wire) in [
+            (
+                AgentEvent::TerminalListUpdated {
+                    rev: 3,
+                    terminals: states.iter().map(|(state, _)| row(state.clone())).collect(),
+                },
+                format!(
+                    r#"{{"TerminalListUpdated":{{"rev":3,"terminals":[{}]}}}}"#,
+                    rows.join(",")
+                ),
+            ),
+            (
+                AgentEvent::TerminalOpened {
+                    request_id,
+                    rev: 3,
+                    terminal: row(TerminalState::Stored),
+                },
+                format!(
+                    r#"{{"TerminalOpened":{{"request_id":"{NIL}","rev":3,"terminal":{}}}}}"#,
+                    row_text(r#"{"type":"Stored"}"#)
+                ),
+            ),
+            (
+                AgentEvent::TerminalsBusy {
+                    request_id,
+                    ids: vec![TerminalId::nil()],
+                },
+                format!(r#"{{"TerminalsBusy":{{"request_id":"{NIL}","ids":["{NIL}"]}}}}"#),
+            ),
+        ] {
+            let json = serde_json::to_string(&event).unwrap();
+            assert_eq!(json, wire);
+            let back: AgentEvent = serde_json::from_str(&json).unwrap();
+            assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        }
     }
 
     #[test]

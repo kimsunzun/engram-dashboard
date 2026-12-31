@@ -33,8 +33,8 @@ pub const NEW_AGENT_OUTPUT_FORMAT: CoreAgentOutputFormat = CoreAgentOutputFormat
 //   ④ `agent.duplicate` (`verb_duplicate` in `roster_edits.rs`) — with the original's harness id; a `Program` original is refused by its kind.
 //   ⑤ the daemon `CreateProfile` arm (the front's reserved-node create doors) — it only stores.
 // ★A known id that is loading, broken or switched off is not a door refusal★ — the profile is stored and the start (or a
-//   later wake) fails with that reason (ADR-0441's activation path). `agent.newProgram` registers a plain program, not a
-//   harness — no id check.
+//   later wake) fails with that reason (ADR-0441's activation path).
+// ★No door creates an agent of a plain program★ (ADR-0603): a shell is opened as a terminal.
 
 /// The id check every creation door runs first: folded like every entry, `Ok(id)` when the registry accepts it now, else
 /// `INVALID_ARGUMENT` with the unknown-harness wording (an untrusted third-party plugin harness is refused the same way).

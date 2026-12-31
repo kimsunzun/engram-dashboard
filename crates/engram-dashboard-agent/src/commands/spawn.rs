@@ -3,7 +3,7 @@ use std::cell::Cell;
 use engram_dashboard_base::path::normalize_spelling;
 use engram_dashboard_command::{CommandError, ErrorCode, RetryMode};
 
-use super::args::{blank_fields, reject_blanks, Blank};
+use super::args::blank_fields;
 use super::harness_choice::{create_mode, mode_refusal, output_format};
 use super::host::{AgentCommandHost, RosterChanged};
 use super::launch_reply::{
@@ -86,7 +86,7 @@ pub(super) fn verb_spawn(
                 NewAgent {
                     cwd: cwd.to_string(),
                     name: name.map(str::to_string),
-                    launch: NewLaunch::Harness {
+                    launch: NewLaunch {
                         harness: word.to_string(),
                         mode: output_format(args.mode),
                         extra_args: Vec::new(),
@@ -206,7 +206,7 @@ pub struct NewAgent<'a> {
     pub name: Option<String>,
     /// What it launches.
     pub launch: NewLaunch,
-    /// The registry the body checks a harness id and reads its modes through (a program never asks it).
+    /// The registry the body checks the harness id and reads its modes through.
     pub harnesses: &'a dyn HarnessLookup,
     /// Whether the caller shows the success reply's notices to a reader.
     pub delivery: NoticeDelivery,
@@ -229,27 +229,17 @@ pub struct JudgedPresets {
     pub skipped: Vec<SkippedRow>,
 }
 
-/// What a [`NewAgent`] launches — the creation packets carry both shapes (ADR-0441).
+/// What a [`NewAgent`] launches — always a harness: no door creates an agent of a plain program (ADR-0603).
 // ADR-0441
+// ADR-0603
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NewLaunch {
-    /// A harness by its id as the caller typed it (the body folds it); `mode` `None` = the harness's default; `extra_args`
-    /// are carried into the stored launch as given.
-    Harness {
-        harness: String,
-        mode: Option<CoreAgentOutputFormat>,
-        extra_args: Vec<String>,
-    },
-    /// A plain program — resolved by its kind: no id check, no registry lookup.
-    Program { program: String, args: Vec<String> },
-}
-
-/// The refusal of a blank program — the same words `agent.newProgram` answers a blank `program` with; `None` = not blank.
-/// Every door that creates a program agent asks it.
-pub fn blank_program_refusal(program: &str) -> Option<String> {
-    reject_blanks(&[("program", Some(program), Blank::NeedsValue)])
-        .err()
-        .map(|refusal| refusal.message().to_owned())
+pub struct NewLaunch {
+    /// Its id as the caller typed it; the body folds it.
+    pub harness: String,
+    /// `None` = the harness's default.
+    pub mode: Option<CoreAgentOutputFormat>,
+    /// Carried into the stored launch as given.
+    pub extra_args: Vec<String>,
 }
 
 /// Why [`create_and_start`] did not answer with a started agent.
@@ -260,8 +250,6 @@ pub enum CreateRefused {
     /// registered, no last failure, the host was not called.
     // ADR-0441
     UnknownHarness { word: String, text: String },
-    /// A program launch whose program is blank — [`blank_program_refusal`]'s text; nothing registered.
-    BlankProgram { text: String },
     /// The harness does not launch in the requested mode now — [`create_mode`]'s reason; nothing registered.
     // ADR-0441
     Mode { reason: String },
@@ -295,31 +283,21 @@ pub fn create_and_start(
     notify: &dyn RosterChanged,
     req: NewAgent<'_>,
 ) -> Result<Created, CreateRefused> {
-    let command = match req.launch {
-        // ADR-0441 · ADR-0448: the id first (no wait), then the mode — both before anything is registered.
-        NewLaunch::Harness {
-            harness,
-            mode,
-            extra_args,
-        } => {
-            let id = fold_harness_id(&harness);
-            if req.harnesses.known(&id).is_err() {
-                let word = harness.trim().to_owned();
-                let text = unknown_id_text(&word, &door_ids(req.harnesses));
-                return Err(CreateRefused::UnknownHarness { word, text });
-            }
-            let mode = create_mode(req.harnesses, &id, mode)
-                .map_err(|reason| CreateRefused::Mode { reason })?;
-            AgentLaunch::harness(&id, mode, extra_args)
-        }
-        // ADR-0441: a program is resolved by its kind — the registry is not asked.
-        NewLaunch::Program { program, args } => {
-            if let Some(text) = blank_program_refusal(&program) {
-                return Err(CreateRefused::BlankProgram { text });
-            }
-            AgentLaunch::program(program, args)
-        }
-    };
+    // ADR-0441 · ADR-0448: the id first (no wait), then the mode — both before anything is registered.
+    let NewLaunch {
+        harness,
+        mode,
+        extra_args,
+    } = req.launch;
+    let id = fold_harness_id(&harness);
+    if req.harnesses.known(&id).is_err() {
+        let word = harness.trim().to_owned();
+        let text = unknown_id_text(&word, &door_ids(req.harnesses));
+        return Err(CreateRefused::UnknownHarness { word, text });
+    }
+    let mode =
+        create_mode(req.harnesses, &id, mode).map_err(|reason| CreateRefused::Mode { reason })?;
+    let command = AgentLaunch::harness(&id, mode, extra_args);
     let bare = exactly(&new_profile(&req.cwd, req.name, command));
     let id = bare.id;
     // ADR-0490: judged before the add, so a refusal registers nothing.
@@ -419,9 +397,7 @@ pub fn created_but_not_started(name: &str, id: AgentId, error: &PtyError) -> Str
 // ADR-0348
 pub(super) fn spawn_create_refusal(refused: CreateRefused, cwd: &str) -> CommandError {
     match refused {
-        CreateRefused::UnknownHarness { text, .. } | CreateRefused::BlankProgram { text } => {
-            CommandError::invalid_argument(text)
-        }
+        CreateRefused::UnknownHarness { text, .. } => CommandError::invalid_argument(text),
         CreateRefused::Mode { reason } => mode_refusal(reason),
         CreateRefused::Presets(refusal) => refusal_error("agent.spawn", refusal),
         CreateRefused::NotCreated(PtyError::LaunchBlocked(blocked)) => CommandError::of(

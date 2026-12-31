@@ -58,7 +58,8 @@ pub enum AgentLaunch {
         extra_args: Vec<String>,
     },
     /// A plain program — not a harness: dispatched to the native program implementation without the registry, and its
-    ///   word is [`PROGRAM_WORD`].
+    ///   word is [`PROGRAM_WORD`]. ★No door creates one★ (ADR-0603: a shell is opened as a terminal): the tests start a real process with it,
+    ///   and rows of development data still start.
     Program { program: String, args: Vec<String> },
 }
 

@@ -106,7 +106,7 @@ fn target_failure(index: usize, mut error: CommandError) -> CommandError {
 
 /// Spreads the store state (a tag enum carrying a reason) into a word + optional fields.
 // ADR-0291 R17 (D6)
-fn store_status_row(status: StoreStatus) -> StoreStatusRow {
+pub(super) fn store_status_row(status: StoreStatus) -> StoreStatusRow {
     let (state, refusal) = match status {
         StoreStatus::Writable => (StoreStateWord::Writable, None),
         StoreStatus::ReadOnly(refusal) => (StoreStateWord::ReadOnly, Some(refusal)),

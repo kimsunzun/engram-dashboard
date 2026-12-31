@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::output_pause::BacklogReporter;
+use engram_dashboard_agent::terminal::TerminalManager;
 use engram_dashboard_agent::types::{
     AgentId, OutputEvent, OutputFrame, OutputPayload, OutputSink, SinkError, SinkId,
 };
@@ -37,13 +38,14 @@ use crate::conn_port::{
 };
 use crate::connection_core::{
     agent_list_event, broadcast_lease_changed, command_request_id, dispatch_order, event_json,
-    hello_event, inbound_lane, output_event_to_wire, ConnectionCore, ConnectionSession,
-    DispatchFlow, DispatchOrder, InboundLane, MultiViewState, Outbound,
+    hello_event, inbound_lane, output_event_to_wire, terminal_list_event, ConnectionCore,
+    ConnectionSession, DispatchFlow, DispatchOrder, InboundLane, MultiViewState, Outbound,
     OutboundSink as CoreOutboundSink, SinkError as CoreSinkError, StopLatch, SATURATED_REFUSAL,
 };
 use crate::output_backlog::{Backlogged, Marks, OutputBacklog, MARKS, PHONE_ENDS_AT};
 use crate::phone::admission::AdmissionBook;
 use crate::phone::size_notice::PhoneSizeNotice;
+use crate::phone::views::PhoneViews;
 use crate::usage_service::book::wire_vendor;
 use crate::usage_service::watch::{UsageEncoder, UsageFrame, UsageOutlet};
 use crate::usage_service::UsageService;
@@ -222,6 +224,7 @@ impl OutputSink for FrameOutputSink {
 
 // ── control plane sink (response path of ConnectionCore.dispatch) ─────────────────
 
+#[derive(Clone)]
 pub struct FrameOutboundSink {
     frames: Arc<dyn FrameSink>,
     to_phone: bool,
@@ -259,6 +262,11 @@ impl CoreOutboundSink for FrameOutboundSink {
         });
         let flag = sink.replay_dropped_flag();
         (sink, flag)
+    }
+
+    /// A copy of the outlet that can outlive `on_disconnect`, as the one of a detached command ([`AgentConnection::on_text`]).
+    fn for_later(&self) -> Arc<dyn CoreOutboundSink> {
+        Arc::new(self.clone())
     }
 }
 
@@ -350,18 +358,21 @@ impl ConnectionHandler for AgentConnection {
         frames: &'a Arc<dyn FrameSink>,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            // Two frames, fixed: the queue room is shared with the status fanout, so no safe frame count can be named (port contract).
+            // Three frames, fixed: the queue room is shared with the status fanout, so no safe frame count can be named (port contract).
             if let Some(text) = event_json(&hello_event(env!("CARGO_PKG_VERSION").into())) {
                 let _ = frames.send(Frame::Text(text)).await;
             }
             match &self.session.origin {
                 ConnOrigin::App => {
-                    if let Some(text) = event_json(&agent_list_event(self.core.manager())) {
-                        let _ = frames.send(Frame::Text(text)).await;
+                    for list in list_frames(self.core.manager(), self.core.terminals()) {
+                        let _ = frames.send(Frame::Text(list)).await;
                     }
                 }
-                // ADR-0555: its list takes a turn with the size notices, and is not sent once the phone was cut.
+                // ADR-0555: its lists take a turn with the size notices, and are not sent once the phone was cut.
                 ConnOrigin::Phone(admission) => {
+                    self.core
+                        .phone_views()
+                        .attach(conn_id, self.session.subs.clone(), admission);
                     self.core
                         .size_notice()
                         .greet(conn_id, frames.clone(), admission);
@@ -373,7 +384,7 @@ impl ConnectionHandler for AgentConnection {
             // ADR-0154
             self.core.commands().attach(conn_id, frames);
             // The usage entry is created after the greeting too: once it exists the first sheet of a subscription replacement goes straight out this
-            //   outlet and must not precede the two greeting frames. The set is empty, so nothing goes out before subscribing.
+            //   outlet and must not precede the greeting frames. The set is empty, so nothing goes out before subscribing.
             self.core
                 .usage()
                 .attach(conn_id, ConnUsageOutlet::new(frames.clone()));
@@ -536,6 +547,8 @@ impl ConnectionHandler for AgentConnection {
         // The peer-state entry with its frame outlet; questions this connection showed go to the dialog (ADR-0394).
         self.core.peer_state().detach(conn_id);
         self.core.size_notice().detach(conn_id);
+        // ADR-0603: what it showed does not count from here on.
+        self.core.phone_views().detach(conn_id);
 
         // ── reap the command round trips this connection issued (ADR-0154) ───────────────────────
         // After the roster cleanup: reversed, a released round trip replying while this connection is still in the roster writes a frame to a dead outlet (harmless, causality blurs).
@@ -549,8 +562,6 @@ impl ConnectionHandler for AgentConnection {
                 "disconnected — reaped the command round trips this connection issued"
             );
         }
-
-        let manager = self.core.manager();
 
         // ── subscription leak prevention ──────────────────────────────────────────────────
         // Without it a zombie sink that try_sends to a dead queue stays in the core subscribers until the next emit removes it — so cut it explicitly.
@@ -568,7 +579,7 @@ impl ConnectionHandler for AgentConnection {
             guard.iter().map(|(a, s)| (*a, *s)).collect()
         };
         for (agent_id, sink_id) in leftovers {
-            let _ = manager.unsubscribe(agent_id, sink_id);
+            self.core.unsubscribe(agent_id, sink_id);
         }
 
         // ── multi-viewer cleanup ──────────────────────────────────────────────────────
@@ -591,20 +602,31 @@ impl ConnectionHandler for AgentConnection {
     }
 }
 
+/// The two lists a connection starts from, as frames: the agents, then the plain terminals.
+// ADR-0603
+fn list_frames(manager: &Arc<AgentManager>, terminals: &TerminalManager) -> Vec<String> {
+    let lists = [
+        agent_list_event(manager),
+        terminal_list_event(&terminals.list()),
+    ];
+    lists.iter().filter_map(event_json).collect()
+}
+
 // ADR-0555
 fn size_notice(
     manager: &Arc<AgentManager>,
+    terminals: &Arc<TerminalManager>,
     clock: Arc<dyn engram_dashboard_transport::Clock>,
 ) -> Arc<PhoneSizeNotice> {
-    let manager = manager.clone();
-    PhoneSizeNotice::new(
-        clock,
-        Box::new(move || event_json(&agent_list_event(&manager))),
-    )
+    let (manager, terminals) = (manager.clone(), terminals.clone());
+    PhoneSizeNotice::new(clock, Box::new(move || list_frames(&manager, &terminals)))
 }
 
 pub struct AgentConnections {
     manager: Arc<AgentManager>,
+    // ADR-0603
+    terminals: Arc<TerminalManager>,
+    phone_views: PhoneViews,
     multiview: MultiViewState,
     // ADR-0129
     fanout: Arc<dyn FrameFanout>,
@@ -629,6 +651,7 @@ impl AgentConnections {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         manager: Arc<AgentManager>,
+        terminals: Arc<TerminalManager>,
         multiview: MultiViewState,
         fanout: Arc<dyn FrameFanout>,
         control_registry: Arc<crate::control::registry::ControlRegistry>,
@@ -641,9 +664,12 @@ impl AgentConnections {
         shutdown_tx: watch::Sender<bool>,
         phones: AdmissionBook,
     ) -> Self {
-        let size_notice = size_notice(&manager, Arc::new(engram_dashboard_transport::SystemClock));
+        let clock = Arc::new(engram_dashboard_transport::SystemClock);
+        let size_notice = size_notice(&manager, &terminals, clock);
         Self {
             manager,
+            terminals,
+            phone_views: PhoneViews::default(),
             multiview,
             fanout,
             control_registry,
@@ -667,7 +693,7 @@ impl AgentConnections {
         mut self,
         clock: Arc<dyn engram_dashboard_transport::Clock>,
     ) -> Self {
-        self.size_notice = size_notice(&self.manager, clock);
+        self.size_notice = size_notice(&self.manager, &self.terminals, clock);
         self
     }
 
@@ -676,6 +702,7 @@ impl AgentConnections {
     fn build(&self, conn_id: ConnId, origin: ConnOrigin) -> Arc<AgentConnection> {
         let core = Arc::new(ConnectionCore::new(
             self.manager.clone(),
+            self.terminals.clone(),
             self.multiview.clone(),
             self.fanout.clone(),
             self.control_registry.clone(),
@@ -685,6 +712,7 @@ impl AgentConnections {
             Arc::clone(&self.locals),
             Arc::clone(&self.usage),
             Arc::clone(&self.peer_state),
+            self.phone_views.clone(),
             Arc::clone(&self.size_notice),
             self.shutdown_tx.clone(),
             Arc::clone(&self.stop),
@@ -715,6 +743,9 @@ impl ConnectionHandlerFactory for AgentConnections {
 mod tests {
     use super::*;
     use crate::test_doubles::{frame_channel, FakeFrameSink, FrameRx, FrameTx};
+
+    /// `Hello`, the agent list, the terminal list.
+    const GREETING: usize = 3;
 
     /// The network layer's real outlet (`link::server::ConnFrameSink`) needs a live transport peer that only that module can build (ADR-0129), so
     /// these tests use a double depending only on the port contract (`conn_port`).
@@ -1134,6 +1165,7 @@ mod tests {
         let (shutdown_tx, _shutdown_rx) = watch::channel(false);
         AgentConnections::new(
             manager,
+            crate::test_doubles::fake_terminals(&Arc::default(), fanout.clone()),
             MultiViewState::new(),
             fanout,
             Arc::new(crate::control::registry::ControlRegistry::new()),
@@ -1385,7 +1417,7 @@ mod tests {
         let (tx, mut rx) = frame_channel(8);
         let frames = frame_sink(tx);
         conn.on_connect(1, &frames).await;
-        for _ in 0..2 {
+        for _ in 0..GREETING {
             let _ = next_event(&mut rx).await;
         }
 
@@ -1437,7 +1469,7 @@ mod tests {
         let (tx, mut rx) = frame_channel(8);
         let frames = frame_sink(tx);
         conn.on_connect(1, &frames).await;
-        for _ in 0..2 {
+        for _ in 0..GREETING {
             let _ = next_event(&mut rx).await;
         }
         let subscribe = command_json(&AgentCommand::PeerSubscribe {
@@ -1498,7 +1530,7 @@ mod tests {
         let (tx, mut rx) = frame_channel(8);
         let frames = frame_sink(tx);
         conn.on_connect(1, &frames).await;
-        for _ in 0..2 {
+        for _ in 0..GREETING {
             let _ = next_event(&mut rx).await;
         }
 
@@ -1543,7 +1575,7 @@ mod tests {
         let (tx, mut rx) = frame_channel(8);
         let frames = frame_sink(tx);
         conn.on_connect(1, &frames).await;
-        for _ in 0..2 {
+        for _ in 0..GREETING {
             let _ = next_event(&mut rx).await;
         }
 
@@ -1572,7 +1604,7 @@ mod tests {
         let (tx, mut rx) = frame_channel(8);
         let frames = frame_sink(tx);
         conn.on_connect(1, &frames).await;
-        for _ in 0..2 {
+        for _ in 0..GREETING {
             let _ = next_event(&mut rx).await;
         }
 
@@ -1677,7 +1709,7 @@ mod tests {
         // Exactly the production order — registration is accepted only after `on_connect` put the connection on the list.
         owner.on_connect(1, &owner_frames).await;
         onlooker.on_connect(2, &onlooker_frames).await;
-        for _ in 0..2 {
+        for _ in 0..GREETING {
             let _ = next_event(&mut owner_rx).await;
             let _ = next_event(&mut onlooker_rx).await;
         }
@@ -1776,7 +1808,7 @@ mod tests {
         let caller_frames = frame_sink(caller_tx);
         owner.on_connect(1, &owner_frames).await;
         caller.on_connect(2, &caller_frames).await;
-        for _ in 0..2 {
+        for _ in 0..GREETING {
             let _ = next_event(&mut owner_rx).await;
             let _ = next_event(&mut caller_rx).await;
         }
@@ -1982,7 +2014,7 @@ mod tests {
                 }
             }
 
-            /// Attaches and drains the two greeting frames.
+            /// Attaches and drains the greeting frames.
             async fn greeted(rig: &Rig, id: ConnId) -> Self {
                 let mut conn = Self::open(rig, id).await;
                 let events = conn.events();
@@ -1991,7 +2023,8 @@ mod tests {
                         events.as_slice(),
                         [
                             AgentEvent::Hello { .. },
-                            AgentEvent::AgentListUpdated { .. }
+                            AgentEvent::AgentListUpdated { .. },
+                            AgentEvent::TerminalListUpdated { .. }
                         ]
                     ),
                     "{events:?}"
@@ -2086,7 +2119,7 @@ mod tests {
             assert!(rx.try_recv().is_err(), "a reaped outlet is silent");
         }
 
-        /// The first sheet goes after the two greeting frames, and only to subscribed connections.
+        /// The first sheet goes after the greeting frames, and only to subscribed connections.
         #[tokio::test]
         async fn a_first_sheet_follows_the_greeting_and_reaches_only_the_subscriber() {
             let rig = rig();
@@ -2096,12 +2129,12 @@ mod tests {
             a.subscribe(&[Claude]).await;
 
             let events = a.events();
-            let [AgentEvent::Hello { .. }, AgentEvent::AgentListUpdated { .. }, AgentEvent::UsageLimitsUpdated {
+            let [AgentEvent::Hello { .. }, AgentEvent::AgentListUpdated { .. }, AgentEvent::TerminalListUpdated { .. }, AgentEvent::UsageLimitsUpdated {
                 snapshot,
                 subscribed,
             }] = events.as_slice()
             else {
-                panic!("expected two greetings → first sheet: {events:?}");
+                panic!("expected the greeting → first sheet: {events:?}");
             };
             assert_eq!(snapshot.vendor, Claude);
             assert_eq!(subscribed, &[Claude]);

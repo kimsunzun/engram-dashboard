@@ -7,7 +7,7 @@ use super::args::{reject_blanks, Blank};
 use super::harness_choice::{create_mode, door_id, mode_refusal, output_format};
 use super::host::{AgentCommandHost, RosterChanged};
 use super::store_errors::store_refusal;
-use super::{AgentNewArgs, AgentNewOk, AgentNewProgramArgs, AgentNewProgramOk, NewAgentPresetRow};
+use super::{AgentNewArgs, AgentNewOk, NewAgentPresetRow};
 use crate::harness_lookup::HarnessLookup;
 use crate::library_commands::{refusal_error, LibraryCommandHost};
 use crate::profile::{AgentLaunch, AgentProfile, NewAgentPreset, DEFAULT_PRESET_PATH};
@@ -84,39 +84,6 @@ pub(super) fn verb_new(
         name: stored.canonical_name_when_live(),
         state: AGENT_STATE_SLEEPING.to_string(),
         skipped,
-    })
-}
-
-/// `agent.newProgram` — a plain program registered asleep (R9). Not a harness: no id check, no presets.
-// ADR-0441
-pub(super) fn verb_new_program(
-    host: &dyn AgentCommandHost,
-    notify: &dyn RosterChanged,
-    args: AgentNewProgramArgs,
-) -> Result<AgentNewProgramOk, CommandError> {
-    let (cwd, name, program) = (
-        args.cwd.as_str(),
-        args.name.as_deref(),
-        args.program.as_str(),
-    );
-    reject_blanks(&[
-        ("cwd", Some(cwd), Blank::NeedsValue),
-        ("name", name, Blank::OrOmit),
-        ("program", Some(program), Blank::NeedsValue),
-    ])?;
-    let mut profile = new_profile(
-        cwd,
-        name.map(str::to_string),
-        AgentLaunch::program(program, args.args.unwrap_or_default()),
-    );
-    // As `NewAgentPreset::apply_to` leaves a program: a new profile starts with the Default slot on.
-    profile.default_preset = false;
-    let stored = register(host, profile)?;
-    notify.roster_changed();
-    Ok(AgentNewProgramOk {
-        agent_id: stored.id.to_string(),
-        name: stored.canonical_name_when_live(),
-        state: AGENT_STATE_SLEEPING.to_string(),
     })
 }
 

@@ -72,6 +72,7 @@ use engram_dashboard_agent::persistence::FileProfileStore;
 use engram_dashboard_agent::profile::{ProfileRegistry, ProfileStore};
 use engram_dashboard_agent::runtime::port::AdapterRuntime;
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
+use engram_dashboard_agent::terminal::{FileTerminalStore, TerminalManager, TerminalStore};
 use engram_dashboard_agent::types::CLI_EXE_NAME;
 use engram_dashboard_base::logging;
 use engram_dashboard_protocol::PROTOCOL_VERSION;
@@ -213,6 +214,9 @@ fn init_logging_and_panic_hook(layout: &DataLayout) -> Option<PathBuf> {
 // ADR-0129
 struct DaemonWiring {
     manager: Arc<AgentManager>,
+    /// The plain terminals, beside `manager`; their list goes out to the same connections.
+    // ADR-0603
+    terminals: Arc<TerminalManager>,
     /// The map connections are registered in — the same as the map the status sink inside `manager` fans out to (`ConnRegistry` is an Arc inside).
     registry: ConnRegistry,
     /// The service the `manager`'s status sink chain feeds — the connection layer subscribes and ⟳s on the same one.
@@ -339,6 +343,7 @@ fn build_daemon_wiring(
     };
     let wiring = build_daemon_wiring_with_store(
         profile_store,
+        Arc::new(FileTerminalStore::new(state_dir)),
         UsageInputs {
             probes: harnesses::usage_probes(&harnesses),
             spawner: Arc::new(OsProbeSpawner),
@@ -509,6 +514,7 @@ struct UsageInputs {
 /// The store-injecting form of build_daemon_wiring — tests slot in an in-memory store to isolate from disk/Embedded.
 fn build_daemon_wiring_with_store(
     store: Arc<dyn ProfileStore>,
+    terminal_store: Arc<dyn TerminalStore>,
     usage_inputs: UsageInputs,
     launch_inputs: Option<LaunchInputs>,
     harnesses: Arc<dyn HarnessLookup>,
@@ -564,6 +570,12 @@ fn build_daemon_wiring_with_store(
         None => (manager, None),
     };
     let manager = Arc::new(manager);
+    let terminals = Arc::new(TerminalManager::new(
+        terminal_store,
+        Arc::new(connection_core::TerminalListFanout(Arc::new(
+            registry.clone(),
+        ))),
+    ));
     // ADR-0475: the `agent-preparing` thread holds the shared manager weakly, so it starts once the manager is wrapped — until it
     //   runs, a chat launch whose runtime adapter is not usable yet fails at once instead of waiting.
     manager.start_preparing();
@@ -580,6 +592,7 @@ fn build_daemon_wiring_with_store(
     }
     DaemonWiring {
         manager,
+        terminals,
         registry,
         usage,
         peer_state: peer_state::PeerStateHub::new(),
@@ -662,6 +675,7 @@ async fn run_accept_loop(
     //   written inside this function (ADR-0129); remaining representable places and the rule are in the `DaemonWiring` comment.
     let DaemonWiring {
         manager,
+        terminals,
         registry,
         usage,
         peer_state,
@@ -673,6 +687,7 @@ async fn run_accept_loop(
     let handlers: Arc<dyn crate::conn_port::ConnectionHandlerFactory> =
         Arc::new(agent_conn::AgentConnections::new(
             manager,
+            terminals,
             multiview,
             fanout,
             control_registry,
@@ -1005,6 +1020,7 @@ pub async fn run() -> Result<(), i32> {
     );
     // `wiring` keeps holding the registry and hands it to the accept loop together — untying it would allow a mismatched pair (ADR-0129 `DaemonWiring`).
     let manager = wiring.manager.clone();
+    let terminals = wiring.terminals.clone();
     manager_slot.set(manager.clone());
     // The wiring that lets attached clients see the roster the control route changed (ADR-0132). Without this line, `engram agent rename/new/move`
     //   succeeds yet the dashboard tree shows the old roster until an unrelated event (no error, no log).
@@ -1040,6 +1056,7 @@ pub async fn run() -> Result<(), i32> {
             harness_port.clone(),
             runtime.status_port(),
         )
+        .with_terminals(terminals.clone())
         .with_peer(link::peer::commands::PeerCommands::new(approvals.clone())),
     ));
     // The app's view of the peer area: built from the same answer as `peer.list`, sent on every change of the requests here and of the
@@ -1261,12 +1278,9 @@ pub async fn run() -> Result<(), i32> {
     sweep_task.abort();
     let _ = sweep_task.await;
 
-    // Shutdown order (BLOCK): agent cleanup (shutdown_all) comes before ending the flush worker. A live child that does not drain stdin keeps the
+    // Shutdown order (BLOCK): the end of every program comes before ending the flush worker. A live child that does not drain stdin keeps the
     //   flush's blocking write uncut by abort, so the reverse order would hang shutdown forever (`FlushWorkerHandles::shutdown`).
-    let mgr = manager.clone();
-    if let Err(e) = tokio::task::spawn_blocking(move || mgr.shutdown_all()).await {
-        tracing::warn!("shutdown_all join failed: {e}");
-    }
+    connection_core::end_all_programs(manager.clone(), terminals).await;
 
     flush_worker.shutdown().await;
     // Queued plugin calls answer Stopped; a running call finishes; plugin threads end by themselves (nobody joins them).
@@ -1303,6 +1317,7 @@ pub struct TestServerHandle {
     pub port: u16,
     pub token: String,
     pub manager: Arc<AgentManager>,
+    pub terminals: Arc<TerminalManager>,
     accept_handle: tokio::task::JoinHandle<()>,
     shutdown_tx: watch::Sender<bool>,
     flush_worker: messaging_host::FlushWorkerHandles,
@@ -1310,13 +1325,12 @@ pub struct TestServerHandle {
 
 #[cfg(feature = "test-support")]
 impl TestServerHandle {
-    /// Brings the server down gracefully. The order kill all agents → end the flush worker is load-bearing (basis = the run() shutdown
+    /// Brings the server down gracefully. The order end every program → end the flush worker is load-bearing (basis = the run() shutdown
     /// comment); it waits synchronously through shutdown_all to prevent zombie PTYs.
     pub async fn shutdown(self) {
         let _ = self.shutdown_tx.send(true);
         let _ = self.accept_handle.await;
-        let mgr = self.manager.clone();
-        let _ = tokio::task::spawn_blocking(move || mgr.shutdown_all()).await;
+        connection_core::end_all_programs(self.manager.clone(), self.terminals.clone()).await;
         self.flush_worker.shutdown().await;
     }
 
@@ -1338,7 +1352,13 @@ pub async fn start_test_server_with_keepalive(
     keepalive: KeepaliveConfig,
 ) -> std::io::Result<TestServerHandle> {
     let store: Arc<dyn ProfileStore> = Arc::new(MemProfileStore::default());
-    start_test_server_inner(store, keepalive, Arc::new(TestServerHarnesses)).await
+    start_test_server_inner(
+        store,
+        Arc::new(NoKeptTerminals),
+        keepalive,
+        Arc::new(TestServerHarnesses),
+    )
+    .await
 }
 
 /// The harness-port-injecting form — a test whose agent needs a harness of its own (a chat launch over ACP) slots it in.
@@ -1347,7 +1367,13 @@ pub async fn start_test_server_with_harnesses(
     harnesses: Arc<dyn engram_dashboard_agent::harness_lookup::HarnessLookup>,
 ) -> std::io::Result<TestServerHandle> {
     let store: Arc<dyn ProfileStore> = Arc::new(MemProfileStore::default());
-    start_test_server_inner(store, KeepaliveConfig::default(), harnesses).await
+    start_test_server_inner(
+        store,
+        Arc::new(NoKeptTerminals),
+        KeepaliveConfig::default(),
+        harnesses,
+    )
+    .await
 }
 
 /// The store-injecting form — restore · persist tests slot in the store directly.
@@ -1357,6 +1383,19 @@ pub async fn start_test_server_with_store(
 ) -> std::io::Result<TestServerHandle> {
     start_test_server_inner(
         store,
+        Arc::new(NoKeptTerminals),
+        KeepaliveConfig::default(),
+        Arc::new(TestServerHarnesses),
+    )
+    .await
+}
+
+/// The state-folder form — the plain terminals are kept in `state_dir`, so a second server over the same folder is a daemon that was restarted.
+#[cfg(all(feature = "test-support", feature = "test-harness"))]
+pub async fn start_test_server_over(state_dir: PathBuf) -> std::io::Result<TestServerHandle> {
+    start_test_server_inner(
+        Arc::new(MemProfileStore::default()),
+        Arc::new(FileTerminalStore::new(state_dir)),
         KeepaliveConfig::default(),
         Arc::new(TestServerHarnesses),
     )
@@ -1402,6 +1441,7 @@ impl engram_dashboard_agent::harness_lookup::HarnessLookup for TestServerHarness
 #[cfg(feature = "test-support")]
 async fn start_test_server_inner(
     store: Arc<dyn ProfileStore>,
+    terminal_store: Arc<dyn TerminalStore>,
     keepalive: KeepaliveConfig,
     harnesses: Arc<dyn engram_dashboard_agent::harness_lookup::HarnessLookup>,
 ) -> std::io::Result<TestServerHandle> {
@@ -1432,6 +1472,7 @@ async fn start_test_server_inner(
     //   tests of the usage wire are in `agent_conn` with a service carrying fake probers.
     let wiring = build_daemon_wiring_with_store(
         store,
+        terminal_store,
         UsageInputs {
             probes: Vec::new(),
             spawner: Arc::new(OsProbeSpawner),
@@ -1449,6 +1490,7 @@ async fn start_test_server_inner(
         link::peer::directory::DirectoryBell::new(),
     );
     let manager = wiring.manager.clone();
+    let terminals = wiring.terminals.clone();
     // Plug the real entrance of control verbs in the same place as production (ADR-0155): this table is stage 1 of bus delivery and the discovery
     //   list's own part. Unplugged, `agent.*` would come back as "unknown command" only on this server, and the WS integration tests would read
     //   that as production behavior.
@@ -1456,7 +1498,7 @@ async fn start_test_server_inner(
     let roster_broadcast_slot = Arc::new(control::mcp_server::RosterBroadcastSlot::new());
     roster_broadcast_slot.set(wiring.roster_broadcast());
     // Lease port = a handle (`clone()`) of the same shared state as the accept loop — a new `MultiViewState::new()` is wrong (see production assembly).
-    command_table_slot.set(Arc::new(control::commands::make_daemon_table(
+    let table = control::commands::make_daemon_table(
         manager.clone(),
         roster_broadcast_slot,
         Arc::new(multiview.clone()),
@@ -1465,7 +1507,8 @@ async fn start_test_server_inner(
         harnesses,
         // ADR-0469: no runtime store — `runtime.status` answers `Unavailable("prefetch off")`, and no folder or request is made.
         runtime_wiring::RuntimeHandle::prefetch_off().status_port(),
-    )));
+    );
+    command_table_slot.set(Arc::new(table.with_terminals(terminals.clone())));
     // This server does not wire the MCP control plane (Noop above), so the accept loop is the only consumer of the bus; the assembly uses the same function as production.
     let (command_bus, command_sweeper) = command_delivery::CommandBus::new(
         command_roster::CommandRoster::new(),
@@ -1526,10 +1569,31 @@ async fn start_test_server_inner(
         port,
         token,
         manager,
+        terminals,
         accept_handle,
         shutdown_tx,
         flush_worker,
     })
+}
+
+/// Stands in for production's `FileTerminalStore`: nothing is kept.
+#[cfg(feature = "test-support")]
+struct NoKeptTerminals;
+
+#[cfg(feature = "test-support")]
+impl TerminalStore for NoKeptTerminals {
+    fn save(
+        &self,
+        _terminals: &[engram_dashboard_agent::terminal::StoredTerminal],
+    ) -> Result<(), engram_dashboard_agent::profile::StoreError> {
+        Ok(())
+    }
+    fn load(&self) -> Vec<engram_dashboard_agent::terminal::StoredTerminal> {
+        Vec::new()
+    }
+    fn status(&self) -> engram_dashboard_agent::profile::StoreStatus {
+        engram_dashboard_agent::profile::StoreStatus::Writable
+    }
 }
 
 /// Stands in for production's `FileProfileStore` for test isolation (no disk/Embedded pollution).
@@ -1869,6 +1933,21 @@ mod tests {
         }
     }
 
+    /// Both assemblies join the `terminal.*` commands over the manager the connections open terminals in — left out, the names would be unknown
+    /// and nothing at runtime would say so.
+    // ADR-0603
+    #[test]
+    fn both_assemblies_join_the_terminal_commands_over_the_wirings_terminals() {
+        for signature in ["pub async fn run(", "async fn start_test_server_inner("] {
+            let body = body_of(signature);
+            assert!(
+                body.contains("let terminals = wiring.terminals.clone();")
+                    && body.contains(".with_terminals(terminals.clone())"),
+                "`{signature}` does not join them"
+            );
+        }
+    }
+
     /// ★The runtime store's pushes go out through the wiring's own registry★ (ADR-0469): `run` starts the store over the
     /// registry the connections register in, and `start_runtime` plugs the store's `on_change` into that fanout. Started
     /// over another fanout no viewer would hear a runtime change, and nothing at runtime would say so; only the source shows
@@ -1960,7 +2039,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("`run` has `{needle}`"))
         };
         let cancel = at("runtime.cancel();");
-        let cleanup = at("mgr.shutdown_all()");
+        let cleanup = at("end_all_programs(");
         let stop = at("runtime.stop().await;");
         assert!(
             at("// 12) graceful shutdown.") < cancel,

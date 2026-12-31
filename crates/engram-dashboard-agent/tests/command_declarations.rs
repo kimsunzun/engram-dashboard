@@ -14,8 +14,8 @@ use engram_dashboard_agent::commands::{
     LibraryRestoreDefaultArgs, LibraryRestoreDeletedDefaultsArgs, LibrarySkillMemberArgs,
     LibrarySkillMembersArgs, LibraryStatusArgs, PresetAddArgs, PresetCheckArgs, PresetGetArgs,
     PresetHarnessTagsArgs, PresetPreviewFolderArgs, PresetRemoveArgs, PresetReorderArgs,
-    PresetSaveArgs, PresetSetHarnessArgs, RuntimeStatusArgs, UsageGetArgs, UsageRefreshArgs,
-    COMMAND_SPECS, INPUT_AFFECTING, SHELL_ONLY,
+    PresetSaveArgs, PresetSetHarnessArgs, RuntimeStatusArgs, TerminalCloseArgs, TerminalListArgs,
+    UsageGetArgs, UsageRefreshArgs, COMMAND_SPECS, INPUT_AFFECTING, SHELL_ONLY,
 };
 use engram_dashboard_command::DeadlineClass;
 use engram_dashboard_command::{
@@ -42,7 +42,6 @@ fn declared_names_are_the_cli_verbs() {
             "agent.move",
             "agent.new",
             "agent.newAgentPreset",
-            "agent.newProgram",
             "agent.noticesShown",
             "agent.presets",
             "agent.rename",
@@ -88,6 +87,8 @@ fn declared_names_are_the_cli_verbs() {
             "preset.save",
             "preset.setHarness",
             "runtime.status",
+            "terminal.close",
+            "terminal.list",
             "usage.get",
             "usage.refresh"
         ]
@@ -104,7 +105,7 @@ fn the_read_verb_is_in_the_v1_list() {
             .iter()
             .filter(|s| s.effect == Effect::Write)
             .count()
-            == 35 // two were added in v6 — `agent.interrupt` · `usage.refresh`; twenty-three in v9 — `library.addMount` · `removeMount` · `relocateMount` · `renameMount` · `newFolder` · `newFile` · `relink`, `preset.add` · `remove` · `reorder` · `setBackend` (since v10 `setHarness`) · `save`, `agent.attachPreset` · `detachPreset` · `reorderPresets`, `agent.setWorkspace` · `duplicate`, `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash`; five in v10 — `agent.setNewAgentPreset` · `agent.noticesShown` · `agent.newProgram`, `library.restoreDefault` · `restoreDeletedDefaults`
+            == 35 // two were added in v6 — `agent.interrupt` · `usage.refresh`; twenty-three in v9 — `library.addMount` · `removeMount` · `relocateMount` · `renameMount` · `newFolder` · `newFile` · `relink`, `preset.add` · `remove` · `reorder` · `setBackend` (since v10 `setHarness`) · `save`, `agent.attachPreset` · `detachPreset` · `reorderPresets`, `agent.setWorkspace` · `duplicate`, `library.move` · `rename` · `copy` · `delete` · `restore` · `emptyTrash`; four in v10 — `agent.setNewAgentPreset` · `agent.noticesShown`, `library.restoreDefault` · `restoreDeletedDefaults`; one in v13 — `terminal.close`
     );
 }
 
@@ -352,14 +353,46 @@ fn the_library_list_advertises_the_seven_kinds() {
     );
 }
 
-/// The generation is 12 now — `library.deletePlan` was added (ADR-0581). In 11 the mode arguments also take `Chat` (T-290). In 10: the built-in mount's name in the summaries (ADR-0489), `library.newFile`'s `Hook`,
+/// The generation is 13 now — `terminal.list` and `terminal.close` were added and `agent.newProgram`, of generation 10, removed (ADR-0603). In 12 `library.deletePlan` was added (ADR-0581). In 11 the mode arguments also take `Chat` (T-290). In 10: the built-in mount's name in the summaries (ADR-0489), `library.newFile`'s `Hook`,
 /// `library.status`'s `writable` and the detail reads (ADR-0492); in the same generation the `harness`
 /// fields carry harness ids, `agent.spawn` gained `harness` · `mode`, `agent.newProgram` was added and the
 /// `harness.list` row grew (ADR-0441), and `runtime.status` joined (ADR-0469). It is bumped by hand when a declaration
 /// changes, so the value is pinned here.
 #[test]
-fn the_catalog_generation_is_12() {
-    assert_eq!(engram_dashboard_agent::commands::CATALOG_VERSION, 12);
+fn the_catalog_generation_is_13() {
+    assert_eq!(engram_dashboard_agent::commands::CATALOG_VERSION, 13);
+}
+
+/// A close waits for the program to end, which can outlast the ordinary seat; it names the terminal by its id only.
+// ADR-0603
+#[test]
+fn the_terminal_verbs_are_declared_in_generation_13_with_their_effect_and_deadline() {
+    for (name, effect, deadline, args) in [
+        (
+            "terminal.list",
+            Effect::Read,
+            DeadlineClass::Ordinary,
+            vec![],
+        ),
+        (
+            "terminal.close",
+            Effect::Write,
+            DeadlineClass::Launch,
+            vec!["terminal"],
+        ),
+    ] {
+        let spec = spec_of(name).unwrap_or_else(|| panic!("{name} declaration"));
+        assert_eq!(
+            (spec.effect, spec.since, spec.deadline),
+            (effect, 13, deadline),
+            "{name}"
+        );
+        let schema: serde_json::Value =
+            serde_json::from_str(spec.args_schema).expect("args schema");
+        let given: Vec<&String> = schema["properties"].as_object().unwrap().keys().collect();
+        assert_eq!(given, args, "{name}");
+        assert!(!SHELL_ONLY.contains(&name) && !INPUT_AFFECTING.contains(&name));
+    }
 }
 
 /// The detail reads (ADR-0492) — the skill listing and its preview came into catalog 10, `Read` and ordinary; `library.read`
@@ -527,6 +560,12 @@ fn error_sets_are_golden() {
     assert_eq!(declared("harness.list"), Vec::<ErrorCode>::new());
     // ADR-0469: the runtime's state has no target to miss and nothing to conflict with.
     assert_eq!(declared("runtime.status"), Vec::<ErrorCode>::new());
+    // ADR-0603: no such terminal · the daemon stops.
+    assert_eq!(declared("terminal.list"), Vec::<ErrorCode>::new());
+    assert_eq!(
+        declared("terminal.close"),
+        vec![ErrorCode::NotFound, ErrorCode::Conflict]
+    );
     // ADR-0379: `Unavailable` and `Conflict` refusals are CONFLICT; `library.status` refuses only from a daemon with
     //   no library; a refresh never refuses (a bad spelling is INVALID_ARGUMENT, from the table's set).
     for name in [
@@ -738,6 +777,12 @@ fn required_matches_what_deserialization_actually_demands() {
             json!({ "icons": true }),
         ),
         ("runtime.status", parses::<RuntimeStatusArgs>, json!({})),
+        ("terminal.list", parses::<TerminalListArgs>, json!({})),
+        (
+            "terminal.close",
+            parses::<TerminalCloseArgs>,
+            json!({ "terminal": "id" }),
+        ),
         ("library.status", parses::<LibraryStatusArgs>, json!({})),
         (
             "library.addMount",

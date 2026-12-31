@@ -17,6 +17,8 @@
 //!   declared in the same block but is shell only ([`SHELL_ONLY`]): the daemon's entrance refuses it to every control route
 //!   and the control route's list omits it (ADR-0419).
 //!
+//! ★`terminal.*` is declared here too, with its handlers, and is not in [`make_table`]★ — why: `commands/terminals.rs` (ADR-0603).
+//!
 //! Entry points: [`make_table`](fn.make_table.html) (assembly) · [`AgentCommandHost`](trait.AgentCommandHost.html) (injection seam) ·
 //!   [`UsageCommandHost`](trait.UsageCommandHost.html) (usage port) · [`LibraryCommandHost`] (library port) ·
 //!   [`RuntimeStatusHost`] (the runtime store's port of `runtime.status`, ADR-0469).
@@ -37,6 +39,7 @@ mod runtime_status;
 mod spawn;
 mod store_errors;
 mod table;
+mod terminals;
 mod turn_input;
 mod usage_limits;
 
@@ -50,12 +53,13 @@ pub use resolve::{resolve_in, ResolvedAgent};
 pub use roster_edits::{WORKSPACE_CHANGING, WORKSPACE_LOCKED, WORKSPACE_NOT_FOUND};
 pub use runtime_status::{runtime_status_ok, NoRuntime, RuntimeStatusHost};
 pub use spawn::{
-    blank_program_refusal, create_and_start, created_but_not_started, CreateRefused, Created,
-    JudgedPresets, NewAgent, NewAgentAttach, NewLaunch, MISSING_HARNESS,
+    create_and_start, created_but_not_started, CreateRefused, Created, JudgedPresets, NewAgent,
+    NewAgentAttach, NewLaunch, MISSING_HARNESS,
 };
 pub(crate) use store_errors::store_refusal;
 pub use store_errors::{store_command_error, store_error_reason};
 pub use table::make_table;
+pub use terminals::terminal_table;
 pub use usage_limits::{usage_vendor_of, UsageCommandHost};
 
 // ★Success responses are flat (user decision 2026-08-13)★: each command declares its return, so there is no reason to wrap one more
@@ -63,6 +67,8 @@ pub use usage_limits::{usage_vendor_of, UsageCommandHost};
 // A new name must not be spelled like one a shell or webview registers (`src-tauri/src/bus/mod.rs`, webview `help` ids): the
 //   daemon then bounces that client's whole registration (`refuse_names_i_answer`), leaving it 0 commands on every reconnect (ADR-0270).
 declare_commands! {
+    // v13: `terminal.list` · `terminal.close` added and `agent.newProgram` removed (ADR-0603) — a plain shell is no agent any more; the command
+    //   never shipped in a `v*` tag.
     // v12: `library.deletePlan` added (ADR-0581). The same unreleased generation: the answers of `library.move` · `rename` ·
     //   `delete` gain `detached_exact` and `unfixed`, and `detached` of a move or rename names the marker files, no longer
     //   their folders.
@@ -122,7 +128,7 @@ declare_commands! {
     // v3: the `backend` of `agent.new` went from optional → required — a breaking change removing the silent claude default (reason: that
     //   field's doc). This number is diagnostic; the receiving side does not refuse by it
     //   (the RegisterCommands branch of `connection_core`).
-    catalog_version: 12;
+    catalog_version: 13;
 
     /// One row of the roster. `state` = `live` | `sleeping` | `preparing` (waiting for its runtime adapter before it starts — not
     /// live: mail waits, input is refused).
@@ -316,6 +322,39 @@ declare_commands! {
     // ── Usage limits (`usage.*` — TRD S21 usage-limit-slot §1-6) ──────────────────────────────────────
     // ★A macro enum is only a string enumeration, so the wire state (a tag enum carrying fields) is spread into a word + optional fields★
     //   — words map 1:1 to the six wire states, fields are carried only in that state (`UsageVendorRow`).
+
+    // ── Plain terminals (`terminal.*` — ADR-0603) ─────────────────────────────────────────────────────────
+
+    /// The shell a terminal runs — `PowerShell` | `Cmd` (Command Prompt).
+    enum TerminalShellWord {
+        PowerShell,
+        Cmd,
+    }
+
+    /// Where a terminal stands — `Running` | `Ended` (its program ended with an error; the last screen is kept) | `Failed` (it could not be
+    /// started) | `Stored` (known from before the daemon was restarted, started again when a slot shows it).
+    enum TerminalStateWord {
+        Running,
+        Ended,
+        Failed,
+        Stored,
+    }
+
+    /// One open terminal.
+    struct TerminalListRow {
+        id: String,
+        shell: TerminalShellWord,
+        /// The folder it was opened in, whatever `cd` did since.
+        cwd: String,
+        /// Unix time in ms; for one kept over a daemon restart the time that daemon started.
+        #[ts_number]
+        opened_at: u64,
+        state: TerminalStateWord,
+        /// `Ended`: the program's exit code, `null` when it could not be read — otherwise `null`.
+        exit_code: Option<i32>,
+        /// `Failed`: why — otherwise `null`.
+        reason: Option<String>,
+    }
 
     /// The kind of usage window — `FiveHour` (5 hours) · `Weekly` (weekly) · `ModelWeekly` (per-model weekly — `label` is its name).
     enum UsageWindowWord {
@@ -1310,23 +1349,6 @@ declare_commands! {
         skipped: Vec<SkippedRow>,
     } errors [CONFLICT];
 
-    /// Registers a plain program as a new agent in `cwd` (does not launch it — it stays asleep): `program` is what runs and
-    /// `args` its arguments (unspecified = none). Not an agent harness — it takes no presets, gets no mail and has no
-    /// conversation to resume.
-    // ADR-0441
-    #[effect(Write)]
-    #[since(10)]
-    "agent.newProgram" => args AgentNewProgramArgs {
-        cwd: String,
-        name: Option<String>,
-        program: String,
-        args: Option<Vec<String>>,
-    } -> ok AgentNewProgramOk {
-        agent_id: String,
-        name: String,
-        state: String,
-    } errors [CONFLICT];
-
     /// "Preset attached to new agents" — what every new agent gets unless its creation names `presets` (`agent.new`,
     /// `agent.spawn --cwd`, `agent.spawnInto`, the screen's create menus). `preset` = the preset path
     /// (`built-in/presets/default.yaml` = the Default slot), `null` = nothing; `set` = false while it is not set — never set, or reset
@@ -1591,6 +1613,30 @@ declare_commands! {
         node: RuntimeEntryRow,
         adapters: Vec<RuntimeAdapterRow>,
     } errors [];
+
+    /// The open terminals (PowerShell, Command Prompt) in the order they were opened — they are no agents and stand in no `agent.list`. One
+    /// that ended with exit code 0 or was closed is not listed. `store` = the file they come back from after a daemon restart, as the
+    /// `store` of `agent.list`. No command reads a terminal's screen or types into it.
+    // ADR-0603
+    #[effect(Read)]
+    #[since(13)]
+    "terminal.list" => args TerminalListArgs {} -> ok TerminalListOk {
+        terminals: Vec<TerminalListRow>,
+        store: StoreStatusRow,
+    } errors [];
+
+    /// Closes a terminal for everybody who shows it, unasked: its shell and the programs started from it end — window programs (such as
+    /// Notepad) stay open — and every slot that shows it becomes empty. `terminal` = the `id` of `terminal.list`. Answers after the end.
+    /// After a timeout look at `terminal.list`: a terminal that is gone is `NOT_FOUND`.
+    // ADR-0603
+    #[effect(Write)]
+    #[since(13)]
+    #[deadline(Launch)]
+    "terminal.close" => args TerminalCloseArgs {
+        terminal: String,
+    } -> ok TerminalCloseOk {
+        terminal: String,
+    } errors [NOT_FOUND, CONFLICT];
 
     // ADR-0386
     // A library refusal carries `args` = {code, args, line?}: `code` is the fixed reason, `args` its arguments. Every

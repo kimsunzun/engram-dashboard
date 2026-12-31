@@ -759,7 +759,6 @@ fn table_holds_exactly_the_declared_verbs() {
             "agent.move",
             "agent.new",
             "agent.newAgentPreset",
-            "agent.newProgram",
             "agent.noticesShown",
             "agent.presets",
             "agent.rename",
@@ -809,14 +808,19 @@ fn table_holds_exactly_the_declared_verbs() {
             "usage.refresh"
         ]
     );
-    assert_eq!(names.len(), COMMAND_SPECS.len());
+    // ADR-0603: the terminals' two are in a table of their own.
+    let mut elsewhere: Vec<&str> = COMMAND_SPECS.iter().map(|spec| spec.name).collect();
+    elsewhere.retain(|name| !names.contains(name));
+    elsewhere.sort_unstable();
+    assert_eq!(elsewhere, ["terminal.close", "terminal.list"]);
 }
 
 /// ADR-0369 · ADR-0419 · ADR-0515: `agent.spawn` launches and the library file writes — the two restores of the
 /// built-in among them — can outlast the ordinary wait (a copy across volumes, emptying a large trash), so a shell-socket seat takes the launch bound and the CLI waits by
-/// the launch budget; every other verb here — `library.listTrash` among them — keeps the shared waits.
+/// the launch budget; so does `terminal.close`, which waits for the program to end (ADR-0603). Every other verb here — `library.listTrash` among them — keeps the shared waits.
 #[test]
-fn only_agent_spawn_and_the_library_file_writes_are_declared_with_the_launch_deadline() {
+fn only_agent_spawn_the_library_file_writes_and_terminal_close_are_declared_with_the_launch_deadline(
+) {
     let mut launches: Vec<&str> = COMMAND_SPECS
         .iter()
         .filter(|spec| spec.deadline == engram_dashboard_command::DeadlineClass::Launch)
@@ -834,7 +838,8 @@ fn only_agent_spawn_and_the_library_file_writes_are_declared_with_the_launch_dea
             "library.rename",
             "library.restore",
             "library.restoreDefault",
-            "library.restoreDeletedDefaults"
+            "library.restoreDeletedDefaults",
+            "terminal.close"
         ]
     );
 }
@@ -1751,42 +1756,6 @@ fn the_bus_doors_refuse_a_mode_in_the_callers_words() {
     }
 }
 
-/// `agent.newProgram` registers a plain program asleep — no id check, a `Program` launch with its arguments.
-// ADR-0441
-#[test]
-fn new_program_registers_a_program_asleep() {
-    let host = FakeHost::new();
-    let (table, notify) = wiring(&host);
-    let out = call(
-        &table,
-        "agent.newProgram",
-        json!({ "cwd": r#"C:\work\p"#, "program": "cmd.exe", "args": ["/k", "echo hi"], "name": "tool" }),
-    )
-    .expect("registers");
-    assert_eq!(out["state"], "sleeping");
-    assert_eq!(out["name"], "tool");
-    let id = AgentId::parse_str(out["agent_id"].as_str().unwrap()).unwrap();
-    let stored = host.profiles.lock().unwrap()[&id].clone();
-    assert_eq!(
-        stored.command,
-        AgentLaunch::program("cmd.exe", vec!["/k".into(), "echo hi".into()])
-    );
-    assert!(
-        !stored.default_preset && stored.presets.is_empty(),
-        "a program reads no presets — none is stored, as the window's create stores none"
-    );
-    assert_eq!(stored.cwd, PathBuf::from("C:/work/p"));
-    assert_eq!(*notify.calls.lock().unwrap(), 1);
-
-    let err = call(
-        &table,
-        "agent.newProgram",
-        json!({ "cwd": "C:/x", "program": " " }),
-    )
-    .expect_err("a blank program");
-    assert_eq!(err.code(), ErrorCode::InvalidArgument);
-}
-
 #[test]
 fn duplicate_refusals_map_like_a_create_and_announce_nothing() {
     let cases = [
@@ -1941,7 +1910,7 @@ fn new_agent_in<'a>(
     NewAgent {
         cwd: "C:/work/gamma".into(),
         name: Some("gamma".into()),
-        launch: NewLaunch::Harness {
+        launch: NewLaunch {
             harness: backend.to_owned(),
             mode,
             extra_args: Vec::new(),
@@ -2069,18 +2038,16 @@ fn the_body_refuses_an_unknown_or_untrusted_id_at_the_door() {
     }
 }
 
-/// The body carries a harness launch's extra arguments into the stored launch, and creates a program by its kind with
-/// no registry lookup (a registry that knows nothing still creates it); a blank program is refused before the host
-/// with `agent.newProgram`'s words (ADR-0441).
+/// The body carries a launch's extra arguments into the stored launch.
 // ADR-0441
 #[test]
-fn the_body_carries_extra_args_and_creates_a_program_by_its_kind() {
+fn the_body_carries_extra_args() {
     let host = FakeHost::new();
     create_and_start(
         host.as_ref(),
         &FakeNotify::default(),
         NewAgent {
-            launch: NewLaunch::Harness {
+            launch: NewLaunch {
                 harness: "codex".into(),
                 mode: Some(CoreAgentOutputFormat::Terminal),
                 extra_args: vec!["--foo".into()],
@@ -2097,52 +2064,6 @@ fn the_body_carries_extra_args_and_creates_a_program_by_its_kind() {
             vec!["--foo".into()]
         )
     );
-
-    let nobody = FakeHarnesses(Vec::new());
-    let host = FakeHost::new();
-    create_and_start(
-        host.as_ref(),
-        &FakeNotify::default(),
-        NewAgent {
-            launch: NewLaunch::Program {
-                program: "cmd.exe".into(),
-                args: vec!["/k".into()],
-            },
-            ..new_agent("unused", &nobody)
-        },
-    )
-    .expect("a program needs no registry");
-    assert_eq!(
-        host.creates.lock().unwrap()[0].0.command,
-        AgentLaunch::program("cmd.exe", vec!["/k".into()])
-    );
-
-    let host = FakeHost::new();
-    let notify = FakeNotify::default();
-    let refused = create_and_start(
-        host.as_ref(),
-        &notify,
-        NewAgent {
-            launch: NewLaunch::Program {
-                program: " ".into(),
-                args: vec![],
-            },
-            ..new_agent("unused", &nobody)
-        },
-    )
-    .expect_err("a blank program");
-    match refused {
-        CreateRefused::BlankProgram { text } => {
-            assert_eq!(Some(text), blank_program_refusal(""));
-        }
-        other => panic!("a blank-program refusal expected: {other:?}"),
-    }
-    assert!(
-        host.creates.lock().unwrap().is_empty(),
-        "the host was not called"
-    );
-    assert_eq!(*notify.calls.lock().unwrap(), 0);
-    assert!(blank_program_refusal("x").is_none());
 }
 
 /// A mode the harness does not launch in is refused before the host — nothing registered.

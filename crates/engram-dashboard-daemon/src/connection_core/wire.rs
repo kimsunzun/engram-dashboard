@@ -9,6 +9,9 @@ use engram_dashboard_agent::queued_input::{ListedRow, ListedState, QueuedListing
 use engram_dashboard_agent::runtime::snapshot::{
     EntryState, RuntimeSnapshot as CoreRuntimeSnapshot,
 };
+use engram_dashboard_agent::terminal::{
+    ShellKind as CoreShellKind, TerminalList, TerminalRow, TerminalState as CoreTerminalState,
+};
 use engram_dashboard_agent::types::{
     AgentId, AgentInfo as CoreAgentInfo, AgentStatus as CoreStatus, Capabilities as CoreCaps,
     DeliveredCopy as CoreDeliveredCopy, DropCause as CoreDropCause, OutputChunk as CoreOutputChunk,
@@ -27,9 +30,10 @@ use engram_dashboard_protocol::{
     QueuedInputRow as WireQueuedInputRow, RestartPolicy as WireRestartPolicy,
     RestoreOutcome as WireRestoreOutcome, RestoreReport, RuntimeAdapterEntry, RuntimeEntry,
     RuntimeSnapshot as WireRuntimeSnapshot, RuntimeState, SessionCaps as WireSessionCaps,
-    SnapshotChunk as WireSnapshotChunk, StructuredEvent as WireStructuredEvent, SubscribeAction,
-    ToolCategory as WireToolCategory, ToolOutcome as WireToolOutcome,
-    TurnOutcome as WireTurnOutcome,
+    ShellKind as WireShellKind, SnapshotChunk as WireSnapshotChunk,
+    StructuredEvent as WireStructuredEvent, SubscribeAction, TerminalInfo,
+    TerminalState as WireTerminalState, ToolCategory as WireToolCategory,
+    ToolOutcome as WireToolOutcome, TurnOutcome as WireTurnOutcome,
 };
 
 // ── type conversion (core → wire) ─────────────────────────────────────────────────────
@@ -101,6 +105,43 @@ pub(crate) fn agent_info_to_wire(a: &CoreAgentInfo) -> WireAgentInfo {
         rows: a.rows,
         epoch: a.epoch,
         capabilities: caps_to_wire(&a.capabilities),
+    }
+}
+
+// ── plain terminals (ADR-0603) ──
+
+pub(super) fn shell_kind_from_wire(shell: WireShellKind) -> CoreShellKind {
+    match shell {
+        WireShellKind::PowerShell => CoreShellKind::PowerShell,
+        WireShellKind::Cmd => CoreShellKind::Cmd,
+    }
+}
+
+pub(super) fn terminal_row_to_wire(row: TerminalRow) -> TerminalInfo {
+    TerminalInfo {
+        id: row.id.0,
+        shell: match row.shell {
+            CoreShellKind::PowerShell => WireShellKind::PowerShell,
+            CoreShellKind::Cmd => WireShellKind::Cmd,
+        },
+        cwd: row.cwd,
+        cols: row.cols,
+        rows: row.rows,
+        opened_at: row.opened_at,
+        state: match row.state {
+            CoreTerminalState::Running { epoch } => WireTerminalState::Running { epoch },
+            CoreTerminalState::Ended { epoch, code } => WireTerminalState::Ended { epoch, code },
+            CoreTerminalState::Failed { reason } => WireTerminalState::Failed { reason },
+            CoreTerminalState::Stored => WireTerminalState::Stored,
+        },
+    }
+}
+
+pub(crate) fn terminal_list_event(list: &TerminalList) -> AgentEvent {
+    let rows = list.terminals.iter().cloned();
+    AgentEvent::TerminalListUpdated {
+        rev: list.rev,
+        terminals: rows.map(terminal_row_to_wire).collect(),
     }
 }
 

@@ -205,7 +205,8 @@ pub enum AgentSpawnCommand {
         #[serde(default)]
         extra_args: Vec<String>,
     },
-    /// A plain program — not a harness.
+    /// A plain program — not a harness. Only read: a profile of development data can hold it, and both create packets refuse it — PowerShell and
+    /// Command Prompt are terminals ([`crate::AgentCommand::OpenTerminal`], ADR-0603).
     Program { program: String, args: Vec<String> },
 }
 

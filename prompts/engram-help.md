@@ -17,7 +17,7 @@ Editing rules — break any one and the screen breaks:
 
   {tool} help mail      Mail. Send to and receive from teammates
   {tool} help agent     Agents. Create, start and rearrange them
-  {tool} help window    Windows · tabs · splits, placing agents in them · moving tabs · reading the layout (layout.get), usage limits (usage.*), restoring the screen after a crash (restore.*), the library and agent preset areas (libraryView.* · agentPresets.* · slot.focusLast)
+  {tool} help window    Windows · tabs · splits, placing agents in them · moving tabs · reading the layout (layout.get), usage limits (usage.*), open terminals (terminal.list · terminal.close), restoring the screen after a crash (restore.*), the library and agent preset areas (libraryView.* · agentPresets.* · slot.focusLast)
   {tool} help settings  Settings. Theme · chat screen style · hidden confirmations (settings.*) · per-window theme (window.setTheme) · the settings screen (settings.open) · keyboard shortcuts (keybindings.*)
   {tool} help library   Library. Mounts · instruction · skill · hook · settings · preset files (move · copy · delete · restore) and attaching presets to agents
   {tool} help peer      Other PCs of this user: pair them, their link state, requests waiting for the user (peer.*) · the user's phones (phone.*)
@@ -63,11 +63,8 @@ A <notice> with no from was sent by the broker daemon, not a teammate, so do not
       presets are attached as agent.attachPreset attaches them: the agent is created with the ones that can be attached, and each one left out is in skipped with its code and args. presets are exactly what it gets — built-in/presets/default.yaml only if listed, [] = nothing; without presets it gets the preset attached to new agents (agent.newAgentPreset). While the default preset (built-in/presets/default.yaml) is missing, a new agent gets no Default slot — listed in presets, it is skipped with not-found. A library preset named while the library cannot be read is CONFLICT library-unavailable, and nothing is created.
       After a timeout or an unknown outcome, check agent.list before calling again — a second call creates a second agent.
 
-  {tool} agent.newProgram --cwd <folder> --program <program> [--args <JSON array of arguments>] [--name <name>]
-      Registers a plain program (not an agent harness — no presets, no mail, nothing to resume) as a new agent, asleep. Start it with agent.spawn --target.
-
   {tool} agent.newAgentPreset
-      The preset attached to new agents (agent.new · agent.spawn --cwd · agent.spawnInto · the screen's create menus, unless presets are given; a Program agent — agent.newProgram or a create menu's program — gets none): preset (built-in/presets/default.yaml = the Default slot · a library preset · null = nothing) and set (false = not set — never set, or reset to the default when deleting its preset detached it — so built-in/presets/default.yaml). While the default preset is missing, a new agent gets no Default slot; the setting itself is kept and applies again once a library scan sees the file back.
+      The preset attached to new agents (agent.new · agent.spawn --cwd · agent.spawnInto · the screen's create menus, unless presets are given): preset (built-in/presets/default.yaml = the Default slot · a library preset · null = nothing) and set (false = not set — never set, or reset to the default when deleting its preset detached it — so built-in/presets/default.yaml). While the default preset is missing, a new agent gets no Default slot; the setting itself is kept and applies again once a library scan sees the file back.
   {tool} agent.setNewAgentPreset --preset <built-in/presets/default.yaml|library preset|none>
       Sets it (--preset none = JSON null: new agents get nothing); existing agents do not change. built-in/presets/default.yaml is accepted while its file is missing too. A library preset is judged as agent.attachPreset judges it — one it would skip is refused (NOT_FOUND not-found · INVALID_ARGUMENT wrong-kind · item-path-invalid). Moving, renaming or relinking that preset (or renaming its mount) re-points it; deleting it lists it in the plan (plan.new_agent_preset), and the detach form resets it to built-in/presets/default.yaml. Those replies carry new_agent_preset — the setting as they left it — when they changed it (else null).
 
@@ -321,6 +318,13 @@ The limits that the usage area (content Usage) draws can be read directly with t
       That harness's usage limits (5-hour · weekly · per-model weekly) and query state. In each row of windows, left_pct is the amount left and null means unknown
   {tool} usage.refresh --harness <claude|codex>
       Forces a new query and returns the same rows as usage.get. There is no call-interval limit — it queries again even if the previous query just finished, and if calls are too frequent the upstream may refuse (that refusal may show only as Failed, not as state Rejected). It gives the held value without querying (served = Cached) only while the upstream refusal period remains. Even if a value comes in during the refusal and state shows Ready, that period remains. If the query fails or does not finish within 5 seconds, served = Cached too (then the query did go out)
+
+The terminals (PowerShell · Command Prompt) the user or you opened in areas. They are no agents: no name, no mail, not in agent.list. No command reads what stands in one or types into it — ask the user, or run the command yourself. These two do not need a dashboard window either.
+
+  {tool} terminal.list
+      One row per terminal, in the order they were opened: id · shell(PowerShell|Cmd) · cwd(the folder it was opened in, whatever cd did since) · opened_at(Unix milliseconds) · state(Running · Ended = its program ended with an error, exit_code is its code, the last screen stays · Failed = it could not be started, reason says why · Stored = known from before the daemon was restarted, its shell starts again once an area shows it). One that ended with exit code 0 or was closed is not listed. store = the state of the file they come back from after a daemon restart, as the store of agent.list
+  {tool} terminal.close --terminal <id>
+      Closes it for everybody who shows it, without a question: its shell and the programs started from it end (window programs such as Notepad stay open) and the areas that show it become empty. What runs in it is lost, so close only what you opened, or what the user names. Answers after the end. NOT_FOUND = closed already, or never there — also what a repeat answers after a timeout
 
 ## settings
 {tool} settings — read and change shell settings. Changed values stay on disk and survive restarts. If the dashboard app is not running, this whole family is UNKNOWN_COMMAND.

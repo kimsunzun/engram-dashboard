@@ -10,7 +10,8 @@
 //! daemon's real things (manager · roster notification fanout · usage · library · harness · runtime services) into them. The daemon's own `host.*`
 //! table (`host_folders`) is always in it. Its `peer.*` table is
 //! declared beside its producer (`link::peer::commands`) and joined here ([`DaemonTable::with_peer`]); its approval gate runs inside
-//! [`call_daemon_command`], from the typed [`Caller`] (ADR-0394).
+//! [`call_daemon_command`], from the typed [`Caller`] (ADR-0394). The `terminal.*` table is joined the same way
+//! ([`DaemonTable::with_terminals`]), because a close asks for its caller once more after it waited (`terminals.rs`).
 // ADR-0155
 
 use std::sync::Arc;
@@ -35,6 +36,7 @@ use engram_dashboard_agent::library_commands::{
 };
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::profile::AgentProfile;
+use engram_dashboard_agent::terminal::TerminalManager;
 use engram_dashboard_agent::types::AgentId;
 use engram_dashboard_asset_library::format::read::ITEM_PATH_INVALID;
 use engram_dashboard_asset_library::host::judge_new_presets_with_no_library;
@@ -53,6 +55,7 @@ use crate::link::peer::commands::{PeerCall, PeerCaller, PeerCommands, Requester}
 use crate::phone::rights;
 
 use super::mcp_server::{CommandTableSlot, RosterBroadcastSlot};
+use super::terminals::TerminalCommands;
 
 /// Plugs the daemon's real things into agent's command table.
 ///
@@ -97,6 +100,7 @@ pub fn make_daemon_table(
         lease,
         host: HostCommands::new(),
         peer: None,
+        terminals: None,
     }
 }
 
@@ -116,6 +120,9 @@ pub struct DaemonTable {
     host: HostCommands,
     /// `peer.*` — absent in assemblies without the peer link (smoke bins · harnesses), where those names are not this daemon's.
     peer: Option<PeerCommands>,
+    /// `terminal.*` — absent in the same way where no terminal can be open.
+    // ADR-0603
+    terminals: Option<TerminalCommands>,
 }
 
 impl DaemonTable {
@@ -125,11 +132,23 @@ impl DaemonTable {
         self
     }
 
+    /// Joins the `terminal.*` table. `terminals` must be the manager the connections open them in.
+    // ADR-0603
+    pub fn with_terminals(mut self, terminals: Arc<TerminalManager>) -> Self {
+        self.terminals = Some(TerminalCommands::new(terminals));
+        self
+    }
+
     pub fn specs(&self) -> impl Iterator<Item = &'static CommandSpec> + '_ {
         self.table
             .specs()
             .chain(self.host.specs())
             .chain(self.peer.iter().flat_map(|peer| peer.specs()))
+            .chain(
+                self.terminals
+                    .iter()
+                    .flat_map(|terminals| terminals.specs()),
+            )
     }
 
     pub fn decls(&self) -> Vec<CommandDecl> {
@@ -137,6 +156,9 @@ impl DaemonTable {
         decls.extend(self.host.decls());
         if let Some(peer) = &self.peer {
             decls.extend(peer.decls());
+        }
+        if let Some(terminals) = &self.terminals {
+            decls.extend(terminals.decls());
         }
         decls
     }
@@ -149,6 +171,9 @@ impl DaemonTable {
         if self.host.contains(name) {
             return Some(Holder::Host(&self.host));
         }
+        if let Some(terminals) = self.terminals.as_ref().filter(|t| t.contains(name)) {
+            return Some(Holder::Terminals(terminals));
+        }
         self.peer
             .as_ref()
             .filter(|peer| peer.contains(name))
@@ -160,6 +185,7 @@ enum Holder<'a> {
     Agent(&'a CommandTable),
     Host(&'a HostCommands),
     Peer(&'a PeerCommands),
+    Terminals(&'a TerminalCommands),
 }
 
 /// The input lease port — may a command that moves a live agent's input reach that agent.
@@ -619,6 +645,13 @@ pub fn call_daemon_command(
                 Err(refusal) => return Some(Err(refusal)),
             }
         }
+        // As the host table. A close asks `may_start` once more when its turn has come.
+        Holder::Terminals(terminals) => {
+            match may_start(name, &caller).and_then(|()| terminals.call(name, args, &caller)) {
+                Ok(future) => future,
+                Err(refusal) => return Some(Err(refusal)),
+            }
+        }
         // The peer table runs its own gate before any handler; it holds no input-affecting name, so there is no lease to check.
         Holder::Peer(peer) => {
             let gate = peer_caller(table, &caller);
@@ -640,7 +673,7 @@ pub fn call_daemon_command(
 
 /// The last look before a body: `Err` = the phone that asked was cut meanwhile. Each arm of [`call_daemon_command`] asks it after its own checks.
 // ADR-0552
-fn may_start(name: &str, caller: &Caller) -> Result<(), CommandError> {
+pub(super) fn may_start(name: &str, caller: &Caller) -> Result<(), CommandError> {
     if !caller.is_cut() {
         return Ok(());
     }
@@ -938,7 +971,7 @@ mod tests {
     // ADR-0231
     #[test]
     fn the_daemon_table_holds_every_cli_agent_verb() {
-        const BUS_ONLY: [&str; 55] = [
+        const BUS_ONLY: [&str; 54] = [
             "agent.attachPreset",
             "agent.cancelQueuedInput",
             "agent.detachPreset",
@@ -947,7 +980,6 @@ mod tests {
             "agent.launchBlocks",
             "agent.listQueuedInputs",
             "agent.newAgentPreset",
-            "agent.newProgram",
             "agent.noticesShown",
             "agent.presets",
             "agent.reorderPresets",
@@ -1245,6 +1277,7 @@ mod tests {
             lease: Arc::new(NoInputLeases),
             host: HostCommands::new(),
             peer: None,
+            terminals: None,
         }));
         slot
     }
@@ -1397,6 +1430,7 @@ mod tests {
             lease,
             host: HostCommands::new(),
             peer: None,
+            terminals: None,
         }));
         (slot, seen)
     }
@@ -2068,6 +2102,7 @@ mod tests {
             lease: Arc::new(NoInputLeases),
             host: HostCommands::new(),
             peer: None,
+            terminals: None,
         };
 
         for (name, mut args) in [

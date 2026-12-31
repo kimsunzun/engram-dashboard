@@ -4,11 +4,13 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use engram_dashboard_agent::backend::stand_in::{stand_in_listings, StandInHarnesses};
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::profile::{
     AgentLaunch, AgentProfile, ProfileRegistry, ProfileStore, SpawnMode, StoreError, StoredProfiles,
 };
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
+use engram_dashboard_agent::terminal::TerminalManager;
 use engram_dashboard_agent::types::{InputOrigin, OutputEvent};
 use engram_dashboard_command::{
     CommandDecl, CommandEnvelope, CommandReply, DeadlineClass, ErrorCode, RequestId as BusRequestId,
@@ -36,14 +38,16 @@ use crate::control::registry::{BoundIdentity, ControlRegistry};
 use crate::link::peer::id::PeerId;
 use crate::output_backlog::tests::show_file;
 use crate::output_backlog::{MARKS, PHONE_ENDS_AT};
-use crate::test_doubles::{frame_channel, FakeFrameSink, FrameRx, RecordingFanout};
+use crate::test_doubles::{
+    fake_terminals, frame_channel, FakeFrameSink, FakeShells, FrameRx, RecordingFanout,
+};
 
-const HANG_GUARD: Duration = Duration::from_secs(10);
+pub(super) const HANG_GUARD: Duration = Duration::from_secs(10);
 
-const PC: ConnId = 1;
-const PHONE: ConnId = 2;
+pub(super) const PC: ConnId = 1;
+pub(super) const PHONE: ConnId = 2;
 
-fn phone_id() -> PeerId {
+pub(super) fn phone_id() -> PeerId {
     PeerId::from_bytes([7; 32])
 }
 
@@ -60,44 +64,56 @@ impl ProfileStore for MemStore {
     }
 }
 
-struct Rig {
+pub(super) struct Rig {
     factory: AgentConnections,
-    manager: Arc<AgentManager>,
+    pub(super) manager: Arc<AgentManager>,
+    pub(super) terminals: Arc<TerminalManager>,
+    pub(super) shells: Arc<FakeShells>,
+    /// What went out to every connection: this rig delivers none of it.
+    pub(super) fanout: Arc<RecordingFanout>,
     registry: Arc<ControlRegistry>,
     bus: CommandBus,
     _sweeper: BusSweeper,
-    book: AdmissionBook,
-    clock: ManualClock,
-    stopping: watch::Receiver<bool>,
+    pub(super) book: AdmissionBook,
+    pub(super) clock: ManualClock,
+    pub(super) stopping: watch::Receiver<bool>,
 }
 
-fn rig() -> Rig {
-    rig_over(Arc::new(MemStore::default()))
+pub(super) fn rig() -> Rig {
+    rig_with(Arc::new(MemStore::default()), Arc::default())
 }
 
 fn rig_over(store: Arc<dyn ProfileStore>) -> Rig {
+    rig_with(store, Arc::default())
+}
+
+/// A daemon that starts over what `shells` keeps.
+pub(super) fn rig_with(store: Arc<dyn ProfileStore>, shells: Arc<FakeShells>) -> Rig {
     let fanout = Arc::new(RecordingFanout::new());
-    let manager = Arc::new(AgentManager::new(
+    let manager = AgentManager::new(
         Arc::new(crate::status_fanout::DaemonStatusSink::new(fanout.clone())),
         Arc::new(ProfileRegistry::new(store)),
         Arc::new(SessionTracker::new(
             TrackerConfig::default(),
             Arc::new(|_, _| {}),
         )),
-    ));
+    );
+    let manager = Arc::new(manager.with_harnesses(Arc::new(StandInHarnesses)));
+    let terminals = fake_terminals(&shells, fanout.clone());
     let multiview = MultiViewState::new();
     let slot = Arc::new(CommandTableSlot::new());
-    slot.set(Arc::new(make_daemon_table(
+    let table = make_daemon_table(
         manager.clone(),
         Arc::new(RosterBroadcastSlot::new()),
         Arc::new(multiview.clone()),
         Arc::new(NoUsageLimits),
         Arc::new(NoLibrary),
-        Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+        Arc::new(StandInHarnesses),
         Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
             "no runtime store in this assembly",
         )),
-    )));
+    );
+    slot.set(Arc::new(table.with_terminals(terminals.clone())));
     let (bus, sweeper) = CommandBus::new(
         CommandRoster::new(),
         CommandDeliveries::new(),
@@ -109,8 +125,9 @@ fn rig_over(store: Arc<dyn ProfileStore>) -> Rig {
     let clock = ManualClock::new();
     let factory = AgentConnections::new(
         manager.clone(),
+        terminals.clone(),
         multiview,
-        fanout,
+        fanout.clone(),
         registry.clone(),
         Arc::new(MessagingSlot::new()),
         bus.roster().clone(),
@@ -125,6 +142,9 @@ fn rig_over(store: Arc<dyn ProfileStore>) -> Rig {
     Rig {
         factory,
         manager,
+        terminals,
+        shells,
+        fanout,
         registry,
         bus,
         _sweeper: sweeper,
@@ -134,16 +154,16 @@ fn rig_over(store: Arc<dyn ProfileStore>) -> Rig {
     }
 }
 
-struct Conn {
-    id: ConnId,
-    handler: Arc<dyn ConnectionHandler>,
-    frames: Arc<dyn FrameSink>,
-    inbox: FrameRx,
+pub(super) struct Conn {
+    pub(super) id: ConnId,
+    pub(super) handler: Arc<dyn ConnectionHandler>,
+    pub(super) frames: Arc<dyn FrameSink>,
+    pub(super) inbox: FrameRx,
 }
 
 impl Rig {
     /// A greeted connection.
-    async fn connect(&self, id: ConnId, origin: ConnOrigin) -> Conn {
+    pub(super) async fn connect(&self, id: ConnId, origin: ConnOrigin) -> Conn {
         self.connect_with_queue(id, origin, 64).await
     }
 
@@ -158,28 +178,39 @@ impl Rig {
             frames,
             inbox,
         };
-        assert_eq!(conn.queued().len(), 2, "the greeting");
+        let greeting = conn.queued();
+        assert!(
+            matches!(
+                greeting.as_slice(),
+                [
+                    AgentEvent::Hello { .. },
+                    AgentEvent::AgentListUpdated { .. },
+                    AgentEvent::TerminalListUpdated { .. }
+                ]
+            ),
+            "the greeting: {greeting:?}"
+        );
         conn
     }
 
-    async fn pc(&self) -> Conn {
+    pub(super) async fn pc(&self) -> Conn {
         self.connect(PC, ConnOrigin::App).await
     }
 
-    async fn phone(&self) -> Conn {
+    pub(super) async fn phone(&self) -> Conn {
         let admission = self.book.admit(phone_id());
         self.connect(PHONE, ConnOrigin::Phone(admission)).await
     }
 }
 
 impl Conn {
-    async fn send(&self, cmd: &AgentCommand) -> ConnFlow {
+    pub(super) async fn send(&self, cmd: &AgentCommand) -> ConnFlow {
         let text = serde_json::to_string(cmd).expect("command");
         self.handler.on_text(self.id, &text, &self.frames).await
     }
 
     /// The events already queued, without waiting.
-    fn queued(&mut self) -> Vec<AgentEvent> {
+    pub(super) fn queued(&mut self) -> Vec<AgentEvent> {
         let mut events = Vec::new();
         while let Ok(frame) = self.inbox.try_recv() {
             events.push(event_of(frame));
@@ -187,7 +218,7 @@ impl Conn {
         events
     }
 
-    async fn next(&mut self) -> AgentEvent {
+    pub(super) async fn next(&mut self) -> AgentEvent {
         let frame = tokio::time::timeout(HANG_GUARD, self.inbox.recv())
             .await
             .expect("nothing came to this connection")
@@ -195,7 +226,7 @@ impl Conn {
         event_of(frame)
     }
 
-    async fn next_reply(&mut self) -> CommandReply {
+    pub(super) async fn next_reply(&mut self) -> CommandReply {
         match self.next().await {
             AgentEvent::CommandReply { reply } => {
                 serde_json::from_str(reply.get()).expect("bus reply")
@@ -215,7 +246,7 @@ impl Conn {
 }
 
 /// Binary frames counted, events decoded, without waiting.
-fn output_and_events(conn: &mut Conn) -> (usize, Vec<AgentEvent>) {
+pub(super) fn output_and_events(conn: &mut Conn) -> (usize, Vec<AgentEvent>) {
     let (mut output, mut events) = (0, Vec::new());
     while let Ok(frame) = conn.inbox.try_recv() {
         match frame {
@@ -233,7 +264,7 @@ fn event_of(frame: Frame) -> AgentEvent {
     }
 }
 
-fn rid() -> RequestId {
+pub(super) fn rid() -> RequestId {
     RequestId(uuid::Uuid::new_v4())
 }
 
@@ -259,7 +290,7 @@ fn register(names: &[&str]) -> AgentCommand {
     }
 }
 
-fn command(name: &str, args: serde_json::Value) -> AgentCommand {
+pub(super) fn command(name: &str, args: serde_json::Value) -> AgentCommand {
     let envelope = CommandEnvelope {
         name: name.to_string(),
         request_id: BusRequestId::new(),
@@ -270,6 +301,20 @@ fn command(name: &str, args: serde_json::Value) -> AgentCommand {
     AgentCommand::Command {
         envelope: serde_json::value::to_raw_value(&envelope).unwrap(),
     }
+}
+
+/// The id of one of the stand-in harnesses.
+pub(super) fn a_harness_id() -> String {
+    stand_in_listings().remove(0).id
+}
+
+/// What a create packet names. Nothing here starts it.
+pub(super) fn a_harness() -> Option<AgentSpawnCommand> {
+    Some(AgentSpawnCommand::Harness {
+        harness: a_harness_id(),
+        mode: None,
+        extra_args: Vec::new(),
+    })
 }
 
 fn outcome(request_id: BusRequestId) -> AgentCommand {
@@ -536,8 +581,8 @@ fn a_body_waiting_for_a_thread_does_not_start_after_the_cut() {
 
             phone
                 .send(&command(
-                    "agent.newProgram",
-                    json!({ "cwd": "C:/work/bus", "program": "nothing-runs-this" }),
+                    "agent.new",
+                    json!({ "cwd": "C:/work/bus", "harness": a_harness_id() }),
                 ))
                 .await;
             let in_lane = {
@@ -547,10 +592,7 @@ fn a_body_waiting_for_a_thread_does_not_start_after_the_cut() {
                     cwd: "C:/work/lane".into(),
                     env: Vec::new(),
                     auto_restore: false,
-                    launch: Some(AgentSpawnCommand::Program {
-                        program: "nothing-runs-this".into(),
-                        args: Vec::new(),
-                    }),
+                    launch: a_harness(),
                     request_id: rid(),
                 })
                 .unwrap();
@@ -595,12 +637,6 @@ fn a_body_waiting_for_a_thread_does_not_start_after_the_cut() {
 #[test]
 fn no_blocking_body_starts_after_the_cut() {
     type Frame = fn(&Arc<AgentManager>) -> AgentCommand;
-    fn program() -> Option<AgentSpawnCommand> {
-        Some(AgentSpawnCommand::Program {
-            program: "nothing-runs-this".into(),
-            args: Vec::new(),
-        })
-    }
     fn stored(manager: &Arc<AgentManager>) -> uuid::Uuid {
         manager.agent_snapshots()[0].id
     }
@@ -616,8 +652,9 @@ fn no_blocking_body_starts_after_the_cut() {
             epoch: None,
         }),
         ("SpawnByCwd", |_| AgentCommand::SpawnByCwd {
-            cwd: "C:/work/adhoc".into(),
-            launch: program(),
+            // Not there, so nothing starts either way.
+            cwd: format!("C:/work/adhoc-{}", uuid::Uuid::new_v4()),
+            launch: a_harness(),
             request_id: rid(),
             delivery: Default::default(),
         }),
@@ -631,7 +668,7 @@ fn no_blocking_body_starts_after_the_cut() {
             cwd: "C:/work/new".into(),
             env: Vec::new(),
             auto_restore: false,
-            launch: program(),
+            launch: a_harness(),
             request_id: rid(),
         }),
     ];
@@ -646,17 +683,14 @@ fn no_blocking_body_starts_after_the_cut() {
             runtime.block_on(async {
                 let rig = rig();
                 let mut phone = rig.phone().await;
-                phone
-                    .send(&AgentCommand::CreateProfile {
-                        name: "stored".into(),
-                        cwd: "C:/work/stored".into(),
-                        env: Vec::new(),
-                        auto_restore: false,
-                        launch: program(),
-                        request_id: rid(),
-                    })
-                    .await;
-                let _created = phone.next().await;
+                let stored = AgentProfile::new(
+                    "stored".into(),
+                    AgentLaunch::program("nothing-runs-this", Vec::new()),
+                    "C:/work/stored".into(),
+                    Vec::new(),
+                    false,
+                );
+                rig.manager.try_create_agent(stored).expect("registered");
                 let frame = frame(&rig.manager);
                 let state = |rig: &Rig| {
                     let stored: Vec<_> = rig
@@ -753,7 +787,7 @@ async fn a_stop_cuts_the_phones_before_the_agents_are_ended() {
 
 /// A phone that is cut before its list is there gets no list.
 #[tokio::test]
-async fn a_phone_cut_at_the_door_is_not_told_the_agents() {
+async fn a_phone_cut_at_the_door_is_not_told_the_agents_and_the_terminals() {
     let rig = rig();
     let admission = rig.book.admit(phone_id());
     let (tx, inbox) = frame_channel(64);
@@ -770,7 +804,7 @@ async fn a_phone_cut_at_the_door_is_not_told_the_agents() {
     assert!(!phone
         .queued()
         .iter()
-        .any(|event| matches!(event, AgentEvent::AgentListUpdated { .. })));
+        .any(|event| !matches!(event, AgentEvent::Hello { .. })));
 }
 
 // ── the size notice ─────────────────────────────────────────────────────────────────
@@ -784,7 +818,12 @@ fn size_of(manager: &Arc<AgentManager>, id: uuid::Uuid) -> (u16, u16) {
     (agent.cols, agent.rows)
 }
 
-fn resize(agent_id: uuid::Uuid, cols: u16, rows: u16, viewport: Option<&str>) -> AgentCommand {
+pub(super) fn resize(
+    agent_id: uuid::Uuid,
+    cols: u16,
+    rows: u16,
+    viewport: Option<&str>,
+) -> AgentCommand {
     AgentCommand::Resize {
         agent_id,
         cols,
@@ -804,13 +843,20 @@ async fn notified(rig: &Rig, phone: &mut Conn) -> Vec<(u16, u16)> {
     .await
     .expect("no notice is armed");
     rig.clock.advance(GATHER);
-    match phone.next().await {
+    let sizes = match phone.next().await {
         AgentEvent::AgentListUpdated { agents } => agents
             .iter()
             .map(|agent| (agent.cols, agent.rows))
             .collect(),
         other => panic!("expected the agent list: {other:?}"),
-    }
+    };
+    // ADR-0603: the terminals' list goes with it (`terminal_tests`).
+    let terminals = phone.next().await;
+    assert!(
+        matches!(terminals, AgentEvent::TerminalListUpdated { .. }),
+        "{terminals:?}"
+    );
+    sizes
 }
 
 #[tokio::test]
@@ -887,10 +933,7 @@ async fn a_resize_does_not_wait_for_a_profile_save() {
             cwd: "C:/work/saved".into(),
             env: Vec::new(),
             auto_restore: false,
-            launch: Some(AgentSpawnCommand::Program {
-                program: "nothing-runs-this".into(),
-                args: Vec::new(),
-            }),
+            launch: a_harness(),
             request_id: rid(),
         })
         .unwrap();

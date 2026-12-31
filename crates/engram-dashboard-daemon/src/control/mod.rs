@@ -11,6 +11,7 @@ pub mod mcp_config;
 pub mod mcp_server;
 pub mod priming;
 pub mod registry;
+mod terminals;
 
 use std::path::PathBuf;
 use std::sync::Arc;

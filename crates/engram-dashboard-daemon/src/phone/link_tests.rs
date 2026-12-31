@@ -8,6 +8,7 @@
 //!   phone's retry rules, a relay, mDNS.
 // ADR-0552, ADR-0553, ADR-0554
 
+use engram_dashboard_agent::backend::stand_in::StandInHarnesses;
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::profile::ProfileRegistry;
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
@@ -16,8 +17,8 @@ use engram_dashboard_command::{
 };
 use engram_dashboard_protocol::handshake::AuthFrame;
 use engram_dashboard_protocol::{
-    AgentCommand, AgentEvent, AgentSpawnCommand, OwnerToken, PeerState as AppState, RequestId,
-    Secret as Token, PROTOCOL_VERSION,
+    AgentCommand, AgentEvent, OwnerToken, PeerState as AppState, RequestId, Secret as Token,
+    PROTOCOL_VERSION,
 };
 use engram_dashboard_transport::{Frame as LinkFrame, LinkRead};
 use std::net::SocketAddr;
@@ -40,7 +41,7 @@ use crate::ask_user::fakes::{next_dialog, FakeDialogs, FakeLanguage, Shown};
 use crate::ask_user::AppRoute;
 use crate::command_delivery::{BusSweeper, Caller, CommandBus, CommandDeliveries};
 use crate::command_roster::CommandRoster;
-use crate::conn_port::{ConnOrigin, ConnectionHandlerFactory, Frame, FrameSink};
+use crate::conn_port::{ConnOrigin, ConnectionHandlerFactory, Frame, FrameFanout, FrameSink};
 use crate::connection_core::MultiViewState;
 use crate::control::commands::{
     call_daemon_command, make_daemon_table, DaemonLocalCommands, NoLibrary, NoUsageLimits,
@@ -65,8 +66,8 @@ use crate::link::peer::trusted::{NetworkPatch, NetworkSettings};
 use crate::link::peer::wire;
 use crate::link::server::{ConnRegistry, KeepaliveConfig, Server};
 use crate::peer_state::PeerStateHub;
-use crate::phone::tests::MemStore;
-use crate::test_doubles::{frame_channel, FakeFrameSink};
+use crate::phone::tests::{a_harness, MemStore};
+use crate::test_doubles::{fake_terminals, frame_channel, FakeFrameSink};
 
 const AGENT: BoundIdentity = BoundIdentity {
     agent_id: uuid::Uuid::nil(),
@@ -123,16 +124,19 @@ impl Pc {
         let id = link.ensure_identity().unwrap();
 
         let conns = ConnRegistry::new();
-        let manager = Arc::new(AgentManager::new(
-            Arc::new(crate::status_fanout::DaemonStatusSink::new(Arc::new(
-                conns.clone(),
-            ))),
-            Arc::new(ProfileRegistry::new(Arc::new(MemStore::default()))),
-            Arc::new(SessionTracker::new(
-                TrackerConfig::default(),
-                Arc::new(|_, _| {}),
-            )),
-        ));
+        let manager = Arc::new(
+            AgentManager::new(
+                Arc::new(crate::status_fanout::DaemonStatusSink::new(Arc::new(
+                    conns.clone(),
+                ))),
+                Arc::new(ProfileRegistry::new(Arc::new(MemStore::default()))),
+                Arc::new(SessionTracker::new(
+                    TrackerConfig::default(),
+                    Arc::new(|_, _| {}),
+                )),
+            )
+            .with_harnesses(Arc::new(StandInHarnesses)),
+        );
         let hub = PeerStateHub::new();
         let slot = Arc::new(std::sync::OnceLock::new());
         let _ = slot.set(link.clone());
@@ -154,7 +158,7 @@ impl Pc {
                 Arc::new(multiview.clone()),
                 Arc::new(NoUsageLimits),
                 Arc::new(NoLibrary),
-                Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+                Arc::new(StandInHarnesses),
                 Arc::new(engram_dashboard_agent::commands::NoRuntime::new(
                     "no runtime store in this assembly",
                 )),
@@ -172,10 +176,12 @@ impl Pc {
             CommandDeliveries::new(),
             Arc::new(DaemonLocalCommands::new(table.clone())),
         );
+        let fanout: Arc<dyn FrameFanout> = Arc::new(conns.clone());
         let factory = Arc::new(AgentConnections::new(
             manager.clone(),
+            fake_terminals(&Arc::default(), fanout.clone()),
             multiview,
-            Arc::new(conns.clone()),
+            fanout,
             Arc::new(ControlRegistry::new()),
             Arc::new(MessagingSlot::new()),
             bus.roster().clone(),
@@ -514,10 +520,7 @@ fn start() -> AgentCommand {
         cwd: "C:/work/started".into(),
         env: Vec::new(),
         auto_restore: false,
-        launch: Some(AgentSpawnCommand::Program {
-            program: "nothing-runs-this".into(),
-            args: Vec::new(),
-        }),
+        launch: a_harness(),
         request_id: rid(),
     }
 }

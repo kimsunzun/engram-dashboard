@@ -6686,10 +6686,16 @@ fn the_shell_restates_the_launch_class_library_commands() {
 
     /// Launch-class commands neither the shell nor the webview sends yet, each with why — its first caller moves it
     /// into `LAUNCH_CLASS_ENVELOPES`.
-    const NOT_SENT_YET: [(&str, &str); 1] = [(
-        "agent.spawn",
-        "its bus answer records the launch notices as shown (ADR-0491); the screen shows none yet",
-    )];
+    const NOT_SENT_YET: [(&str, &str); 2] = [
+        (
+            "agent.spawn",
+            "its bus answer records the launch notices as shown (ADR-0491); the screen shows none yet",
+        ),
+        (
+            "terminal.close",
+            "it closes for everybody; the app says `CloseTerminal` for its own slots (ADR-0603)",
+        ),
+    ];
 
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../crates/engram-dashboard-agent/bindings/commands.schema.json");

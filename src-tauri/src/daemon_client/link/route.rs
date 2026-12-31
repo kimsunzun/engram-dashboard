@@ -1109,6 +1109,8 @@ pub(crate) fn emit_broadcast(
         | AgentEvent::QueuedInputs { .. }
         | AgentEvent::QueuedInputCancelReply { .. }
         | AgentEvent::KillHeld { .. }
+        | AgentEvent::TerminalOpened { .. }
+        | AgentEvent::TerminalsBusy { .. }
         | AgentEvent::Error {
             request_id: Some(_),
             ..
@@ -1118,7 +1120,10 @@ pub(crate) fn emit_broadcast(
         // The daemon never sends it: live output comes as binary frames.
         | AgentEvent::Output { .. }
         // A real broadcast, and no window shows who holds an agent's input.
-        | AgentEvent::InputLeaseChanged { .. } => {}
+        | AgentEvent::InputLeaseChanged { .. }
+        // A real broadcast, and no slot shows a plain terminal yet.
+        // ADR-0603
+        | AgentEvent::TerminalListUpdated { .. } => {}
     }
 }
 

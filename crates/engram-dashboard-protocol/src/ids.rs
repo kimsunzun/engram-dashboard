@@ -3,6 +3,11 @@ use ts_rs::TS;
 /// Same representation as agent's `AgentId = uuid::Uuid`.
 pub type AgentId = uuid::Uuid;
 
+/// The id of a plain terminal. ★In the five stream messages (`Subscribe` · `Unsubscribe` · `GetSnapshot` · `Resize` · `WriteStdin`) and in what
+///   answers them it stands in the field `agent_id`★, and so it does in the output frames.
+// ADR-0603
+pub type TerminalId = uuid::Uuid;
+
 /// Same as the profile id in the current agent crate.
 pub type ProfileId = uuid::Uuid;
 

@@ -53,7 +53,12 @@ pub(crate) fn frame(cmd: &AgentCommand) -> FrameRight {
         | AgentCommand::Command { .. }
         // ADR-0553 decision 4: it does not count as "the app takes the approval questions", and the open ones are left out of what a phone
         //   gets — both in `peer_state::PeerStateHub`.
-        | AgentCommand::PeerSubscribe { .. } => FrameRight::Allowed,
+        | AgentCommand::PeerSubscribe { .. }
+        // A phone shows and closes the terminals that are open (ADR-0603).
+        | AgentCommand::StartTerminal { .. }
+        | AgentCommand::CloseTerminal { .. }
+        | AgentCommand::TerminalsBusy { .. }
+        | AgentCommand::ListTerminals { .. } => FrameRight::Allowed,
 
         // The names of the PC app's commands stay with it: the last shell to register wins, and takes the names away when it leaves
         //   (`Roster::register`). Answered instead of refused, or the phone's shell shows a box on every connect.
@@ -69,7 +74,9 @@ pub(crate) fn frame(cmd: &AgentCommand) -> FrameRight {
         | AgentCommand::CommandOutcome { .. }
         | AgentCommand::SetEnvelopeFormat { .. }
         | AgentCommand::AcquireInput { .. }
-        | AgentCommand::ReleaseInput { .. } => FrameRight::Refused,
+        | AgentCommand::ReleaseInput { .. }
+        // ADR-0603: it picks an open one; a new one belongs to a slot of the PC.
+        | AgentCommand::OpenTerminal { .. } => FrameRight::Refused,
     }
 }
 
@@ -98,7 +105,6 @@ fn command(name: &str) -> Option<CommandRight> {
         | "agent.move"
         | "agent.new"
         | "agent.newAgentPreset"
-        | "agent.newProgram"
         | "agent.noticesShown"
         | "agent.presets"
         | "agent.rename"
@@ -153,6 +159,8 @@ fn command(name: &str) -> Option<CommandRight> {
         | "preset.save"
         | "preset.setHarness"
         | "runtime.status"
+        | "terminal.close"
+        | "terminal.list"
         | "usage.get"
         | "usage.refresh" => CommandRight::Allowed,
 

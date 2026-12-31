@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::manager::{AgentManager, StopCondition, StopOutcome};
-use engram_dashboard_agent::types::{AgentId, OutputSink};
+use engram_dashboard_agent::terminal::{TerminalId, TerminalManager};
+use engram_dashboard_agent::types::{AgentId, OutputSink, SinkId};
 use engram_dashboard_messaging::envelope::EnvelopeFormat as CoreEnvelopeFormat;
 use engram_dashboard_protocol::{
     AgentCommand, AgentEvent, EnvelopeFormat as WireEnvelopeFormat, KillHeldReason, RequestId,
@@ -28,6 +29,7 @@ use crate::control::registry::ControlRegistry;
 use crate::peer_state::PeerStateHub;
 use crate::phone::rights::{self, FrameRight};
 use crate::phone::size_notice::PhoneSizeNotice;
+use crate::phone::views::PhoneViews;
 use crate::usage_service::UsageService;
 
 mod activation;
@@ -42,7 +44,9 @@ mod profiles;
 mod replies;
 mod session;
 mod stop;
+mod stream_owner;
 mod subscribe;
+mod terminals;
 mod usage;
 mod wire;
 
@@ -52,6 +56,7 @@ pub(crate) use envelopes::{envelope_to_wire, reply_from_wire, reply_to_wire};
 pub(crate) use fanout::{broadcast_event, broadcast_lease_changed, event_json};
 pub use fanout::{
     harnesses_changed_port, library_changed_port, runtime_changed_port, RosterFanout,
+    TerminalListFanout,
 };
 pub(crate) use lanes::{
     command_request_id, dispatch_order, inbound_lane, DispatchOrder, InboundLane, SATURATED_REFUSAL,
@@ -61,12 +66,14 @@ pub use multiview::MultiViewState;
 use replies::{reply, send_error};
 use session::may_start;
 pub use session::ConnectionSession;
+pub(crate) use stop::end_all_programs;
 pub use stop::StopLatch;
+use stream_owner::StreamOwners;
 pub use wire::runtime_snapshot_to_wire;
 use wire::snapshot_chunk_to_wire;
 pub(crate) use wire::{
     core_agents_to_wire, core_profiles_to_wire, core_report_to_wire, output_event_to_wire,
-    status_to_wire,
+    status_to_wire, terminal_list_event,
 };
 
 // ── OutboundSink seam (follows the grain of the ADR-0003 OutputSink) ──────────────────────────────
@@ -107,6 +114,9 @@ pub trait OutboundSink: Send + Sync {
     /// Encoding is the carrier's (WS = binary frame). The returned `AtomicBool` says whether a
     /// frame drop (try_send full) happened during the replay phase.
     fn make_output_sink(&self) -> (Arc<dyn OutputSink>, Arc<AtomicBool>);
+
+    /// The same way out, for an answer that is sent after [`ConnectionCore::dispatch`] has returned. The connection can be gone by then.
+    fn for_later(&self) -> Arc<dyn OutboundSink>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +138,10 @@ pub(crate) const INPUT_LOCKED_REFUSAL: &str = "input locked by another viewer; a
 /// ★A new field must be a shared handle★, or it quietly becomes per-connection state; connection-specific state belongs in `ConnectionSession`.
 pub struct ConnectionCore {
     manager: Arc<AgentManager>,
+    /// The same `manager`, and the plain terminals beside it.
+    // ADR-0603
+    owners: StreamOwners,
+    phone_views: PhoneViews,
     multiview: MultiViewState,
     // ADR-0129
     fanout: Arc<dyn FrameFanout>,
@@ -161,6 +175,7 @@ impl ConnectionCore {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         manager: Arc<AgentManager>,
+        terminals: Arc<TerminalManager>,
         multiview: MultiViewState,
         fanout: Arc<dyn FrameFanout>,
         control_registry: Arc<ControlRegistry>,
@@ -170,12 +185,18 @@ impl ConnectionCore {
         locals: Arc<dyn LocalCommands>,
         usage: Arc<UsageService>,
         peer_state: Arc<PeerStateHub>,
+        phone_views: PhoneViews,
         size_notice: Arc<PhoneSizeNotice>,
         shutdown_tx: watch::Sender<bool>,
         stop: Arc<StopLatch>,
     ) -> Self {
         let harnesses = manager.harnesses();
         Self {
+            owners: StreamOwners {
+                manager: manager.clone(),
+                terminals,
+            },
+            phone_views,
             manager,
             multiview,
             fanout,
@@ -229,6 +250,19 @@ impl ConnectionCore {
 
     pub fn manager(&self) -> &Arc<AgentManager> {
         &self.manager
+    }
+
+    pub(crate) fn terminals(&self) -> &Arc<TerminalManager> {
+        &self.owners.terminals
+    }
+
+    pub(crate) fn phone_views(&self) -> &PhoneViews {
+        &self.phone_views
+    }
+
+    /// Ends one subscription of a connection, whoever put out what it was on. One that is gone already is none.
+    pub(crate) fn unsubscribe(&self, id: AgentId, sink_id: SinkId) {
+        let _ = self.owners.of(id).unsubscribe(sink_id);
     }
 
     /// ★Every frame of every lane enters here★ — in arrival order, past a saturated lane or detached — so this is where a phone's rights are read
@@ -472,6 +506,26 @@ impl ConnectionCore {
                 self.handle_refresh_usage_limits(vendor, request_id, sink)
                     .await
             }
+            // ADR-0603: these take their place in the lane, before this call returns, and run off it.
+            AgentCommand::OpenTerminal {
+                id,
+                shell,
+                cwd,
+                request_id,
+            } => self.handle_open_terminal(TerminalId(id), shell, cwd, request_id, session, sink),
+            AgentCommand::StartTerminal {
+                id,
+                after_epoch,
+                request_id,
+            } => self.handle_start_terminal(TerminalId(id), after_epoch, request_id, session, sink),
+            AgentCommand::CloseTerminal { id, request_id } => {
+                self.handle_close_terminal(TerminalId(id), request_id, session, sink)
+            }
+            AgentCommand::TerminalsBusy { ids, request_id } => {
+                let ids = ids.into_iter().map(TerminalId).collect();
+                self.handle_terminals_busy(ids, request_id, session, sink)
+            }
+            AgentCommand::ListTerminals {} => self.handle_list_terminals(sink),
         }
         DispatchFlow::Continue
     }
@@ -517,7 +571,7 @@ impl ConnectionCore {
         sink: &dyn OutboundSink,
     ) {
         // Reply with one Snapshot — no separate Ack (prevents a duplicate resolve).
-        match self.manager.get_snapshot(agent_id) {
+        match self.owners.of(agent_id).snapshot() {
             Ok(chunks) => {
                 let _ = sink.enqueue(Outbound::event(AgentEvent::Snapshot {
                     request_id,

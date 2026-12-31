@@ -1,13 +1,14 @@
-//! The size notice (ADR-0555): after a terminal's size changed, the agent list goes out again to the phone connections, because a phone draws
-//!   a terminal at the size the list gives. The PC app is not sent one: it sets the size itself.
+//! The size notice (ADR-0555): after a terminal's size changed, the agent list and the list of the plain terminals go out again to the phone
+//!   connections, because a phone draws a terminal at the size its list gives. The PC app is not sent them: it sets the size itself.
 //!
-//! Gathered: the first change arms one send, [`GATHER`] later; changes until then ride in it. The list is read when it is sent, so the last
-//!   size is always in it.
+//! Gathered: the first change arms one send, [`GATHER`] later; changes until then ride in it. The lists are read when they are sent, so the last
+//!   size is always in them.
 //!
-//! ★Lists reach a phone in the order they were built★: building one and queueing it is one turn, the first list of a phone included
-//!   ([`PhoneSizeNotice::greet`]) — else a list with an old size could arrive after the one that announced the new size, and stay.
+//! ★Lists reach a phone in the order they were built★: building them and queueing them is one turn, the first lists of a phone included
+//!   ([`PhoneSizeNotice::greet`]) — else a list with an old size could arrive after the one that announced the new size, and stay. (Of the
+//!   terminal list a phone keeps the newest by its revision, because changes of it are sent from elsewhere too.)
 //!
-//! Locks: the turn, then the leaf mutex over the state. The turn is held while the list is built (it waits for the profile lock), so
+//! Locks: the turn, then the leaf mutex over the state. The turn is held while the lists are built (it waits for the profile lock), so
 //!   ★[`PhoneSizeNotice::size_changed`] does not take it★: it runs in the PC app's resize.
 // ADR-0555
 
@@ -25,12 +26,12 @@ use crate::phone::admission::{Admission, Mark};
 ///   terminal that follows late.
 pub(crate) const GATHER: Duration = Duration::from_millis(250);
 
-/// The agent list as one encoded frame; `None` = it could not be encoded (logged there).
-type AgentListFrame = Box<dyn Fn() -> Option<String> + Send + Sync>;
+/// The lists that carry sizes, one encoded frame each; one that could not be encoded is left out (logged there).
+type ListFrames = Box<dyn Fn() -> Vec<String> + Send + Sync>;
 
 pub struct PhoneSizeNotice {
     clock: Arc<dyn Clock>,
-    list: AgentListFrame,
+    lists: ListFrames,
     turn: Mutex<()>,
     state: Mutex<State>,
 }
@@ -42,18 +43,21 @@ struct Phone {
 }
 
 impl Phone {
-    /// The mark is read here, after the list was built: that can take a while, and a phone that was cut meanwhile gets nothing further. A cut from here
+    /// The mark is read here, after the lists were built: that can take a while, and a phone that was cut meanwhile gets nothing further. A cut from here
     ///   on is the frame outlet's to see (the frame port's rule).
     // ADR-0552
-    fn send(&self, list: String) {
+    fn send(&self, lists: Vec<String>) {
         if self.mark.get().is_some() {
             return;
         }
-        // A saturated queue closes that connection (the frame port's rule); it gets the list again when it reconnects.
-        if self.frames.try_send(Frame::Text(list)).is_err() {
-            tracing::debug!(
-                "an agent list was not queued — that phone's connection is saturated or closing"
-            );
+        for list in lists {
+            // A saturated queue closes that connection (the frame port's rule); it gets the lists again when it reconnects.
+            if self.frames.try_send(Frame::Text(list)).is_err() {
+                tracing::debug!(
+                    "a list was not queued — that phone's connection is saturated or closing"
+                );
+                return;
+            }
         }
     }
 }
@@ -66,27 +70,25 @@ struct State {
 }
 
 impl PhoneSizeNotice {
-    pub(crate) fn new(clock: Arc<dyn Clock>, list: AgentListFrame) -> Arc<Self> {
+    pub(crate) fn new(clock: Arc<dyn Clock>, lists: ListFrames) -> Arc<Self> {
         Arc::new(Self {
             clock,
-            list,
+            lists,
             turn: Mutex::default(),
             state: Mutex::default(),
         })
     }
 
-    /// A phone connection is up: sends its first agent list, and the size changes from here on.
+    /// A phone connection is up: sends its first lists, and the size changes from here on.
     pub(crate) fn greet(&self, conn: ConnId, frames: Arc<dyn FrameSink>, admission: &Admission) {
         let phone = Phone {
             frames,
             mark: admission.mark_only(),
         };
         let _turn = lock(&self.turn);
-        // Before the list is built: a size that changes in between is then either in that list or announced after it.
+        // Before the lists are built: a size that changes in between is then either in them or announced after them.
         lock(&self.state).phones.insert(conn, phone.clone());
-        if let Some(list) = (self.list)() {
-            phone.send(list);
-        }
+        phone.send((self.lists)());
     }
 
     /// The connection ended. Any connection may be named. A notice that is being sent may hold the frame outlet a moment longer, for one
@@ -117,18 +119,16 @@ impl PhoneSizeNotice {
         let _turn = lock(&self.turn);
         {
             let mut state = lock(&self.state);
-            // Before the list is read: a change after this arms the next send, which waits for this turn.
+            // Before the lists are read: a change after this arms the next send, which waits for this turn.
             state.armed = false;
             if state.phones.is_empty() {
                 return;
             }
         }
-        let Some(list) = (self.list)() else {
-            return;
-        };
+        let lists = (self.lists)();
         let phones: Vec<Phone> = lock(&self.state).phones.values().cloned().collect();
         for phone in phones {
-            phone.send(list.clone());
+            phone.send(lists.clone());
         }
     }
 }
@@ -159,7 +159,7 @@ mod tests {
         let count = built.clone();
         let notice = PhoneSizeNotice::new(
             clock.handle(),
-            Box::new(move || Some(format!("list-{}", count.fetch_add(1, Ordering::SeqCst) + 1))),
+            Box::new(move || vec![format!("list-{}", count.fetch_add(1, Ordering::SeqCst) + 1)]),
         );
         Rig {
             clock,
@@ -279,7 +279,7 @@ mod tests {
             let (cell, seen) = (cell.clone(), seen.clone());
             Box::new(move || {
                 seen.lock().unwrap().push(in_turn(&cell));
-                Some("list".to_string())
+                vec!["list".to_string()]
             })
         });
         let _ = cell.set(notice.clone());
@@ -307,7 +307,7 @@ mod tests {
                 if number == 1 {
                     cell.get().expect("set").size_changed();
                 }
-                Some(format!("list-{number}"))
+                vec![format!("list-{number}")]
             })
         });
         let _ = cell.set(notice.clone());
@@ -335,7 +335,7 @@ mod tests {
                     if built.fetch_add(1, Ordering::SeqCst) + 1 == cut_at {
                         book.cut_all(PhoneCut::NotAdded);
                     }
-                    Some("list".to_string())
+                    vec!["list".to_string()]
                 })
             });
             let (tx, mut inbox) = frame_channel(8);

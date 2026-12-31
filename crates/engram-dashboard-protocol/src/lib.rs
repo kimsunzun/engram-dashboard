@@ -35,6 +35,8 @@ pub mod peer_id;
 // ADR-0231: placeholder for the seq of an output event that could not be carried — the daemon sink and the shell relay share one set.
 mod placeholder;
 mod secret;
+// ADR-0603: the plain terminals.
+mod terminal;
 
 pub use codec::{
     decode_frame, encode_structured_frame, encode_terminal_frame, peek_frame_header, CodecError,
@@ -49,7 +51,7 @@ pub use domain::{
     RuntimeEntry, RuntimeRef, RuntimeSnapshot, RuntimeState, SessionCaps, SnapshotChunk,
     UsageLimitSnapshot, UsageScopedWindow, UsageStateDetail, UsageVendorState, UsageWindow,
 };
-pub use ids::{AgentId, OwnerToken, ProfileId, RequestId};
+pub use ids::{AgentId, OwnerToken, ProfileId, RequestId, TerminalId};
 pub use messages::{
     AgentCommand, AgentEvent, CommandListEntry, DeliveredCopy, DropCause, KillHeldReason,
     OutputChunk, PtyFacts, PtySizeFrom, QueuedInputCancel, QueuedInputEvent, QueuedInputRow,
@@ -63,6 +65,7 @@ pub use peer::{
 };
 pub use placeholder::{placeholder_error_frame, PLACEHOLDER_ERROR_MESSAGE};
 pub use secret::Secret;
+pub use terminal::{ShellKind, TerminalInfo, TerminalState};
 
 /// +1 only on breaking changes (field meaning change·removal). Carried in `daemon.json`, the Auth frame and `Hello`; enforced as below.
 ///
@@ -163,6 +166,11 @@ pub use secret::Secret;
 ///   `PeerState::retrying` are always there: a peer of the other version cannot read the peer state at all. No reader of the old shape is kept
 ///   (ADR-0398 — the peer state never shipped in a `v*` tag).
 ///
+/// - v19: plain terminals (ADR-0603) — the commands `OpenTerminal` · `StartTerminal` · `CloseTerminal` · `TerminalsBusy` · `ListTerminals`, their
+///   answers, and the broadcast [`AgentEvent::TerminalListUpdated`]. Command axis like v3 · v6: an old daemon answers an uncorrelated `Error`
+///   and the request hangs. Event axis like v9: it never sends the list, so a terminal's slot would wait for good with nothing loud.
+///   In the same version a daemon refuses [`AgentSpawnCommand::Program`] in `SpawnByCwd` · `CreateProfile` — loud, not a reason.
+///
 /// Measured against this criterion and **not bumped**: [`StructuredEvent::TurnEnd`] — the analysis lives in that variant's doc.
 /// [`AgentCommand::SetUiLanguage`] — fire-and-forget, so nothing waits on it: an old daemon cannot decode it and answers an uncorrelated
 /// `Error` the shell only logs, and an old daemon has no dialogs for the language to reach; a new daemon behind an old shell is never told
@@ -175,7 +183,7 @@ pub use secret::Secret;
 /// Phones (ADR-0552) — `PeerState::phone_access` · `phones` and `PeerStateKnock::kind`, and the `phone.*` bus commands: a new page behind
 /// an old daemon reads "access off, no phones", which is so there; an old page behind a new daemon drops the keys. Its one wrong reading is
 /// loud enough: a phone asking to connect shows there as a PC, and adding it as one gives it no more than mail.
-pub const PROTOCOL_VERSION: u32 = 18;
+pub const PROTOCOL_VERSION: u32 = 19;
 
 /// The name of the protocol a phone speaks to a daemon over iroh: the messages of this crate, one JSON message per text frame, as the
 /// PC app sends them (ADR-0552, the name ADR-0388 reserved). The other protocol of the same endpoint, between PCs, is the daemon's own.

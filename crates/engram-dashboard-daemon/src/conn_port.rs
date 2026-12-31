@@ -77,7 +77,7 @@ impl std::error::Error for FrameError {}
 /// ★The methods behave differently on saturation (load-bearing asymmetry)★, and alike for a phone that was cut:
 /// - `try_send` · `try_send_counted` = non-blocking only, for paths where blocking is forbidden (output pump thread, status callbacks). On saturation it is an immediate `FrameError`, and the implementation must close the connection at that moment without going through the queue — a saturated queue cannot even take `Frame::Close`, so the connection would stay open with nothing to end it (`link::server::ConnFrameSink` closes the peer at once).
 /// - Once a phone's rights were taken away (ADR-0552) every method refuses every frame but `Close` — nothing is queued for it after the cut, wherever the frame comes from. The connection is closed by whoever watches the mark, not by this refusal.
-/// - `send` = async context only. ★The daemon's implementation does not wait for room★ — on saturation it closes the connection like `try_send`. Do not push a burst through it expecting backpressure; it carries only `on_connect`'s two frames and the `Close`.
+/// - `send` = async context only. ★The daemon's implementation does not wait for room★ — on saturation it closes the connection like `try_send`. Do not push a burst through it expecting backpressure; it carries only `on_connect`'s three frames and the `Close`.
 pub trait FrameSink: Send + Sync {
     fn try_send(&self, frame: Frame) -> Result<(), FrameError>;
 

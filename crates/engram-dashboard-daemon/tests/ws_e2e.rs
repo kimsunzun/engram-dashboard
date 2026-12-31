@@ -11,6 +11,8 @@ use std::time::Duration;
 use engram_dashboard_agent::output_core::OutputCore;
 use engram_dashboard_agent::profile::{AgentLaunch, AgentOutputFormat, AgentProfile, SpawnMode};
 use engram_dashboard_agent::types::{InputOrigin, OutputEvent};
+#[cfg(windows)]
+use engram_dashboard_daemon::start_test_server_over;
 use engram_dashboard_daemon::{
     start_test_server, start_test_server_with_harnesses, start_test_server_with_keepalive,
     KeepaliveConfig, TestServerHandle,
@@ -18,8 +20,11 @@ use engram_dashboard_daemon::{
 use engram_dashboard_protocol::handshake::AuthFrame;
 use engram_dashboard_protocol::{
     decode_frame, AgentCommand as WireCommand, AgentEvent, AgentOutputFormat as WireOutputFormat,
-    RequestId, Secret, SubscribeAction, PROTOCOL_VERSION,
+    RequestId, Secret, SubscribeAction, TerminalInfo, PROTOCOL_VERSION,
 };
+
+#[cfg(windows)]
+use engram_dashboard_protocol::{ShellKind, TerminalState};
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpSocket, TcpStream};
@@ -815,7 +820,7 @@ async fn wait_for_output(handle: &TestServerHandle, id: Uuid, min_events: usize)
     }
 }
 
-// ── case 1: auth success → Hello + AgentListUpdated ────────────────────────────────
+// ── case 1: auth success → Hello + AgentListUpdated + TerminalListUpdated ────────────────────────────────
 #[tokio::test]
 async fn case01_auth_success_hello_and_list() {
     let server = start_test_server().await.unwrap();
@@ -832,6 +837,10 @@ async fn case01_auth_success_hello_and_list() {
             assert!(agents.is_empty(), "the initial list must be empty")
         }
         ev => panic!("expected AgentListUpdated, got {ev:?}"),
+    }
+    match c.next_event().await {
+        AgentEvent::TerminalListUpdated { terminals, .. } => assert!(terminals.is_empty()),
+        ev => panic!("expected TerminalListUpdated, got {ev:?}"),
     }
 
     server.shutdown().await;
@@ -2810,17 +2819,171 @@ async fn case45_ws_activation_does_not_block_the_next_command() {
     server.shutdown().await;
 }
 
+// ── cases 46 · 47: a plain terminal, a real Command Prompt (ADR-0603) ─────────────────────────────────────
+// Who shows it, who may and the order of the calls are measured without a shell in `phone/terminal_tests.rs`.
+
+/// What a terminal put out, by seq.
+#[cfg(windows)]
+type Screen = std::collections::BTreeMap<u64, Vec<u8>>;
+
+#[cfg(windows)]
+impl Client {
+    async fn await_terminal(&mut self, req: RequestId) -> TerminalInfo {
+        loop {
+            match self.next_event().await {
+                AgentEvent::TerminalOpened {
+                    request_id,
+                    terminal,
+                    ..
+                } if request_id == req => return terminal,
+                AgentEvent::Error { message, .. } => panic!("no terminal: {message}"),
+                _ => continue,
+            }
+        }
+    }
+
+    async fn open_cmd(&mut self, id: Uuid) -> TerminalInfo {
+        let request_id = RequestId::new();
+        self.send(&WireCommand::OpenTerminal {
+            id,
+            shell: ShellKind::Cmd,
+            cwd: Some(std::env::temp_dir().to_string_lossy().into_owned()),
+            request_id,
+        })
+        .await;
+        self.await_terminal(request_id).await
+    }
+
+    /// Reads the output of `id` until `wanted` is on it.
+    async fn read_screen(&mut self, id: Uuid, wanted: &str) -> Screen {
+        let mut screen = Screen::new();
+        loop {
+            let text =
+                String::from_utf8_lossy(&screen.values().flatten().copied().collect::<Vec<u8>>())
+                    .into_owned();
+            if text.contains(wanted) {
+                return screen;
+            }
+            match self.next().await {
+                Some(Incoming::Frame(from, _, seq, bytes)) if from == id => {
+                    screen.insert(seq, bytes);
+                }
+                Some(_) => continue,
+                None => panic!("the connection ended before '{wanted}': {text}"),
+            }
+        }
+    }
+
+    /// Types a sum, whose result stands on the screen only once the shell has worked it out.
+    async fn sums(&mut self, id: Uuid) -> Screen {
+        let request_id = RequestId::new();
+        self.send(&WireCommand::WriteStdin {
+            agent_id: id,
+            data: b"set /a 1234*2\r".to_vec(),
+            request_id,
+        })
+        .await;
+        self.read_screen(id, "2468").await
+    }
+}
+
+#[cfg(windows)]
+fn epoch_of(terminal: &TerminalInfo) -> u32 {
+    match terminal.state {
+        TerminalState::Running { epoch } => epoch,
+        _ => panic!("it does not run: {terminal:?}"),
+    }
+}
+
+/// The client goes away and comes back: the same run, with everything it had put out.
+#[cfg(windows)]
+#[tokio::test]
+async fn case46_ws_terminal_keeps_its_screen_over_a_reconnect_and_ends_with_its_close() {
+    let server = start_test_server().await.unwrap();
+    let id = Uuid::new_v4();
+    let mut c = Client::connect_and_auth(server.port, &server.token).await;
+    drain_handshake(&mut c).await;
+    let opened = c.open_cmd(id).await;
+    subscribe(&mut c, id).await;
+    let before = c.sums(id).await;
+    drop(c);
+
+    let mut c = Client::connect_and_auth(server.port, &server.token).await;
+    let listed = first_terminals(&mut c).await;
+    assert_eq!(listed, [opened], "it ran on without the client");
+    subscribe(&mut c, id).await;
+    let after = c.read_screen(id, "2468").await;
+    for (seq, bytes) in &after {
+        if let Some(then) = before.get(seq) {
+            assert_eq!(bytes, then, "frame {seq}");
+        }
+    }
+    assert_eq!(
+        after.keys().next(),
+        Some(&0),
+        "from the first thing it printed"
+    );
+
+    let request_id = RequestId::new();
+    c.send(&WireCommand::CloseTerminal { id, request_id }).await;
+    c.await_ack(request_id).await;
+    assert!(server.terminals.list().terminals.is_empty());
+    server.shutdown().await;
+}
+
+/// The daemon stops and another one starts over the same folder: the terminal is there under its id, waiting, and a start gives it a new shell.
+#[cfg(windows)]
+#[tokio::test]
+async fn case47_ws_terminal_is_stored_over_a_daemon_restart_and_started_anew() {
+    let state = std::env::temp_dir().join(format!("engram-e2e-terminals-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&state).unwrap();
+    let id = Uuid::new_v4();
+    let server = start_test_server_over(state.clone()).await.unwrap();
+    let mut c = Client::connect_and_auth(server.port, &server.token).await;
+    drain_handshake(&mut c).await;
+    let first = c.open_cmd(id).await;
+    drop(c);
+    server.shutdown().await;
+
+    let server = start_test_server_over(state.clone()).await.unwrap();
+    let mut c = Client::connect_and_auth(server.port, &server.token).await;
+    let listed = first_terminals(&mut c).await;
+    let [stored] = listed.as_slice() else {
+        panic!("one terminal: {listed:?}");
+    };
+    assert_eq!((stored.id, stored.shell), (id, ShellKind::Cmd));
+    assert_eq!(stored.cwd, first.cwd);
+    assert_eq!(stored.state, TerminalState::Stored);
+    let request_id = RequestId::new();
+    c.send(&WireCommand::StartTerminal {
+        id,
+        after_epoch: None,
+        request_id,
+    })
+    .await;
+    let again = c.await_terminal(request_id).await;
+    assert_ne!(epoch_of(&again), epoch_of(&first));
+    subscribe(&mut c, id).await;
+    c.sums(id).await;
+    server.shutdown().await;
+    let _ = std::fs::remove_dir_all(&state);
+}
+
 // ── helper functions ──────────────────────────────────────────────────────────────────────
 
-/// AgentListUpdated can additionally occur from spawn, so only Hello is guaranteed drained, plus the first 1 list.
+/// Reads to the last frame of the greeting: the first terminal list. The agent list can go out once more meanwhile, from a spawn.
 async fn drain_handshake(c: &mut Client) {
+    let _ = first_terminals(c).await;
+}
+
+async fn first_terminals(c: &mut Client) -> Vec<TerminalInfo> {
     match c.next_event().await {
         AgentEvent::Hello { .. } => {}
         ev => panic!("expected Hello (handshake), got {ev:?}"),
     }
     loop {
         match c.next_event().await {
-            AgentEvent::AgentListUpdated { .. } => break,
+            AgentEvent::TerminalListUpdated { terminals, .. } => return terminals,
             _ => continue,
         }
     }

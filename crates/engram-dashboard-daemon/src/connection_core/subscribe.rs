@@ -18,7 +18,7 @@ impl ConnectionCore {
             .expect("subs poisoned")
             .remove(&agent_id);
         if let Some(sid) = sink_id {
-            let _ = self.manager.unsubscribe(agent_id, sid);
+            self.unsubscribe(agent_id, sid);
         }
     }
 
@@ -39,8 +39,6 @@ impl ConnectionCore {
         subs: &Arc<Mutex<HashMap<AgentId, SinkId>>>,
         sink: &dyn OutboundSink,
     ) -> DispatchFlow {
-        let manager = &self.manager;
-
         let (out_sink, replay_dropped) = sink.make_output_sink();
 
         // The incarnation marker of the Ack and `ReplayComplete`, and the resume marker and terminal facts of the Ack, come only from the
@@ -63,8 +61,7 @@ impl ConnectionCore {
             }));
         };
 
-        let reply = match manager.subscribe_from(
-            agent_id,
+        let reply = match self.owners.of(agent_id).subscribe_from(
             out_sink,
             after_seq,
             requested_epoch,
@@ -72,7 +69,7 @@ impl ConnectionCore {
         ) {
             Ok(r) => r,
             Err(e) => {
-                // A nonexistent agent comes here — `subscribe_from` does not call `on_ready` when the session lookup fails, so no Ack goes out
+                // A nonexistent agent, or a terminal that does not run, comes here — `subscribe_from` does not call `on_ready` when the session lookup fails, so no Ack goes out
                 //   (contract of `AgentManager::subscribe_from`, pinned by core test `subscribe_from_err_never_invokes_on_ready`).
                 // ★The refusal goes out as `SubscribeFailed`, not `Error` (load-bearing)★: `Subscribe` has no request_id, so `Error{request_id: None}`
                 //   cannot identify the owner and the client's single-flight slot stayed a zombie — that agent's Subscribe never went out again. This
@@ -89,7 +86,7 @@ impl ConnectionCore {
             .insert(agent_id, outcome.sink_id);
         if let Some(old_sid) = old {
             if old_sid != outcome.sink_id {
-                let _ = manager.unsubscribe(agent_id, old_sid);
+                self.unsubscribe(agent_id, old_sid);
             }
         }
 

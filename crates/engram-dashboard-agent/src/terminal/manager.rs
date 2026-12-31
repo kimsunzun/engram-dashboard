@@ -280,6 +280,13 @@ impl TerminalManager {
         list_of(&sync::lock(&self.inner.state))
     }
 
+    /// Whether `id` is a terminal of this manager — in any state, and also while it opens and is not listed yet: a size sent then is its
+    ///   ([`Self::resize`]). For who has to tell a terminal's id from an agent's.
+    pub fn holds(&self, id: TerminalId) -> bool {
+        let state = sync::lock(&self.inner.state);
+        state.opening.contains_key(&id) || state.entries.iter().any(|entry| entry.id == id)
+    }
+
     /// What the stream calls go to (subscribe, unsubscribe, snapshot, input) — also after its end, for its last screen; the size goes through
     ///   [`Self::resize`]. `None` = no such terminal, or one without a run. ★Do not end it here★: the entry would not know.
     pub fn get(&self, id: TerminalId) -> Option<Arc<Session>> {

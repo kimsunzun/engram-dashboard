@@ -1,5 +1,4 @@
-use engram_dashboard_agent::manager::AgentManager;
-use engram_dashboard_agent::types::{AgentId, CancelError, InputOrigin, PtyError};
+use engram_dashboard_agent::types::{AgentId, CancelError, PtyError};
 use engram_dashboard_command::CommandError;
 use engram_dashboard_protocol::{AgentEvent, RequestId};
 use tokio::task::JoinHandle;
@@ -8,6 +7,7 @@ use super::fanout::broadcast_lease_changed;
 use super::multiview::LeasePass;
 use super::replies::{reply, send_error};
 use super::session::{may_start, ConnectionSession};
+use super::stream_owner::StreamOwners;
 use super::wire::queued_listing_to_wire;
 use super::{ConnectionCore, Outbound, OutboundSink, INPUT_LOCKED_REFUSAL};
 
@@ -40,7 +40,7 @@ fn cancel_error_text(agent_id: AgentId, input_id: &str, e: CancelError) -> Strin
 }
 
 impl ConnectionCore {
-    /// What stands before the manager for a frame that touches an agent's input. ★The lease first, the mark last★: the lease waits for a lock,
+    /// What stands before the manager for a frame that touches an agent's or a terminal's input. ★The lease first, the mark last★: the lease waits for a lock,
     /// and a phone can be cut meanwhile.
     // ADR-0552
     fn may_input(&self, agent_id: AgentId, session: &ConnectionSession) -> Result<(), String> {
@@ -71,11 +71,10 @@ impl ConnectionCore {
         session: &ConnectionSession,
         sink: &dyn OutboundSink,
     ) {
-        // ADR-0231: input typed by a viewer = human input (`User`) — mid-turn the only entrance that can reach the pending list.
+        // ADR-0231: input typed by a viewer = human input — mid-turn the only entrance that can reach the pending list.
         let result = self.may_input(agent_id, session).and_then(|()| {
-            self.manager
-                .write_stdin(agent_id, &data, InputOrigin::User)
-                .map_err(|e| e.to_string())
+            let owner = self.owners.of(agent_id);
+            owner.write_stdin(&data).map_err(|e| e.to_string())
         });
         reply(sink, request_id, result);
     }
@@ -104,7 +103,9 @@ impl ConnectionCore {
                 self.resize_to_the_viewers(agent_id)
             }
             // No viewport_id (v1 frontend) = bypass negotiation, resize directly to that size.
-            None => self.resize_off_the_worker(move |manager| manager.resize(agent_id, cols, rows)),
+            None => {
+                self.resize_off_the_worker(move |owners| owners.of(agent_id).resize(cols, rows))
+            }
         };
         let resized = resizing
             .await
@@ -125,29 +126,31 @@ impl ConnectionCore {
         }
     }
 
-    /// Resizes to the smallest of the agent's viewers. An agent with no viewer left keeps its last size.
+    /// Resizes to the smallest of the viewers. An agent or a terminal with no viewer left keeps its last size.
     fn resize_to_the_viewers(&self, agent_id: AgentId) -> JoinHandle<Result<(), PtyError>> {
         let multiview = self.multiview.clone();
-        self.resize_off_the_worker(move |manager| {
+        self.resize_off_the_worker(move |owners| {
             multiview
-                .apply_agreed_size(agent_id, |cols, rows| manager.resize(agent_id, cols, rows))
+                .apply_agreed_size(agent_id, |cols, rows| {
+                    owners.of(agent_id).resize(cols, rows)
+                })
                 .unwrap_or(Ok(false))
         })
     }
 
-    /// ★The daemon resizes an agent only through here, never on an async worker★ — on Windows the resize of a paused terminal can wait
+    /// ★The daemon resizes an agent or a terminal only through here, never on an async worker★ — on Windows the resize of a paused terminal can wait
     ///   until the pause ends (`PtyTransport::resize`), and a blocked worker can starve the very writer whose progress ends it (the
     ///   LIFO slot, as in `handle_kill`). A stop ends the pause too, so the wait never outlasts the agent. A resize elsewhere would also
     ///   leave a phone drawing the old size. `resize` answers whether the size changed.
     // ADR-0562, ADR-0555
     fn resize_off_the_worker(
         &self,
-        resize: impl FnOnce(&AgentManager) -> Result<bool, PtyError> + Send + 'static,
+        resize: impl FnOnce(&StreamOwners) -> Result<bool, PtyError> + Send + 'static,
     ) -> JoinHandle<Result<(), PtyError>> {
-        let manager = self.manager.clone();
+        let owners = self.owners.clone();
         let size_notice = self.size_notice.clone();
         tokio::task::spawn_blocking(move || {
-            if resize(&manager)? {
+            if resize(&owners)? {
                 size_notice.size_changed();
             }
             Ok(())

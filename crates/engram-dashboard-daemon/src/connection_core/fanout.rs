@@ -2,11 +2,12 @@ use std::sync::Arc;
 
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::runtime::snapshot::RuntimeSnapshot as CoreRuntimeSnapshot;
+use engram_dashboard_agent::terminal::{TerminalList, TerminalSink};
 use engram_dashboard_agent::types::AgentId;
 use engram_dashboard_protocol::AgentEvent;
 
 use super::agent_list_event;
-use super::wire::{core_profiles_to_wire, runtime_snapshot_to_wire};
+use super::wire::{core_profiles_to_wire, runtime_snapshot_to_wire, terminal_list_event};
 use crate::conn_port::FrameFanout;
 
 /// `None` = serialization failed (already logged here).
@@ -98,6 +99,17 @@ pub fn runtime_changed_port(
                 snapshot: runtime_snapshot_to_wire(snapshot),
             },
         );
+    }
+}
+
+/// Tells every connection the terminal list whenever it changed. ★A sink of its own★: a terminal's end is no news for mail, the usage book or the
+///   other PCs, which the agents' status chain feeds. Called under the terminal manager's lock — the fanout never blocks.
+// ADR-0603
+pub struct TerminalListFanout(pub Arc<dyn FrameFanout>);
+
+impl TerminalSink for TerminalListFanout {
+    fn list_changed(&self, list: &TerminalList) {
+        broadcast_event(self.0.as_ref(), &terminal_list_event(list));
     }
 }
 

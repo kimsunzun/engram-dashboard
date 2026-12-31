@@ -1,5 +1,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
+use engram_dashboard_agent::manager::AgentManager;
+use engram_dashboard_agent::terminal::{TerminalManager, TerminalState};
 use engram_dashboard_agent::types::AgentStatus as CoreStatus;
 use engram_dashboard_protocol::RequestId;
 
@@ -43,6 +46,19 @@ impl StopLatch {
     }
 }
 
+/// The end of every program this daemon runs — ★both managers, at every place where the daemon stops★, or the ends of the one left out look like
+///   the user's. Side by side: a terminal is refused from the first moment, not once the agents are over.
+// ADR-0603
+pub(crate) async fn end_all_programs(manager: Arc<AgentManager>, terminals: Arc<TerminalManager>) {
+    let agents = tokio::task::spawn_blocking(move || manager.shutdown_all());
+    let terminals = tokio::task::spawn_blocking(move || terminals.shutdown_all());
+    for (what, ended) in [("agents", agents.await), ("terminals", terminals.await)] {
+        if let Err(e) = ended {
+            tracing::warn!(what, "shutdown_all join failed: {e}");
+        }
+    }
+}
+
 impl ConnectionCore {
     pub(super) fn handle_stop_daemon(
         &self,
@@ -59,25 +75,28 @@ impl ConnectionCore {
         }
 
         // ── M4: force policy ──────────────────────────────────────────────────
-        // A refusal leaves the latch unset. A force=false refusal prevents accidentally killing every live PTY session. Only truly active sessions count (not Exited/Killed/Failed/Exiting).
-        let active_count = self
-            .manager
-            .list_agents()
+        // A refusal leaves the latch unset. A force=false refusal prevents accidentally killing every live PTY session. Only what truly runs counts (not Exited/Killed/Failed/Exiting).
+        let agents = self.manager.list_agents();
+        let agents = agents
             .iter()
-            .filter(|a| matches!(a.status, CoreStatus::Running))
-            .count();
+            .filter(|a| matches!(a.status, CoreStatus::Running));
+        let terminals = self.owners.terminals.list().terminals;
+        let terminals = terminals
+            .iter()
+            .filter(|t| matches!(t.state, TerminalState::Running { .. }));
+        let active_count = agents.count() + terminals.count();
         if !force && active_count > 0 {
             send_error(
                 sink,
                 Some(request_id),
                 format!(
-                    "active agents present ({active_count}); use force=true to stop the daemon"
+                    "active agents or terminals present ({active_count}); use force=true to stop the daemon"
                 ),
             );
             return DispatchFlow::Continue;
         }
 
-        // `kill_agents` is ignored in v1 (always kill): children sit in the daemon's KILL_ON_JOB_CLOSE Job and die with it, so detach is
+        // `kill_agents` is ignored in v1 (always kill): every child sits in a KILL_ON_JOB_CLOSE Job this daemon holds and dies with it, so detach is
         // impossible in the current Job model. The flag stays in protocol for a future detach.
         let _ = kill_agents;
         // The shutdown runs in its own task: the network layer (`link::server`) aborts this connection's dispatch task when the client closes,
@@ -86,10 +105,10 @@ impl ConnectionCore {
         if self.stop.set() {
             #[cfg(test)]
             self.stop.shutdowns_spawned.fetch_add(1, Ordering::SeqCst);
-            let mgr = self.manager.clone();
+            let programs = end_all_programs(self.manager.clone(), self.owners.terminals.clone());
             let shutdown_tx = self.shutdown_tx.clone();
             tokio::spawn(async move {
-                let _ = tokio::task::spawn_blocking(move || mgr.shutdown_all()).await;
+                programs.await;
                 let _ = shutdown_tx.send(true);
             });
         }

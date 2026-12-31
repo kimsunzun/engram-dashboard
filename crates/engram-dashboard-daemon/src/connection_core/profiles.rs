@@ -1,4 +1,4 @@
-use engram_dashboard_agent::commands::{blank_program_refusal, create_mode, MISSING_HARNESS};
+use engram_dashboard_agent::commands::{create_mode, MISSING_HARNESS};
 use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::manager::RenameOutcome as CoreRenameOutcome;
 use engram_dashboard_agent::profile::{
@@ -10,7 +10,7 @@ use engram_dashboard_protocol::{AgentEvent, AgentSpawnCommand as WireSpawnComman
 
 use super::fanout::{broadcast_agent_list, broadcast_profile_list};
 use super::log_text::sanitize_for_log;
-use super::replies::{profile_error_text, reply, unknown_harness_text};
+use super::replies::{profile_error_text, reply, unknown_harness_text, PROGRAM_REFUSED};
 use super::session::{may_start, ConnectionSession};
 use super::wire::{core_profiles_to_wire, output_format_from_wire, profile_to_wire};
 use super::{ConnectionCore, Outbound, OutboundSink};
@@ -19,20 +19,17 @@ use super::{ConnectionCore, Outbound, OutboundSink};
 const CREATE_PROFILE_DEFAULT_MODE: CoreAgentOutputFormat = CoreAgentOutputFormat::Terminal;
 
 /// The wire launch → the core launch a `CreateProfile` stores. `Err` = the refusal text: an id the registry does not accept
-/// now (no wait), a mode it does not launch in ([`create_mode`]'s reason), or a blank program — nothing is stored either way.
-/// ★Both arms carry what they were given★: a mode left out takes `CreateProfile`'s own default
+/// now (no wait), a mode it does not launch in ([`create_mode`]'s reason), or a plain program — nothing is stored either way.
+/// ★The rest is carried as given★: a mode left out takes `CreateProfile`'s own default
 /// ([`CREATE_PROFILE_DEFAULT_MODE`]); `SpawnByCwd` does not come here — the agent crate's creation body holds its default.
 // ADR-0441
+// ADR-0603
 fn create_profile_launch(
     harnesses: &dyn HarnessLookup,
     launch: WireSpawnCommand,
 ) -> Result<CoreSpawnCommand, String> {
     match launch {
-        // A blank program is refused like `agent.newProgram` refuses it — a profile that runs nothing never wakes.
-        WireSpawnCommand::Program { program, args } => match blank_program_refusal(&program) {
-            Some(text) => Err(format!("{text} Not created.")),
-            None => Ok(CoreSpawnCommand::Program { program, args }),
-        },
+        WireSpawnCommand::Program { .. } => Err(format!("{PROGRAM_REFUSED} Not created.")),
         WireSpawnCommand::Harness {
             harness,
             mode,
@@ -77,7 +74,7 @@ impl ConnectionCore {
             return;
         };
         // ADR-0441: an id the registry does not accept now is refused before anything is stored (no profile that
-        //   could never wake); a program is stored by its kind.
+        //   could never wake).
         let command = match create_profile_launch(self.harnesses.as_ref(), launch) {
             Ok(command) => command,
             Err(refusal) => {

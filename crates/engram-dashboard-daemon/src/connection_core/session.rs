@@ -20,7 +20,7 @@ pub struct ConnectionSession {
     /// admission in the book until the last of it ended (`crate::phone::admission`).
     // ADR-0552
     pub origin: ConnOrigin,
-    /// (agent_id → sink_id) registered by this connection — unsubscribed in cleanup.
+    /// (agent or terminal id → sink_id) registered by this connection — unsubscribed in cleanup. A phone's is also what it shows ([`crate::phone::views`]).
     pub subs: Arc<Mutex<HashMap<AgentId, SinkId>>>,
     /// (agent_id, viewport_id) pairs registered by this connection — cleaned from the viewport negotiation map in cleanup.
     pub owned_viewports: Arc<Mutex<Vec<(AgentId, String)>>>,

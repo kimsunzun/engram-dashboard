@@ -11,7 +11,9 @@ use engram_dashboard_protocol::{
 };
 
 use super::fanout::{broadcast_profile_list, RosterFanout};
-use super::replies::{error_event, profile_error_text, reply, unknown_harness_text};
+use super::replies::{
+    error_event, profile_error_text, reply, unknown_harness_text, PROGRAM_REFUSED,
+};
 use super::session::{may_start, ConnectionSession};
 use super::wire::{agent_info_to_wire, notices_to_wire, output_format_from_wire};
 use super::{ConnectionCore, Outbound, OutboundSink};
@@ -151,15 +153,20 @@ impl ConnectionCore {
         sink: &dyn OutboundSink,
     ) {
         let conn_id = session.conn_id;
-        // ADR-0441: the launch shape is carried as sent — a harness with its mode and extra arguments, or a program
-        //   (resolved by its kind, never through the registry).
+        // ADR-0441: the launch is carried as sent, a harness with its mode and extra arguments.
         let launch = match launch {
             None => {
                 reply(sink, request_id, Err(MISSING_HARNESS.to_string()));
                 return;
             }
-            Some(WireSpawnCommand::Program { program, args }) => {
-                NewLaunch::Program { program, args }
+            // ADR-0603
+            Some(WireSpawnCommand::Program { .. }) => {
+                reply(
+                    sink,
+                    request_id,
+                    Err(format!("{PROGRAM_REFUSED} Not spawned.")),
+                );
+                return;
             }
             Some(WireSpawnCommand::Harness {
                 harness,
@@ -180,14 +187,14 @@ impl ConnectionCore {
                     );
                     return;
                 }
-                NewLaunch::Harness {
+                NewLaunch {
                     harness,
                     mode: mode.map(output_format_from_wire),
                     extra_args,
                 }
             }
         };
-        // The body checks the launch (the id and the mode, or a blank program) before anything is registered, so
+        // The body checks the launch (the id and the mode) before anything is registered, so
         //   a refusal leaves no profile and writes no last failure (ADR-0172).
         // ADR-0270
         let harnesses = self.harnesses.clone();
@@ -222,9 +229,6 @@ impl ConnectionCore {
                 Some(request_id),
                 unknown_harness_text(self.harnesses.as_ref(), &word, "Not spawned."),
             ),
-            Ok(Err(CreateRefused::BlankProgram { text })) => {
-                error_event(Some(request_id), format!("{text} Not spawned."))
-            }
             Ok(Err(CreateRefused::Mode { reason })) => {
                 error_event(Some(request_id), format!("{reason}. Not spawned."))
             }

@@ -5,7 +5,7 @@ use engram_dashboard_command::{blocking_handler, CommandError, CommandTable};
 use super::harness_choice::verb_harness_list;
 use super::host::{AgentCommandHost, RosterChanged};
 use super::launch_reply::verb_notices_shown;
-use super::new_agent::{verb_new, verb_new_program};
+use super::new_agent::verb_new;
 use super::roster_edits::{verb_duplicate, verb_move, verb_rename, verb_set_workspace};
 use super::roster_queries::{verb_list, verb_resolve};
 use super::runtime_status::{runtime_status_ok, RuntimeStatusHost};
@@ -14,10 +14,9 @@ use super::turn_input::{verb_cancel_queued_input, verb_interrupt, verb_list_queu
 use super::usage_limits::{verb_usage_get, verb_usage_refresh, UsageCommandHost};
 use super::{
     AgentCancelQueuedInputArgs, AgentDuplicateArgs, AgentInterruptArgs, AgentListArgs,
-    AgentListQueuedInputsArgs, AgentMoveArgs, AgentNewArgs, AgentNewProgramArgs,
-    AgentNoticesShownArgs, AgentRenameArgs, AgentResolveArgs, AgentSetWorkspaceArgs,
-    AgentSpawnArgs, HarnessListArgs, RuntimeStatusArgs, UsageGetArgs, UsageRefreshArgs,
-    COMMAND_SPECS,
+    AgentListQueuedInputsArgs, AgentMoveArgs, AgentNewArgs, AgentNoticesShownArgs, AgentRenameArgs,
+    AgentResolveArgs, AgentSetWorkspaceArgs, AgentSpawnArgs, HarnessListArgs, RuntimeStatusArgs,
+    UsageGetArgs, UsageRefreshArgs, COMMAND_SPECS,
 };
 use crate::harness_lookup::HarnessLookup;
 use crate::library_commands::LibraryCommandHost;
@@ -63,7 +62,6 @@ pub fn make_table(
         Arc::clone(&library),
         Arc::clone(&harnesses),
     );
-    let new_program = (Arc::clone(&host), Arc::clone(&notify));
     let rename = (Arc::clone(&host), Arc::clone(&notify));
     let move_ = (Arc::clone(&host), Arc::clone(&notify));
     let set_workspace = (Arc::clone(&host), Arc::clone(&notify));
@@ -110,12 +108,6 @@ pub fn make_table(
                 new.3.as_ref(),
                 args,
             )
-        }),
-    );
-    table.plug(
-        "agent.newProgram",
-        blocking_handler(move |args: AgentNewProgramArgs| {
-            verb_new_program(new_program.0.as_ref(), new_program.1.as_ref(), args)
         }),
     );
     table.plug(

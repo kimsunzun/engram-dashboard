@@ -142,6 +142,9 @@ pub fn event_reply_request_id(ev: &AgentEvent) -> Option<RequestId> {
         | AgentEvent::QueuedInputCancelReply { request_id, .. }
         // ADR-0576
         | AgentEvent::KillHeld { request_id, .. }
+        // ADR-0603
+        | AgentEvent::TerminalOpened { request_id, .. }
+        | AgentEvent::TerminalsBusy { request_id, .. }
         | AgentEvent::Spawned { request_id, .. } => Some(*request_id),
         // A command reply is a correlation target too — the pair of the `RequestIdAt::InEnvelope` branch above (ADR-0155); `Some` on the request side with `None` here leaves the slot unreleased until the connection drops.
         // ADR-0272 decisions 4 · 6: unpack the reply and read the number — a broken reply has no number (`reply_from_wire`). Picking out just the number is rejected (the ADR's 「Rejected alternatives」 — partial parsing).
@@ -168,6 +171,8 @@ pub fn event_reply_request_id(ev: &AgentEvent) -> Option<RequestId> {
         | AgentEvent::PeerStateUpdated { .. }
         // ADR-0550: the same.
         | AgentEvent::PeerAgentsUpdated { .. }
+        // ADR-0603: a broadcast, and the answer to `ListTerminals`, which names no request.
+        | AgentEvent::TerminalListUpdated { .. }
         // `CommandRequest` is an incoming request, so `None` (load-bearing): its envelope's request_id is the daemon's key, not mine — `Some` makes the receiving side read it as the reply it was waiting for and swallow the envelope, so the command is not executed and the sender hangs until the deadline.
         | AgentEvent::CommandRequest { .. } => None,
     }
@@ -448,6 +453,22 @@ mod tests {
             event_reply_request_id(&AgentEvent::AgentListUpdated { agents: vec![] }),
             None,
             "AgentListUpdated is a broadcast — bypasses matching"
+        );
+        assert_eq!(
+            event_reply_request_id(&AgentEvent::TerminalsBusy {
+                request_id: r,
+                ids: vec![],
+            }),
+            Some(r),
+            "TerminalsBusy answers the question of the same name"
+        );
+        assert_eq!(
+            event_reply_request_id(&AgentEvent::TerminalListUpdated {
+                rev: 1,
+                terminals: vec![],
+            }),
+            None,
+            "TerminalListUpdated is a broadcast — bypasses matching"
         );
         assert_eq!(
             event_reply_request_id(&AgentEvent::LibraryChanged {}),
