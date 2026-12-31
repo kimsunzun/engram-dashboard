@@ -216,6 +216,15 @@ describe('DetailFlyout — a row press opens, swaps and closes the card', () => 
     expect(calls('library.read')).toEqual([])
   })
 
+  // ADR-0602: the card is as high as its pane.
+  it.each(['rules.md', 'D:\\docs'])('the body of the card of %s says that its bar hides', async name => {
+    await mount()
+    fireEvent.click(row(name))
+    await advance(READ_SETTLE_MS)
+    const body = card()!.querySelector('[data-detail-body]')!
+    expect(body.className.split(' ')).toEqual(expect.arrayContaining(['engram-scrollbar-hides', 'overflow-auto']))
+  })
+
   it('removing the open row closes its card', async () => {
     await mount()
     fireEvent.click(row('rules.md'))

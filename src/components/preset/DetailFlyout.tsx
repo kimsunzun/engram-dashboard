@@ -249,7 +249,7 @@ function FolderPreview({ folder }: { folder: string }) {
       ) : null}
       {!answer && !preview.error ? <p className="text-muted">{t('presetEditor.loading')}</p> : null}
       {answer ? (
-        <div className="min-h-0 flex-1 overflow-auto" data-detail-body="" style={{ borderTop: '1px solid var(--border)' }}>
+        <div className="engram-scrollbar-hides min-h-0 flex-1 overflow-auto" data-detail-body="" style={{ borderTop: '1px solid var(--border)' }}>
           {answer.refused ? <p style={{ color: 'var(--cue-blocking)' }}>{refusalText(answer.refused)}</p> : null}
           {answer.unlisted ? (
             <p style={{ color: 'var(--cue-warning)' }}>{t('presetEditorB.folderUnlisted', { why: escapeControls(answer.unlisted) })}</p>

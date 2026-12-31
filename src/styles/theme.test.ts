@@ -46,7 +46,7 @@ const declaredRowTokens = (theme: string): string[] =>
   declarationsFor(theme).map(([name]) => name).filter(name => /^--(?:row|cue)-/.test(name)).sort()
 
 describe('color-scheme', () => {
-  // WebView2 draws native scrollbars and form controls light unless told the scheme; one root line covers every slot, portal and window.
+  // WebView2 draws form controls, and a phone its scroll bars, light unless told the scheme; one root line covers every slot, portal and window.
   it('is set once on :root from the theme token', () => {
     expect([...css.matchAll(/:root\s*\{\s*color-scheme:\s*var\(--color-scheme\);?\s*\}/g)]).toHaveLength(1)
   })

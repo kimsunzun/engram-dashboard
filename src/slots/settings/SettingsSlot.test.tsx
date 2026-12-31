@@ -134,7 +134,7 @@ describe('SettingsSlot — the production tabs', () => {
     expect(new Set(ids).size).toBe(ids.length)
   })
 
-  it('the slot takes its color-scheme from the theme token, so its native scrollbars follow the theme', () => {
+  it('the slot takes its color-scheme from the theme token, so its form controls follow the theme', () => {
     render(<SettingsSlot viewId="v1" slotId="s1" tab="pc_connection" />)
     expect(screen.getByTestId('settings-slot').style.getPropertyValue('color-scheme')).toBe('var(--color-scheme)')
   })

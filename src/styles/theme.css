@@ -42,8 +42,8 @@
 :root[data-theme='e-ink']  { --vendor-claude: var(--text); --vendor-codex: var(--text); /* e-ink neutralizes color — company is told apart by icon shape */ }
 /* harness-word-gate-end vendor-colors */
 
-/* Native scrollbars and form controls follow the theme through `color-scheme`, set once on :root so it also covers portals and the
-   launch-block window — WebView2 draws them light unless told the scheme. e-ink is a light scheme. */
+/* Form controls, and a phone's scroll bars, follow the theme through `color-scheme`, set once on :root so it also covers portals and the
+   launch-block window — WebView2 draws them light unless told the scheme. e-ink is a light scheme. A PC's scroll bars: index.css (ADR-0602). */
 :root[data-theme='dark']  { --color-scheme: dark; }
 :root[data-theme='light'] { --color-scheme: light; }
 :root[data-theme='e-ink']  { --color-scheme: light; }

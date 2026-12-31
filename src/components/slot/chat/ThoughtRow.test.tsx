@@ -59,4 +59,24 @@ describe('ThoughtRow', () => {
     const root = viewport.parentElement as HTMLElement
     expect(root.className).not.toContain('max-h-[200px]')
   })
+
+  // ADR-0602. jsdom has no layout: the classes are what keeps the text off the bar (measured in the browser once).
+  it('the text of the expanded box is no wider than the box and ends before the bar that stays in view; on a phone, whose bar does not, it goes to the edge', () => {
+    const classes = () => {
+      render(<ThoughtRow content="x" />)
+      fireEvent.click(screen.getByRole('button'))
+      const found = screen.getByText('x').className.split(' ')
+      cleanup()
+      return found
+    }
+    expect(classes()).toEqual(expect.arrayContaining(['contain-inline-size', 'pr-[var(--scrollbar-size)]']))
+    document.documentElement.dataset.device = 'phone'
+    try {
+      const phone = classes()
+      expect(phone).toContain('contain-inline-size')
+      expect(phone.filter(c => c.startsWith('pr-'))).toEqual([])
+    } finally {
+      delete document.documentElement.dataset.device
+    }
+  })
 })

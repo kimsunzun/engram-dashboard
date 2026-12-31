@@ -284,6 +284,12 @@ const FIVE_STATES: Array<[string, UsageVendorState]> = [
   ['Rejected', { kind: 'Rejected', retry_in_secs: 720, detail: { kind: 'rate_limited', code: 429, upstream: null } }],
 ]
 
+// ADR-0602: its bar stays in view and floats over the last 10 px (`ui/scrollBars.test.ts`).
+it('the popup keeps its texts and buttons off its bar with a padding as wide as the bar', () => {
+  mount()
+  expect(popupBody(openPopup()).style.paddingRight).toBe('10px')
+})
+
 // ── Mount · enabled company ──
 describe('mount and enabled companies', () => {
   it('on mount it pulls the shell cache once (TRD §3 #82)', () => {

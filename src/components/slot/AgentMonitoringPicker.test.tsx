@@ -113,6 +113,20 @@ describe('AgentMonitoringPicker — through the shared Modal (ADR-0531)', () => 
     await vi.waitFor(() => expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a2'))
   })
 
+  // ADR-0602. jsdom has no layout: the classes are what keeps the text off the bar (measured in the browser once).
+  it('a row is no wider than the list, its long texts are cut and end before the bar that stays in view', () => {
+    useAgentStore.setState({ agents: [running('a1', 'C:/one')] })
+    render(<Host />)
+    open()
+    const row = document.querySelector('[data-monitoring-candidate="a1"]')!
+    expect(row.parentElement!.className.split(' ')).toContain('contain-inline-size')
+    // 10 px, the width of the bar (`scrollBars.test.ts`).
+    expect(row.className.split(' ')).toContain('px-2.5')
+    const [name, path] = [...row.children].map(child => child.className.split(' '))
+    expect(name).toEqual(expect.arrayContaining(['max-w-[60%]', 'truncate']))
+    expect(path).toEqual(expect.arrayContaining(['min-w-0', 'truncate']))
+  })
+
   // T-330. That the list scrolls at all needs layout, which jsdom has not: measured in a browser.
   it('the arrow keys and a new search bring the selected row into view; a still pointer the list moves under selects nothing, one that moves does', () => {
     const shown: (string | undefined)[] = []

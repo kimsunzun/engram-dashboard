@@ -6,9 +6,8 @@
 //   the screen follows the shell's `layout:updated`, with no optimistic update (ADR-0035).
 // ★A leave waits for what the shown panel sends★ — every panel stands in a `SettingsPanelHost`.
 // ★A coming-soon entry is listed but cannot be chosen★ — disabled, dimmed, with the coming-soon word under the name.
-// ★Style = variables only (theme-compliant)★ like the other slot contents. The list and the panel scroll natively; their scrollbars
-//   follow the theme through `color-scheme`, which theme.css sets once on :root (without it WebView2 draws them light in the dark
-//   theme). The slot's own `colorScheme` repeats that token — redundant, kept because SettingsSlot.test.tsx checks it.
+// ★Style = variables only (theme-compliant)★ like the other slot contents. The list and the panel scroll natively; on a PC
+//   index.css colours their bars, on a phone and for form controls it is `color-scheme`, which theme.css sets once on :root. The slot's own `colorScheme` repeats that token — redundant, kept because SettingsSlot.test.tsx checks it.
 
 import { useId, type CSSProperties } from 'react'
 
