@@ -111,7 +111,7 @@ it.each(['#/', '#/popup'])('a window at %s shows the zoom box', async hash => {
   window.location.hash = hash
   render(<App />)
   act(() => useZoomPercentStore.getState().show())
-  expect(screen.getByText('100%')).toBeTruthy()
+  expect(await screen.findByText('100%')).toBeTruthy()
   act(() => useZoomPercentStore.getState().hide())
 })
 

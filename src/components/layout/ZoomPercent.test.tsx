@@ -1,5 +1,5 @@
-// The box after a zoom (ADR-0595, ADR-0596): what it says and offers, how long it shows, and that it is in nobody's way. What brings it up:
-//   `commands/zoomCommands.test.ts`. jsdom has no layout: that the box is one size, whole, and under the pointer can only be seen in a browser.
+// The box after a zoom (ADR-0595, ADR-0596, ADR-0601): what it says and offers, how long it shows, where it stands, and that it is in nobody's way. What
+//   brings it up: `commands/zoomCommands.test.ts`. jsdom has no layout: that the box is one size, whole, and under the pointer can only be seen in a browser.
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,8 +9,9 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke, Channel: class {} }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }))
 vi.mock('../../api/clientFactory', () => ({ agentClient: {} }))
 
-const dialog = vi.hoisted(() => ({ open: false }))
-vi.mock('../ui/modalStack', async importOriginal => ({ ...(await importOriginal<typeof import('../ui/modalStack')>()), modalOpen: () => dialog.open }))
+// The reports of the window's minimum size: until they are done the shell may still widen the window.
+const reports = vi.hoisted(() => ({ settled: Promise.resolve() }))
+vi.mock('./titleRow/minSizeReport', async importOriginal => ({ ...(await importOriginal<typeof import('./titleRow/minSizeReport')>()), minWindowSizeSettled: () => reports.settled }))
 
 // jsdom drops a length with `clamp()`, so the place is read where it is made.
 vi.mock('./zoomBoxPlace', async importOriginal => {
@@ -21,7 +22,6 @@ vi.mock('./zoomBoxPlace', async importOriginal => {
 import { settingsClient } from '../../api/settingsClient'
 import '../../commands/zoomCommands'
 import { ZOOM_STEPS } from '../../commands/zoomSteps'
-import { installZoomWheel } from '../../commands/zoomWheel'
 import { setLanguage } from '../../i18n'
 import { useZoomPercentStore } from '../../store/zoomPercentStore'
 import { TITLE_ROW_HEIGHT_VAR } from '../ui/modalStack'
@@ -29,6 +29,9 @@ import { windowFrame, type WindowFrame } from './dock/windowFrame'
 import NoticeOverlay from './NoticeOverlay'
 import { zoomBoxPlace } from './zoomBoxPlace'
 import { ZoomPercent } from './ZoomPercent'
+
+/** This window's width in window px, whatever its zoom. */
+const WINDOW_WIDTH = 1000
 
 // The shell's two facts: the zoom of this window and the default one.
 let percent = 100
@@ -38,8 +41,11 @@ const settingListeners = new Set<() => void>()
 const zoomTo = (value: number) =>
   act(() => {
     percent = value
+    layOut(WINDOW_WIDTH)
     frameListeners.forEach(l => l())
   })
+/** The page of a window that wide, laid out at the zoom it has. */
+const layOut = (width: number) => vi.stubGlobal('innerWidth', (width * 100) / percent)
 const defaultTo = (value: string) =>
   act(() => {
     defaultZoom = value
@@ -51,7 +57,22 @@ const place = () => region().firstElementChild as HTMLElement
 const label = () => region().querySelector('span')?.textContent
 const button = (name: string) => screen.getByRole('button', { name })
 const off = (name: string) => button(name).getAttribute('aria-disabled') === 'true'
-const show = () => act(() => useZoomPercentStore.getState().show())
+// Not the fake clock's: that would take 16 ms a frame off the time the box shows.
+const frames = new Map<number, () => void>()
+let lastFrame = 0
+const nextFrame = () =>
+  act(async () => {
+    const due = [...frames.values()]
+    frames.clear()
+    due.forEach(run => run())
+  })
+/** A person's zoom: the box is asked for, and is not up yet. */
+const ask = () => act(async () => useZoomPercentStore.getState().show())
+const show = async () => {
+  await ask()
+  await nextFrame()
+  await nextFrame()
+}
 const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms))
 /** Shows until `ms` from now, and no longer. */
 const goesAfter = (ms: number) => {
@@ -62,10 +83,14 @@ const goesAfter = (ms: number) => {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  frames.clear()
+  vi.stubGlobal('requestAnimationFrame', (run: () => void) => (frames.set(++lastFrame, run), lastFrame))
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => void frames.delete(id))
+  reports.settled = Promise.resolve()
   percent = 100
   defaultZoom = '100'
-  dialog.open = false
+  layOut(WINDOW_WIDTH)
   invoke.mockClear()
   vi.spyOn(windowFrame, 'current').mockImplementation(() => ({ zoom: percent / 100 }) as WindowFrame)
   vi.spyOn(windowFrame, 'subscribe').mockImplementation(l => (frameListeners.add(l), () => void frameListeners.delete(l)))
@@ -86,62 +111,62 @@ afterEach(() => {
 })
 
 describe('what the box says', () => {
-  it('is the percentage, minus, plus and Reset, in this order, for 1.5 s', () => {
+  it('is the percentage, minus, plus and Reset, in this order, for 1.5 s', async () => {
     render(<ZoomPercent />)
     expect(region().childElementCount).toBe(0)
     zoomTo(110)
-    show()
+    await show()
     expect(region().textContent).toBe('110%Reset')
     expect(screen.getAllByRole('button').map(b => b.getAttribute('aria-label') ?? b.textContent)).toEqual(['Zoom out', 'Zoom in', 'Reset'])
     goesAfter(1500)
   })
 
-  it('has its words in Korean too', () => {
+  it('has its words in Korean too', async () => {
     act(() => setLanguage('ko'))
     try {
       render(<ZoomPercent />)
-      show()
+      await show()
       expect(region().textContent).toBe('100%초기화') // hangul-ok: the Korean UI table
     } finally {
       act(() => setLanguage('en'))
     }
   })
 
-  it('reads every step as its own percentage, and its buttons are off exactly at the ends and at the default', () => {
+  it('reads every step as its own percentage, and its buttons are off exactly at the ends and at the default', async () => {
     render(<ZoomPercent />)
     for (const preset of [100, 67, 500]) {
       defaultTo(String(preset))
       for (const step of ZOOM_STEPS) {
         zoomTo(step)
-        show()
+        await show()
         expect(label()).toBe(`${step}%`)
         expect([off('Zoom out'), off('Zoom in'), off('Reset')], `${step}%, default ${preset}%`).toEqual([step === 25, step === 500, step === preset])
       }
     }
   })
 
-  it('follows a default zoom that changes while it shows', () => {
+  it('follows a default zoom that changes while it shows', async () => {
     render(<ZoomPercent />)
     zoomTo(125)
-    show()
+    await show()
     expect(off('Reset')).toBe(false)
     defaultTo('125')
     expect(off('Reset')).toBe(true)
   })
 
-  it("a person's further change starts the time again", () => {
+  it("a person's further change starts the time again", async () => {
     render(<ZoomPercent />)
-    show()
+    await show()
     wait(1000)
-    show()
+    await show()
     goesAfter(1500)
   })
 
   // ADR-0596 decision 4: an agent or the setting; no person's change comes with it.
-  it('a change by another while it shows puts the new number in and starts the time again', () => {
+  it('a change by another while it shows puts the new number in and starts the time again', async () => {
     render(<ZoomPercent />)
     zoomTo(110)
-    show()
+    await show()
     const box = place()
     wait(1400)
     zoomTo(150)
@@ -165,7 +190,7 @@ describe('its buttons', () => {
   ])('%s does what its key does, and the box then shows for 5 s', async (name, step) => {
     render(<ZoomPercent />)
     zoomTo(110)
-    show()
+    await show()
     wait(1000)
     await act(async () => void fireEvent.click(button(name)))
     expect(invoke.mock.calls).toEqual([['zoom_window', { step }]])
@@ -174,14 +199,14 @@ describe('its buttons', () => {
 
   it('a button that is off does nothing', async () => {
     render(<ZoomPercent />)
-    show()
+    await show()
     await act(async () => void fireEvent.click(button('Reset')))
     expect(invoke).not.toHaveBeenCalled()
   })
 
-  it('the pointer on it holds it, and leaving starts the time in full', () => {
+  it('the pointer on it holds it, and leaving starts the time in full', async () => {
     render(<ZoomPercent />)
-    show()
+    await show()
     wait(1000)
     fireEvent.pointerEnter(place())
     wait(60_000)
@@ -208,10 +233,10 @@ describe("it is in nobody's way", () => {
     return { field: screen.getByTestId('typed-in'), terminal: screen.getByTestId('terminal'), page: screen.getByTestId('page') }
   }
 
-  it('takes no focus: not as it comes, not by Tab, not by a press', () => {
+  it('takes no focus: not as it comes, not by Tab, not by a press', async () => {
     const { terminal } = withFields()
     terminal.focus()
-    show()
+    await show()
     expect(document.activeElement).toBe(terminal)
     expect(screen.getAllByRole('button').map(b => b.tabIndex)).toEqual([-1, -1, -1])
     // A browser moves the focus as the default of the mouse press.
@@ -219,11 +244,11 @@ describe("it is in nobody's way", () => {
     expect(fireEvent.mouseDown(place())).toBe(false)
   })
 
-  it('a press beside it closes it and reaches what it was meant for; one on it does not close it', () => {
+  it('a press beside it closes it and reaches what it was meant for; one on it does not close it', async () => {
     const { page } = withFields()
     const pressed = vi.fn()
     page.addEventListener('pointerdown', pressed)
-    show()
+    await show()
     fireEvent.pointerDown(button('Zoom in'))
     fireEvent.pointerDown(place())
     expect(region().childElementCount).toBe(1)
@@ -237,11 +262,11 @@ describe("it is in nobody's way", () => {
     ['a letter in a terminal', 'terminal', { key: 'a', code: 'KeyA' }],
     ['Esc in a terminal', 'terminal', { key: 'Escape', code: 'Escape' }],
     ['Esc on the page', 'page', { key: 'Escape', code: 'Escape' }],
-  ] as const)('%s closes it and gets there', (_name, on, key) => {
+  ] as const)('%s closes it and gets there', async (_name, on, key) => {
     const target = withFields()[on]
     const typed = vi.fn()
     target.addEventListener('keydown', typed)
-    show()
+    await show()
     expect(fireEvent.keyDown(target, key)).toBe(true)
     expect(typed).toHaveBeenCalledTimes(1)
     expect(region().childElementCount).toBe(0)
@@ -251,9 +276,9 @@ describe("it is in nobody's way", () => {
     ['Ctrl on its way to a zoom key', 'terminal', { key: 'Control', code: 'ControlLeft', ctrlKey: true }],
     ['a zoom key', 'terminal', { key: '=', code: 'Equal', ctrlKey: true }],
     ['a key that types nothing', 'page', { key: 'ArrowDown', code: 'ArrowDown' }],
-  ] as const)('%s leaves it', (_name, on, key) => {
+  ] as const)('%s leaves it', async (_name, on, key) => {
     const target = withFields()[on]
-    show()
+    await show()
     fireEvent.keyDown(target, key)
     expect(region().childElementCount).toBe(1)
   })
@@ -267,30 +292,33 @@ describe('its place', () => {
     const inWindowPx = (value: string) => value.replace(/([\d.]+)px/g, (_, n: string) => `${Math.round(Number(n) * percent) / 100}px`)
     return Object.fromEntries(Object.entries(place).map(([side, value]) => [side, inWindowPx(value)]))
   }
+  const at = (left: number, top: number) => ({ top: `clamp(0px, ${top}px, 100vh - 42px)`, left: `clamp(0px, ${left}px, 100vw - 176px)` })
+  const hide = () => act(() => useZoomPercentStore.getState().hide())
+  /** The shell moves the window there; the page gets no event for it. */
+  const moveWindow = (x: number, y: number) => {
+    vi.stubGlobal('screenX', x)
+    vi.stubGlobal('screenY', y)
+  }
 
-  /** Its `top` when it stands 20 px clear of what ends at `bottom` page px. */
-  const clearOf = (bottom: number) => `clamp(0px, ${(bottom * percent + 2000) / 100}px, 100vh - 42px)`
-
-  // At 400 % the title row reaches down to 160: a box that stayed at 60 would lie on the window's close button.
-  it('is 20 px from the title row and the right edge at every step while the pointer has not been on it, and whole in a smaller window', () => {
+  beforeEach(() => {
     document.documentElement.style.setProperty(TITLE_ROW_HEIGHT_VAR, '40px')
+    moveWindow(1000, 300)
+  })
+
+  it('is 20 px from the title row and the right edge when it comes up, at every step, in one size, and whole in a smaller window', async () => {
     render(<ZoomPercent />)
-    show()
-    expect(standsAt().top).toBe('clamp(0px, 60px, 100vh - 42px)')
     for (const step of ZOOM_STEPS) {
       zoomTo(step)
-      expect(standsAt(), `${step}%`).toEqual({ top: clearOf(40), right: 'clamp(0px, 20px, 100vw - 176px)' })
+      await show()
+      expect(standsAt(), `${step}%`).toEqual(at(804, 20 + (40 * step) / 100))
       const frame = place().firstElementChild as HTMLElement
       expect(frame.style.width).toBe('176px')
       expect(Number(frame.style.zoom) * (step / 100)).toBeCloseTo(1)
+      hide()
     }
-    zoomTo(400)
-    expect(standsAt().top).toBe('clamp(0px, 180px, 100vh - 42px)')
   })
 
-  /** The box beside the notice layer, under a title row of 40; the answer sets where the bands end, in page px. */
-  const withBands = () => {
-    document.documentElement.style.setProperty(TITLE_ROW_HEIGHT_VAR, '40px')
+  it('no notice band moves it: not one that is there when it comes up, nor one that comes, grows or goes', async () => {
     render(
       <>
         <NoticeOverlay>{null}</NoticeOverlay>
@@ -298,204 +326,132 @@ describe('its place', () => {
       </>,
     )
     const bands = vi.spyOn(screen.getByTestId('notice-overlay'), 'getBoundingClientRect')
-    return (bottom: number) => void bands.mockReturnValue({ bottom } as DOMRect)
-  }
-
-  // The box takes presses, and would keep a band's ✕ under it for as long as the pointer is there.
-  it('goes down with the notices at every further step while the pointer has not been on it', () => {
-    const endAt = withBands()
+    const endAt = (bottom: number) => void bands.mockReturnValue({ bottom } as DOMRect)
     endAt(75)
-    show()
-    expect(standsAt().top).toBe('clamp(0px, 95px, 100vh - 42px)')
-    for (const step of [110, 125, 150, 175, 200]) {
-      zoomTo(step)
-      show()
-      expect(standsAt().top, `${step}%`).toBe(clearOf(75))
+    await show()
+    expect(standsAt()).toEqual(at(804, 60))
+    for (const bottom of [115, 40]) {
+      endAt(bottom)
+      fireEvent(window, new Event('resize'))
+      zoomTo(percent + 25)
+      await nextFrame()
+      expect(standsAt(), `bands down to ${bottom}`).toEqual(at(804, 60))
     }
-    expect(standsAt().top).toBe('clamp(0px, 170px, 100vh - 42px)')
-    // The bands are gone at the next step.
-    endAt(40)
-    zoomTo(250)
-    expect(standsAt().top).toBe('clamp(0px, 120px, 100vh - 42px)')
   })
 
-  // A larger zoom leaves the page narrower, so a band can take a line more. The page may be laid out anew before or after the shell's word of the zoom.
-  it('is clear of the notices as they are laid out now, whichever comes first, the layout or the zoom', () => {
-    const endAt = withBands()
-    endAt(75)
-    show()
-    zoomTo(200)
-    endAt(95)
-    fireEvent(window, new Event('resize'))
-    expect(standsAt().top).toBe('clamp(0px, 210px, 100vh - 42px)')
-    endAt(115)
-    fireEvent(window, new Event('resize'))
-    zoomTo(250)
-    expect(standsAt().top).toBe('clamp(0px, 307.5px, 100vh - 42px)')
-  })
-
-  it('goes down no further once the pointer has come onto it', () => {
-    const endAt = withBands()
-    endAt(75)
-    show()
-    for (const step of [110, 125, 150]) zoomTo(step)
-    vi.spyOn(place(), 'getBoundingClientRect').mockReturnValue({ left: 400, top: 88 } as DOMRect)
-    fireEvent.pointerEnter(place())
-    const there = { top: 'clamp(0px, 132px, 100vh - 42px)', left: 'clamp(0px, 600px, 100vw - 176px)' }
-    expect(standsAt()).toEqual(there)
-    for (const step of [175, 200, 400]) {
-      zoomTo(step)
-      show()
-      expect(standsAt(), `${step}%`).toEqual(there)
-    }
-    fireEvent.pointerLeave(place())
-    endAt(110)
-    fireEvent(window, new Event('resize'))
-    zoomTo(500)
-    expect(standsAt()).toEqual(there)
-  })
-
-  /** The shell moves the window there; the page gets no event for it. */
-  const moveWindow = (x: number, y: number) => {
-    vi.stubGlobal('screenX', x)
-    vi.stubGlobal('screenY', y)
-  }
-  /** At 200 %, in a window at 1000, 300 on the screen, the pointer comes onto the box at 804, 60 in the window. */
-  const pointAtBox = () => {
-    moveWindow(1000, 300)
+  it.each([
+    ['a key or the wheel', () => ask()],
+    ['its own button', () => act(async () => void fireEvent.click(button('Zoom in')))],
+    ['an agent', async () => {}],
+  ])('stays where it came up when %s zooms further', async (_name, zoomFurther) => {
     render(<ZoomPercent />)
-    zoomTo(200)
-    show()
-    const rect = vi.spyOn(place(), 'getBoundingClientRect').mockReturnValue({ left: 402, top: 30 } as DOMRect)
-    fireEvent.pointerEnter(place())
-    return rect
-  }
-
-  // The window can grow to the right with its minimum size.
-  it('keeps its left side once the pointer is on it', () => {
-    const rect = pointAtBox()
-    fireEvent.pointerLeave(place())
-    rect.mockReturnValue({ left: 7, top: 7 } as DOMRect)
-    fireEvent.pointerEnter(place())
+    await show()
     for (const step of ZOOM_STEPS) {
+      await zoomFurther()
       zoomTo(step)
-      expect(standsAt(), `${step}%`).toEqual({ top: 'clamp(0px, 60px, 100vh - 42px)', left: 'clamp(0px, 804px, 100vw - 176px)' })
+      fireEvent(window, new Event('resize'))
+      await nextFrame()
+      expect(standsAt(), `${step}%`).toEqual(at(804, 60))
     }
+  })
+
+  it('stays where it came up when the pointer comes and leaves, also with a zoom after each', async () => {
+    render(<ZoomPercent />)
+    await show()
+    fireEvent.pointerEnter(place())
+    expect(standsAt()).toEqual(at(804, 60))
+    zoomTo(200)
+    expect(standsAt()).toEqual(at(804, 60))
+    fireEvent.pointerLeave(place())
+    expect(standsAt()).toEqual(at(804, 60))
+    zoomTo(400)
+    await ask()
+    expect(standsAt()).toEqual(at(804, 60))
   })
 
   // An ordinary window at the right edge of the screen moves left as it widens; a settings window at the lower edge moves up as it grows.
   it.each([
-    ['sideways', 800, 300, { top: 'clamp(0px, 60px, 100vh - 42px)', left: 'clamp(0px, 1004px, 100vw - 176px)' }],
-    ['upwards', 1000, 244, { top: 'clamp(0px, 116px, 100vh - 42px)', left: 'clamp(0px, 804px, 100vw - 176px)' }],
-  ])('stays under the pointer when a larger zoom moves the window %s', (_name, x, y, there) => {
-    pointAtBox()
+    ['sideways', 800, 300, at(1004, 60)],
+    ['upwards', 1000, 244, at(804, 116)],
+  ])('keeps its place on the screen when a larger zoom moves the window %s', async (_name, x, y, there) => {
+    render(<ZoomPercent />)
+    await show()
     zoomTo(250)
     moveWindow(x, y)
-    act(() => vi.advanceTimersToNextFrame())
+    await nextFrame()
     expect(standsAt()).toEqual(there)
   })
 
-  // A finger is off the box between two presses.
-  it('stays where it was pressed also when the window moves after the pointer left it', () => {
-    pointAtBox()
-    fireEvent.pointerLeave(place())
-    moveWindow(800, 244)
-    zoomTo(250)
-    act(() => vi.advanceTimersToNextFrame())
-    expect(standsAt()).toEqual({ top: 'clamp(0px, 116px, 100vh - 42px)', left: 'clamp(0px, 1004px, 100vw - 176px)' })
-  })
-
-  const turnWheel = (target: Element, ctrlKey = true) => {
-    const e = new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey, deltaY: -100 })
-    Object.defineProperty(e, 'wheelDeltaY', { value: 120 })
-    return act(async () => void target.dispatchEvent(e))
-  }
-  const pressZoomKey = () => act(async () => void fireEvent.keyDown(document.body, { key: '=', code: 'Equal', ctrlKey: true }))
-  /** Under a band that ends at 75, at 110 %, the pointer comes onto the box at 600, 132 in the window and presses [+] once. */
-  const pressPlusUnderBand = async () => {
-    withBands()(75)
-    zoomTo(110)
-    show()
-    vi.spyOn(place(), 'getBoundingClientRect').mockReturnValue({ left: 600 / 1.1, top: 120 } as DOMRect)
-    fireEvent.pointerEnter(place())
-    await act(async () => void fireEvent.click(button('Zoom in')))
-    zoomTo(125)
-    expect(standsAt()).toEqual(PRESSED_AT)
-  }
-  const PRESSED_AT = { top: 'clamp(0px, 132px, 100vh - 42px)', left: 'clamp(0px, 600px, 100vw - 176px)' }
-
-  // Else it lies on the band's ✕ for the 5 s after a press.
-  it.each([
-    ['the wheel', () => turnWheel(document.body)],
-    ['a key', pressZoomKey],
-  ])('is clear of the notices again when %s zooms after the pointer left it', async (_name, zoomBeside) => {
-    await pressPlusUnderBand()
-    fireEvent.pointerLeave(place())
-    for (const step of [150, 175, 200]) {
-      await zoomBeside()
-      zoomTo(step)
-      expect(standsAt(), `${step}%`).toEqual({ top: clearOf(75), right: 'clamp(0px, 20px, 100vw - 176px)' })
+  describe('while the zoom that brings it up is under way', () => {
+    /** The shell's answer to a report of the minimum size. */
+    const report = () => {
+      let answer = () => {}
+      reports.settled = new Promise<void>(resolve => (answer = resolve))
+      return () => act(async () => answer())
     }
-  })
-
-  // `zoomWheel.ts` stops the turn on the window, where the box listens too.
-  it.each(['before', 'after'])('hears the wheel also when the window zoom is installed %s it', async order => {
-    let dispose = order === 'before' ? installZoomWheel() : () => {}
-    try {
-      await pressPlusUnderBand()
-      if (order === 'after') dispose = installZoomWheel()
-      invoke.mockClear()
-      fireEvent.pointerLeave(place())
-      await turnWheel(document.body)
-      expect(invoke.mock.calls).toEqual([['zoom_window', { step: 'in' }]])
-      zoomTo(150)
-      expect(standsAt().top).toBe(clearOf(75))
-    } finally {
-      dispose()
+    /** At 200 % the window is widened to 1100, and moved left to stay on the screen. */
+    const widen = () => {
+      moveWindow(900, 300)
+      layOut(1100)
     }
+
+    it('it waits for the window that the shell widens, and stands by the right edge of that', async () => {
+      render(<ZoomPercent />)
+      zoomTo(200)
+      const widened = report()
+      await ask()
+      await nextFrame()
+      expect(region().childElementCount).toBe(0)
+      widen()
+      await widened()
+      await nextFrame()
+      await nextFrame()
+      expect(standsAt()).toEqual(at(904, 100))
+    })
+
+    it('it does so too when the shell answers before the page has the new zoom', async () => {
+      render(<ZoomPercent />)
+      await ask()
+      zoomTo(200)
+      const widened = report()
+      await nextFrame()
+      await nextFrame()
+      expect(region().childElementCount).toBe(0)
+      widen()
+      await widened()
+      await nextFrame()
+      expect(standsAt()).toEqual(at(904, 100))
+    })
+
+    it('typing closes it, and it does not come up after that', async () => {
+      render(<ZoomPercent />)
+      const widened = report()
+      await ask()
+      fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' })
+      await widened()
+      await nextFrame()
+      expect(region().childElementCount).toBe(0)
+      expect(frames.size).toBe(0)
+    })
   })
 
-  it.each([
-    ['over the reference graph', true, true, false],
-    ['under a dialog', false, true, true],
-    ['without Ctrl', false, false, false],
-  ])('a turn of the wheel that zooms nothing leaves it: %s', async (_name, graph, ctrlKey, open) => {
-    await pressPlusUnderBand()
-    fireEvent.pointerLeave(place())
-    dialog.open = open
-    const target = document.body.appendChild(document.createElement('div'))
-    if (graph) target.setAttribute('data-reference-graph', '')
-    await turnWheel(target, ctrlKey)
-    target.remove()
-    zoomTo(150)
-    expect(standsAt()).toEqual(PRESSED_AT)
+  it('takes a fresh place when it comes up again', async () => {
+    render(<ZoomPercent />)
+    await show()
+    zoomTo(200)
+    moveWindow(700, 100)
+    await nextFrame()
+    expect(standsAt()).toEqual(at(1104, 260))
+    hide()
+    await show()
+    expect(standsAt()).toEqual(at(804, 100))
   })
 
-  // The browser says that the pointer left also when the box was drawn beside a pointer that rests.
-  it('stays for the next press of its button after the pointer left it', async () => {
-    await pressPlusUnderBand()
-    for (const step of [150, 175]) {
-      fireEvent.pointerLeave(place())
-      await act(async () => void fireEvent.click(button('Zoom in')))
-      zoomTo(step)
-      expect(standsAt(), `${step}%`).toEqual(PRESSED_AT)
-    }
-  })
-
-  it.each([
-    ['the wheel', () => turnWheel(place())],
-    ['a key', pressZoomKey],
-  ])('stays when %s zooms with the pointer on it', async (_name, zoomOver) => {
-    await pressPlusUnderBand()
-    await zoomOver()
-    zoomTo(150)
-    expect(standsAt()).toEqual(PRESSED_AT)
-  })
-
-  it('reads the place of the window no longer than it shows', () => {
-    pointAtBox()
-    expect(vi.getTimerCount()).toBeGreaterThan(0)
-    act(() => useZoomPercentStore.getState().hide())
-    expect(vi.getTimerCount()).toBe(0)
+  it('reads the place of the window no longer than it shows', async () => {
+    render(<ZoomPercent />)
+    await show()
+    expect(frames.size).toBe(1)
+    hide()
+    expect(frames.size).toBe(0)
   })
 })

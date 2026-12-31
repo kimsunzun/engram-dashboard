@@ -16,7 +16,7 @@ The box stood under the notice bands and went down as they and the title row gre
 - **A place in the window instead of on the screen** — the box would slide from under the pointer when the shell moves the window for a larger zoom. Grounds: code (`fit_min_width`, `fit_settings_min` of `landing.rs`).
 
 ## Rationale
-- Chrome's bubble hangs on its tool bar and is not moved by an info bar or by the zoom of the page, which is no part of it.
+- Chrome's box is no part of the page, so a zoom does not move it (ADR-0595 decision 4). Whether an info bar moves it was not looked up.
 
 ## Consequences / invariants
 - What is drawn at the top right of a window need not make room for the box.

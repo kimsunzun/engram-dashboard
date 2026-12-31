@@ -1,6 +1,6 @@
 # ADR-0598: A switch or choice of the settings that could not be saved is said in the notice band for 15 s, not under its row
 
-- Status: Accepted (2026-12-31, basis: user decisions quoted below and a reading of every settings control; decisions 2, 3 and 5 are Claude's; decision 2 for a typed value whose save failed: decision pending (user))
+- Status: Accepted (2026-12-31, basis: user decisions quoted below and a reading of every settings control; decisions 2, 3 and 5 are Claude's; decision 2 for a typed value whose save failed confirmed by the user 2027-01-01)
 - Related: Amends ADR-0548 (decision 2 on where a failed change of a switch or a choice is said) · Amends ADR-0586 (decision 1 on where a refusal is drawn while the page is not blocked) · ADR-0592 (the page does not move) · ADR-0287 (the notice layer) · ui-rules R56 · `docs/conventions/settings-ui-conventions.md` 5 · `docs/conventions/failure-reporting-conventions.md` a · `docs/research/setting-save-failure-2026-12-31.md`
 
 ## Context
@@ -15,7 +15,7 @@ A setting that applies at once and could not be saved left a red line under its 
 
 ## Rejected alternatives
 - **The red line under the row, as before** — rejected directly by the user. Microsoft's guide says the same: no in-place errors for settings that are committed at once.
-- **A typed value also goes back and into the band** (the user's sentence taken literally) — a long server address would be lost by a full disk. Not shown to the user yet. weak
+- **A typed value also goes back and into the band** (the user's sentence taken literally) — a long server address would be lost by a full disk. Shown to the user on the result page, who confirmed the line under the field.
 - **The band stays until its ✕, as the others** — the old value is back, so nothing is left to do about it. Grounds: survey (VS Code hides an error after 15 s).
 - **A box of its own at the bottom right** (VS Code's toast) — a second place for the same kind of notice.
 

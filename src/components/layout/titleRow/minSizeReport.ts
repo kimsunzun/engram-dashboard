@@ -129,7 +129,7 @@ function attempt(st: MinSizeReportState, size: MinWindowSize): Promise<void> {
 }
 
 /**
- * Resolves when the reports handed over so far all finish — at the latest after `MIN_SIZE_WAIT_CAP_MS` (never rejects); immediately if none. The first-screen notice (`theme/firstPaint.ts`) is sent after this.
+ * Resolves when the reports handed over so far all finish — at the latest after `MIN_SIZE_WAIT_CAP_MS` (never rejects); immediately if none. The first-screen notice (`theme/firstPaint.ts`) is sent after this, and the zoom box (`ZoomPercent.tsx`) comes up after it.
  */
 export function minWindowSizeSettled(): Promise<void> {
   const chain = report.chain

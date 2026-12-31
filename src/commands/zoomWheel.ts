@@ -30,8 +30,8 @@ function notchesOf(e: WheelEvent): number {
   return Math.sign(turned) * Math.min(1, Math.abs(turned), scrolled)
 }
 
-/** Whether a turn of the wheel is this window's zoom, for `onWheel` and for one who only watches (the zoom box). A turn that is may still be less than a step, or at the limit. */
-export function isZoomTurn(e: WheelEvent): boolean {
+/** Whether a turn of the wheel is this window's zoom. A turn that is may still be less than a step, or at the limit. */
+function isZoomTurn(e: WheelEvent): boolean {
   return e.ctrlKey && !modalOpen() && !(e.target instanceof Element && e.target.closest('[data-reference-graph]') !== null)
 }
 
@@ -60,7 +60,6 @@ export function installZoomWheel(): () => void {
   const onWheel = (e: WheelEvent): void => {
     if (!isZoomTurn(e)) return
     e.preventDefault()
-    // Not `stopImmediatePropagation`: the zoom box listens on the window too.
     e.stopPropagation()
     const notches = notchesOf(e)
     // About a notch is a notch: the page can still count by the zoom before the last step.
