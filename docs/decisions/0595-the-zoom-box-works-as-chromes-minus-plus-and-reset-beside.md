@@ -1,7 +1,7 @@
 # ADR-0595: The zoom box works as Chrome's: minus, plus and Reset beside the percentage, held while the pointer is on it
 
-- Status: Accepted (2026-12-31, basis: user decisions quoted below; the source of Chrome read on 2026-12-31; decisions 4 and 6 are Claude's)
-- Related: Amends ADR-0589 (decisions 1 and 2: the box has -, + and Reset, holds under the pointer and takes a press) · Amends ADR-0578 (decision 1: Ctrl+wheel zooms the window too) · ADR-0568 (the bar for a convention) · ui-rules R23, R45, R52 · `docs/research/zoom-percentage-default-2026-12-30.md` A2
+- Status: Accepted (2026-12-31, basis: user decisions quoted below; the source of Chrome read on 2026-12-31; decisions 4 and 6 are Claude's) · partly replaced by ADR-0601 (decision 4 and the first consequence: where the box stands)
+- Related: Amends ADR-0589 (decisions 1 and 2: the box has -, + and Reset, holds under the pointer and takes a press) · Amends ADR-0578 (decision 1: Ctrl+wheel zooms the window too) · ADR-0568 (the bar for a convention) · ui-rules R23, R45, R52 · `docs/research/zoom-percentage-default-2026-12-30.md` A2 · Amended by ADR-0601 (decision 4 and the first consequence: where the box stands)
 
 ## Context
 The box after a zoom key showed the number alone, because 「비율 수동조절? 은 옵션에 있는게 맞아보이고.」 was read as "no buttons". The user looked at Chrome beside it and decided: 「어쨋든 크롬하고 동일하게 하면 될듯.」 They also zoom with the wheel: 「그리고 난 컨트롤 휠로 확대 축소하는데 그것도 넣음?」
