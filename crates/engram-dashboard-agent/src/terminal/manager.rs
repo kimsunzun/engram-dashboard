@@ -740,7 +740,7 @@ impl Inner {
         Ok(self.change(&writer, edit))
     }
 
-    /// ★The only way the entries change★: the file first, when it would say something else, then the entries, their revision and the list that
+    /// ★The only way the entries change★, but for a size (`resize`, which no file and no list to all waits for): the file first, when it would say something else, then the entries, their revision and the list that
     ///   goes out, in one look at `state`. Answers `edit`'s value and the revision after it.
     /// A failed write is logged by the store and the change stands: a terminal that ended comes back as a new shell after a restart of the
     ///   daemon, or one just opened is not there then.

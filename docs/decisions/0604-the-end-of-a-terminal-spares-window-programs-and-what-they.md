@@ -21,4 +21,6 @@ An agent's end takes its whole process group along. With a plain terminal that w
 - In Windows Terminal window programs live on (from knowledge, its source was not checked).
 
 ## Consequences / invariants
-- Before the console closes no console program of the group may be left.
+- Before the console closes no console program of the group may be left, except below a window program, or beside one when the end could not be completed.
+- An end that cannot be completed (the list of members cannot be read, one does not go in time) ends the whole group if no window program is known in it; with one it lets go, and what is left is logged.
+- Limit: a program whose parent was over before anyone looked at it counts as an orphan and ends.
