@@ -68,7 +68,6 @@ This is **jump-style consumption**, not a read-through — narrow down to the ar
 |---|---|
 | `decisions/` | "Why we decided this way" — decisions + rejected alternatives (ADRs). |
 | `process/SN-name/` | "How we have built it" — one folder per topic, frozen when the topic is implemented. The real list is `ls docs/process/`. *Do not copy the list here by hand — a copy drifts (rot).* |
-| `qa/` | The QA list (`index.html` + `rows.js`) — links to the test result pages in `process/`, which the user checks off. Built by the engram-qa skill's `result-list.mjs`; do not edit it by hand. |
 | `process/step-log.md` | **Frozen** old timeline — no new entries. Read it only for history before the freeze. |
 
 ## Where new content goes
