@@ -1,7 +1,7 @@
 # ADR-0053: Chat slot overlay scrollbar = adopt Radix ScrollArea (native CSS, a dedicated library and a DIY build rejected)
 
-- Status: Accepted (2026-07-07, basis: /research medium + Codex cross-family adversarial review + package.json measurement)
-- Related: CLAUDE.md §Tech stack(Tailwind+shadcn) · §5 LLM control · package.json:19 · src/components/ui/scroll-area.tsx (promoted app-wide 2026-07-12 — formerly slot/chat/ChatScrollArea.tsx) · RichSlot.tsx · ADR-0047·0051 · step-log S15
+- Status: Accepted (2026-07-07, basis: /research medium + Codex cross-family adversarial review + package.json measurement) · partly replaced by ADR-0602 (Scope expansion: which surfaces show the bar only while scrolling)
+- Related: CLAUDE.md §Tech stack(Tailwind+shadcn) · §5 LLM control · package.json:19 · src/components/ui/scroll-area.tsx (promoted app-wide 2026-07-12 — formerly slot/chat/ChatScrollArea.tsx) · RichSlot.tsx · ADR-0047·0051 · step-log S15 · Amended by ADR-0602 (Scope expansion: which surfaces show the bar only while scrolling)
 
 ## Context
 Five scrollbar requirements for the scroll area of the chat slot (structured/JSON output):
