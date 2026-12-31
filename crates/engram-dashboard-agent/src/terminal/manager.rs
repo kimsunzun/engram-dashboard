@@ -6,11 +6,14 @@
 //!   for a look or the last step of a change. ★Neither is held while a program starts or ends★. The list goes out under `state`
 //!   ([`TerminalSink::list_changed`], the one exception to ADR-0006 here).
 //! - **An end**: a close ends the program and takes the entry out itself. A program that ended by itself is taken by this manager's own reaper
-//!   thread, which compares the epoch, so a late end never touches the next run. Both leave everything as it is once the daemon stops.
+//!   thread, which compares the epoch, so a late end never touches the next run. Once the daemon stops, no close begins and the ends the
+//!   reaper hears change nothing; a close that is under way then still takes its entry out - it was asked for before.
+//! - **The size** of a terminal is its entry's, never read from the session: it changes together with the revision, under `writer` and `state`
+//!   ([`TerminalManager::resize`]), and the next start uses it.
 // ADR-0603
 // ADR-0006
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
@@ -94,9 +97,13 @@ struct State {
     rev: u64,
     /// In the order they were opened.
     entries: Vec<Entry>,
-    /// Ids whose program starts for the first time — not listed yet, but counted against [`MAX_TERMINALS`].
-    opening: HashSet<TerminalId>,
+    /// Ids whose program starts for the first time — not listed yet, but counted against [`MAX_TERMINALS`] — and the size that was sent for
+    ///   them meanwhile.
+    opening: HashMap<TerminalId, Option<Size>>,
 }
+
+/// Columns and rows.
+type Size = (u16, u16);
 
 #[derive(Clone)]
 struct Entry {
@@ -106,8 +113,8 @@ struct Entry {
     opened_at: i64,
     /// True from the open on, false after the app's own close.
     app_shows: bool,
-    /// The size of the last run, for the next one.
-    size: (u16, u16),
+    /// What the present run has and the next one gets.
+    size: Size,
     /// The marker of the last run; 0 before the first.
     last_epoch: u32,
     phase: Phase,
@@ -146,14 +153,7 @@ impl Entry {
         }
     }
 
-    fn size(&self) -> (u16, u16) {
-        self.run()
-            .map_or(self.size, |run| (run.session.cols(), run.session.rows()))
-    }
-
-    /// The next phase, with what has to outlive the present run taken out of it.
     fn turn_to(&mut self, phase: Phase) {
-        self.size = self.size();
         if let Phase::Running(run) = &phase {
             self.last_epoch = run.session.epoch();
         }
@@ -161,7 +161,7 @@ impl Entry {
     }
 
     fn row(&self) -> TerminalRow {
-        let (cols, rows) = self.size();
+        let (cols, rows) = self.size;
         TerminalRow {
             id: self.id,
             shell: self.shell,
@@ -255,7 +255,7 @@ impl TerminalManager {
                 state: Mutex::new(State {
                     rev: 1,
                     entries,
-                    opening: HashSet::new(),
+                    opening: HashMap::new(),
                 }),
                 stopping: Arc::default(),
                 store,
@@ -288,15 +288,11 @@ impl TerminalManager {
         entry.run().map(|run| Arc::clone(&run.session))
     }
 
-    /// `true` = the size is another one now ([`Session::resize`], which can block); the list then has a new revision and is told to nobody —
-    ///   who draws by it is the caller's to know (ADR-0555).
+    /// `true` = the size is another one now; the list then has a new revision and is told to nobody — who draws by it is the caller's to know
+    ///   (ADR-0555). One that does not run keeps the size for its next start, one that is just starting gets it before it is listed. A size
+    ///   meant for a run that another one has replaced meanwhile changes nothing. Can block ([`Session::resize`]).
     pub fn resize(&self, id: TerminalId, cols: u16, rows: u16) -> Result<bool, PtyError> {
-        let session = self.get(id).ok_or(PtyError::NotFound(id.0))?;
-        let changed = session.resize(cols, rows)?;
-        if changed {
-            sync::lock(&self.inner.state).rev += 1;
-        }
-        Ok(changed)
+        self.inner.resize(id, (cols, rows))
     }
 
     /// Which of `ids` would end now if `asker` closed them, and have something running in them. `others_show_it` as in [`Place::close`].
@@ -340,11 +336,9 @@ impl TerminalManager {
             let _writer = sync::lock(&self.inner.writer);
             self.inner.stopping.store(true, Ordering::SeqCst);
             let state = sync::lock(&self.inner.state);
-            let runs = state.entries.iter().filter_map(|entry| match &entry.phase {
-                Phase::Running(run) => Some(Arc::clone(run)),
-                _ => None,
-            });
-            runs.collect()
+            // One that ended too: its program can outlive its output ([`Inner::take_end`]).
+            let runs = state.entries.iter().filter_map(Entry::run);
+            runs.cloned().collect()
         };
         std::thread::scope(|threads| {
             for run in &running {
@@ -416,8 +410,9 @@ impl Place {
             Err(LaunchRefused::NotAvailable) => return Err(TerminalRefused::NotAvailable(shell)),
             Err(LaunchRefused::Failed(reason)) => Phase::Failed(reason),
         };
-        inner.publish(phase, |entries, phase| {
+        inner.publish(id, phase, |entries, phase, size| {
             let mut entry = entry;
+            entry.size = size.unwrap_or(entry.size);
             entry.turn_to(phase);
             let row = entry.row();
             entries.push(entry);
@@ -449,15 +444,13 @@ impl Place {
             }
             Err(LaunchRefused::Failed(reason)) => Phase::Failed(reason),
         };
-        inner.publish(phase, |entries, phase| {
+        inner.publish(id, phase, |entries, phase, size| {
             let mut entry = entry;
-            entry.turn_to(phase);
-            let row = entry.row();
             // It is still there: only a call in this line takes out an entry that does not run.
-            if let Some(kept) = find(entries, id) {
-                *kept = entry;
-            }
-            row
+            let kept = find(entries, id).unwrap_or(&mut entry);
+            kept.size = size.unwrap_or(kept.size);
+            kept.turn_to(phase);
+            kept.row()
         })
     }
 
@@ -470,16 +463,7 @@ impl Place {
     ) -> Result<Closed, TerminalRefused> {
         self.wait();
         let (id, inner) = (self.line.id(), &self.inner);
-        // Before the end, so that a daemon that dies meanwhile does not open it again.
-        let (entry, _) = inner.change_unless_stopping(|entries| {
-            find(entries, id).map(|entry| {
-                if asker == Asker::App {
-                    entry.app_shows = false;
-                }
-                entry.clone()
-            })
-        })?;
-        let Some(entry) = entry else {
+        let Some(entry) = inner.note_closed(id, asker == Asker::App)? else {
             return Ok(Closed::Unknown);
         };
         if stays_open(&entry, asker, others_show_it) {
@@ -493,10 +477,7 @@ impl Place {
     pub fn end_for_all(self) -> Result<Closed, TerminalRefused> {
         self.wait();
         let (id, inner) = (self.line.id(), &self.inner);
-        if inner.stopping.load(Ordering::SeqCst) {
-            return Err(TerminalRefused::Stopping);
-        }
-        let Some(entry) = inner.entry(id) else {
+        let Some(entry) = inner.note_closed(id, true)? else {
             return Ok(Closed::Unknown);
         };
         inner.end(&entry);
@@ -531,23 +512,87 @@ impl Inner {
             .ok_or(TerminalRefused::NotFound(id))
     }
 
+    /// The first step of every close: `for_the_app` = the app does not show the terminal any more, which stands in the file ★before the program
+    ///   is ended★, so a daemon that dies meanwhile does not open it again. Answers the entry.
+    fn note_closed(
+        &self,
+        id: TerminalId,
+        for_the_app: bool,
+    ) -> Result<Option<Entry>, TerminalRefused> {
+        let (entry, _) = self.change_unless_stopping(|entries| {
+            find(entries, id).map(|entry| {
+                entry.app_shows &= !for_the_app;
+                entry.clone()
+            })
+        })?;
+        Ok(entry)
+    }
+
+    /// The console is told first and without a lock, because that can block; then the entry takes what the console has, together with a new
+    ///   revision. Of two sizes that overlap, the later commit finds the session's last one, whoever sent it.
+    fn resize(&self, id: TerminalId, size: Size) -> Result<bool, PtyError> {
+        loop {
+            let run = match self.entry(id).map(|entry| entry.phase) {
+                Some(Phase::Running(run)) => {
+                    run.session.resize(size.0, size.1)?;
+                    Some(run)
+                }
+                _ => None,
+            };
+            let _writer = sync::lock(&self.writer);
+            let mut state = sync::lock(&self.state);
+            let state = &mut *state;
+            let Some(entry) = find(&mut state.entries, id) else {
+                if run.is_some() {
+                    return Ok(false);
+                }
+                // Listed at the end of its open, with this size ([`Self::publish`]).
+                let opening = state.opening.get_mut(&id).ok_or(PtyError::NotFound(id.0))?;
+                *opening = Some(size);
+                return Ok(false);
+            };
+            let now = match (&run, entry.run()) {
+                (Some(run), Some(present)) if Arc::ptr_eq(run, present) => run.session.size(),
+                (Some(_), _) => return Ok(false),
+                // It was started since the look above: this size is for the run it has now.
+                (None, _) if matches!(entry.phase, Phase::Running(_)) => continue,
+                (None, _) => size,
+            };
+            if entry.size == now {
+                return Ok(false);
+            }
+            entry.size = now;
+            state.rev += 1;
+            return Ok(true);
+        }
+    }
+
+    /// The size that is wanted of the next run of `id`: the entry's, or what was sent while it opens.
+    fn wanted_size(&self, id: TerminalId) -> Option<Size> {
+        let state = sync::lock(&self.state);
+        let entry = state.entries.iter().find(|entry| entry.id == id);
+        entry
+            .map(|entry| entry.size)
+            .or_else(|| state.opening.get(&id).copied().flatten())
+    }
+
     fn reserve(&self, id: TerminalId) -> Result<Reserved<'_>, TerminalRefused> {
         let mut state = sync::lock(&self.state);
         let listed = |id| state.entries.iter().any(|entry| entry.id == id);
         // An id that has just been listed can still be reserved for a moment: it counts once.
-        let taken = state.entries.len() + state.opening.iter().filter(|id| !listed(**id)).count();
+        let taken = state.entries.len() + state.opening.keys().filter(|id| !listed(**id)).count();
         if taken >= MAX_TERMINALS {
             return Err(TerminalRefused::Full {
                 limit: MAX_TERMINALS,
             });
         }
-        state.opening.insert(id);
+        state.opening.insert(id, None);
         Ok(Reserved { inner: self, id })
     }
 
     /// Starts the program of `entry` for a new run. The pump does not run yet ([`Self::publish`]).
     fn launch(&self, entry: &Entry) -> Result<Arc<Run>, LaunchRefused> {
-        let (cols, rows) = entry.size();
+        let (cols, rows) = entry.size;
         let Launched { transport, busy } =
             self.launcher
                 .launch(entry.shell, Path::new(&entry.cwd), cols, rows)?;
@@ -587,19 +632,41 @@ impl Inner {
         }))
     }
 
-    /// Puts a started run (or a failed start) into the entries and only then starts its pump, so that its end always finds the entry. Once the
-    ///   daemon stops nothing is put in and the program is ended.
+    /// Puts a started run (or a failed start) into the entries and only then starts its pump, so that its end always finds the entry. A size
+    ///   that was sent while the program started is given to it first; `put` gets the one it then has. Once the daemon stops nothing is put
+    ///   in and the program is ended.
     // ADR-0019
     fn publish(
         &self,
+        id: TerminalId,
         phase: Phase,
-        put: impl FnOnce(&mut Vec<Entry>, Phase) -> TerminalRow,
+        put: impl FnOnce(&mut Vec<Entry>, Phase, Option<Size>) -> TerminalRow,
     ) -> Result<Answer, TerminalRefused> {
         let started = match &phase {
             Phase::Running(run) => Some(Arc::clone(run)),
             _ => None,
         };
-        let published = self.change_unless_stopping(|entries| put(entries, phase));
+        let mut given = None;
+        let published = loop {
+            let writer = sync::lock(&self.writer);
+            if self.stopping.load(Ordering::SeqCst) {
+                break Err(TerminalRefused::Stopping);
+            }
+            // No size changes while `writer` is held. The console is told without it, and then somebody may have sent another.
+            let wanted = self.wanted_size(id);
+            let has = started.as_ref().map(|run| run.session.size());
+            if let (Some(run), Some(size)) = (&started, wanted) {
+                if has != wanted && given != wanted {
+                    drop(writer);
+                    given = wanted;
+                    if let Err(e) = run.session.resize(size.0, size.1) {
+                        tracing::warn!(terminal = %id, "terminal keeps its first size: {e}");
+                    }
+                    continue;
+                }
+            }
+            break Ok(self.change(&writer, |entries| put(entries, phase, has.or(wanted))));
+        };
         if let Some(run) = started {
             match &published {
                 Ok(_) => run.session.start_pump(),
@@ -609,9 +676,10 @@ impl Inner {
         published.map(|(row, rev)| Answer { rev, row })
     }
 
-    /// Ends the program of `entry`, if it runs, and takes the entry out. The caller holds its place in the line, so nobody starts it meanwhile.
+    /// Ends the last run of `entry`, also one that is over by its output only, and takes the entry out. The caller holds its place in the
+    ///   line, so nobody starts it meanwhile.
     fn end(&self, entry: &Entry) {
-        if let Phase::Running(run) = &entry.phase {
+        if let Some(run) = entry.run() {
             run.end();
         }
         let writer = sync::lock(&self.writer);
@@ -633,8 +701,8 @@ impl Inner {
             _ => None,
         };
         let id = TerminalId(msg.id);
-        if matches!(msg.reason, TerminalReason::Error(_)) {
-            // The pump broke, not the program: nobody reads it any more, so it is ended.
+        if code.is_none() {
+            // Its output is over - the pump broke, or the console did - and nobody knows of the program itself: it could run on unseen.
             if let Some(run) = self.entry(id).as_ref().and_then(Entry::run) {
                 if run.session.epoch() == msg.epoch {
                     run.session.kill(END_WAIT);

@@ -1,6 +1,7 @@
 //! The entries without a real program: a launcher that hands out transports a test ends itself. The real shells = `tests/terminal.rs`.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -19,10 +20,19 @@ use crate::types::{
 
 const GUARD: Duration = Duration::from_secs(20);
 
+type Hook = Box<dyn Fn() + Send + Sync>;
+
 /// One started program: the test prints and ends for it.
 #[derive(Default)]
 struct Program {
     core: OnceLock<Arc<OutputCore>>,
+    /// How often its transport was shut down.
+    shutdowns: AtomicUsize,
+    /// Runs in the shutdown, before anything of it.
+    at_shutdown: OnceLock<Hook>,
+    /// The sizes its console was told, and what runs while it is.
+    sizes: Mutex<Vec<(u16, u16)>>,
+    at_resize: OnceLock<Hook>,
 }
 
 impl Program {
@@ -33,6 +43,14 @@ impl Program {
     fn exits(&self, code: i32) {
         self.core()
             .finish(TerminalReason::Exited { code: Some(code) });
+    }
+
+    fn was_shut_down(&self) -> bool {
+        self.shutdowns.load(Ordering::SeqCst) > 0
+    }
+
+    fn sizes(&self) -> Vec<(u16, u16)> {
+        self.sizes.lock().unwrap().clone()
     }
 
     fn was_killed(&self) -> bool {
@@ -49,13 +67,21 @@ impl AgentTransport for FakeTransport {
     fn send_input(&self, _input: InputEvent) -> Result<(), PtyError> {
         Ok(())
     }
-    fn resize(&self, _cols: u16, _rows: u16) -> Result<(), PtyError> {
+    fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
+        if let Some(hook) = self.0.at_resize.get() {
+            hook();
+        }
+        self.0.sizes.lock().unwrap().push((cols, rows));
         Ok(())
     }
     fn interrupt(&self) -> Result<(), PtyError> {
         Ok(())
     }
     fn shutdown(&self) {
+        if let Some(hook) = self.0.at_shutdown.get() {
+            hook();
+        }
+        self.0.shutdowns.fetch_add(1, Ordering::SeqCst);
         if let Some(core) = self.0.core.get() {
             core.finish(TerminalReason::Killed);
         }
@@ -182,6 +208,8 @@ enum Step {
 struct Journal {
     steps: Mutex<Vec<Step>>,
     kept: Mutex<Vec<StoredTerminal>>,
+    /// Nothing can be written.
+    broken: AtomicBool,
 }
 
 impl Journal {
@@ -207,6 +235,9 @@ struct Keeps(Arc<Journal>);
 
 impl TerminalStore for Keeps {
     fn save(&self, terminals: &[StoredTerminal]) -> Result<(), StoreError> {
+        if self.0.broken.load(Ordering::SeqCst) {
+            return Err(StoreError::Io(std::io::Error::other("no space")));
+        }
         *self.0.kept.lock().unwrap() = terminals.to_vec();
         let step = Step::Written(terminals.to_vec());
         self.0.steps.lock().unwrap().push(step);
@@ -492,6 +523,249 @@ fn a_new_size_gives_the_list_a_new_revision_and_tells_nobody() {
     assert!(rig.manager.resize(new_id(), 100, 30).is_err());
 }
 
+/// The list and the session are read apart: only what the manager took with a revision is in the list.
+#[test]
+fn a_size_and_its_revision_change_together() {
+    let rig = rig();
+    let id = rig.opened();
+    let before = rig.manager.list();
+    let session = rig.manager.get(id).expect("it runs");
+    assert!(session.resize(100, 30).expect("resized"));
+    assert_eq!(rig.manager.list(), before, "a size without a revision");
+    assert_eq!(rig.open(id).row, before.terminals[0]);
+
+    // The present size of the console is taken over by the next one who says it.
+    assert!(rig.manager.resize(id, 100, 30).expect("resized"));
+    let after = rig.manager.list();
+    assert_eq!(after.rev, before.rev + 1);
+    assert_eq!(
+        (after.terminals[0].cols, after.terminals[0].rows),
+        (100, 30)
+    );
+
+    std::thread::scope(|threads| {
+        for from in [1, 1_000] {
+            let rig = &rig;
+            threads.spawn(move || {
+                for n in from..from + 500 {
+                    rig.manager.resize(id, n, n + 1).expect("resized");
+                }
+            });
+        }
+        let mut last = rig.manager.list();
+        for _ in 0..2_000 {
+            let list = rig.manager.list();
+            let (cols, rows) = (list.terminals[0].cols, list.terminals[0].rows);
+            assert!(
+                rows == cols + 1 || (cols, rows) == (100, 30),
+                "{cols} {rows}"
+            );
+            assert!(list.rev >= last.rev);
+            assert_eq!(list.rev == last.rev, list == last, "{list:?} {last:?}");
+            last = list;
+        }
+    });
+    let row = rig.manager.list().terminals.remove(0);
+    let console = rig.shells.program(0).sizes().pop();
+    assert_eq!(console, Some((row.cols, row.rows)), "the last one stands");
+}
+
+#[test]
+fn a_size_sent_while_nothing_runs_is_kept_for_the_next_start() {
+    let journal = Arc::new(Journal::default());
+    let waiting = new_id();
+    *journal.kept.lock().unwrap() = vec![kept(waiting, true)];
+    let rig = rig_over(journal);
+    let ended = rig.opened();
+    let epoch = rig.running(ended);
+    rig.shells.program(0).exits(3);
+    rig.ended(ended);
+    rig.shells.answer(Answers::Fails);
+    let failed = rig.opened();
+    rig.shells.answer(Answers::Starts);
+    rig.journal.take();
+
+    for id in [waiting, ended, failed] {
+        let before = rig.manager.list().rev;
+        assert!(rig.manager.resize(id, 111, 22).expect("kept"));
+        assert!(!rig.manager.resize(id, 111, 22).expect("the same"));
+        assert_eq!(rig.manager.list().rev, before + 1);
+        rig.start(id, Some(epoch));
+        rig.running(id);
+    }
+    assert_eq!(rig.shells.program(0).sizes(), [], "a dead console");
+    let launched: Vec<_> = rig.shells.launches().iter().map(|l| l.size).collect();
+    assert_eq!(launched[2..], [(111, 22); 3]);
+    let list = rig.manager.list().terminals;
+    assert!(list.iter().all(|row| (row.cols, row.rows) == (111, 22)));
+}
+
+/// The slot is measured while its shell still starts, for the first time or again.
+#[test]
+fn a_size_sent_while_the_shell_starts_is_given_to_it_before_it_is_listed() {
+    let rig = rig();
+    let id = new_id();
+    let place = |after: Option<u32>| {
+        let place = rig.manager.place(id);
+        move || match after {
+            None => place.open(ShellKind::Cmd, None),
+            after => place.start(after),
+        }
+    };
+    let mut after = None;
+    for (n, size) in [(0, (90, 20)), (1, (70, 10))] {
+        let (entered, let_on) = rig.shells.hold_the_next();
+        let answer = std::thread::scope(|threads| {
+            let starting = threads.spawn(place(after));
+            entered.recv_timeout(GUARD).expect("it starts");
+            for (cols, rows) in [(200, 50), size] {
+                rig.manager.resize(id, cols, rows).expect("kept");
+            }
+            let_on.send(()).unwrap();
+            starting.join().unwrap().expect("started")
+        });
+        assert_eq!((answer.row.cols, answer.row.rows), size);
+        assert_eq!(rig.shells.program(n).sizes(), [size]);
+        let told = rig.journal.told().pop().expect("told");
+        assert_eq!((told.terminals[0].cols, told.terminals[0].rows), size);
+        after = Some(rig.running(id));
+        rig.shells.program(n).exits(1);
+        rig.ended(id);
+    }
+}
+
+/// The console of the first run holds the call while the terminal ends and starts again.
+#[test]
+fn a_size_meant_for_a_run_that_was_replaced_changes_nothing() {
+    let rig = rig();
+    let id = rig.opened();
+    let first = rig.running(id);
+    let (enter, entered) = channel();
+    let (let_on, held) = channel::<()>();
+    let (enter, held) = (Mutex::new(enter), Mutex::new(held));
+    let hook: Hook = Box::new(move || {
+        enter.lock().unwrap().send(()).unwrap();
+        let _ = held.lock().unwrap().recv_timeout(GUARD);
+    });
+    assert!(rig.shells.program(0).at_resize.set(hook).is_ok());
+    std::thread::scope(|threads| {
+        let resizing = threads.spawn(|| rig.manager.resize(id, 10, 5));
+        entered.recv_timeout(GUARD).expect("the console is told");
+        rig.shells.program(0).exits(1);
+        rig.ended(id);
+        rig.start(id, Some(first));
+        let list = rig.manager.list();
+        let_on.send(()).unwrap();
+        assert!(!resizing.join().unwrap().expect("answered"));
+        assert_eq!(rig.manager.list(), list);
+    });
+    assert_eq!(rig.shells.program(1).sizes(), []);
+}
+
+/// What a daemon that dies in the middle of the end finds: nothing to open again.
+#[test]
+fn a_close_stands_in_the_file_before_the_program_is_ended() {
+    for for_all in [false, true] {
+        let rig = rig();
+        let id = rig.opened();
+        let at_the_end: Arc<Mutex<Vec<StoredTerminal>>> = Arc::default();
+        let hook: Hook = Box::new({
+            let (journal, seen) = (rig.journal.clone(), at_the_end.clone());
+            move || *seen.lock().unwrap() = journal.kept()
+        });
+        assert!(rig.shells.program(0).at_shutdown.set(hook).is_ok());
+        if for_all {
+            let closed = rig.manager.place(id).end_for_all();
+            assert_eq!(closed, Ok(Closed::Ended));
+        } else {
+            rig.close(id, Asker::App, false);
+        }
+        assert_eq!(*at_the_end.lock().unwrap(), [kept(id, false)]);
+    }
+}
+
+/// The pump broke, or the console ended by itself: nobody knows of the program, which would run on unseen.
+#[test]
+fn a_program_whose_output_is_over_without_a_code_is_ended() {
+    for reason in [
+        TerminalReason::Error("the pump broke".into()),
+        TerminalReason::Exited { code: None },
+        TerminalReason::StreamClosed,
+    ] {
+        let rig = rig();
+        let id = rig.opened();
+        rig.shells.program(0).core().finish(reason.clone());
+        assert!(matches!(
+            rig.ended(id),
+            Some(TerminalState::Ended { code: None, .. })
+        ));
+        assert!(rig.shells.program(0).was_shut_down(), "{reason:?}");
+    }
+}
+
+/// It is listed as ended; whether its program is over too only its transport knows.
+#[test]
+fn a_close_and_the_daemons_stop_reach_an_ended_run_too() {
+    for by_close in [false, true] {
+        let rig = rig();
+        let id = rig.opened();
+        rig.shells.program(0).exits(1);
+        rig.ended(id);
+        assert!(!rig.shells.program(0).was_shut_down());
+        if by_close {
+            rig.close(id, Asker::App, false);
+        } else {
+            rig.manager.shutdown_all();
+        }
+        assert!(rig.shells.program(0).was_shut_down());
+    }
+}
+
+#[test]
+fn a_write_that_fails_leaves_the_change_and_the_next_one_writes_it_all() {
+    let rig = rig();
+    let first = rig.opened();
+    rig.journal.broken.store(true, Ordering::SeqCst);
+    let second = rig.opened();
+    rig.close(first, Asker::App, false);
+    let listed: Vec<TerminalId> = rig.manager.list().terminals.iter().map(|r| r.id).collect();
+    assert_eq!(listed, [second]);
+    assert_eq!(rig.journal.told().last(), Some(&rig.manager.list()));
+    assert_eq!(rig.journal.kept(), [kept(first, true)], "the old file");
+
+    rig.journal.broken.store(false, Ordering::SeqCst);
+    let third = rig.opened();
+    assert_eq!(rig.journal.kept(), [kept(second, true), kept(third, true)]);
+}
+
+/// A close that began before the daemon stops was asked for: its entry goes. One that comes later is refused.
+#[test]
+fn a_close_under_way_when_the_daemon_stops_still_takes_its_entry_out() {
+    let rig = rig();
+    let id = rig.opened();
+    let (enter, entered) = channel();
+    let (let_on, held) = channel::<()>();
+    let (enter, held) = (Mutex::new(enter), Mutex::new(held));
+    let hook: Hook = Box::new(move || {
+        let _ = enter.lock().unwrap().send(());
+        let _ = held.lock().unwrap().recv_timeout(GUARD);
+    });
+    assert!(rig.shells.program(0).at_shutdown.set(hook).is_ok());
+    std::thread::scope(|threads| {
+        let closing = threads.spawn(|| rig.close(id, Asker::App, false));
+        entered.recv_timeout(GUARD).expect("the end began");
+        let stopping = threads.spawn(|| rig.manager.shutdown_all());
+        entered
+            .recv_timeout(GUARD)
+            .expect("the stop reaches it too");
+        drop(let_on);
+        stopping.join().unwrap();
+        assert_eq!(closing.join().unwrap(), Closed::Ended);
+    });
+    assert_eq!(rig.manager.list().terminals, []);
+    assert_eq!(rig.journal.kept(), []);
+}
+
 #[test]
 fn the_apps_word_ends_a_terminal_unless_a_connected_phone_shows_it() {
     let rig = rig();
@@ -685,10 +959,9 @@ fn a_program_that_was_starting_when_the_daemon_stops_is_ended_and_not_listed() {
         let_on.send(()).unwrap();
         assert_eq!(opening.join().unwrap(), Err(TerminalRefused::Stopping));
     });
-    assert!(
-        rig.shells.program(0).core.get().is_none(),
-        "its pump started"
-    );
+    let program = rig.shells.program(0);
+    assert!(program.was_shut_down(), "it runs on, and nobody knows it");
+    assert!(program.core.get().is_none(), "its pump started");
     assert_eq!(rig.manager.list().terminals, []);
     assert_eq!(rig.journal.kept(), []);
 }

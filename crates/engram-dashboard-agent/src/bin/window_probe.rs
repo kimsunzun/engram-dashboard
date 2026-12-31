@@ -4,6 +4,8 @@
 //! - `pid` — ends at once.
 //! - `wait` — runs.
 //! - `parent` — starts a console program without a window, its number in `<folder>/started.pid`, and runs.
+//! - `launches <program> <arguments>` — runs that without a window, waits for its end, leaves `<folder>/launched` and runs.
+//! - `leaves <program> <arguments>` — the same, but ends then.
 //! - `attached` — attaches to the console of the shell and writes to it without end.
 //!
 //! Every role first leaves its own number and its parent's in `<folder>/<role>.pid`. A role that runs ends when that file is taken away, and
@@ -49,6 +51,16 @@ fn main() {
             let child = ping.spawn().expect("start ping");
             publish(&folder.join("started.pid"), &child.id().to_string());
             started = Some(child);
+        }
+        "launches" | "leaves" => {
+            let mut launcher = Command::new(args.next().expect("a program"));
+            launcher.args(args);
+            hide_console_window(&mut launcher);
+            launcher.status().expect("run the launcher");
+            publish(&folder.join("launched"), "");
+            if role == "leaves" {
+                return;
+            }
         }
         "attached" => {
             assert!(attach_to_parent_console(), "no console to attach to");

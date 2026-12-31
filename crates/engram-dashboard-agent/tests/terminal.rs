@@ -474,6 +474,50 @@ fn a_window_program_and_what_it_started_live_on_after_every_regular_end() {
     }
 }
 
+/// A window program ran a console launcher, which started a server and was over at once; the window program runs still, or is over too. The
+///   same launcher typed into the shell leaves an orphan, which ends.
+#[test]
+fn what_a_window_program_had_started_lives_on_when_those_between_are_over() {
+    if !has_shells() {
+        return;
+    }
+    let this = std::env::current_exe().expect("this test binary");
+    let launcher = format!("\"{}\" {}", this.display(), role_args().join(" "));
+    for role in ["launches", "leaves"] {
+        for by_close in [true, false] {
+            let desk = Desk::new();
+            let terminal = desk.open(ShellKind::Cmd);
+            terminal.types(&format!("set {FOLDER}={}", desk.folder.display()));
+            terminal.types(&format!("set {ROLE}=launcher"));
+            terminal.types(&format!(
+                "{PROBE} {role} {} {launcher}",
+                desk.folder.display()
+            ));
+            let shell = hold(desk.numbers(role)[1]);
+            let server = hold(desk.numbers("server")[0]);
+            assert!(wait_until(GUARD, || desk.folder.join("launched").exists()));
+            std::fs::remove_file(desk.folder.join("server.pid")).expect("used up");
+            terminal.types(&launcher);
+            let orphan = hold(desk.numbers("server")[0]);
+            // The shell waits for its launcher, so the prompt that answers this says that it is over.
+            terminal.types("echo over-%OS%");
+            terminal.shows("over-Windows_NT");
+            if by_close {
+                desk.close(&terminal);
+            } else {
+                terminal.types("exit 0");
+                assert_eq!(desk.after_its_end(&terminal), None);
+            }
+            let (spared, ended) = (!server.exited(), orphan.exited());
+            end(&server);
+            end(&orphan);
+            assert!(shell.exited());
+            assert!(spared, "{role}, by_close {by_close}: the server ended");
+            assert!(ended, "{role}, by_close {by_close}: the orphan lives on");
+        }
+    }
+}
+
 /// It is attached to the terminal's console and writes to it without end, so nobody may wait for the console to close.
 #[test]
 fn a_window_program_that_writes_to_the_console_holds_nobody_up() {
@@ -556,13 +600,14 @@ fn role_args() -> [&'static str; 5] {
 /// A no-op unless [`ROLE`] is set.
 #[test]
 #[ignore = "test child process role - launched by the tests of this file"]
+#[allow(clippy::zombie_processes)] // The launcher role leaves its server behind on purpose.
 fn process_role() {
     let (Ok(role), Some(folder)) = (std::env::var(ROLE), std::env::var_os(FOLDER)) else {
         return;
     };
     let folder = PathBuf::from(folder);
     match role.as_str() {
-        "server" => {
+        "server" | "launcher" => {
             let mut server = Command::new("ping");
             server.args(["-n", "90", "127.0.0.1"]);
             hide_console_window(&mut server);
@@ -570,7 +615,9 @@ fn process_role() {
             let staged = folder.join("server.tmp");
             std::fs::write(&staged, server.id().to_string()).expect("write");
             std::fs::rename(&staged, folder.join("server.pid")).expect("publish");
-            let _ = server.wait();
+            if role == "server" {
+                let _ = server.wait();
+            }
         }
         "daemon" => {
             let desk = Desk::over(Folder(folder));

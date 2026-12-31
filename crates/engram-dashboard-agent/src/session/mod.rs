@@ -8,10 +8,10 @@
 //!   and input queue — `acp/link.rs` `State`); subscribers/replay/seq/status/finalized and the waiting-input registry with its seal, id and
 //!   epoch → core (OutputCore — the session only reads that registry, ADR-0231); cwd/cols/rows and the exit intent → `Session`; the
 //!   first-submission latch and the mid-turn policy → `AgentSession`.
-//! Every method touches only its own fields (cols/rows atomics) or delegates to core/transport. Zero tauri imports.
+//! Every method touches only its own fields (the size's atomic) or delegates to core/transport. Zero tauri imports.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU16, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -37,8 +37,8 @@ pub use agent::AgentSession;
 // ADR-0226
 pub struct Session {
     cwd: PathBuf,
-    cols: AtomicU16,
-    rows: AtomicU16,
+    /// Columns and rows in one word, so nobody reads half a new size ([`Self::size`]).
+    size: AtomicU32,
     /// Held over one whole [`Self::resize`] — readers of the size do not take it. Order: this one, then the replay lock for a moment
     ///   (`OutputCore::record_pty_size`), never the other way round.
     // ADR-0006
@@ -47,6 +47,10 @@ pub struct Session {
     intent: Arc<AtomicU8>,
     core: Arc<OutputCore>,
     transport: Box<dyn AgentTransport>,
+}
+
+fn size_word(cols: u16, rows: u16) -> u32 {
+    u32::from(cols) << 16 | u32::from(rows)
 }
 
 /// Whether the program's output is terminal bytes, written for the size of a terminal.
@@ -72,8 +76,7 @@ impl Session {
         }
         Self {
             cwd,
-            cols: AtomicU16::new(cols),
-            rows: AtomicU16::new(rows),
+            size: AtomicU32::new(size_word(cols, rows)),
             resizing: Mutex::new(()),
             intent,
             core,
@@ -131,7 +134,7 @@ impl Session {
     // ADR-0567
     pub fn resize(&self, cols: u16, rows: u16) -> Result<bool, PtyError> {
         let _one_at_a_time = self.resizing.lock().expect("resizing poisoned");
-        let before = (self.cols(), self.rows());
+        let before = self.size();
         // ADR-0567: noted before the terminal is told, or its redraw could stand in front of the note. ★No replay lock over the call★ — a
         //   resize can block while the terminal is paused, and the pump needs that lock to read on (ADR-0562).
         let draws_terminal = draws_terminal(&*self.transport);
@@ -144,8 +147,7 @@ impl Session {
             }
             return Err(refused);
         }
-        self.cols.store(cols, Ordering::Relaxed);
-        self.rows.store(rows, Ordering::Relaxed);
+        self.size.store(size_word(cols, rows), Ordering::Relaxed);
         Ok(before != (cols, rows))
     }
 
@@ -202,9 +204,10 @@ impl Session {
             .subscribe_from(sink, after_seq, epoch_matches, |outcome| {
                 // ADR-0564: without the `resizing` lock — a resize can hold it while a paused console blocks, and this runs under the
                 //   subscribers lock. So the size can be ahead of a paused console's (accepted).
-                pty = draws_terminal.then(|| PtyFacts {
-                    cols: self.cols(),
-                    rows: self.rows(),
+                let (cols, rows) = self.size();
+                pty = draws_terminal.then_some(PtyFacts {
+                    cols,
+                    rows,
                     conpty: IS_CONPTY,
                 });
                 on_ready(&SubscribeReply {
@@ -248,12 +251,19 @@ impl Session {
         self.core.status()
     }
 
+    /// Columns and rows of one and the same resize.
+    pub fn size(&self) -> (u16, u16) {
+        let word = self.size.load(Ordering::Relaxed);
+        ((word >> 16) as u16, word as u16)
+    }
+
+    /// For one of the two alone; both together = [`Self::size`].
     pub fn cols(&self) -> u16 {
-        self.cols.load(Ordering::Relaxed)
+        self.size().0
     }
 
     pub fn rows(&self) -> u16 {
-        self.rows.load(Ordering::Relaxed)
+        self.size().1
     }
 }
 
@@ -381,6 +391,29 @@ mod tests {
         assert!(!session.resize(100, 30).unwrap());
         assert_eq!((session.cols(), session.rows()), (100, 30));
         assert_eq!(*held.lock().unwrap(), [true; 4]);
+    }
+
+    /// Two sizes come by turns; whoever looks sees one of them, never the columns of one with the rows of the other.
+    #[test]
+    fn nobody_reads_half_a_new_size() {
+        let session = session_over(Box::new(CapturingTransport {
+            captured: Arc::default(),
+            fail_from: None,
+        }));
+        let sizes = [(80, 24), (200, 60)];
+        let over = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                for n in 0..20_000 {
+                    let (cols, rows) = sizes[n % 2];
+                    session.resize(cols, rows).unwrap();
+                }
+                over.store(true, Ordering::SeqCst);
+            });
+            while !over.load(Ordering::SeqCst) {
+                assert!(sizes.contains(&session.size()));
+            }
+        });
     }
 
     // ── ADR-0567: the sizes a replay carries ──
