@@ -1,75 +1,69 @@
-# S90: the user's feedback on zoom and terminal copy/paste, eight changes agreed; the first is half built
+# S90/S103: the eight changes wait for one fix, a scroll tidy-up and the merge; then plain terminals leave the agents
 
 ## What to know first
-- **The user is annoyed about work that starts by itself**, the 4th time (global feedback of 2026-12-31). Words like 「~하면 될듯」, 「ㅇㅇ」 agree to a direction, they do not start work. While they look at a page or ask, only answer. The eight changes below are agreed and meant for the next session; begin when they say so there. New findings go to `docs/tracking.md`, not into this batch.
-- **A terminal reproduces the original, conveniences go into the chat.** It decides every open point about terminals.
-- The app may run only so that it does not disturb the user: headless Edge, no window or console on their desktop, never their clipboard, never claude or codex, never their app and daemon (pids 21724 and 7004 on 2026-12-31). `scripts/run-detached.ps1` opens a console: do not use it.
-- A test result page goes on the QA list (engram-qa flow, section 4, `result-list.mjs add`), it is no longer opened for the user.
-- Say things to them in short plain Korean; they ask many small questions, answer the question alone.
+- **The user has gone to sleep and ordered all of it** (「ㅇㅋㅇㅋ 핸드오프해 쭉 작업하자.」, 2027-01-01, to the page `docs/process/S103-terminal-slot/spec-brief.html` and the order below). So on `load 쭉 진행` start at once and do not stop between the steps. It is an away session: save by itself at the level of the rules.
+- **Merging `v0.5.0/feat/zoom-buttons` into master and pushing is approved** once steps 1 and 2 are in it and review, QA and full CI are green. **The terminal branch is NOT to be merged**: build it, test it, put its result page on the QA list, show it.
+- The user is tired of long answers and of words they do not know (「뭔가 글이 많아서 햇깔리네」): short plain Korean, the answer first. No English texts for them to check (「내가 영어는 모르니 영어 문장 갖고 QA 확인해달라고 안해도됨」).
+- Research: web pages and docs are enough for "does it or not", no source digging (「그냥 된다 안된다는 웹상에도 많고 하지 않나?」).
+- The app runs only where it does not disturb: headless Edge, no window or console on the desktop, never their clipboard, never claude or codex, never their app and daemon (pids 21724 and 7004 on 2026-12-31, measure again). `scripts/run-detached.ps1` opens a console: do not use it.
+- QA result pages live in `I:/Engram/apps/engram-dashboard-qa` now (`result-list.mjs view / add / answer`, engram-qa flow section 4). Nothing about them goes into the code repository.
+- wt2 (S102, small windows) is another session's. Its page's answer 「탭 개선이 필요」 is theirs.
 
 ## One-line status · next first action
-- Everything of S90 up to 47c06b810 is on master: copy and paste in a terminal, the zoom percentage and default zoom, the quiet time of a streaming chat, three page rules written once, one boot order.
-- **Next first action (proposal):** merge origin/master into `v0.5.0/feat/zoom-buttons`, amend the ADRs named below, then finish the zoom box on the 17 steps (changes 1 to 5 together, they touch the same files), then 6, 7, 8.
+The eight changes of S90 are built, reviewed, tested, full CI green (run 52852581984 at 0c887a123), not merged. **Next: step 1 on this branch.**
 
-## The eight changes
-Text, quotes and sources: `docs/process/S90-shell-refactor/README.md` "Feedback on the two test result pages". In short: 1 zoom box with [-] [+] [Reset] · 2 Ctrl+wheel · 3 Chrome's 17 zoom steps · 4 the line under "Default zoom" · 5 the number follows the window · 6 a setting that cannot be saved is told in the notice band for 15 s · 7 Copy and Paste leave the terminal's menu · 8 Ctrl+V while a syllable is composed.
+## The steps
+1. **The zoom box never moves** (「ㅇㅇ 띠가 생기든 뭘하던 확대축소 UI가 이동되면 안됨.」; answer to item 17). It takes its place under the title row when it comes up and keeps it on the screen until it goes: not for a band, not for further zoom steps, not for the pointer. It may cover a band's X or, after a long turn of the wheel, the window's close button: accepted, it goes in 1.5 s (5 s after a button).
+   - In `src/components/layout/ZoomPercent.tsx`: out go `belowNotices()` for its place, the `resize` listener, `onZoomBeside` with its wheel listener, and what only they need (`isZoomTurn` can go back into `zoomWheel.ts`; `noticeLayer.ts` `NOTICE_LAYER` is also used by `ShownTabFocus.ts`). Suggestion, not tried: the hold on the screen (`held`, `window.screenX/Y` read each frame) from the moment it comes up instead of from the first pointer contact. That hold must stay: the shell moves the window at the screen edge when a larger zoom widens it (a review `must`).
+   - Documents: ADR-0595 decision 4 and its first consequence ("must leave room") by a new ADR or amendment, ui-rules R52, T-400 (2) and (3), the zoom row of `docs/unverified-tests.md`.
+   - T-400 (1) is decided: a typed value whose save failed keeps its line under the field (item 18 answered 「확인」 after it was explained). Take "decision pending" out of ADR-0598 and T-400.
+2. **Scroll bars** (「스크롤이 계속 보여야되는거하고 아닌걸 구분하는것도 중요한데 어쨋든 정리가 필요할듯」, 「잠깐 나오다 사라지는건 공용룰로 하면 좋을듯」). ADR-0053 says every scroll surface uses `src/components/ui/scroll-area.tsx` (shows only while scrolling, goes 0.5 s after). Used by: chat, DomSlot, monitoring picker, usage, notice bands, bottom right column, folder pickers. Own copy: xterm. **Not used by**: settings, library (tree, list, detail), preset editor, dialogs (`Modal.tsx`), `ContextMenu.tsx`, launch notices, queued inputs, the agent tree (a component of its own, look at how it scrolls), and more: `rg "overflow(-y|-x)?-(auto|scroll)|overflowY?: 'auto'" src`.
+   - One research worker, short: where do Chrome, VS Code, Windows, Slack and agent apps keep a bar visible and where not. Make the table surface by surface, a rule in ui-rules with its source, apply what the conventions agree on; where products split leave the surface as it is and list it for the user.
+3. **Merge** (approved): merge origin/master into the branch, take master's deletion of `docs/qa/` and of the old test-result pages, `git rm docs/process/S90-shell-refactor/test-result-zoom-terminal-settings.html` (it is in the QA repository), solve `docs/tracking.md` and `docs/unverified-tests.md` by hand (a dry merge conflicted in these and in `docs/qa/rows.js`). Review the new changes, QA, update items 16 and 17 of the page in the QA repository and add the scroll bars, `node scripts/integrate.mjs start` / `status` / `merge`.
+4. **S103, plain terminals** on a new branch from master (`v0.5.0/feat/terminal-slot`): everything decided and what the TRD must settle = `docs/process/S103-terminal-slot/README.md`. ADR first, then `trd.md`, its review (first design review of a feature: the user binding calls for the cross-family reviewer), then build. The user approved the design on the page; stop only if the TRD changes what they saw. The split of `AgentSession` comes first and alone, proven unchanged.
 
-What each needs that is easy to miss:
-- 1, 2, 4, 5 are begun in 4ec035a73 (`ZoomPercent.tsx`, `zoomWheel.ts`, `zoomPercentStore.ts`, `keybindings.ts` `commandOfKey`). The coder was stopped, so its reasoning is only in the comments; ADR-0595 is the design. The box keeps one size and place in window pixels, so [+] stays under the pointer. It is no popup of the keymap: Esc and typing go to the terminal.
-- 3: the steps are `src-tauri/src/layout/zoom.rs` (level -3 to 6, 1.2^level), the saved `zoom_level`, the choices of `zoom.default` (`settings/registry.rs`), `GeneralTab.tsx` `ZOOMS`, `SMALLEST` / `LARGEST` in `ZoomPercent.tsx`, `window.setZoom` / `getZoom` and their help, `prompts/engram-help.md`. No `v*` tag has `zoom_level`: no migration (ADR-0398). At 400 and 500 % the smallest window and the settings page were never looked at.
-- 6: the bands are `src/store/failureBandStore.ts` + `FailureNotices.tsx` (one store since 7102b09e3); none goes by itself today. The rows use `useSettingSend` / `ChoiceRow`; also the Agents tab and the PC connection page, which S100 (`v0.5.0/fix/pc-connection-feedback`, another session) is changing: look at its state first.
-- 7: `readClipboardText.ts`, `capabilities/clipboard.json`, the plugin in `Cargo.toml`, `pc/run.rs`, `mobile/run.rs`, its tests and licences serve the menu only, as far as a name search shows. Rows of `docs/unverified-tests.md` about the menu go too.
-- 8: guess, not traced: `classifyKeydown` (`src/keymap/keyEvent.ts`) passes every key during a composition, xterm takes Ctrl+V, sends the syllable and 0x16, and the end of the composition sends the syllable again. Scene and bytes: T-387, scripts below.
-- ADRs to amend: 0578 (steps), 0589 (ten steps; decision 4 is decided now), 0584 (menu), 0548 (place of a failed save); ui-rules R51, R52, settings-ui-conventions 5; tracking T-387, T-388.
-
-## Repo state (measured 20261231-024451, before this handoff's commit)
-- wt3: `v0.5.0/feat/zoom-buttons` at 338e012de, pushed, clean; 5 ahead of and 18 behind origin/master (a dry merge was not tried).
-- Commits on it: ADR-0595 and its links, 6910b6ca6 docs, **4ec035a73 code: 게이트 미통과** (not reviewed, not run; `npx tsc --noEmit` fails in App.test.tsx, ZoomPercent.test.tsx, GeneralTab.test.tsx), 338e012de docs.
-- I: has 112 GB free.
+## Repo state (measured 20270101-034550, before this handoff's commit)
+- wt3: `v0.5.0/feat/zoom-buttons` at e770bd657, pushed, clean; 24 ahead of and 6 behind origin/master.
+- After the CI run only docs were added (S103 folder, one research report).
+- `I:/Engram` has the unpushed commit 44cacd8 (feedback row), beside other sessions' work.
 
 ## Verification state
-- Run on master's S90 parts: full CI for every merge (last 52639753657), reviews by one model family (the user's setting), checks in a headless browser.
-- **Not run:** anything on 4ec035a73. Never tried by anyone for S90: the real window, real keyboard and Korean IME, the real clipboard, claude and codex (rows of `docs/unverified-tests.md`).
-- Re-run: `npm test`, `npx tsc --noEmit`, `node scripts/affected-tests.mjs`; CI and merge: `node scripts/integrate.mjs start` / `merge`.
+- Run on 0c887a123: whole-task review passed (one family: no cross-family check, the user's setting), QA 18 of 18 scenes in headless Edge with a stand-in for the shell, frontend 8389 and shell 2813 tests, full CI. The user answered the page: 17 「확인」, item 17 「문제 있음」 (step 1).
+- **Not run:** nothing of steps 1 to 4 exists yet. Never seen by anyone: the real window, a real wheel, a real Korean IME, the real clipboard, light and e-ink themes.
+- The answers to `test-result-terminal-copy-paste.html` are **not saved** (the user stopped that call; item 11 was to become 「보류」, since it is mended). They paste them again if they want to.
+- Re-run: `npm test`, `npx tsc --noEmit`, `cargo test -p engram-dashboard`, `node scripts/affected-tests.mjs`.
 
 ## Failed approaches (do not)
-- Reading agreement as an order (see the top).
-- jsdom tests hold no real event order of an IME, no focus order, no place on the screen: check in headless Edge. A forced page size larger than the headless window leaves the lower part undrawn and falsifies timing: use the real window size.
-- `msedge --headless --screenshot` hangs on this PC; drive it over CDP (`--remote-debugging-port`, started hidden from PowerShell).
-- A composition left open in a test makes xterm throw from a timer after the test (8f714fa91): end it in `afterEach`.
+- Moving the zoom box out of the way of bands and buttons: three rounds of fixes, and the user wants it still.
+- Ending the hold on a pointer leave: Chromium may send one to a resting pointer when the page zooms under it.
+- Device metrics to imitate the zoom in headless Edge draw the box too tall at 200 and 500 %: use Edge's own page zoom (as in the harness below).
+- `msedge --headless --screenshot` hangs on this PC: take pictures over CDP.
+- Edge 159 crashes when a Ctrl key is sent over CDP with `nativeVirtualKeyCode`.
 
 ## Resume command
-`git -C I:/Engram/apps/engram-dashboard-wt3 fetch -q; git -C I:/Engram/apps/engram-dashboard-wt3 status -sb | head -3; git -C I:/Engram/apps/engram-dashboard-wt3 log --oneline -6; git -C I:/Engram/apps/engram-dashboard-wt3 rev-list --left-right --count origin/master...HEAD`
+`git -C I:/Engram/apps/engram-dashboard-wt3 fetch -q; git -C I:/Engram/apps/engram-dashboard-wt3 status -sb | head -3; git -C I:/Engram/apps/engram-dashboard-wt3 log --oneline -4; git -C I:/Engram/apps/engram-dashboard-wt3 rev-list --left-right --count origin/master...HEAD`
 
 ## Decisions
 User decided:
-- (묻지 않음) 확대 비율 상자를 Chrome처럼 할지 · 상황: 2026-12-29에 숫자만 뜨게 정했고 버튼은 Claude가 뺐음, 화면 부품이라 되돌리기 쉬움 · 선택지 [-] [+] [초기화] 버튼 넣기 ★ / 숫자만 · 고른 것 「어쨋든 크롬하고 동일하게 하면 될듯.」 · 추천과 같음 · 근거: 크롬을 옆에 두고 써 보며 확인함
-- (묻지 않음) Ctrl+휠 확대 · 상황: ADR-0578(2026-12-29)이 제품마다 갈린다며 뺐음 · 선택지 없음 · 고른 것 「그리고 난 컨트롤 휠로 확대 축소하는데 그것도 넣음?」 · 추천과 — · 근거: 「난 컨트롤 휠로 확대 축소하는데」
-- 확대 단계 · 상황: 1.2배씩 58~299% 10단계라 숫자가 어중간함, 저장 모양은 아직 출시된 적 없음 · 선택지 Chrome 17단계 ★ / 지금 10단계 · 고른 것 「크롬 단계로 하면 될듯.」 · 추천과 같음 · 근거(Claude): 숫자를 보여 주면 100% 근처가 촘촘한 쪽이 자연스러움
-- (지적) 「뭔가 말이 이상한데? 구글 마소 애들은 이렇게 안쓰는것같은데? 그리고 단축키도 따로 안내함?」 → [기본 확대/축소] 설명을 VS Code의 공식 문장으로 바꾸고 단축키 안내를 뺌
-- 에이전트가 비율을 바꿀 때 떠 있는 숫자 · 상황: 창은 144%인데 상자는 120%로 남음, 드문 경우 · 선택지 보류 ★ / 맞춘다 · 고른 것 「뭔소리야? 동기화 되는게 맞지 않나?」 · 추천과 갈림 · 근거: 「동기화 되는게 맞지 않나?」
-- 설정 저장 실패를 어디에 알릴지 · 상황: 지금은 그 줄 아래 빨간 글자가 남음, 같은 날 먼저 「유지해」라고 했다가 다른 앱 조사 뒤 바꿈 · 선택지 위쪽 띠에 한 번, 저절로 사라짐 ★ / 지금대로 · 고른 것 「공용 띠에 기능추가하는거지? 다른데도 그렇게 하면 그렇게 진행해.」 · 추천과 같음 · 근거: 「옵션에서 뭐 넣었는데 에러문구 고정박는건 아무리 생각해봐도 이상함.」 · 조건: 「다른데도 그렇게 하면」
-- (묻지 않음) 터미널의 기준 · 상황: 우클릭 메뉴에 복사와 붙여넣기를 막 넣은 뒤 · 선택지 없음 · 고른 것 「터미널은 기능을 좋게하고자 하는게 아니라 그냥 터미널 쓰고싶은 사람 쓰라고 하는거라서 재현이 중요함. 편의는 json에 다 때려박으면 되고.」 · 추천과 — · 근거: 「그냥 터미널 쓰고싶은 사람 쓰라고 하는거라서」
-- (묻지 않음) 터미널 우클릭 메뉴의 복사와 붙여넣기 · 상황: 이미 master에 있음, 윈도우 원래 터미널은 우클릭이 메뉴 없이 바로 복사나 붙여넣기 · 선택지 두 항목만 빼고 Engram 메뉴 유지 ★ / 우클릭도 원래대로 · 고른 것 「engram 필수기능만 넣으면 될것같은데.」, 「ㅇㅇ 그럼 우클릭은 지금처럼 engram 메뉴로 유지」 · 추천과 같음 · 근거: 「우클릭 팝업 메뉴는 원래 없잖아」
-- 확인 창에 타이틀바를 넣을지 · 상황: 막대가 없어 어색하다고 함, Chrome 방식으로 고른 모양 · 선택지 지금대로 ★ / 막대 넣기 · 고른 것 「ㅇㅇ 알았어. 유지.」 · 추천과 같음 · 근거(Claude): 옮길 수 없는 창이라 손잡이가 할 일이 없음
-- 좁은 설정 창에서 299%일 때 값이 잘리는 것 · 상황: 전부터 있던 문제, T-388 (1) · 선택지 보류 ★ / 수정 · 고른 것 「문제  없지 않ㅇ므?  그냥 잘리면 되는거잔항.」 · 추천과 같음 · 근거: 「그냥 잘리면 되는거잔항」
-- (지적) 「작업은 안하고 있는거지?」, 「아니 뭔 또 실수하네」 → 동의한 말을 시작 지시로 읽고 띄운 구현 워커를 멈춤, 전역 피드백에 올림(「글로벌 피드백 말이야. 니 함부로 하는거 지시서 수정해야될것같아서.」)
-- (묻지 않음) 고치는 일을 어느 세션이 할지 · 상황: 결과 페이지 피드백을 받는 중 · 선택지 없음 · 고른 것 「피드백 다 받고 작업 될때는 핸드오프 하면 될것같음.」 · 추천과 —
+- (지적) 「다른데 확인해봐 저 확대축소가 움직이지는 않을것같은데? 그리고 어차피 놔두면 사라질거라서 x하고 구지 겹치는거 신경 안써도 되고」 → 비율 상자를 띠 아래로 내리던 처리를 빼고 고정하기로 함, 「ㅇㅇ 띠가 생기든 뭘하던 확대축소 UI가 이동되면 안됨.」
+- (지적) 「터미널창이 에이전트 트리가 추가되는건 아니잖아. 그냥 슬롯에 띄울 수 있는 기능? 정도로 접근해야되지 않음?」 → cmd와 PowerShell을 에이전트에서 빼는 새 작업(S103)이 생김
+- 데몬을 껐다 켰을 때 터미널 칸 · 상황: 조사한 에이전트 프로그램 10개 중 8개가 칸을 되살림, 아직 안 만든 기능 · 선택지 같은 폴더에서 새 셸을 엶 ★ / 빈 칸으로 둠 · 고른 것 「그래 그냥 그렇게해.」 · 추천과 같음 · 근거(Claude): 예전 글자까지 저장하면 비밀번호나 키가 파일에 남을 수 있음
+- (묻지 않음) 폰에서 터미널 입력 · 상황: 입력되면 밖에서 PC에 명령을 실행할 수 있음, 지금도 허용한 폰은 에이전트를 띄우고 말을 걸 수 있음 · 선택지 입력까지 됨 ★ / 보기만 · 고른 것 「폰도 다 입력되게 해야지.」 · 추천과 같음 · 근거: 「모바일에서도 사용해야되니 데몬쪽에 있어야되나?」
+- 터미널 코드의 자리 · 상황: 공통 코드가 전부 agent 모듈 안에 있음 · 선택지 agent 모듈 안에서 폴더로 나눔 ★ / 새 모듈로 옮김 · 고른 것 「ㅇㅇ 폴더로 분리해.」 · 추천과 같음 · 근거: 「옮기면 애매해지나?」
+- 터미널 분리의 화면 1~6번과 코드 구조, 밤사이 순서와 master 머지 · 상황: HTML 브리핑을 여러 번 고쳐 보여 준 뒤, 확대 작업은 합치고 터미널은 합치지 않는 순서 · 선택지 그대로 진행 ★ / 번호로 고침 · 고른 것 「ㅇㅋㅇㅋ 핸드오프해 쭉 작업하자.」 · 추천과 같음 · 근거(Claude): 다른 에이전트 프로그램과 Windows Terminal의 방식
+- (묻지 않음) 에이전트가 실패했을 때 그 칸에 터미널을 띄우기 · 상황: 칸 내용만 바꿔 끼우면 되는 구조, 열 때 폴더를 받게만 준비 · 선택지 구조만 준비 / 이번에 만듦 · 고른 것 「구조만 준비해두면됨.」 · 추천과 같음 · 근거: 「나중 구조 생각해야될것같은데」
+- (묻지 않음) 스크롤 막대 · 상황: 공용 규칙(ADR-0053)이 있는데 설정과 라이브러리 등 여러 화면이 안 지킴 · 선택지 다른 앱을 조사해 나눠서 적용 ★ / 모두 숨김으로 통일 · 고른 것 「스크롤이 계속 보여야되는거하고 아닌걸 구분하는것도 중요한데 어쨋든 정리가 필요할듯.」 · 추천과 같음 · 근거: 「잠깐 나오다 사라지는건 공용룰로 하면 좋을듯.」
+- (묻지 않음) 영어 문구의 확인 · 상황: 결과 페이지 두 항목에 영어 화면이 들어감 · 선택지 없음 · 고른 것 「어쨋든 내가 영어는 모르니 영어 문장 갖고 QA 확인해달라고 안해도됨.」 · 추천과 — · 근거: 「내가 영어는 모르니」
+- 화면이 1.5초 멈춘 동안 친 빈칸이 늘어나는 것 · 상황: 터미널 부품 xterm의 문제, 드묾 · 선택지 보류 ★ / 수정 · 고른 것 「사용하는데 크게 차이없으면 확인으로 하고 넘길게」 · 추천과 같음 · 조건: 「크게 차이없으면」
 
 Claude decided (told to the user, no objection):
-- A wrongly typed value (a port) keeps its line under the field; only a failed save of a setting that applies at once moves to the band. Ground: the person must see which field to mend.
-- 15 s for that band: VS Code's. The other bands keep their ✕.
-- T-387 (1) is mended although nobody knows whether a real IME sends that order: a real terminal puts the text after the syllable. T-387 (2), blanks doubled on a frozen page, stays: xterm's, rare.
-- Over the reference graph Ctrl+wheel stays the graph's (ADR-0595 decision 6).
-
-Open for the user, one at a time, only when they have time for it:
-- The button beside the × of a tab whose one slot fills it: a sign before the name without a button (Windows Terminal, recommended), a button in the slot's corner (VS Code), as now. Asked twice, not answered.
-- Paste can be unbound but not moved to another key (ADR-0584 decision 5). T-375 (9): go on past a preset that cannot be written when deleting. T-368 (11): an `agent.delete` command.
-- The rule change of the global feedback row (2026-12-31) waits for their word; that commit (ba87ef3 in I:/Engram) is not pushed.
+- The minimum size of every window is cut to its work area, and it is never smaller than the zoom box (400 and 500 % ask for more than a small screen has).
+- The band's time also stands still under an open dialog, as the launch notice's (ADR-0503).
+- S103: PowerShell and Command Prompt both in the menu; a question before closing only while something runs; agents may open, close and list terminals but not read or type.
 
 ## Stop conditions
-- Work that is not among the eight; a key or look without a known product behind it; anything on the user's desktop or clipboard; a merge that the permission check refuses.
+- The TRD of S103 would change what the page showed · existing cmd agents of a released version would lose something · a merge the permission check refuses · anything on the user's desktop or clipboard.
 
 ## Reference paths
-- `docs/process/S90-shell-refactor/README.md` · `docs/decisions/0595`, 0589, 0584, 0578, 0548 · `docs/research/zoom-percentage-default-2026-12-30.md` A2, `setting-save-failure-2026-12-31.md` · `docs/tracking.md` T-387, T-388
-- Scripts of the checks (may be cleared): `C:/Users/kimsunzun/AppData/Local/Temp/claude/s/484562719692/scratchpad/qa` (terminal), `C:/Users/kimsunzun/AppData/Local/Temp/claude/s/484562719692/scratchpad/qa-zoom` (zoom), `C:/Users/kimsunzun/AppData/Local/Temp/claude/s/484562719692/scratchpad/qa-oneway` (compare two builds).
+- `docs/process/S103-terminal-slot/README.md`, `spec-brief.html` · `docs/research/terminal-in-agent-apps-2027-01-01.md` · `docs/process/S90-shell-refactor/README.md` · `docs/decisions/0595` to `0598`, 0053 · `docs/tracking.md` T-387, T-400
+- Harness and page maker of the last QA (may be cleared): `C:/Users/kimsunzun/AppData/Local/Temp/claude/s/549659349608/scratchpad/qa-rerun`, `C:/Users/kimsunzun/AppData/Local/Temp/claude/s/549659349608/scratchpad/qa-final`, terminal scenes `C:/Users/kimsunzun/AppData/Local/Temp/claude/s/549659349608/scratchpad/coder-terminal/qa`; briefs `C:/Users/kimsunzun/AppData/Local/Temp/claude/s/549659349608/scratchpad/qa-brief.md`, `C:/Users/kimsunzun/AppData/Local/Temp/claude/s/549659349608/scratchpad/review-all.md`.
