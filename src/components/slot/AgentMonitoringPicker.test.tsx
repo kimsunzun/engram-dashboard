@@ -30,6 +30,13 @@ import LeavePrompt from '../../slots/settings/LeavePrompt'
 import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
 import { __resetKeyFailuresForTest, keyFailures } from '../../keymap/keyFailures'
 
+// jsdom has no ResizeObserver, which the ScrollArea of a box whose bar stays in view asks for at its first drawing.
+globalThis.ResizeObserver ||= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+} as unknown as typeof ResizeObserver
+
 const running = (id: string, cwd: string) =>
   ({ id, name: '', cwd, status: { type: 'Running' }, cols: 80, rows: 24, epoch: 1 }) as unknown as AgentInfo
 

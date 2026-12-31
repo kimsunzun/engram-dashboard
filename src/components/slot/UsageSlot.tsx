@@ -881,6 +881,7 @@ function UsagePopup({
       {/* The caps count the frame's two 1px lines. `overflowX`: the table does not wrap, and at the smallest window it can be wider than the frame. */}
       <ScrollArea
         ref={scrollerRef}
+        barInView
         viewportTabIndex={-1}
         style={{ maxWidth: 'calc(32rem - 2px)' }}
         viewportStyle={{

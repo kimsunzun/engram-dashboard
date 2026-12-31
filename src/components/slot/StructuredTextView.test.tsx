@@ -16,6 +16,13 @@ import { PLACEHOLDER_ERROR_MESSAGE } from '../../api/wsFrame'
 import { setLanguage, t } from '../../i18n'
 import { useToolGroupStore } from '../../store/toolGroupStore'
 
+// jsdom has no ResizeObserver, which the ScrollArea of a box whose bar stays in view asks for at its first drawing.
+globalThis.ResizeObserver ||= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+} as unknown as typeof ResizeObserver
+
 // Render counts — the real component runs; only the calls are recorded. Every drawn row but the turn divider is exactly one `ChatRow` (ADR-0051).
 const drawn = vi.hoisted(() => ({ rows: 0 }))
 vi.mock('./chat/ChatRow', async (importOriginal) => {

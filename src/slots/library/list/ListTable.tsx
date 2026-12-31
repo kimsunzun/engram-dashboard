@@ -142,7 +142,7 @@ export default function ListTable(props: ListTableProps) {
         role="rowgroup"
         tabIndex={0}
         data-library-list-body=""
-        className="library-list-body @container min-h-0 flex-1 overflow-auto outline-none"
+        className="library-list-body engram-scrollbar-hides @container min-h-0 flex-1 overflow-auto outline-none"
         onClick={e => {
           if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.libraryListBackground !== undefined) props.onBackgroundClick()
         }}

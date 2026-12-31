@@ -6,6 +6,7 @@
 import { useState } from 'react'
 
 import { DisclosureButton } from '@/components/ui/DisclosureButton'
+import { isPhone } from '@/device/phone'
 import { cn } from '@/lib/utils'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { t } from '../../../i18n'
@@ -42,8 +43,11 @@ export function ThoughtRow({ content, streaming = false, label = t('chat.thought
         <ScrollArea
           className="mt-1 border-l border-border pl-3"
           viewportClassName="max-h-[200px]"
+          barInView
         >
-          <div className="text-[0.923em] text-muted whitespace-pre-wrap break-words">{content}</div>
+          {/* ADR-0602: the bar that stays in view floats over the right end of the lines; on a phone it comes only while scrolling. `contain-inline-size`:
+              Radix's `display: table` wrapper would grow to a word wider than the box, and the padding would lie outside it with the end of the word. */}
+          <div className={cn('contain-inline-size text-[0.923em] text-muted whitespace-pre-wrap break-words', !isPhone() && 'pr-[var(--scrollbar-size)]')}>{content}</div>
         </ScrollArea>
       )}
     </div>

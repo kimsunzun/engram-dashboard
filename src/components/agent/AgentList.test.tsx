@@ -3803,6 +3803,11 @@ describe('agent tree focus: right press, delete, rename under scrolling', () => 
       expect(clientMock.renameProfile.mock.calls).toEqual([['p1', 'draft']])
     })
 
+    it('the box that scrolls says that its bar hides (ADR-0602)', () => {
+      openTree()
+      expect(document.querySelector('[role="tree"] > div')!.classList.contains('engram-scrollbar-hides')).toBe(true)
+    })
+
     it("further use of the tree's scroll bar with its rename field out of view does not take the focus into the tree, which would save the name", () => {
       openTree()
       rename('p1', 'draft')

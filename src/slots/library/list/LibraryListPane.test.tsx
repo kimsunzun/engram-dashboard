@@ -401,6 +401,12 @@ describe('LibraryListPane — the folder list (PRD R12)', () => {
     expect(box.parentElement!.querySelector(':scope > [role="grid"]')).not.toBeNull()
   })
 
+  it('the box of the table says that its bars hide (ADR-0602)', async () => {
+    renderPane()
+    await waitFor(() => expect(rowOf('m/b.md')).toBeTruthy())
+    expect(body().classList.contains('engram-scrollbar-hides')).toBe(true)
+  })
+
   it("the focus-look selectors (.library-list-body:focus-within …) match the selected focused row while the list body holds the focus, not while a header sort button does", async () => {
     const selectors = [...listCss.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{/g)]
       .flatMap(m => m[1].split(','))

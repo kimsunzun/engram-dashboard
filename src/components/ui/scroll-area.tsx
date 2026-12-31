@@ -1,21 +1,17 @@
 //! ScrollArea — the app-wide overlay scroll area seam (ADR-0053).
 //!
-//! ★Role★: a **swap point** thinly wrapping the Radix ScrollArea (@radix-ui/react-scroll-area) primitive. Every frontend
-//!   scroll surface (chat, tree, popup lists, DOM observer, etc.) goes through this seam instead of raw `overflow:auto` —
-//!   changing scrollbar look/behavior in one place (this component + the theme.css --scrollbar-* tokens) propagates to all
-//!   screens (single source). Components and stores depend only on this seam and do not handle Radix Root/Viewport
-//!   directly (§5 hands/brain separation — even if the scrollbar implementation is swapped wholesale later the consumer code is unchanged). Directly
-//!   exposing the Radix Root is forbidden (ADR-0053 decision).
+//! ★Role★: a **swap point** thinly wrapping the Radix ScrollArea (@radix-ui/react-scroll-area) primitive, for the surfaces whose bar floats over the
+//!   content: the chat, the terminal output as text, the notice stacks and a few lists and popups. They depend only on this seam and do not handle Radix
+//!   Root/Viewport directly; directly exposing the Radix Root is forbidden (ADR-0053 decision).
+//!   ★Every other surface scrolls by itself with the system's bar★ (ADR-0602): this viewport breaks what sizes itself by its scroller (the virtual trees
+//!   and the table, popups, dialogs). index.css gives those bars, and the terminal's own thumb, the same --scrollbar-* tokens.
 //!
-//!   ★Exception = xterm★: TerminalSlot's xterm owns its own `.xterm-viewport` scrollbar and cannot be wrapped by this React component
-//!   → instead a global rule in index.css styles it with the same --scrollbar-* tokens for visual unity
-//!   (the component and CSS paths reference the same tokens = single source preserved).
-//!
-//! ★Invariants (do not change — basis ADR-0053)★:
+//! ★Invariants (do not change — basis ADR-0053 · ADR-0602)★:
 //!   - TRUE overlay: native scrollbar hidden (the Radix viewport removes `::-webkit-scrollbar`) + the custom
 //!     scrollbar floats absolute over the content with gutter 0 (content width unchanged).
 //!   - Appears only while scrolling (type="scroll") · hides after scrollHideDelay (500ms) once scrolling stops. It does not react to
-//!     hover (ADR-0053 user decision — resolves the scrollbar showing too early from whole-screen hover).
+//!     hover (ADR-0053 user decision — resolves the scrollbar showing too early from whole-screen hover). A box cut to a height says
+//!     `barInView` instead: there the bar is what tells that there is more (ADR-0602).
 //!   - ★Scroll target = ScrollArea.Viewport (not Root)★: the real overflow/scrollTop is the viewport DOM node.
 //!     RichSlot/DomSlot's scroll-follow (ADR-0242 — writes to the bottom only while attached) must measure and write this node,
 //!     so the ref is forwarded to the Viewport. Aiming at the Root makes scrolling not work (regression warning).
@@ -27,15 +23,14 @@
 import { forwardRef, type ReactNode } from 'react'
 import * as RadixScrollArea from '@radix-ui/react-scroll-area'
 
+import { isPhone } from '@/device/phone'
 import { cn } from '@/lib/utils'
 import './scroll-area.css'
 
 /**
-  * Lingering before the scrollbar hides after scrolling stops — ADR-0053 requirement (4) "hide after ~0.5s".
+ * Lingering before the scrollbar hides after scrolling stops — ADR-0053 requirement (4) "hide after ~0.5s".
  *
-  * ★Why it is public = so a second implementation does not copy the same value★: xterm cannot be wrapped by this component and
-  *   implements the visibility rule separately with CSS + `nativeScrollActivity` (ADR-0053 "exception = xterm"), and writing the hide delay again as
-  *   a number there would let only one side change and silently diverge the two surfaces' rules. This is the single source.
+ * Also the delay of the panes whose native bar hides (`nativeScrollActivity.ts`, ADR-0602).
  */
 export const SCROLL_HIDE_DELAY_MS = 500
 
@@ -49,6 +44,9 @@ export interface ScrollAreaProps {
   viewportTabIndex?: number
   /** When a horizontal list/code view appears, extend here (keep the single seam). */
   orientation?: 'vertical' | 'horizontal'
+  /** ADR-0602: the bar stays in view while there is more, for a box cut to a height inside something else (not on a phone). It floats over the last
+   *  --scrollbar-size px of the right side: the caller keeps text and buttons out of there. */
+  barInView?: boolean
   /** Marker to check mount presence and target in cdp eval and tests. */
   'data-testid'?: string
   /** `TOUCH_SELECTS` (`device/presses.ts`). */
@@ -58,12 +56,14 @@ export interface ScrollAreaProps {
 // ADR-0053: the ref is forwarded to the Viewport (the real scroll node) — RichSlot/DomSlot plug scroll-follow (ADR-0242)
 //   into this ref (header invariants above).
 export const ScrollArea = forwardRef<HTMLDivElement, ScrollAreaProps>(function ScrollArea(
-  { children, className, viewportClassName, style, viewportStyle, viewportTabIndex, orientation = 'vertical', ...rest },
+  { children, className, viewportClassName, style, viewportStyle, viewportTabIndex, orientation = 'vertical', barInView = false, ...rest },
   viewportRef,
 ) {
+  // ADR-0602: a phone's bars stay as they were.
+  const staysInView = barInView && !isPhone()
   return (
     <RadixScrollArea.Root
-      type="scroll"
+      type={staysInView ? 'auto' : 'scroll'}
       // ★scrollHideDelay★: 500ms lingering — vanishing right after scrolling ends feels abrupt, so it is left briefly
       scrollHideDelay={SCROLL_HIDE_DELAY_MS}
       className={cn('relative overflow-hidden', className)}
@@ -83,8 +83,9 @@ export const ScrollArea = forwardRef<HTMLDivElement, ScrollAreaProps>(function S
       </RadixScrollArea.Viewport>
       <RadixScrollArea.Scrollbar
         orientation={orientation}
-        // With type="scroll" Radix mounts it only while scrolling and unmounts it after scrollHideDelay
+        // Radix mounts it only while scrolling and unmounts it after scrollHideDelay (type="scroll"), or keeps it while the content overflows (type="auto")
         className="engram-scrollbar"
+        data-in-view={staysInView ? '' : undefined}
       >
         <RadixScrollArea.Thumb className="engram-scrollbar-thumb" />
       </RadixScrollArea.Scrollbar>

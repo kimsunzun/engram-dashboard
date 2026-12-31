@@ -50,8 +50,7 @@ const FILES_WITH_A_COLOUR: [file: string, what: RegExp, why: string][] = [
   ['harness-display/CodexMascot.tsx', /MASCOT_COLOR = '#[0-9a-f]{6}'/g, 'the mark of a harness'],
   ['components/slot/TerminalSlot.tsx', /(?:TERMINAL_(?:BACK|FORE)GROUND =|cursor:) '#[0-9a-f]{6}'/g, 'the terminal paints on a canvas and is dark in every theme (`TerminalSlot.test.tsx`)'],
   ['index.css', /var\(--bg, #[0-9a-f]{6}\)/g, 'the first paint, before a theme is set (`contrast.test.ts`)'],
-  ['index.css', /var\(--scrollbar-thumb, rgba\([^)]*\)\)/g, 'the same for the scrollbar; no test holds it to the palette'],
-  ['components/ui/scroll-area.css', /var\(--scrollbar-thumb, rgba\([^)]*\)\)/g, 'the same'],
+  ['components/ui/scroll-area.css', /var\(--scrollbar-thumb, rgba\([^)]*\)\)/g, 'the same for the scrollbar; no test holds it to the palette'],
 ]
 
 /** The declarations, and any other piece, of `css` that hold a colour outside the palettes and the named tokens. */

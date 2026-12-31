@@ -408,6 +408,16 @@ describe('LibrarySlot — the frame of the library screen (ADR-0428)', () => {
     },
   )
 
+  it('each of the three pane frames says that its bar hides (ADR-0602)', async () => {
+    const { container } = await mount(notice(3, null))
+    const panes = [...container.querySelectorAll('[data-library-pane]')]
+    expect(panes.map(pane => [pane.getAttribute('data-library-pane'), pane.classList.contains('engram-scrollbar-hides')])).toEqual([
+      ['tree', true],
+      ['list', true],
+      ['detail', true],
+    ])
+  })
+
   it("the list region's classes: overflow-y-auto and overflow-x-hidden, not overflow-auto — sideways scrolling is the list body's", async () => {
     await mount(notice(3, null))
     const list = screen.getByRole('region', { name: 'Items' })

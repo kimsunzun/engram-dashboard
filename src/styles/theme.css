@@ -168,9 +168,10 @@
   --chat-font-size: 13px;         /* chat root base font-size (kept in sync with chat.css .chat-markdown) */
   --chat-line-height: 1.45;       /* chat base line-height — value fixed by the user's live tuning */
 
-  /* ADR-0053: structure tokens (size, shape) of the app-wide overlay scrollbar (ScrollArea seam/Radix + xterm) — like --chat-*,
+  /* ADR-0053: structure tokens (size, shape) of the overlay scrollbar (ScrollArea seam/Radix + xterm) — like --chat-*,
      theme-independent so they live only here (not exposed to LLM control now — room to put them on the shell settings (`settings.*`) as a §5 follow-up).
-     These tokens are referenced together by the shared ScrollArea (components/ui/scroll-area.css) and xterm (index.css .xterm-viewport).
+     Used by the shared ScrollArea (components/ui/scroll-area.css) and xterm's .slider (index.css). The system's own bars take only the colour (ADR-0602): their
+     width is `scrollbar-width: thin`.
      ★--scrollbar-thumb (color) must differ per theme, so it lives in each :root[data-theme=...] block★.
      ★--scrollbar-show-delay removed★: the switch to type="scroll" retired the hover show-delay technique — scrollHideDelay (500ms)
      controls the hide timing at the Radix level, so no CSS-level delay token is needed. */

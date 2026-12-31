@@ -482,7 +482,7 @@ function PresetTargetEditor({
         <RowViewContext.Provider value={rowView}>
           {/* Piece D: the drag scope of the ⋮⋮ handles and Alt+↑ / Alt+↓ (draws no box of its own). */}
           <ReorderScope lists={lists} dispatch={dispatch}>
-          <div className="min-h-0 flex-1 overflow-auto">
+          <div className="engram-scrollbar-hides min-h-0 flex-1 overflow-auto">
             {DRAFT_SECTIONS.map(section => {
               const rows = lists[section].map((entry, index) => ({ entry, index }))
               // D2: skills are listed by name; the others in file order.

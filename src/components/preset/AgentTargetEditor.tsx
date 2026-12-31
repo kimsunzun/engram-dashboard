@@ -380,7 +380,7 @@ export default function AgentTargetEditor({
       {presetEdits.layer}
       {view ? (
         <RowViewContext.Provider value={rowView}>
-          <div className="min-h-0 flex-1 overflow-auto">
+          <div className="engram-scrollbar-hides min-h-0 flex-1 overflow-auto">
             <section aria-label={t('agentPresets.areaWorkingFolder')} data-agent-area="WorkingFolder" className="flex flex-col">
               <AreaHead
                 title={t('agentPresets.areaWorkingFolder')}

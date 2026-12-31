@@ -384,6 +384,8 @@ describe('LibraryDetailPane — the toggles (PRD R15)', () => {
     expect(toggles.map(b => b.textContent)).toEqual(['Presets 0', 'Agents 0'])
     const pane = container.firstElementChild!
     const body = pane.querySelector('[data-detail-body]')!
+    // ADR-0602: the text fills the pane, so its bar hides.
+    expect(body.classList.contains('engram-scrollbar-hides')).toBe(true)
     expect([...pane.children].map(child => (child.contains(toggles[0]) && child.contains(toggles[1]) ? 'toggles' : child === location ? 'location' : child === body ? 'body' : child.textContent))).toEqual([
       'p.yamlGraph',
       'location',

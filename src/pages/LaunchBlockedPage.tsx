@@ -22,6 +22,7 @@ import type { BlockView } from '../../src-tauri/bindings/BlockView'
 import { attachDaemonAtBoot } from '../api/clientFactory'
 import { BlockedAgent, ShellReasons, WHOLE_REASONS } from '../components/launch/BlockedAgent'
 import { IconButton } from '../components/ui/Button'
+import { installNativeScrollActivity } from '../components/ui/nativeScrollActivity'
 import { t } from '../i18n'
 import { useLanguage } from '../i18n/react'
 import { invalidateLibrary, LibraryQueryProvider } from '../slots/library/libraryQueries'
@@ -49,6 +50,8 @@ export default function LaunchBlockedPage() {
   const [attached, setAttached] = useState(false)
 
   useEffect(() => installUiSettings(), [])
+  // ADR-0602: the editor's fields are a pane whose bar hides.
+  useEffect(() => installNativeScrollActivity(), [])
 
   // The window is shown focused with nothing in it holding the focus — before the editor shows (the link not yet tried, or the
   //   view unread) the root holds it. A layout effect, as `BlockedAgent`'s: no focus-entry trigger is registered yet to see it.

@@ -231,6 +231,13 @@ import NoticeOverlay from './NoticeOverlay'
 import RestoreModal from './RestoreModal'
 import WindowLayout from './WindowLayout'
 
+// jsdom has no ResizeObserver, which the ScrollArea of a box whose bar stays in view asks for at its first drawing.
+globalThis.ResizeObserver ||= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+} as unknown as typeof ResizeObserver
+
 const agent = (id: string): LayoutNode => ({ type: 'slot', id, content: { type: 'agent', agent_id: `agent-${id}` } })
 const holding = (id: string, content: SlotContent): LayoutNode => ({ type: 'slot', id, content })
 const empty = (id: string) => holding(id, { type: 'empty' })

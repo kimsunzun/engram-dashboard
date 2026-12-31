@@ -64,69 +64,27 @@ html, body, #root {
   overflow-wrap: anywhere;
 }
 
-/* ADR-0053: xterm scrollbar visual unification (the sole exception to the shared ScrollArea seam).
-   xterm owns its own scrollbar and cannot be wrapped by the React ScrollArea component. Instead it is styled here with the same theme.css
-   tokens (--scrollbar-*) to match the look of the other overlay scrollbars (single source — color is the per-theme
-   --scrollbar-thumb, width/rounding are --scrollbar-size/-radius).
-
-   ★The scrollbar visible on screen is not native but a DOM element xterm draws (measured 2026-08-21,
-     @xterm/xterm 6.0.0)★: v6 uses VS Code's ScrollableElement —
-     `.xterm-scrollable-element > .scrollbar.vertical > .slider`. The remaining .xterm-viewport no longer receives scrolling
-     (even as scrollback accumulates scrollHeight === clientHeight) and the opaque
-     .xterm-scrollable-element covers it. So the native rules below paint not a single pixel on screen now —
-     forcing the thumb color to red did not change the capture. **To change the visible thickness, color and
-     visibility you must touch .slider.** The native rules are kept because the technique is not dead,
-     only its target is covered (confirmed in an isolated harness that a 10px track + 2px transparent border paints exactly 6px —
-     if the scrollbar is exposed again it works as is).
-
-   ★Visibility rule (2026-08-21 user remark: "the terminal shows a scrollbar just from hovering the screen — unify
-     to the json side")★: hidden normally → visible only while scrolling → hidden 0.5s after it stops, no reaction to hover (ADR-0053 requirements
-     (2)(3)(4)). On the seam side Radix mounts/unmounts the scrollbar element to do this, but a native
-     scrollbar is not an element and cannot be attached and detached → **keep the thumb color transparent normally and paint it only while the "scrolling"
-     marker ([data-scroll-active]) is attached.** The side that attaches the marker =
-     components/ui/nativeScrollActivity.ts (the hide-delay constant is also shared with the seam — so the two rules do not diverge).
-     ★But what this rule controls is also the covered native scrollbar above★ — the show/hide of the visible .slider is done by
-     ScrollableElement itself (it also appears on mouseover) and is not yet unified to this side. */
-.xterm .xterm-viewport {
-  scrollbar-width: thin; /* Firefox fallback (WebView2 uses -webkit-*) */
-  /* Normally = invisible. Kill only the color and keep the width (the gutter comment above). */
-  scrollbar-color: transparent transparent;
-}
-.xterm .xterm-viewport[data-scroll-active] {
-  scrollbar-color: var(--scrollbar-thumb, rgba(255, 255, 255, 0.24)) transparent;
-}
-.xterm .xterm-viewport::-webkit-scrollbar {
-  width: var(--scrollbar-size, 10px);
-  height: var(--scrollbar-size, 10px);
-}
-.xterm .xterm-viewport::-webkit-scrollbar-track {
-  background: transparent;
-}
-.xterm .xterm-viewport::-webkit-scrollbar-thumb {
-  /* ★Normally = transparent (invisible)★. Do not revive it with hover — that is the rule this unification removed. */
-  background-color: transparent;
-  border-radius: var(--scrollbar-radius, 9999px);
-  /* An inner margin via a transparent border so it looks thinner than the track width (approximates an overlay pill). */
-  border: 2px solid transparent;
-  /* ★Why background-color is used★: the background shorthand resets background-clip to border-box,
-     so the inner margin of the transparent border above disappears (the thumb becomes as thick as the track width). */
-  background-clip: padding-box;
-}
-/* Paint only while scrolling — the color token is per theme (theme.css :root[data-theme=...] --scrollbar-thumb). */
-.xterm .xterm-viewport[data-scroll-active]::-webkit-scrollbar-thumb {
-  background-color: var(--scrollbar-thumb, rgba(255, 255, 255, 0.24));
+/* ADR-0602: on a PC every bar the system draws is thin and in the theme's colour, and stays in view while its box has more. On every element, not on
+   :root: the colour inherits, so a pane that hides its bar would hide the bars of the boxes inside it. In a layer, so that Radix's own unlayered
+   `scrollbar-width: none` still hides the native bar of a ScrollArea. A phone's WebView keeps its own bars. */
+@layer base {
+  :root:not([data-device='phone']) * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+  /* A pane says with this class that its bar shows only while it scrolls (the attribute = components/ui/nativeScrollActivity.ts). Only the colour goes:
+     the bar keeps its room, so nothing moves and a press on it is still told by its width (scrollbarPress.ts). */
+  :root:not([data-device='phone']) .engram-scrollbar-hides:not([data-scroll-active]) {
+    scrollbar-color: transparent transparent;
+  }
 }
 
-/* Make the thickness of the actually visible thumb (the .slider in the header above) equal to the seam's thumb — the default 14px paints at
-   2.3x the seam's 6px (measured: 21 device px / dpr 1.5).
-   ★!important is needed★: xterm JS writes width and left as inline style (verticalScrollbarSize =
-     ViewportConstants.DEFAULT_SCROLL_BAR_WIDTH = 14).
-   The width is derived by the same formula as the seam — track --scrollbar-size (10px) − the .engram-scrollbar padding of 2px on both sides.
-   right: 2px is likewise that padding carried over (a pill set 2px in from the track's right end).
-   ★The track (.scrollbar.vertical, 14px) is not touched★ — but not because it is a gutter: the track is
-     a position:absolute overlay so it takes no layout width, and the reserved width that decides the column count (cols) is read by FitAddon not from the DOM
-     but from a JS constant (DEFAULT_SCROLL_BAR_WIDTH — changed only by overviewRuler.width). So even if the width
-     painted here is reduced the PTY size is not shaken; what shakes it is that option. */
+/* ADR-0053: the terminal's thumb is as thick as the ScrollArea's (scroll-area.css): track --scrollbar-size minus the .engram-scrollbar padding of 2px on
+   both sides, and right: 2px is that padding. The bar of xterm 6 is an element it draws and shows by itself (.slider); the native one of .xterm-viewport
+   has nothing to scroll and lies covered.
+   ★!important is needed★: xterm JS writes width and left as inline style (verticalScrollbarSize = ViewportConstants.DEFAULT_SCROLL_BAR_WIDTH = 14).
+   ★The track (.scrollbar.vertical, 14px) is not touched★: it is a position:absolute overlay so it takes no layout width, and the reserved width that decides
+     the column count (cols) is read by FitAddon not from the DOM but from that JS constant (changed only by overviewRuler.width). */
 .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
   width: calc(var(--scrollbar-size, 10px) - 4px) !important;
   left: auto !important;

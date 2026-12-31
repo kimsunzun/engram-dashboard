@@ -161,32 +161,35 @@ export default function AgentMonitoringPicker() {
         {/* Candidate list — running filter + query narrowing. Flat list scrolled through the shared ScrollArea seam (ADR-0053).
             ★`flex flex-col` is what makes it scroll★: the box has a max-height only, so the viewport's own `h-full` is no height here and it
             grows to its content; as a flex item it shrinks to the list's place. */}
-        <ScrollArea ref={listRef} className="flex flex-col" style={{ flex: 1, minHeight: 0, marginTop: '4px' }}>
-          {candidates.length === 0 ? (
-            <div
-              data-monitoring-picker-empty="1"
-              style={{ padding: '12px', color: 'var(--text-muted)', fontSize: '12px' }}
-            >
-              {agents.some(a => a.status.type === 'Running')
-                ? t('agent.noCandidates')
-                : t('agent.noRunning')}
-            </div>
-          ) : (
-            candidates.map((c, i) => (
+        <ScrollArea ref={listRef} barInView className="flex flex-col" style={{ flex: 1, minHeight: 0, marginTop: '4px' }}>
+          {/* ADR-0602: as wide as the list, or Radix's `display: table` wrapper grows to the longest path and its end lies under the bar. */}
+          <div className="contain-inline-size">
+            {candidates.length === 0 ? (
               <div
-                key={c.id}
-                data-monitoring-candidate={c.id}
-                className={cn('mt-1 flex cursor-pointer items-baseline justify-between gap-4 rounded-[var(--radius-control)] px-2.5 py-2', i === activeIndex && 'row-selected')}
-                onClick={() => selectAgent(c.id)}
-                // Not mouseenter: a browser sends that also when the keys scroll the list under a still pointer.
-                onMouseMove={() => setActiveIndex(i)}
-                title={c.cwd}
+                data-monitoring-picker-empty="1"
+                style={{ padding: '12px', color: 'var(--text-muted)', fontSize: '12px' }}
               >
-                <div className="max-w-[60%] flex-none truncate font-semibold">{c.name}</div>
-                <div className="min-w-0 truncate text-muted">{c.cwd}</div>
+                {agents.some(a => a.status.type === 'Running')
+                  ? t('agent.noCandidates')
+                  : t('agent.noRunning')}
               </div>
-            ))
-          )}
+            ) : (
+              candidates.map((c, i) => (
+                <div
+                  key={c.id}
+                  data-monitoring-candidate={c.id}
+                  className={cn('mt-1 flex cursor-pointer items-baseline justify-between gap-4 rounded-[var(--radius-control)] px-2.5 py-2', i === activeIndex && 'row-selected')}
+                  onClick={() => selectAgent(c.id)}
+                  // Not mouseenter: a browser sends that also when the keys scroll the list under a still pointer.
+                  onMouseMove={() => setActiveIndex(i)}
+                  title={c.cwd}
+                >
+                  <div className="max-w-[60%] flex-none truncate font-semibold">{c.name}</div>
+                  <div className="min-w-0 truncate text-muted">{c.cwd}</div>
+                </div>
+              ))
+            )}
+          </div>
         </ScrollArea>
       </div>
     </Modal>

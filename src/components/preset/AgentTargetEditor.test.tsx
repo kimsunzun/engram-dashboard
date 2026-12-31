@@ -87,6 +87,11 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+it('the box around the areas says that its bar hides (ADR-0602)', async () => {
+  await mount({})
+  expect(document.querySelector('[data-agent-area="Presets"]')!.closest('.overflow-auto')!.classList.contains('engram-scrollbar-hides')).toBe(true)
+})
+
 describe('AgentTargetEditor — the edits a host turns on', () => {
   it('detach: × on every row of the Presets area, built-in/presets/default.yaml included; rows inside a preset have none', async () => {
     await mount({ detach: true })

@@ -17,8 +17,7 @@ import { installKeybindings } from './commands/keybindings'
 import { installZoomWheel } from './commands/zoomWheel'
 // ADR-0155: tells the shell about this window's commands and passes the envelopes the shell sends down into the same registry (TRD §6 Step 4).
 import { installViewCommandBridge } from './commands/viewCommandBridge'
-// ADR-0053: applies the same scrollbar visibility rule as the seam to native scrollers outside the seam (ScrollArea) (= the xterm viewport).
-//   It is style wiring, so it is installed once at the app root, not in the slot components (this wiring comes up in every tab window).
+// ADR-0602: marks a pane whose bar hides while it scrolls. Once per window, not in the panes; the launch-block window has its own root and installs it there.
 import { installNativeScrollActivity } from './components/ui/nativeScrollActivity'
 import { RootErrorBoundary } from './components/ui/RootErrorBoundary'
 // ADR-0491: the bottom-right popup column, once per window (this root renders the main and the pop-out windows alike); importing
@@ -58,7 +57,7 @@ function App() {
   //   this component) — so the list reported here is not empty. The same disposer discipline.
   useEffect(() => installViewCommandBridge(), [])
 
-  // ADR-0053: see the import comment above. The same disposer discipline (prevents HMR duplicates).
+  // ADR-0602: see the import comment above. The same disposer discipline (prevents HMR duplicates).
   useEffect(() => installNativeScrollActivity(), [])
 
   useEffect(() => (isPhone() ? installPhoneLink() : undefined), [])

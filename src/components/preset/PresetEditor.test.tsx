@@ -164,6 +164,11 @@ describe('PresetEditor — the head and the sections drawn from preset.get', () 
     expect(saveButton().getAttribute('aria-disabled')).toBe('true')
   })
 
+  it('the box around the sections says that its bar hides (ADR-0602)', async () => {
+    await mount()
+    expect(document.querySelector('[data-editor-section]')!.closest('.overflow-auto')!.classList.contains('engram-scrollbar-hides')).toBe(true)
+  })
+
   it('Graph sits at the head\'s right end before undo and shows the preset in the reference graph; its failure stays until the next edit', async () => {
     const graphShow = vi.fn(async (_args: unknown) => {
       throw new CommandFailure('NOT_FOUND', 'no node')

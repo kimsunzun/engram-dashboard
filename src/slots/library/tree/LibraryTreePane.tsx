@@ -493,6 +493,8 @@ function MountTree({
     >
       <Tree<TreeRow>
         ref={treeRef}
+        // ADR-0602: goes to the box that scrolls, whose bar shows only while it does.
+        className="engram-scrollbar-hides"
         data={rows}
         idAccessor="id"
         childrenAccessor="children"

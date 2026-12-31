@@ -1,24 +1,17 @@
-// nativeScrollActivity — verification of the state half (marker) of the "scrollbar only while scrolling" rule.
-//
-// ★What is measured here★: **what the marker attaches in response to and when it comes off**. That is the core of the difference the user pointed out (the terminal
-//   showed the scrollbar on screen hover alone), and we also measure that the delay is the same constant as the seam (ScrollArea).
-// ★What cannot be measured here★: whether the thumb is actually painted (jsdom does not compute the ::-webkit-scrollbar cascade)
-//   — the CSS side is covered by the source gate in index.css.test.ts + cdp measurement.
+// nativeScrollActivity — what the "scrolling now" marker comes on for and when it goes, with the delay of the ScrollArea (ADR-0602).
+// ★What cannot be measured here★: whether the bar is painted (jsdom computes no scrollbar property) — its CSS is held by index.css.test.ts.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { installNativeScrollActivity, SCROLL_ACTIVE_ATTR } from './nativeScrollActivity'
 import { SCROLL_HIDE_DELAY_MS } from './scroll-area'
 
-/** Reproduce at minimum the structure xterm makes (.xterm > .xterm-viewport). */
-function mountViewport(): HTMLDivElement {
-  const term = document.createElement('div')
-  term.className = 'xterm'
-  const viewport = document.createElement('div')
-  viewport.className = 'xterm-viewport'
-  term.appendChild(viewport)
-  document.body.appendChild(term)
-  return viewport
+/** A pane whose bar hides, as it says itself. */
+function mountPane(parent: HTMLElement = document.body): HTMLDivElement {
+  const pane = document.createElement('div')
+  pane.className = 'engram-scrollbar-hides overflow-auto'
+  parent.appendChild(pane)
+  return pane
 }
 
 let dispose: (() => void) | null = null
@@ -35,61 +28,68 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-describe('installNativeScrollActivity (ADR-0053: visibility rule of native scrollers outside the seam)', () => {
+describe('installNativeScrollActivity (ADR-0602: a pane shows its bar only while it scrolls)', () => {
   it('the marker attaches only when scrolling — merely having the pointer come up does not attach it', () => {
-    const vp = mountViewport()
+    const pane = mountPane()
 
-    vp.dispatchEvent(new Event('mouseover', { bubbles: true }))
-    vp.dispatchEvent(new Event('mouseenter'))
-    vp.dispatchEvent(new Event('pointerover', { bubbles: true }))
-    expect(vp.hasAttribute(SCROLL_ACTIVE_ATTR)).toBe(false)
+    pane.dispatchEvent(new Event('mouseover', { bubbles: true }))
+    pane.dispatchEvent(new Event('mouseenter'))
+    pane.dispatchEvent(new Event('pointerover', { bubbles: true }))
+    expect(pane.hasAttribute(SCROLL_ACTIVE_ATTR)).toBe(false)
 
-    vp.dispatchEvent(new Event('scroll'))
-    expect(vp.hasAttribute(SCROLL_ACTIVE_ATTR)).toBe(true)
+    pane.dispatchEvent(new Event('scroll'))
+    expect(pane.hasAttribute(SCROLL_ACTIVE_ATTR)).toBe(true)
   })
 
   it('after the last scroll it stays for the same delay as the seam and then drops', () => {
-    const vp = mountViewport()
-    vp.dispatchEvent(new Event('scroll'))
+    const pane = mountPane()
+    pane.dispatchEvent(new Event('scroll'))
 
     vi.advanceTimersByTime(SCROLL_HIDE_DELAY_MS - 1)
-    expect(vp.hasAttribute(SCROLL_ACTIVE_ATTR)).toBe(true)
+    expect(pane.hasAttribute(SCROLL_ACTIVE_ATTR)).toBe(true)
 
     vi.advanceTimersByTime(1)
-    expect(vp.hasAttribute(SCROLL_ACTIVE_ATTR)).toBe(false)
+    expect(pane.hasAttribute(SCROLL_ACTIVE_ATTR)).toBe(false)
   })
 
   it('while scrolling continues hiding is postponed (prevents flicker during continuous scrolling)', () => {
-    const vp = mountViewport()
+    const pane = mountPane()
 
-    vp.dispatchEvent(new Event('scroll'))
+    pane.dispatchEvent(new Event('scroll'))
     vi.advanceTimersByTime(SCROLL_HIDE_DELAY_MS - 1)
-    vp.dispatchEvent(new Event('scroll'))
+    pane.dispatchEvent(new Event('scroll'))
     vi.advanceTimersByTime(SCROLL_HIDE_DELAY_MS - 1)
 
-    expect(vp.hasAttribute(SCROLL_ACTIVE_ATTR)).toBe(true)
+    expect(pane.hasAttribute(SCROLL_ACTIVE_ATTR)).toBe(true)
   })
 
-  it('a scroller not on the outside-seam target list is not touched', () => {
-    const other = document.createElement('div')
-    other.className = 'some-other-scroller'
-    document.body.appendChild(other)
+  it('a box whose bar stays in view is not marked, inside a pane that hides its own or around one, and marks no other', () => {
+    const inside = document.createElement('pre')
+    const pane = mountPane()
+    pane.appendChild(inside)
+    const around = document.createElement('div')
+    document.body.appendChild(around)
+    const inner = mountPane(around)
 
-    other.dispatchEvent(new Event('scroll'))
-    expect(other.hasAttribute(SCROLL_ACTIVE_ATTR)).toBe(false)
+    inside.dispatchEvent(new Event('scroll'))
+    around.dispatchEvent(new Event('scroll'))
+    expect(document.querySelector(`[${SCROLL_ACTIVE_ATTR}]`)).toBeNull()
+
+    inner.dispatchEvent(new Event('scroll'))
+    expect([...document.querySelectorAll(`[${SCROLL_ACTIVE_ATTR}]`)]).toEqual([inner])
   })
 
   it('the marker and the remaining marker are removed together by the releaser', () => {
-    const vp = mountViewport()
-    vp.dispatchEvent(new Event('scroll'))
-    expect(vp.hasAttribute(SCROLL_ACTIVE_ATTR)).toBe(true)
+    const pane = mountPane()
+    pane.dispatchEvent(new Event('scroll'))
+    expect(pane.hasAttribute(SCROLL_ACTIVE_ATTR)).toBe(true)
 
     dispose?.()
     dispose = null
-    // If a marker attached at teardown time remains, the scrollbar hardens into always shown.
-    expect(vp.hasAttribute(SCROLL_ACTIVE_ATTR)).toBe(false)
+    // If a marker attached at teardown time remains, the bar stays in view.
+    expect(pane.hasAttribute(SCROLL_ACTIVE_ATTR)).toBe(false)
 
-    vp.dispatchEvent(new Event('scroll'))
-    expect(vp.hasAttribute(SCROLL_ACTIVE_ATTR)).toBe(false)
+    pane.dispatchEvent(new Event('scroll'))
+    expect(pane.hasAttribute(SCROLL_ACTIVE_ATTR)).toBe(false)
   })
 })

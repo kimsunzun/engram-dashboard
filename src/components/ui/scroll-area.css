@@ -1,11 +1,6 @@
-/* ScrollArea — Radix ScrollArea overlay scrollbar style (ADR-0053, app-wide seam).
-   Color and size are referenced by CSS variables (--scrollbar-* in theme.css :root) — a thin dark thumb, room for LLM control (§5).
-   xterm (.xterm-viewport) also references the same tokens in the index.css global rule for visual unity (single source).
-
-   ★scroll-triggered model (type="scroll")★
-   Radix mounts the scrollbar in the DOM only while scrolling and unmounts it scrollHideDelay (500ms) after scrolling stops.
-   It does not react to hover (the earlier type="hover" + animation-delay 0.5s show-delay technique was retired — ADR-0053).
-   Always visible while mounted via opacity:1 — no separate fade-in needed (Radix controls the mount timing). */
+/* ScrollArea — the look of the Radix overlay scrollbar (ADR-0053).
+   Color and size are the --scrollbar-* variables of theme.css. The system's own bars and the terminal's take them in index.css (ADR-0602).
+   Radix mounts the bar when it is to be seen (scroll-area.tsx) and unmounts it after, so it is always painted while mounted, with no fade-in. */
 
 .engram-scrollbar {
   display: flex;
@@ -14,7 +9,7 @@
   -webkit-user-select: none;
   touch-action: none;
   padding: 2px;
-  /* Always shown while mounted — with type="scroll", being in the DOM is exactly "when it should be visible". */
+  /* Being in the DOM is exactly "when it should be visible". */
   opacity: 1;
   z-index: 1;
 }
@@ -49,4 +44,15 @@
   height: 100%;
   min-width: 44px;
   min-height: 44px;
+}
+
+/* ADR-0602: a bar that stays in view keeps the pointer area inside its own track (the 2px are the padding above), or it would take the presses
+   and the text selection of the row ends beside it all the time. */
+.engram-scrollbar[data-in-view] .engram-scrollbar-thumb::before {
+  inset: -2px;
+  transform: none;
+  width: auto;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
 }

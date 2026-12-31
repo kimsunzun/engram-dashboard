@@ -66,44 +66,31 @@ describe('index.css — no global reset outside layers', () => {
   })
 })
 
-// ─────────────────────────────────────────────────────────────────────────────
-// xterm scrollbar visibility = the same rule as the ScrollArea seam (ADR-0053)
-//
-// ★Why measure by source string★: jsdom does not compute the ::-webkit-scrollbar cascade so it cannot be observed by
-//   rendering (same reason as the gate above). What we protect is also the "shape of the declaration" — that the thumb color turns on **only through the scrolling marker**,
-//   and that a rule reviving it on hover has not reappeared.
-// The side that attaches the marker (the JS half) is measured by components/ui/nativeScrollActivity.test.ts.
-// ─────────────────────────────────────────────────────────────────────────────
-describe('index.css — the xterm scrollbar is visible only while scrolling', () => {
-  // Strip comments — so the comment explaining this convention is not itself a false positive (same shape as the gate above).
+// ADR-0602: the bars the system draws. Only the declarations: jsdom computes no scrollbar property. The side that attaches the marker is
+//   measured by components/ui/nativeScrollActivity.test.ts, and which pane hides its bar by components/ui/scrollBars.test.ts.
+describe('index.css — the bars of the system', () => {
   const code = cssSource.replace(/\/\*[\s\S]*?\*\//g, '')
+  const NOT_A_PHONE = ":root:not([data-device='phone'])"
+  const HIDDEN = `${NOT_A_PHONE} .engram-scrollbar-hides:not([data-scroll-active])`
+  const barRules = [...code.matchAll(/([^{};]*)\{([^{}]*)\}/g)]
+    .map(m => ({ selector: m[1].trim(), body: m[2].split(';').map(d => d.trim()).filter(d => d !== '') }))
+    .filter(r => r.body.some(d => /^scrollbar-/.test(d)))
 
-  /** `.xterm-viewport ... ::-webkit-scrollbar-thumb { ... }` rules = list of [selector, body]. */
-  const thumbRules = [...code.matchAll(/([^{}]*::-webkit-scrollbar-thumb)\s*\{([^{}]*)\}/g)]
-    .map(m => ({ selector: m[1].trim(), body: m[2] }))
-    .filter(r => r.selector.includes('xterm-viewport'))
-
-  it('every rule that turns the thumb color on is gated by the scrolling marker', () => {
-    expect(thumbRules.length).toBeGreaterThan(0)
-    const ungated = thumbRules.filter(
-      r => /--scrollbar-thumb/.test(r.body) && !r.selector.includes('[data-scroll-active]'),
-    )
-    // If a color is given without the gate, it goes back to always shown (= the state before unification).
-    expect(ungated.map(r => r.selector)).toEqual([])
+  // On `*`, not on :root — the colour inherits, and a pane that hides its bar would hide the bars of the boxes inside it.
+  it('on a PC every element has a thin bar in the colour of the theme; only a pane that says so, while it does not scroll, has a transparent one', () => {
+    expect(barRules).toEqual([
+      { selector: `${NOT_A_PHONE} *`, body: ['scrollbar-width: thin', 'scrollbar-color: var(--scrollbar-thumb) transparent'] },
+      { selector: HIDDEN, body: ['scrollbar-color: transparent transparent'] },
+    ])
   })
 
-  it('there really is a rule that turns the color on while scrolling (permanently hidden = third rule forbidden)', () => {
-    const gated = thumbRules.filter(
-      r => r.selector.includes('[data-scroll-active]') && /--scrollbar-thumb/.test(r.body),
-    )
-    expect(gated.length).toBeGreaterThan(0)
+  it('the rules stand in a layer — outside, they beat the scrollbar-width: none of Radix and a ScrollArea has two bars', () => {
+    expect(unlayeredPart(code)).not.toMatch(/scrollbar-(?:width|color)\s*:/)
   })
 
-  it('there is no rule that revives the scrollbar by hover', () => {
-    const offenders = [...code.matchAll(/[^{}]*\{[^{}]*\}/g)]
-      .map(m => m[0])
-      .filter(r => /xterm-viewport/.test(r) && /scrollbar/.test(r) && /:hover/.test(r))
-    expect(offenders).toEqual([])
+  // With either property set, Chromium ignores the pseudo-elements.
+  it('no rule draws a bar with ::-webkit-scrollbar', () => {
+    expect(code).not.toContain('::-webkit-scrollbar')
   })
 })
 

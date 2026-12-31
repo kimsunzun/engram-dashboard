@@ -144,6 +144,11 @@ describe('LibraryTreePane — mounts and their states (PRD R8 · R43)', () => {
     expect(document.querySelector('[data-library-tree] [role="separator"]')).toBeNull()
   })
 
+  it('the box of the tree that scrolls says that its bar hides (ADR-0602)', async () => {
+    await shown(viewOf(), [mount('team')], 'team')
+    expect(document.querySelector('[role="tree"] > div')!.classList.contains('engram-scrollbar-hides')).toBe(true)
+  })
+
   it('a mount that cannot be used stays, with ⚠, its short label and the reason as tooltip', async () => {
     await shown(viewOf(), [mount('gone', { state: 'missing', state_why: 'C:/lib/gone: not found' }), mount('far', { state: 'unreadable' })], 'gone')
     expect(row('gone').textContent).toContain('⚠ (missing)')

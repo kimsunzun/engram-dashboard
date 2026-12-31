@@ -47,6 +47,7 @@ globalThis.IntersectionObserver = class {
 import type { AgentPresetsOk, PresetGetOk } from '../api/busTypes'
 import { __resetRegistryForTest } from '../commands/registry'
 import { PROBLEM_LIST_MAX_HEIGHT } from '../components/preset/ProblemList'
+import { SCROLL_HIDE_DELAY_MS } from '../components/ui/scroll-area'
 import { resetAgentPresetsCollapseForTest } from '../slots/agent-presets/agentPresetsCollapse'
 import { clearLibraryQueriesForTest } from '../slots/library/libraryQueries'
 import LaunchBlockedPage from './LaunchBlockedPage'
@@ -224,6 +225,16 @@ describe('LaunchBlockedPage — boot', () => {
     expect(classes).toEqual(
       expect.arrayContaining(['[&_[data-problem-list]_:is(p,button)]:whitespace-normal', '[&_[data-problem-list]_:is(p,button)]:wrap-anywhere']),
     )
+  })
+
+  // It runs outside the app root, whose effect marks the panes of the other windows (ADR-0602).
+  it('marks the pane of the fields while it scrolls, or its bar would never show', async () => {
+    await mount()
+    const fields = document.querySelector('.engram-scrollbar-hides')!
+    fireEvent.scroll(fields)
+    expect(fields.hasAttribute('data-scroll-active')).toBe(true)
+    act(() => vi.advanceTimersByTime(SCROLL_HIDE_DELAY_MS))
+    expect(fields.hasAttribute('data-scroll-active')).toBe(false)
   })
 
   // QA: the page runs outside the app root, so with no colour of its own its text was the UA's black on the dark theme.

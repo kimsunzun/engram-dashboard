@@ -46,6 +46,13 @@ import { RowMenu } from './RowMenu'
 import { TabShownContext } from './tabShown'
 import { pressButton } from './testing/pressButton'
 
+// jsdom has no ResizeObserver, which the ScrollArea of a box whose bar stays in view asks for at its first drawing.
+globalThis.ResizeObserver ||= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+} as unknown as typeof ResizeObserver
+
 const EMPTY: DraftLists = { presets: [], instructions: [], skills: [], hooks: [], settings: [], folders: [] }
 const LISTS: DraftLists = { ...EMPTY, skills: [{ path: 'team/gone', backend: null }] }
 
