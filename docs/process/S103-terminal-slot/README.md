@@ -1,6 +1,8 @@
 # S103: a plain terminal is no agent but a thing opened in a slot
 
-cmd and PowerShell leave the agents: no tree row, no mail, no preset, no resume. A slot shows one as it shows the usage view. claude and codex terminals stay agents. Decided by the user in talk on 2026-12-31 and 2027-01-01, nothing built yet; the first step of the work is the ADR for the decisions below, then `trd.md`.
+cmd and PowerShell leave the agents: no tree row, no mail, no preset, no resume. A slot shows one as it shows the usage view. claude and codex terminals stay agents. Decided by the user in talk on 2026-12-31 and 2027-01-01. Canonical: ADR-0603, ADR-0604. In work on `v0.5.0/feat/terminal-slot`.
+
+- `trd.md`: reviewed, units 1 to 6; status in its head.
 
 - What the user saw and approved (「ㅇㅋㅇㅋ 핸드오프해 쭉 작업하자.」): `spec-brief.html` (Korean), the screens 1 to 6, the code structure and the order.
 - Survey of 16 programs: `docs/research/terminal-in-agent-apps-2027-01-01.md`.
@@ -18,9 +20,10 @@ cmd and PowerShell leave the agents: no tree row, no mail, no preset, no resume.
 
 Names (`TerminalManager`, `Session`, `ShellKind`, `SlotContent::Terminal`) are working names.
 
-## To settle in the TRD
-- `agent.newProgram` and the `Program` launch: where existing cmd agents go. Check which `v*` tag shipped them (v0.4.0 is the last tag) before deciding on a migration (ADR-0398).
-- How the daemon finds a session by id across the two managers; the wire messages (`WriteStdin`, `Subscribe`, `Resize`) carry `agent_id` today.
-- PowerShell's own Ctrl+V: `useTerminalPaste.tsx` tells it by the agent's `Program` launch today.
-- T-387 (1): Ctrl+C with text selected under a composed syllable interrupts; the original copies. The user wants terminals like the original.
-- How "something runs in the shell" is told.
+## Settled in the TRD, to be told to the user
+- "The same folder" after a restart is the one the terminal was opened in, not the one reached by `cd`.
+- A phone counts as a viewer only while it is connected; a terminal only a phone shows is gone after a daemon restart.
+- A pop-out closed by the system (Alt+F4, taskbar) closes its terminals without the question, as it does with preset drafts.
+- Window programs started from a terminal live on after it (ADR-0604).
+- A terminal nobody shows any more runs on; "Open terminals…" in the menu brings it back.
+- Work inside the shell itself (a loop) does not raise the question.
