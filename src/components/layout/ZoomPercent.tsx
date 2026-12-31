@@ -12,7 +12,7 @@
 // ADR-0601
 
 import { Minus, Plus } from 'lucide-react'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 
 import { settingsClient } from '../../api/settingsClient'
@@ -37,18 +37,57 @@ const SHOWN_AFTER_PRESS_MS = 5000
 
 export function ZoomPercent() {
   const shown = useZoomPercentStore(s => s.shown)
+  const scale = useScreenScale()
   return (
     // The empty box stays: a screen reader announces what comes into a live region that is there already. Not atomic: a new number is read without the buttons.
     <div role="status" aria-atomic={false}>
-      {shown !== null && <Box shown={shown} />}
+      {shown !== null && <Box shown={shown} scale={scale} />}
     </div>
   )
 }
 
-/** So long are `devicePixelRatio` and `windowZoom` still before they count as told of the same zoom. */
-const STILL_FRAMES = 10
+/**
+ * How long `devicePixelRatio` and `windowZoom` must stand still to count as those of one zoom. The shell sets the zoom and tells it in one job (`apply_model_zoom`), so what
+ * keeps them apart is delivery alone: some ms, a few frames in a busy page.
+ */
+const STILL_MS = 500
 
-function Box({ shown }: { shown: { scale: number } }) {
+/**
+ * Device px per window px on the screen the window is on. The page is told only its product with the zoom, `devicePixelRatio`, and while a zoom arrives that is of another zoom than
+ * `windowZoom`: ★never divide the two at the moment you need the scale★. One for all boxes of the window, taken anew once both stood still.
+ */
+function useScreenScale(): RefObject<number> {
+  const scale = useRef(window.devicePixelRatio / windowZoom())
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let list: MediaQueryList | undefined
+    const onChange = (): void => {
+      stop()
+      const ratio = window.devicePixelRatio
+      // Not `resize`: a screen of another scale can leave the page as large as it was. The list tells only that this ratio is left, hence a new one each time. jsdom has none.
+      list = window.matchMedia?.(`(resolution: ${ratio}dppx)`)
+      list?.addEventListener('change', onChange)
+      timer = setTimeout(() => {
+        // Another ratio: the page is laid out anew just now, and the event is still to come.
+        if (window.devicePixelRatio === ratio) scale.current = ratio / windowZoom()
+        else onChange()
+      }, STILL_MS)
+    }
+    const stop = (): void => {
+      clearTimeout(timer)
+      list?.removeEventListener('change', onChange)
+    }
+    onChange()
+    const unsubscribe = windowFrame.subscribe(onChange)
+    return () => {
+      stop()
+      unsubscribe()
+    }
+  }, [])
+  return scale
+}
+
+function Box({ shown, scale }: { shown: object; scale: RefObject<number> }) {
   const hide = useZoomPercentStore(s => s.hide)
   const box = useRef<HTMLDivElement>(null)
   const percent = Math.round(useSyncExternalStore(windowFrame.subscribe, windowZoom) * 100)
@@ -68,29 +107,24 @@ function Box({ shown }: { shown: { scale: number } }) {
   useEffect(() => {
     let frame = 0
     let gone = false
-    // Later changes keep the first one's: they come while the page may still be on its way to the zoom before.
-    let { scale } = shown
     const comeUp = (): void => {
+      const zoomThen = window.devicePixelRatio / scale.current
+      // The page is not laid out yet at the zoom the shell tells, or the other way round (two steps are 10% apart at least).
+      if (Math.abs(zoomThen / windowZoom() - 1) > 0.01) {
+        frame = requestAnimationFrame(comeUp)
+        return
+      }
       const { top, right } = belowTitleRow()
-      const zoomThen = window.devicePixelRatio / scale
       // On the screen. `screenX` and `screenY` are window px at every zoom (measured, ADR-0578).
       const x = window.screenX + right * zoomThen - ZOOM_BOX_EDGE - ZOOM_BOX.width
       const y = window.screenY + top * zoomThen + ZOOM_BOX_EDGE
-      let ratio = 0
-      let told = 0
-      let still = 0
       let last = { left: 0, top: 0, zoom: 0 }
       // Each frame, a few seconds, for no event comes in time:
       // - a new zoom has to be met before the first frame at it is painted, hence `flushSync` too;
       // - the page is not told of a move of its window. A larger zoom raises the window's minimum size (`minSizeReport.ts`): the shell widens the window, and at an edge
       //   of the screen moves it too, a settings window also upwards (`fit_min_width`, `fit_settings_min` of `landing.rs`); it moves first and sizes after (`move_steps`).
       const follow = (): void => {
-        still = ratio === window.devicePixelRatio && told === windowZoom() ? still + 1 : 0
-        ratio = window.devicePixelRatio
-        told = windowZoom()
-        // The window can have come to a screen of another scale.
-        if (still === STILL_FRAMES) scale = ratio / told
-        const next = { left: x - window.screenX, top: y - window.screenY, zoom: ratio / scale }
+        const next = { left: x - window.screenX, top: y - window.screenY, zoom: window.devicePixelRatio / scale.current }
         if (next.left !== last.left || next.top !== last.top || next.zoom !== last.zoom) flushSync(() => setDrawn(next))
         last = next
         frame = requestAnimationFrame(follow)
@@ -108,7 +142,7 @@ function Box({ shown }: { shown: { scale: number } }) {
       gone = true
       cancelAnimationFrame(frame)
     }
-  }, [])
+  }, [scale])
 
   useEffect(() => {
     const onPress = (e: PointerEvent): void => {

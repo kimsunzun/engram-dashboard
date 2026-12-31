@@ -5,17 +5,14 @@
 import { create } from 'zustand'
 
 interface ZoomPercentState {
-  /**
-   * An object per change, so that a further one starts the box's time again. The number is the window's (`windowZoom`), not kept here. `scale` = the screen's: device px per window px,
-   * as it was before the zoom, when `devicePixelRatio` and `windowZoom` belonged to the same moment.
-   */
-  shown: { scale: number } | null
-  show: (scale: number) => void
+  /** An object per change, so that a further one starts the box's time again. The number is the window's (`windowZoom`), not kept here. */
+  shown: object | null
+  show: () => void
   hide: () => void
 }
 
 export const useZoomPercentStore = create<ZoomPercentState>(set => ({
   shown: null,
-  show: scale => set({ shown: { scale } }),
+  show: () => set({ shown: {} }),
   hide: () => set({ shown: null }),
 }))

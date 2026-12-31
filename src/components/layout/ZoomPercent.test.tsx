@@ -54,6 +54,9 @@ const layOut = (width: number, zoom = percent, scale = SCALE) => {
   vi.stubGlobal('innerWidth', (width * 100) / zoom)
   vi.stubGlobal('devicePixelRatio', (scale * zoom) / 100)
 }
+/** Who waits for `devicePixelRatio` to leave the value it has. */
+const ratioListeners = new Set<() => void>()
+const tellRatio = () => act(() => [...ratioListeners].forEach(l => l()))
 const defaultTo = (value: string) =>
   act(() => {
     defaultZoom = value
@@ -85,7 +88,7 @@ const someFrames = async () => {
   for (let i = 0; i < 4; i++) await nextFrame()
 }
 /** A person's zoom: the box is asked for, and is not up yet. */
-const ask = () => act(async () => useZoomPercentStore.getState().show(SCALE))
+const ask = () => act(async () => useZoomPercentStore.getState().show())
 const show = async () => {
   await ask()
   await nextFrame()
@@ -105,6 +108,11 @@ beforeEach(() => {
   frames.clear()
   vi.stubGlobal('requestAnimationFrame', (run: () => void) => (frames.set(++lastFrame, run), lastFrame))
   vi.stubGlobal('cancelAnimationFrame', (id: number) => void frames.delete(id))
+  ratioListeners.clear()
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    addEventListener: (_: string, l: () => void) => void (query === `(resolution: ${window.devicePixelRatio}dppx)` && ratioListeners.add(l)),
+    removeEventListener: (_: string, l: () => void) => void ratioListeners.delete(l),
+  }))
   reports.settled = Promise.resolve()
   percent = 100
   defaultZoom = '100'
@@ -417,12 +425,55 @@ describe('its place', () => {
     }
   })
 
+  // Up to 10 frames were taken for "both have arrived" once: 42 ms on a fast screen.
+  it('stands still also when the shell tells the new zoom much later than the page is laid out at it', async () => {
+    render(<ZoomPercent />)
+    await show()
+    layOut(WINDOW_WIDTH, 200)
+    tellRatio()
+    for (let i = 0; i < 100; i++) {
+      paint()
+      expect(standsAt(), `frame ${i}`).toEqual(at(804, 60))
+    }
+    wait(400)
+    paint()
+    expect(standsAt()).toEqual(at(804, 60))
+    zoomTo(200)
+    await someFrames()
+    expect(standsAt()).toEqual(at(804, 60))
+  })
+
+  it('stands still also when the page is laid out anew just as the scale is taken', async () => {
+    render(<ZoomPercent />)
+    zoomTo(110)
+    await show()
+    wait(499)
+    layOut(WINDOW_WIDTH, 200)
+    wait(1)
+    paint()
+    expect(standsAt()).toEqual(at(804, 64))
+  })
+
+  it('stands still when a further zoom of a person comes while the one before is still arriving', async () => {
+    render(<ZoomPercent />)
+    await show()
+    layOut(WINDOW_WIDTH, 200)
+    await ask()
+    await someFrames()
+    expect(standsAt()).toEqual(at(804, 60))
+    zoomTo(200)
+    await someFrames()
+    expect(standsAt()).toEqual(at(804, 60))
+  })
+
   it('has its size again soon after the window came to a screen of another scale', async () => {
     render(<ZoomPercent />)
     zoomTo(150)
     await show()
     layOut(WINDOW_WIDTH, 150, 2)
-    for (let i = 0; i < 12; i++) await nextFrame()
+    tellRatio()
+    wait(500)
+    await nextFrame()
     expect(standsAt()).toEqual(at(804, 80))
   })
 
@@ -479,14 +530,39 @@ describe('its place', () => {
       expect(standsAt()).toEqual(at(904, 100))
     })
 
-    it('it stands right also when the page is laid out at the new zoom and the shell has not told it yet', async () => {
+    it.each([
+      ['the page is laid out at the new zoom', () => layOut(WINDOW_WIDTH, 200)],
+      ['the shell tells the new zoom', () => (zoomTo(200), layOut(WINDOW_WIDTH, 100))],
+    ])('it comes up once both have arrived, at the right place: first %s', async (_name, first) => {
       render(<ZoomPercent />)
-      layOut(WINDOW_WIDTH, 200)
+      first()
       await show()
-      expect(standsAt()).toEqual(at(804, 100))
+      await someFrames()
+      expect(region().childElementCount).toBe(0)
       zoomTo(200)
+      await nextFrame()
+      expect(standsAt()).toEqual(at(804, 100))
+      wait(1000)
       await someFrames()
       expect(standsAt()).toEqual(at(804, 100))
+    })
+
+    // Notches of the wheel that waited; or an agent's zoom just before a person's.
+    it('it stands right also when a zoom before it, which it was not up for or was closed in, is still arriving', async () => {
+      render(<ZoomPercent />)
+      await show()
+      layOut(WINDOW_WIDTH, 200)
+      hide()
+      await show()
+      zoomTo(200)
+      layOut(WINDOW_WIDTH, 250)
+      await someFrames()
+      zoomTo(250)
+      await someFrames()
+      expect(standsAt()).toEqual(at(804, 120))
+      wait(1000)
+      await someFrames()
+      expect(standsAt()).toEqual(at(804, 120))
     })
 
     it('typing closes it, and it does not come up after that', async () => {
