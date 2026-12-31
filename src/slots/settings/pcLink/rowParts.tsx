@@ -99,8 +99,8 @@ export function Disconnected({ lastConnectedMs }: { lastConnectedMs: number | nu
   return <>{lastConnectedMs === null ? word : `${word} · ${t('pcLink.lastConnected', { when: ago(lastConnectedMs, now) })}`}</>
 }
 
-/** The last time a row had: `lastConnectedMs`, or, while the daemon is not reached and that has gone (`peerStore.ts`), the one before — for a hidden text that
- *  keeps the row's height (ui-rules R56), never to be shown. */
+/** The last time a row had: `lastConnectedMs`, or the one before while there is none — the daemon is not reached (`peerStore.ts`), or a link that was cut is
+ *  still closing. For a hidden text that keeps the row's height (ui-rules R56), never to be shown. */
 export function useLastKnown(lastConnectedMs: number | null): number | null {
   const known = useRef(lastConnectedMs)
   known.current = lastConnectedMs ?? known.current
