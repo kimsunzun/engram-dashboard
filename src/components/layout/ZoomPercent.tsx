@@ -109,7 +109,7 @@ function Box({ shown, scale }: { shown: object; scale: RefObject<number> }) {
     let gone = false
     const comeUp = (): void => {
       const zoomThen = window.devicePixelRatio / scale.current
-      // The page is not laid out yet at the zoom the shell tells, or the other way round (two steps are 10% apart at least).
+      // The page is not laid out yet at the zoom the shell tells, or the other way round (two steps are 6% apart at least).
       if (Math.abs(zoomThen / windowZoom() - 1) > 0.01) {
         frame = requestAnimationFrame(comeUp)
         return

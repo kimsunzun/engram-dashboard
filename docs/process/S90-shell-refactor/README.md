@@ -16,7 +16,7 @@ Added on 2026-12-28 from `../../refactoring/page-survey-2026-12-28/` (the page, 
 | # | Item | Survey | Branch | State |
 |---|---|---|---|---|
 | 7 | One closing behaviour for every popup; Esc through the keymap (ADR-0530) | ui-parts F1, F2, F3 | `v0.5.0/refactor/popup-behaviour` | merged 2026-12-28 (33ac175cb); the looks in the app are rows of `docs/unverified-tests.md` |
-| 8 | Default shortcuts by convention | `../../research/default-shortcuts-2026-12-28.md` | several | parts 1 (tabs, settings, focus), F6, one slot over the tab, zoom and F11 are on master; F2 / Del in the library: `trd-library-rename-delete.md`, built; F2 / Del in the agent tree: on master; terminal copy / paste: `trd-terminal-copy-paste.md`, built, checked in a headless browser with real shells (`test-result-terminal-copy-paste.html`), what is left is T-387 and rows of `docs/unverified-tests.md`; the zoom percentage and a default zoom: `trd-zoom-percentage.md`, built, checked in a headless browser (`test-result-zoom-percentage.html`), one decision pending (what a changed default does to a window zoomed by key), what is left is T-388 and rows of `docs/unverified-tests.md` |
+| 8 | Default shortcuts by convention | `../../research/default-shortcuts-2026-12-28.md` | several | parts 1 (tabs, settings, focus), F6, one slot over the tab, zoom and F11 are on master; F2 / Del in the library: `trd-library-rename-delete.md`, built; F2 / Del in the agent tree: on master; terminal copy / paste: `trd-terminal-copy-paste.md`, built, checked in a headless browser with real shells, what is left is T-387 and rows of `docs/unverified-tests.md`; the zoom percentage and a default zoom: `trd-zoom-percentage.md`, built, checked in a headless browser, one decision pending (what a changed default does to a window zoomed by key), what is left is T-388 and rows of `docs/unverified-tests.md` |
 | 9 | Dialogs: focus return and one submit flow | ui-parts F4, F6 | `v0.5.0/refactor/dialog-flow`, on top of the branch of item 7 | merged 2026-12-28 (33ac175cb); the looks in the app are rows of `docs/unverified-tests.md` |
 | 10 | One refusal-to-text function; `code` and `reason` read alike | logic F2, system F2 | - | wording of the library list waits for the user's look at the app |
 | 11 | One versioned save (`base::file::save`); a daemon broadcast without an arm fails the compiler | system F4 (1), F5 | `v0.5.0/refactor/one-versioned-save` | merged 2026-12-28 (da7e744fd) |
@@ -51,7 +51,7 @@ The user (2026-12-28): all by convention, all agreed keys registered. Source: `.
 - Likely missing as commands (from a list of ids, not traced): previous tab, tab N, next slot, zoom, full screen, terminal copy / paste. Whether WebView2 takes Ctrl+T, W, N, F, F5 and zoom keys first was not checked.
 - No settings screen for keys in this item; changing a key stays with `keybindings.set` (ADR-0505).
 
-## Feedback on the two test result pages - decided by the user on 2026-12-31, built (ADR-0595 to 0598; result page `test-result-zoom-terminal-settings.html`)
+## Feedback on the two test result pages - decided by the user on 2026-12-31, built (ADR-0595 to 0598; result page `S90-shell-refactor/test-result-zoom-terminal-settings.html` of the QA repository)
 
 The answers to `test-result-zoom-percentage.html` and what was said about `test-result-terminal-copy-paste.html`. One batch, on `v0.5.0/feat/zoom-buttons`.
 

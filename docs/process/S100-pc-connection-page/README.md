@@ -9,7 +9,7 @@ The user tried the PC connection page on 2026-12-30 and could not test on: after
 
 ## Pieces
 
-All implemented, 2026-12-30. Result page = `test-result.html` · design = `trd.md` (Implemented) · leftovers and the questions left to the user = T-390.
+All implemented, 2026-12-30. Result page = in the QA repository · design = `trd.md` (Implemented) · leftovers and the questions left to the user = T-390.
 
 1. Daemon: a new key signs the verified list again (T-380 (1), (2); ADR-0585).
 2. PC connection page and the daemon words behind it: one line for a block with the button that ends it, questions in a dialog only, refusals in the page's own words, grey while the switch is off, a page that keeps still, the copy button (T-377, T-379, T-380 (3) – (5), T-381, T-384, T-370; ADR-0586).
