@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>터미널을 에이전트에서 분리</title>
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}
+:root{color-scheme:dark;--bg:#1b1c1e;--card:#232427;--line:#3a3b3f;--text:#ececec;--muted:#a9a9a9;--accent:#4a9eff;--green:#3fb950;--amber:#e3b341;--bar:#333}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.65 "Segoe UI","Malgun Gothic",sans-serif}
+main{max-width:1000px;margin:0 auto;padding:44px 24px 80px}
+h1{font-size:30px;line-height:1.3;margin:0 0 10px}h2{font-size:21px;margin:52px 0 14px}
+p{margin:0 0 12px}.lead{font-size:18px}.muted{color:var(--muted)}small{color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:18px}
+figure{margin:0}figcaption{margin-top:10px;font-size:15px}figcaption b{color:var(--accent);margin-right:6px}
+.win{background:#1f1f1f;border:1px solid var(--line);border-radius:8px;overflow:hidden;height:270px;font-size:13px;line-height:1.5;position:relative}
+.bar{background:var(--bar);height:32px;padding:7px 12px;color:#c7c7c7}
+.body{display:flex;height:238px}.tree{width:34%;border-right:1px solid var(--line);padding:10px}.slot{flex:1;padding:10px;min-width:0}
+.mono{font:12px/1.6 Consolas,monospace;color:#d4d4d4;white-space:pre-wrap}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:7px}
+.menu{position:absolute;background:#2a2a2a;border:1px solid #434343;border-radius:8px;padding:5px;min-width:130px;box-shadow:0 8px 22px #0009}
+.menu div{padding:4px 11px;border-radius:5px;display:flex;justify-content:space-between;gap:16px;white-space:nowrap}.menu .on{background:#3d4654}
+.menu hr{border:0;border-top:1px solid #434343;margin:4px 0}
+.dlg{position:absolute;left:50%;top:54%;transform:translate(-50%,-50%);width:250px;background:#2a2a2a;border:1px solid #434343;border-radius:10px;padding:15px;box-shadow:0 10px 30px #000a}
+.dlg b{display:block;margin-bottom:5px}.btns{display:flex;justify-content:flex-end;gap:8px;margin-top:13px}.btns span{padding:3px 12px;border-radius:6px;background:#3a3a3a}.btns .r{background:#d24440}
+.shade{position:absolute;inset:32px 0 0;background:#0008}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid var(--line);padding:11px 10px;text-align:left;vertical-align:top}th{color:var(--muted);font-weight:600;font-size:14px}
+.ok{color:var(--green);font-weight:600}.no{color:var(--amber);font-weight:600}
+.box{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px}
+ol.steps{list-style:none;counter-reset:s;margin:0;padding:0}ol.steps li{counter-increment:s;position:relative;padding:0 0 18px 46px}
+ol.steps li:before{content:counter(s);position:absolute;left:0;top:0;width:28px;height:28px;border-radius:50%;background:#3d4654;text-align:center;line-height:28px;font-weight:600}
+ol.steps li:not(:last-child):after{content:"";position:absolute;left:13px;top:31px;bottom:3px;width:2px;background:var(--line)}
+svg{width:100%;height:auto;display:block}svg text{fill:var(--text);font:14px "Segoe UI","Malgun Gothic",sans-serif}svg .m{fill:var(--muted);font-size:12.5px}
+</style></head><body><main>
+<h1>터미널을 에이전트에서 분리</h1>
+<p class="lead">cmd와 PowerShell을 에이전트가 아니라, 사용량처럼 <b>칸에 여는 기능</b>으로 바꿉니다. 클로드·코덱스 터미널은 지금처럼 에이전트로 남습니다.</p>
+<p class="muted">2027-01-01에 이대로 만들기로 정했습니다. 아직 만들지는 않았습니다. 그림은 설명용으로 그린 것이고, 실제 화면이 아닙니다.</p>
+
+<h2>화면에서 보이는 것</h2>
+<div class="grid">
+<figure><div class="win"><div class="bar">작업</div><div class="menu" style="left:18px;top:62px"><div class="on"><span>새 콘텐츠</span><span>▸</span></div><hr><div>가로 분할</div><div>세로 분할</div><div>닫기</div></div>
+<div class="menu" style="left:150px;top:92px"><div>에이전트 트리</div><div>사용량</div><div class="on"><span>터미널</span><span>▸</span></div></div>
+<div class="menu" style="right:8px;top:192px"><div class="on">PowerShell</div><div>명령 프롬프트</div></div></div>
+<figcaption><b>1. 열기</b>빈 칸을 우클릭해서 고릅니다. 사용자 폴더에서 열립니다.</figcaption></figure>
+<figure><div class="win"><div class="bar">작업</div><div class="body"><div class="tree"><small>에이전트 트리</small><div><span class="dot"></span>claude</div><div><span class="dot"></span>codex</div></div>
+<div class="slot mono">PS C:\work&gt; npm test
+ 324 files passed
+PS C:\work&gt; _</div></div><div class="menu" style="right:12px;bottom:12px"><div>가로 분할</div><div>세로 분할</div><div>팝업으로 분리</div><div>비우기</div><div>닫기</div></div></div>
+<figcaption><b>2. 트리와 메뉴</b>터미널은 트리에 안 나오고, 우클릭 메뉴에서 「에이전트 모니터링」과 「에이전트 종료」가 빠집니다.</figcaption></figure>
+<figure><div class="win"><div class="bar">작업</div><div class="slot mono">C:\work&gt; ping -t 127.0.0.1
+Reply from 127.0.0.1
+Reply from 127.0.0.1</div><div class="shade"></div><div class="dlg"><b>터미널을 닫을까요?</b>실행 중인 프로그램이 종료됩니다.<div class="btns"><span>취소</span><span class="r">닫기</span></div></div></div>
+<figcaption><b>3. 닫기</b>안의 프로그램도 끝납니다. 뭔가 돌고 있을 때만 한 번 물어봅니다.</figcaption></figure>
+</div>
+
+<h2>언제 남고 언제 끝나나</h2>
+<table><tr><th>이럴 때</th><th>터미널은</th></tr>
+<tr><td>앱 창을 닫았다가 다시 엶</td><td><span class="ok">그대로 이어짐</span> · 돌던 프로그램도 계속 돎</td></tr>
+<tr><td>칸을 다른 창으로 옮기거나 떼어 냄</td><td><span class="ok">그대로 이어짐</span></td></tr>
+<tr><td>PC나 데몬을 껐다 켬</td><td><span class="no">초기화</span> · 같은 칸, 같은 폴더에 새로 열림</td></tr>
+<tr><td>칸이나 탭을 닫음</td><td><span class="no">끝남</span> · PC와 폰이 같이 보고 있으면 마지막 칸이 닫힐 때</td></tr>
+<tr><td><b>4.</b> <code>exit</code>로 끝냄</td><td>정상이면 빈 칸이 되고, 오류로 끝나면 화면을 남겨 둠</td></tr></table>
+
+<h2>코드 구조</h2>
+<p><b>프로그램을 돌리는 코드는 하나로 같이 쓰고</b>, 그 위에 매니저를 두 개 둡니다. 파란색이 새로 만드는 것, 초록색이 둘이 같이 쓰는 것입니다.</p>
+<div class="box"><svg viewBox="0 0 900 640" role="img" aria-label="화면, 앱, 데몬 세 층. 각 층에서 에이전트와 터미널이 나뉘고 터미널 화면과 세션 코드는 같이 쓴다.">
+<g stroke="#7b7d84" stroke-width="2" fill="none"><path d="M205 100V122M450 100V122M205 172V252M450 172V252M205 302V392M450 302V392M205 452V502M450 452V502"/></g>
+<rect x="10" y="8" width="880" height="176" rx="12" fill="none" stroke="#55575d" stroke-dasharray="6 5"/><text x="26" y="31" class="m">화면 (React)</text>
+<rect x="110" y="46" width="190" height="54" rx="8" fill="#2c2d31" stroke="#55575d"/><text x="205" y="78" text-anchor="middle">클로드·코덱스 칸</text><rect x="355" y="46" width="190" height="54" rx="8" fill="#243447" stroke="#4a9eff"/><text x="450" y="68" text-anchor="middle">터미널 칸</text><text x="450" y="90" text-anchor="middle" class="m">cmd · PowerShell</text><rect x="110" y="122" width="435" height="50" rx="8" fill="#2d3a2f" stroke="#3fb950"/><text x="327.5" y="152" text-anchor="middle">터미널 그리기 · 키 입력 · 붙여넣기</text>
+<text x="575" y="75" class="m">칸 껍데기만 따로 두고,</text><text x="575" y="95" class="m">그리는 코드는 같이 씁니다.</text>
+<rect x="10" y="214" width="880" height="100" rx="12" fill="none" stroke="#55575d" stroke-dasharray="6 5"/><text x="26" y="237" class="m">앱 (셸)</text>
+<rect x="110" y="252" width="190" height="50" rx="8" fill="#2c2d31" stroke="#55575d"/><text x="205" y="282" text-anchor="middle">SlotContent::Agent</text><rect x="355" y="252" width="190" height="50" rx="8" fill="#243447" stroke="#4a9eff"/><text x="450" y="282" text-anchor="middle">SlotContent::Terminal</text>
+<text x="575" y="272" class="m">칸에 무엇이 들었는지 정하는 enum에</text><text x="575" y="292" class="m">Terminal을 하나 추가합니다.</text>
+<rect x="10" y="344" width="880" height="286" rx="12" fill="none" stroke="#55575d" stroke-dasharray="6 5"/><text x="26" y="367" class="m">데몬 · agent 모듈</text>
+<rect x="110" y="392" width="190" height="60" rx="8" fill="#2c2d31" stroke="#55575d"/><text x="205" y="417" text-anchor="middle">manager/</text><text x="205" y="439" text-anchor="middle" class="m">AgentManager</text><rect x="355" y="392" width="190" height="60" rx="8" fill="#243447" stroke="#4a9eff"/><text x="450" y="417" text-anchor="middle">terminal/</text><text x="450" y="439" text-anchor="middle" class="m">TerminalManager</text>
+<text x="575" y="402" class="m">AgentManager: 프리셋, 메일, 트리</text><text x="575" y="424" class="m">TerminalManager: 열기, 닫기, 목록</text><text x="575" y="446" class="m">서로 부르지 않습니다.</text>
+<rect x="110" y="502" width="435" height="104" rx="8" fill="#2d3a2f" stroke="#3fb950"/><text x="327.5" y="549" text-anchor="middle">공통: 세션 · 출력 기록 · PTY</text><text x="327.5" y="571" text-anchor="middle" class="m">프로그램 실행, 글자 주고받기, 지난 출력 다시 보내기</text>
+<text x="575" y="545" class="m">AgentSession에서 에이전트 전용만</text><text x="575" y="567" class="m">위로 올리고 나머지를 공통으로</text><text x="575" y="589" class="m">씁니다. 아래에 자세히 있습니다.</text>
+</svg></div>
+<table style="margin-top:16px"><tr><th style="width:30%">무엇</th><th>어떻게</th></tr>
+<tr><td>PowerShell과 cmd</td><td>enum 하나로 나눕니다. 띄우는 실행 파일만 다르고 코드는 하나입니다.</td></tr>
+<tr><td>폰</td><td>같은 데몬에 연결하고 같은 터미널 화면을 씁니다. 폰용 터미널을 따로 만들지 않습니다.</td></tr>
+<tr><td>가장 조심할 곳</td><td>맨 아래 공통 부분을 떼어 내는 일입니다. 클로드 터미널도 이 코드로 돌기 때문에, 이것만 먼저 하고 전과 똑같이 도는지 확인합니다.</td></tr></table>
+
+<h2>코드 구조 자세히</h2>
+<p class="muted">새로 만드는 것의 이름은 임시입니다. 나머지는 지금 코드에 있는 이름입니다.</p>
+<style>pre{background:#17181a;border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:0 0 14px;overflow:auto;font:13.5px/1.65 Consolas,"Malgun Gothic",monospace}pre i{color:#8f9299;font-style:normal}pre b{color:#7fb8ff;font-weight:400}h3{font-size:17px;margin:30px 0 10px}code{font:14px Consolas,monospace;color:#cfe3ff}</style>
+<h3>세션을 둘로 나누기</h3>
+<p><code>AgentSession</code> 하나에 프로그램을 돌리는 것과 에이전트만의 것이 섞여 있습니다. 초록색 부분을 공통 <code>Session</code>으로 빼면, 터미널은 그것만 갖다 씁니다.</p>
+<div class="box"><svg viewBox="0 0 900 300" role="img" aria-label="AgentSession과 Terminal이 같은 Session을 하나씩 갖는다">
+<path d="M300 140H345M600 140H555" stroke="#7b7d84" stroke-width="2"/>
+<rect x="20" y="20" width="280" height="260" rx="8" fill="#2c2d31" stroke="#55575d"/><text x="160" y="46" text-anchor="middle">AgentSession</text><text x="40" y="78" style="font:13px Consolas,'Malgun Gothic',monospace" >session ──────────▶</text><text x="40" y="101" style="font:13px Consolas,'Malgun Gothic',monospace" >입력 형식 (encoder)</text><text x="40" y="124" style="font:13px Consolas,'Malgun Gothic',monospace" >메일 받기 (reads_messages)</text><text x="40" y="147" style="font:13px Consolas,'Malgun Gothic',monospace" >작업 중 입력 처리 (mid_turn)</text><text x="40" y="170" style="font:13px Consolas,'Malgun Gothic',monospace" >대화 이어하기 번호</text><text x="40" y="193" style="font:13px Consolas,'Malgun Gothic',monospace" >프리셋 실행 재료</text><text x="40" y="256" class="m">에이전트에만 필요한 것</text>
+<rect x="345" y="20" width="210" height="260" rx="8" fill="#2d3a2f" stroke="#3fb950"/><text x="450" y="46" text-anchor="middle">Session (공통)</text><text x="365" y="78" style="font:13px Consolas,'Malgun Gothic',monospace" >id, epoch</text><text x="365" y="101" style="font:13px Consolas,'Malgun Gothic',monospace" >cwd</text><text x="365" y="124" style="font:13px Consolas,'Malgun Gothic',monospace" >cols, rows</text><text x="365" y="147" style="font:13px Consolas,'Malgun Gothic',monospace" >OutputCore</text><text x="365" y="170" style="font:13px Consolas,'Malgun Gothic',monospace" >PTY 또는 파이프</text><text x="365" y="222" class="m">write_input · resize</text><text x="365" y="242" class="m">subscribe · kill</text>
+<rect x="600" y="20" width="280" height="260" rx="8" fill="#243447" stroke="#4a9eff"/><text x="740" y="46" text-anchor="middle">Terminal (새로 만듦)</text><text x="620" y="78" style="font:13px Consolas,'Malgun Gothic',monospace" >◀────────── session</text><text x="620" y="101" style="font:13px Consolas,'Malgun Gothic',monospace" >shell: ShellKind</text><text x="620" y="256" class="m">이게 전부입니다</text>
+</svg></div>
+<p style="margin-top:12px"><code>OutputCore</code>에도 「작업 중인지」와 사용량을 보는 코드가 붙어 있습니다. 터미널에서는 그 부분을 끄고 씁니다. 지금도 cmd를 띄우면 「작업 중인지」는 보지 않습니다.</p>
+
+<h3>터미널 매니저</h3>
+<pre><b>enum</b> ShellKind { PowerShell, Cmd }          <i>// 추가할 셸은 여기에 한 줄</i>
+
+<b>struct</b> TerminalManager {
+    terminals: Map&lt;TerminalId, Terminal&gt;
+}
+open(shell, <b>cwd</b>) → TerminalId               <i>// 폴더를 받음. 실패한 에이전트의 폴더에서 열 때 씀</i>
+close(id)                                  <i>// 안의 프로그램까지 종료</i>
+list()                                     <i>// 폰에서 고를 때 씀</i></pre>
+<p>파일에는 <b>번호, 셸, 폴더</b>만 저장합니다. 데몬이 꺼졌다 켜지면 칸이 갖고 있던 번호로 같은 셸을 같은 폴더에서 새로 엽니다.</p>
+
+<h3>키 하나를 치면 지나가는 길</h3>
+<table><tr><th>순서</th><th>지금 있는 코드</th><th>터미널이 추가되면</th></tr>
+<tr><td>1. 화면</td><td><code>TerminalSlot</code>이 키를 받음</td><td>받는 부분을 떼어 내 둘이 같이 씀</td></tr>
+<tr><td>2. 앱 → 데몬</td><td><code>WriteStdin { agent_id, data }</code></td><td>같은 메시지에 터미널 번호가 들어감</td></tr>
+<tr><td>3. 데몬이 찾기</td><td><code>AgentManager</code>에서 찾음</td><td>두 매니저 중 그 번호를 가진 쪽에서 찾음 <b>(바뀌는 곳)</b></td></tr>
+<tr><td>4. 전달</td><td>세션 → PTY</td><td>그대로</td></tr>
+<tr><td>5. 돌아오는 글자</td><td>PTY → <code>OutputCore</code>가 기록 → 보고 있는 화면 모두에 보냄</td><td>그대로. 그래서 PC와 폰이 같이 보임</td></tr></table>
+
+<h3>나중에: 에이전트가 실패하면 터미널</h3>
+<pre>에이전트 실행 실패
+  → open(PowerShell, <b>에이전트의 폴더</b>)
+  → 칸 내용을 SlotContent::Agent → SlotContent::<b>Terminal</b> 로 교체</pre>
+<p>위 구조면 이 두 줄로 됩니다. 이번에는 <code>open</code>이 폴더를 받게만 해 두고, 실패했을 때 띄우는 기능은 만들지 않습니다.</p>
+
+<h2>폰과 에이전트</h2>
+<table><tr><td style="width:30%"><b>5. 폰</b></td><td>PC에서 열어 둔 터미널을 골라서 보고 입력할 수 있습니다. 지나간 출력도 보입니다.</td></tr>
+<tr><td><b>6. 에이전트(claude 등)</b></td><td>터미널을 열고, 닫고, 목록을 볼 수 있습니다. 화면을 읽거나 글자를 넣는 것은 <b>이번에는 막아 둡니다.</b></td></tr></table>
+
+<h2>오늘 밤 순서</h2>
+<ol class="steps"><li><b>비율 상자 고정</b><br>한 번 뜨면 사라질 때까지 움직이지 않습니다.</li>
+<li><b>스크롤 정리</b><br>다른 앱을 조사해서, 계속 보일 곳과 스크롤할 때만 보일 곳을 나눠 적용합니다. 앱마다 다른 곳은 바꾸지 않고 목록으로 남깁니다.</li>
+<li><b>위 둘과 이미 끝난 여덟 가지를 master에 합치고 push</b></li>
+<li><b>터미널 분리</b><br>공통 부분 정리 → 클로드 터미널이 그대로인지 확인 → 터미널 관리 → PC 화면 → 폰. 테스트까지 하고, <b>master에는 합치지 않고</b> 결과 페이지로 보여 드립니다.</li></ol>
+
+<h2>확인해 주실 것</h2>
+<div class="box"><p>1번부터 6번까지 괜찮으면 채팅에 <b>「ok」</b>라고만 해 주세요. 바꿀 것이 있으면 번호와 함께 적어 주시면 됩니다.</p><p style="margin:0">예: 「3번은 묻지 말고 그냥 닫아」</p></div>
+</main></body></html>
