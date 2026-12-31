@@ -59,7 +59,7 @@ impl ReaperDeps {
         let removed = {
             let mut sessions = sync::write(&self.sessions);
             match sessions.get(&msg.id) {
-                Some(s) if s.epoch == msg.epoch => sessions.remove(&msg.id),
+                Some(s) if s.epoch() == msg.epoch => sessions.remove(&msg.id),
                 _ => return,
             }
         };
@@ -191,19 +191,18 @@ fn list_agents(
 ///   resolve_canonical_name).
 // ADR-0101
 fn session_info(session: &Arc<AgentSession>, profiles: &Arc<ProfileRegistry>) -> AgentInfo {
-    use std::sync::atomic::Ordering;
-    let cwd = session.cwd.to_string_lossy();
-    let display_name = profiles.get(session.id).and_then(|p| p.display_name);
+    let cwd = session.cwd().to_string_lossy();
+    let display_name = profiles.get(session.id()).and_then(|p| p.display_name);
     let name =
-        crate::name::canonical_name_or_id_fallback(display_name.as_deref(), &cwd, session.id);
+        crate::name::canonical_name_or_id_fallback(display_name.as_deref(), &cwd, session.id());
     AgentInfo {
-        id: session.id,
+        id: session.id(),
         name,
-        cwd: session.cwd.to_string_lossy().to_string(),
+        cwd: session.cwd().to_string_lossy().to_string(),
         status: session.status(),
-        cols: session.cols.load(Ordering::Relaxed),
-        rows: session.rows.load(Ordering::Relaxed),
-        epoch: session.epoch,
+        cols: session.cols(),
+        rows: session.rows(),
+        epoch: session.epoch(),
         capabilities: session.capabilities(),
         reads_messages: session.reads_messages(),
     }

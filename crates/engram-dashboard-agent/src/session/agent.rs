@@ -1,20 +1,16 @@
-//! AgentSession — one agent = OutputCore (output side) + `Box<dyn AgentTransport>` (channel/resource side), exposing a surface independent
-//!   of the transport kind.
+//! AgentSession — one agent = a [`Session`] (the running program) + what only an agent has: its backend's caps and input encoding, the
+//!   submit, the mail and mid-turn facts, the conversation and its session id, the launch lease. Ownership split = the parent module's head.
 //!
-//! Ownership split: the child, its terminal or pipes, its process group and the shutdown → transport (a chat link also its turn state
-//!   and input queue — `acp/link.rs` `State`); subscribers/replay/seq/status/finalized and the waiting-input registry with its seal → core
-//!   (OutputCore — the session only reads that registry, ADR-0231); id/cwd/epoch/cols/rows, the first-submission latch and the mid-turn
-//!   policy → here.
-//! Every method touches only its own fields (cols/rows atomics) or delegates to core/transport. Zero tauri imports.
+//! What the program alone answers is delegated to `Session`. Zero tauri imports.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU16, AtomicU8, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU8;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use engram_dashboard_base::sync;
-use engram_dashboard_platform::pty::IS_CONPTY;
 
+use super::Session;
 use crate::backend::InputEncoder;
 use crate::launch::LaunchLease;
 use crate::output_core::OutputCore;
@@ -22,23 +18,17 @@ use crate::queued_input::{overlay_unconfirmed, ListedRow, QueuedInputs, RowPhase
 use crate::session_id_latch::SessionIdLatch;
 use crate::transport::AgentTransport;
 use crate::types::{
-    AgentId, AgentStatus, BackendCaps, CancelError, CancelOutcome, Capabilities, Incarnation,
-    InputEvent, InputOrigin, MidTurnPolicy, OutputChunk, OutputSink, PtyError, PtyFacts, SinkId,
-    SubscribeReply, TerminationIntent, TurnInput, Withdraw, WriteOutcome,
+    AgentId, AgentStatus, BackendCaps, CancelError, CancelOutcome, Capabilities, InputOrigin,
+    MidTurnPolicy, OutputChunk, OutputSink, PtyError, SinkId, SubscribeReply, TerminationIntent,
+    TurnInput, Withdraw, WriteOutcome,
 };
 
 pub struct AgentSession {
-    pub id: AgentId,
-    pub cwd: PathBuf,
-    pub epoch: u32,
-    pub cols: AtomicU16,
-    pub rows: AtomicU16,
-    /// Held over one whole [`Self::resize`] — readers of the size do not take it. Order: this one, then the replay lock for a moment
-    ///   (`OutputCore::record_pty_size`), never the other way round.
-    // ADR-0006
-    resizing: Mutex<()>,
-    /// User exit intent. Why `Arc`: the finalize hook closure captures the same value shared.
-    intent: Arc<AtomicU8>,
+    /// ★Kept private★: a raw write that goes past this type is not counted as a turn and is not refused during a user kill
+    ///   ([`Self::count_turn_submission`]).
+    // ADR-0226
+    // ADR-0603
+    session: Session,
     /// The caps (session/model) the backend (program) decided. manager.spawn computes them from profile.command and
     /// injects them — the transport does not know this value.
     backend_caps: BackendCaps,
@@ -62,7 +52,7 @@ pub struct AgentSession {
     /// to assert "the wait was issued" without time measurement (= non-flaky).
     sleeper: fn(Duration),
     /// This incarnation launched to resume a stored conversation — invariant per incarnation. The subscription response carries it with `epoch`.
-    /// ★The incarnation marker is not this field but `epoch` alone★ — putting a marker here too would make two markers.
+    /// ★The incarnation marker is not this field but `Session::epoch` alone★ — putting a marker here too would make two markers.
     continues_conversation: bool,
     /// This incarnation's session id first-submission latch. `None` = the submission counting of the two input verbs is a no-op.
     session_id_latch: Option<Arc<SessionIdLatch>>,
@@ -73,8 +63,6 @@ pub struct AgentSession {
     /// Mid-turn input policy — the backend's reported value. Default (`with_mid_turn` not called) = `None` (today's path).
     // ADR-0231
     mid_turn: MidTurnPolicy,
-    core: Arc<OutputCore>,
-    transport: Box<dyn AgentTransport>,
 }
 
 /// Time limit for confirming a delivery write **actually went out** ([`AgentTransport::flush_input`]).
@@ -94,15 +82,8 @@ fn blocking_sleep(d: Duration) {
     std::thread::sleep(d);
 }
 
-/// Whether the agent's output is terminal bytes, written for the size of a terminal.
-// ADR-0564 · ADR-0567
-fn draws_terminal(transport: &dyn AgentTransport) -> bool {
-    transport.capabilities().output.terminal_bytes
-}
-
 impl AgentSession {
-    /// Composite session creation. **The pump is not started here** — the manager starts it once the session stands (`start_pump`), and never before: the terminal's first size, recorded below, must stand in front of its first byte.
-    // ADR-0567
+    /// Creates the `Session` too, under the same promise about the pump ([`Session::new`]).
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: AgentId,
@@ -117,18 +98,8 @@ impl AgentSession {
         core: Arc<OutputCore>,
         transport: Box<dyn AgentTransport>,
     ) -> Self {
-        // ADR-0567: the size the terminal was created with is the first of its list.
-        if draws_terminal(&*transport) {
-            core.record_pty_size(cols, rows);
-        }
         Self {
-            id,
-            cwd,
-            epoch,
-            cols: AtomicU16::new(cols),
-            rows: AtomicU16::new(rows),
-            resizing: Mutex::new(()),
-            intent,
+            session: Session::new(id, cwd, epoch, cols, rows, intent, core, transport),
             backend_caps,
             encoder,
             reads_messages,
@@ -138,8 +109,6 @@ impl AgentSession {
             session_id_latch: None,
             launch_lease: Mutex::new(None),
             mid_turn: MidTurnPolicy::None,
-            core,
-            transport,
         }
     }
 
@@ -196,6 +165,18 @@ impl AgentSession {
         self
     }
 
+    pub fn id(&self) -> AgentId {
+        self.session.id
+    }
+
+    pub fn cwd(&self) -> &Path {
+        &self.session.cwd
+    }
+
+    pub fn epoch(&self) -> u32 {
+        self.session.epoch
+    }
+
     pub fn reads_messages(&self) -> bool {
         self.reads_messages
     }
@@ -207,36 +188,28 @@ impl AgentSession {
     /// ★Do not emit while holding the guard★ — lock order replay → registry (`OutputCore::queued_inputs`).
     // ADR-0231
     pub fn queued_inputs(&self) -> &Arc<QueuedInputs> {
-        self.core.queued_inputs()
+        self.session.core.queued_inputs()
     }
 
-    /// User exit intent tagging (ADR-0019) — kill_agent calls it **before** transport.shutdown, because the finish hook snapshots the
-    ///   value at finish: set after, the
-    /// pump would finish without observing UserKill (the order prevents the race).
+    /// [`Session::set_intent`].
     pub fn set_intent(&self, intent: TerminationIntent) {
-        self.intent.store(intent as u8, Ordering::SeqCst);
+        self.session.set_intent(intent);
     }
 
-    /// The exit intent observed so far — ★meant to be read as a monotonic latch★.
+    /// The exit intent observed so far ([`Session::termination_intent`]) — ★meant to be read as a monotonic latch★.
     ///
     /// ★Why a reading verb exists★: the activation decision must see **the user's cancellation before the terminal state**. `kill_agent`
-    ///   sets this even before `enter_exiting` ([`AgentManager::kill_agent`]) and only then brings the link
-    ///   down, so it is **always seen first** before any kill-caused observation; the terminal `Killed` does not stand until the pump
-    ///   wakes, and a decision looking only at it misreads the interval as 「connection failure」.
-    /// ★Read with `Ordering::SeqCst`★ (pairs with `set_intent`). ★A new `Arc<AtomicU8>` per incarnation★ (`spawn_session`) — the previous
-    ///   incarnation's kill intent is not visible.
+    ///   sets this even before `enter_exiting` ([`AgentManager::kill_agent`]) and only then brings the link down, so it is **always seen
+    ///   first** before any kill-caused observation; the terminal `Killed` does not stand until the pump wakes, and a decision looking only
+    ///   at it misreads the interval as 「connection failure」.
     // ADR-0019
     pub fn termination_intent(&self) -> TerminationIntent {
-        TerminationIntent::from_u8(self.intent.load(Ordering::SeqCst))
+        self.session.termination_intent()
     }
 
-    /// Delegates the pump startup (transport.start). ★ADR-0019 reaper order★: the manager starts this session **after inserting** it into
-    ///   the sessions map, so a pump that
-    /// immediately sends EOF→finish→ReapMsg finds it there (start before insert → the hook send points at an id not in the map → zombie).
-    ///   attach_pump completes synchronously inside
-    /// start, so it is independent of insert order (no effect on join_pump).
+    /// [`Session::start_pump`].
     pub fn start_pump(&self) {
-        self.transport.start(self.core.clone());
+        self.session.start_pump();
     }
 
     /// Passes input bytes to the transport as given.
@@ -300,9 +273,9 @@ impl AgentSession {
         // The message uuid of this user turn — the receipt id, and the id the link uses for its list events.
         let msg_uuid = uuid::Uuid::new_v4();
         match turn_origin {
-            None => self.transport.send_input(InputEvent::Raw(bytes.to_vec()))?,
+            None => self.session.write_raw(bytes)?,
             // ADR-0231: the id the link uses for list events = this write's `msg_uuid` — the receipt and the list point at the same value.
-            Some(origin) => self.transport.send_turn(TurnInput {
+            Some(origin) => self.session.transport.send_turn(TurnInput {
                 id: msg_uuid.to_string(),
                 body: bytes.to_vec(),
                 origin,
@@ -313,7 +286,7 @@ impl AgentSession {
             bytes_requested: n,
             bytes_written: n,
             msg_uuid,
-            epoch: self.epoch,
+            epoch: self.session.epoch,
         })
     }
 
@@ -343,8 +316,8 @@ impl AgentSession {
             //   **the receiver's read boundary**, so the reference point is the time it went out to the OS.
             self.confirm_written().map_err(|e| {
                 tracing::warn!(
-                    agent = %self.id,
-                    epoch = self.epoch,
+                    agent = %self.session.id,
+                    epoch = self.session.epoch,
                     bytes = bytes.len(),
                     "body write confirmation failed — not attempting the submit: {e}"
                 );
@@ -364,10 +337,10 @@ impl AgentSession {
             //   the upper layer's lossless reparking overwrites the same envelope on top at the next flush (two copies in one turn).
             //   Clearing the input box is outside this layer's contract;
             //   leaving the leftover recognizable to a person is all that can be done here.
-            if let Err(e) = self.transport.send_input(InputEvent::Raw(submit.to_vec())) {
+            if let Err(e) = self.session.write_raw(submit) {
                 tracing::warn!(
-                    agent = %self.id,
-                    epoch = self.epoch,
+                    agent = %self.session.id,
+                    epoch = self.session.epoch,
                     bytes = bytes.len(),
                     "the body was written but the submit write failed — an unsubmitted envelope remains in the receiver's input box and a retry will overwrite it: {e}"
                 );
@@ -382,8 +355,8 @@ impl AgentSession {
         //   contract★` above sets `Err`.
         self.confirm_written().map_err(|e| {
             tracing::warn!(
-                agent = %self.id,
-                epoch = self.epoch,
+                agent = %self.session.id,
+                epoch = self.session.epoch,
                 bytes = bytes.len(),
                 "delivery write confirmation failed — not issuing a receipt: {e}"
             );
@@ -415,8 +388,8 @@ impl AgentSession {
         }
         if self.termination_intent() == TerminationIntent::UserKill {
             tracing::info!(
-                agent = %self.id,
-                epoch = self.epoch,
+                agent = %self.session.id,
+                epoch = self.session.epoch,
                 bytes = bytes.len(),
                 "a turn submission that came while the user is exiting, so it is not sent — the session id is not persisted either"
             );
@@ -442,7 +415,7 @@ impl AgentSession {
     ///   **are not cancelled** and may go out late, and the upper layer's reparking then delivers
     ///   the same envelope again (two copies in one turn). Removing it needs a cancel verb taking the chunk out of the queue on timeout.
     fn confirm_written(&self) -> Result<(), PtyError> {
-        match self.transport.flush_input(INPUT_FLUSH_BUDGET) {
+        match self.session.transport.flush_input(INPUT_FLUSH_BUDGET) {
             Err(PtyError::Unsupported(_)) => Ok(()),
             other => other,
         }
@@ -464,7 +437,7 @@ impl AgentSession {
                 if let Some(answer) = self.answer_from_the_registry(id) {
                     return answer;
                 }
-                match self.transport.withdraw(id) {
+                match self.session.transport.withdraw(id) {
                     Withdraw::Withdrawn => Ok(CancelOutcome::Cancelled),
                     Withdraw::TooLate => Ok(CancelOutcome::Requested),
                     Withdraw::NotHeld => Err(CancelError::NotFound),
@@ -476,6 +449,7 @@ impl AgentSession {
     /// A cancellation answered by the registry alone — `None` = it stands on the list as `Queued` (goes to the policy branch).
     fn answer_from_the_registry(&self, id: &str) -> Option<Result<CancelOutcome, CancelError>> {
         let phase = self
+            .session
             .core
             .queued_inputs()
             .lock()
@@ -498,102 +472,71 @@ impl AgentSession {
     // ADR-0006
     // ADR-0231
     pub fn list_queued_inputs(&self) -> (Vec<ListedRow>, Option<u64>) {
-        let (rows, as_of_seq) = self.core.queued_inputs().snapshot();
-        let unconfirmed = self.transport.unconfirmed_inputs();
+        let (rows, as_of_seq) = self.session.core.queued_inputs().snapshot();
+        let unconfirmed = self.session.transport.unconfirmed_inputs();
         (overlay_unconfirmed(rows, &unconfirmed), as_of_seq)
     }
 
     /// This incarnation's program takes input ([`OutputCore::input_ready`]).
     // ADR-0590
     pub(crate) fn input_ready(&self) {
-        self.core.input_ready();
+        self.session.core.input_ready();
     }
 
     /// Whether the link is in a handshake now ([`AgentTransport::in_handshake`]).
     // ADR-0576
     pub(crate) fn in_handshake(&self) -> bool {
-        self.transport.in_handshake()
+        self.session.transport.in_handshake()
     }
 
     /// Whether the link knows of work a stop would lose ([`AgentTransport::holds_work`]).
     // ADR-0576
     pub(crate) fn holds_work(&self) -> bool {
-        self.transport.holds_work()
+        self.session.transport.holds_work()
     }
 
-    /// `true` = the size is another one now. ★One resize at a time★, the terminal's own included: of two that overlap, the size kept here would
-    ///   otherwise not have to be the terminal's, and neither might see a change. ★The only way to a new size★ — one that goes past it leaves the
-    ///   replay's list of sizes wrong (`OutputCore::record_pty_size`).
-    // ADR-0555
-    // ADR-0567
+    /// [`Session::resize`].
     pub fn resize(&self, cols: u16, rows: u16) -> Result<bool, PtyError> {
-        let _one_at_a_time = self.resizing.lock().expect("resizing poisoned");
-        let before = (self.cols(), self.rows());
-        // ADR-0567: noted before the terminal is told, or its redraw could stand in front of the note. ★No replay lock over the call★ — a
-        //   resize can block while the terminal is paused, and the pump needs that lock to read on (ADR-0562).
-        let draws_terminal = draws_terminal(&*self.transport);
-        if draws_terminal {
-            self.core.record_pty_size(cols, rows);
-        }
-        if let Err(refused) = self.transport.resize(cols, rows) {
-            if draws_terminal {
-                self.core.record_pty_size(before.0, before.1);
-            }
-            return Err(refused);
-        }
-        self.cols.store(cols, Ordering::Relaxed);
-        self.rows.store(rows, Ordering::Relaxed);
-        Ok(before != (cols, rows))
+        self.session.resize(cols, rows)
     }
 
     /// Interrupts only the work in progress (≠ kill — the process stays alive). The link decides how to interrupt — PTY is `Unsupported`
     /// (in terminal mode the terminal takes keys directly · ADR-0245).
     pub fn interrupt(&self) -> Result<(), PtyError> {
-        self.transport.interrupt()
+        self.session.transport.interrupt()
     }
 
     /// Notifies the link of the retreat ([`AgentTransport::begin_retire`]) — does not collect resources (that is [`Self::kill`]'s job).
     pub(crate) fn begin_retire(&self) {
-        self.transport.begin_retire();
+        self.session.transport.begin_retire();
     }
 
-    /// Forced resource teardown, then waiting for the pump. **The order shutdown THEN join_pump is the core of the kill causality**:
-    ///   shutdown destroys the transport's resources so the
-    /// pump's read wakes and ends (→ `core.finish(Killed)`), and join_pump waits for that end; reversed, it hangs on a live pump.
-    ///
-    /// Only the join is bounded (`timeout`); `shutdown` has no bound of its own. For a PTY transport on Windows it returns because a
-    ///   running pump keeps draining after shutdown until the master is closed — one paused by a slow viewer is released by the shutdown
-    ///   first (ADR-0562) — or, when the pump never started, the shutdown drains it itself (`transport::pty::drain_unread`). Otherwise
-    ///   `ClosePseudoConsole` can block (rule = `transport::pty::run_pump`; after a contained pump panic the close can still block —
-    ///   S34 TRD §3B residual).
+    /// [`Session::kill`].
     // ADR-0001
     pub fn kill(&self, timeout: Duration) {
-        self.transport.shutdown();
-        self.core.join_pump(timeout);
+        self.session.kill(timeout);
     }
 
-    /// Transitional Exiting transition — the manager calls it first right before kill (stage 6). enter_exiting and kill are
-    /// separate verbs. false if terminal (already exited).
+    /// [`Session::enter_exiting`].
     pub fn enter_exiting(&self) -> bool {
-        self.core.enter_exiting()
+        self.session.enter_exiting()
     }
 
     /// Final capabilities — transport (physical: input/output/control) composed with backend (program: session/model). Sources are
     ///   separated by type, so the transport filling resume or the
     /// backend filling resize is structurally impossible.
     pub fn capabilities(&self) -> Capabilities {
-        Capabilities::compose(self.transport.capabilities(), self.backend_caps.clone())
+        Capabilities::compose(
+            self.session.transport.capabilities(),
+            self.backend_caps.clone(),
+        )
     }
 
     pub fn subscribe(&self, sink: Arc<dyn OutputSink>) -> SinkId {
-        self.core.subscribe(sink)
+        self.session.subscribe(sink)
     }
 
-    /// `on_ready`: called once right before the replay is sent (under the subscribers lock) — delegated to core (invariant 2/TOCTOU).
-    ///
-    /// Compares `requested_epoch` with **this session's** marker to decide whether to continue by seq. The response passed to `on_ready`
-    ///   and the one returned are the same value — marker,
-    /// resume marker and replay all come from this one incarnation.
+    /// [`Session::subscribe_from`], with this agent's resume marker in the response.
     // ADR-0226
     pub fn subscribe_from(
         &self,
@@ -602,70 +545,43 @@ impl AgentSession {
         requested_epoch: Option<u32>,
         on_ready: impl FnOnce(&SubscribeReply),
     ) -> SubscribeReply {
-        let incarnation = Incarnation {
-            epoch: self.epoch,
-            continues_conversation: self.continues_conversation,
-        };
-        let epoch_matches = requested_epoch == Some(self.epoch);
-        let draws_terminal = draws_terminal(&*self.transport);
-        let mut pty = None;
-        let outcome = self
-            .core
-            .subscribe_from(sink, after_seq, epoch_matches, |outcome| {
-                // ADR-0564: without the `resizing` lock — a resize can hold it while a paused console blocks, and this runs under the
-                //   subscribers lock. So the size can be ahead of a paused console's (accepted).
-                pty = draws_terminal.then(|| PtyFacts {
-                    cols: self.cols(),
-                    rows: self.rows(),
-                    conpty: IS_CONPTY,
-                });
-                on_ready(&SubscribeReply {
-                    outcome: outcome.clone(),
-                    incarnation,
-                    pty,
-                })
-            });
-        SubscribeReply {
-            outcome,
-            incarnation,
-            pty,
-        }
+        self.session.subscribe_from(
+            sink,
+            after_seq,
+            requested_epoch,
+            self.continues_conversation,
+            on_ready,
+        )
     }
 
     pub fn unsubscribe(&self, sink_id: SinkId) {
-        self.core.unsubscribe(sink_id);
+        self.session.unsubscribe(sink_id);
     }
 
     pub fn snapshot(&self) -> Vec<OutputChunk> {
-        self.core.snapshot()
+        self.session.snapshot()
     }
 
-    /// The last console bytes, at most `max_bytes` (contract and cost in `OutputCore::terminal_tail`).
-    // ADR-0172
+    /// [`Session::terminal_tail`].
     pub fn terminal_tail(&self, max_bytes: usize) -> Vec<u8> {
-        self.core.terminal_tail(max_bytes)
+        self.session.terminal_tail(max_bytes)
     }
 
-    /// The tail of the **diagnostic (stderr) text** this incarnation emitted (contract and cap in `OutputCore::diagnostic_tail`).
-    ///
-    /// ★The pair of `terminal_tail`, not a substitute★: the two streams fill exclusively by transport — a pipe (structured) session fills
-    ///   this and leaves the ring empty; a PTY session is the
-    ///   opposite. So the classification caller passes them **merged**.
-    // ADR-0172
+    /// [`Session::diagnostic_tail`].
     pub fn diagnostic_tail(&self) -> String {
-        self.core.diagnostic_tail()
+        self.session.diagnostic_tail()
     }
 
     pub fn status(&self) -> AgentStatus {
-        self.core.status()
+        self.session.status()
     }
 
     pub fn cols(&self) -> u16 {
-        self.cols.load(Ordering::Relaxed)
+        self.session.cols()
     }
 
     pub fn rows(&self) -> u16 {
-        self.rows.load(Ordering::Relaxed)
+        self.session.rows()
     }
 }
 
@@ -674,171 +590,13 @@ mod tests {
     use super::*;
     use crate::backend::{AgentHarness, ShellBackend};
     use crate::queued_input::{CancelAnswer, ListedState};
-    use crate::types::{
-        ControlCaps, InputCaps, OutputCaps, OutputEvent, QueuedInputEvent, TransportCaps,
+    use crate::session::testing::{
+        harness_caps, CapturingTransport, EmitCapturingSink, NoopStatusSink,
     };
-    use std::sync::Mutex;
-
-    /// An isolation harness for asserting the encoding wiring without a real process (ADR-0012). `fail_from`: writes fail from this
-    ///   ordinal (0-based) on — for the branch where the body
-    ///   succeeds and only the submit fails (`None` = all succeed).
-    struct CapturingTransport {
-        captured: Arc<Mutex<Vec<Vec<u8>>>>,
-        fail_from: Option<usize>,
-    }
-    impl AgentTransport for CapturingTransport {
-        fn start(&self, _core: Arc<OutputCore>) {}
-        fn send_input(&self, input: InputEvent) -> Result<(), PtyError> {
-            let InputEvent::Raw(bytes) = input;
-            let mut captured = self.captured.lock().unwrap();
-            if self.fail_from.is_some_and(|n| captured.len() >= n) {
-                return Err(PtyError::WriteFailed("harness: write refused".into()));
-            }
-            captured.push(bytes);
-            Ok(())
-        }
-        fn resize(&self, _cols: u16, _rows: u16) -> Result<(), PtyError> {
-            Ok(())
-        }
-        fn interrupt(&self) -> Result<(), PtyError> {
-            Ok(())
-        }
-        fn shutdown(&self) {}
-        fn capabilities(&self) -> TransportCaps {
-            harness_caps()
-        }
-    }
-
-    fn harness_caps() -> TransportCaps {
-        TransportCaps {
-            input: InputCaps {
-                raw: true,
-                message: false,
-                attachment: false,
-            },
-            output: OutputCaps {
-                terminal_bytes: true,
-                structured: false,
-                markdown: false,
-                tool_events: false,
-                usage: false,
-            },
-            control: ControlCaps {
-                resize: false,
-                interrupt: false,
-                cancel: false,
-                graceful_shutdown: false,
-            },
-        }
-    }
-
-    /// Notes at each resize whether the session holds its resize lock.
-    struct LockWatchingTransport {
-        session: Arc<std::sync::OnceLock<std::sync::Weak<AgentSession>>>,
-        held: Arc<Mutex<Vec<bool>>>,
-    }
-    impl AgentTransport for LockWatchingTransport {
-        fn start(&self, _core: Arc<OutputCore>) {}
-        fn send_input(&self, _input: InputEvent) -> Result<(), PtyError> {
-            Ok(())
-        }
-        fn resize(&self, _cols: u16, _rows: u16) -> Result<(), PtyError> {
-            let session = self.session.get().and_then(std::sync::Weak::upgrade);
-            let held = session.is_some_and(|session| session.resizing.try_lock().is_err());
-            self.held.lock().unwrap().push(held);
-            Ok(())
-        }
-        fn interrupt(&self) -> Result<(), PtyError> {
-            Ok(())
-        }
-        fn shutdown(&self) {}
-        fn capabilities(&self) -> TransportCaps {
-            harness_caps()
-        }
-    }
-
-    /// What the terminal does with a new size: the output it goes into, columns, rows.
-    type OnResize = dyn Fn(&OutputCore, u16, u16) -> Result<(), PtyError> + Send + Sync;
-
-    /// Runs `on_resize` where a real one tells the console the new size.
-    struct ResizingTransport {
-        /// Its output is terminal bytes.
-        terminal: bool,
-        core: std::sync::OnceLock<Arc<OutputCore>>,
-        on_resize: Box<OnResize>,
-    }
-    impl AgentTransport for ResizingTransport {
-        fn start(&self, core: Arc<OutputCore>) {
-            let _ = self.core.set(core);
-        }
-        fn send_input(&self, _input: InputEvent) -> Result<(), PtyError> {
-            Ok(())
-        }
-        fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
-            (self.on_resize)(self.core.get().expect("started"), cols, rows)
-        }
-        fn interrupt(&self) -> Result<(), PtyError> {
-            Ok(())
-        }
-        fn shutdown(&self) {}
-        fn capabilities(&self) -> TransportCaps {
-            let mut caps = harness_caps();
-            caps.output.terminal_bytes = self.terminal;
-            caps
-        }
-    }
-
-    fn session_resizing(
-        terminal: bool,
-        on_resize: impl Fn(&OutputCore, u16, u16) -> Result<(), PtyError> + Send + Sync + 'static,
-    ) -> AgentSession {
-        let session = session_over(
-            InputEncoder::Raw,
-            Box::new(ResizingTransport {
-                terminal,
-                core: std::sync::OnceLock::new(),
-                on_resize: Box::new(on_resize),
-            }),
-        );
-        session.start_pump();
-        session
-    }
-
-    fn print(core: &OutputCore, text: &str) {
-        core.emit(OutputEvent::TerminalBytes(text.as_bytes().to_vec()));
-    }
-
-    struct NoopStatusSink;
-    impl crate::types::StatusSink for NoopStatusSink {
-        fn status_changed(&self, _id: AgentId, _status: AgentStatus, _epoch: u32) {}
-        fn agent_list_updated(&self, _agents: Vec<crate::types::AgentInfo>) {}
-    }
-
-    /// A harness for asserting the input-time user echo emit (ADR-0044/0045) without a real process.
-    /// Collected tags: `Structured` as `"structured:<kind>"`, others as the variant name.
-    struct EmitCapturingSink {
-        id: SinkId,
-        seen: Arc<Mutex<Vec<String>>>,
-    }
-    impl OutputSink for EmitCapturingSink {
-        fn send(
-            &self,
-            frame: crate::types::OutputFrame<'_>,
-        ) -> Result<(), crate::types::SinkError> {
-            use crate::types::{OutputEvent, OutputPayload};
-            if let OutputPayload::Event(e) = frame.payload {
-                let tag = match e {
-                    OutputEvent::Structured { kind, .. } => format!("structured:{kind}"),
-                    other => format!("{other:?}"),
-                };
-                self.seen.lock().unwrap().push(tag);
-            }
-            Ok(())
-        }
-        fn sink_id(&self) -> SinkId {
-            self.id
-        }
-    }
+    use crate::types::{
+        Incarnation, InputEvent, OutputEvent, PtyFacts, QueuedInputEvent, TransportCaps,
+    };
+    use engram_dashboard_platform::pty::IS_CONPTY;
 
     fn session_with(encoder: InputEncoder) -> (AgentSession, Arc<Mutex<Vec<Vec<u8>>>>) {
         session_harness(encoder, None)
@@ -892,152 +650,6 @@ mod tests {
         //   (without time
         //   measurement). Actually sleeping here would hold the unit tests 0.5 seconds per call.
         .with_submit_pacing(Duration::ZERO, |_| {})
-    }
-
-    /// The answer the daemon's size notice hangs on, decided under the lock the terminal's own resize runs under.
-    // ADR-0555
-    #[test]
-    fn a_resize_says_whether_the_size_changed_and_runs_one_at_a_time() {
-        let cell = Arc::new(std::sync::OnceLock::new());
-        let held = Arc::new(Mutex::new(Vec::new()));
-        let session = Arc::new(session_over(
-            InputEncoder::Raw,
-            Box::new(LockWatchingTransport {
-                session: cell.clone(),
-                held: held.clone(),
-            }),
-        ));
-        let _ = cell.set(Arc::downgrade(&session));
-
-        assert!(!session.resize(80, 24).unwrap(), "the size it has");
-        assert!(session.resize(100, 24).unwrap());
-        assert!(session.resize(100, 30).unwrap());
-        assert!(!session.resize(100, 30).unwrap());
-        assert_eq!((session.cols(), session.rows()), (100, 30));
-        assert_eq!(*held.lock().unwrap(), [true; 4]);
-    }
-
-    // ── ADR-0567: the sizes a replay carries ──
-
-    /// The sizes a full replay carries now, as (from_seq, cols, rows).
-    fn replay_sizes(core: &OutputCore) -> Vec<(u64, u16, u16)> {
-        let sink = Arc::new(EmitCapturingSink {
-            id: uuid::Uuid::new_v4(),
-            seen: Arc::new(Mutex::new(Vec::new())),
-        });
-        let sizes = core.subscribe_from(sink, None, true, |_| {}).pty_sizes;
-        sizes.iter().map(|s| (s.from_seq, s.cols, s.rows)).collect()
-    }
-
-    /// Both while the console still holds the call: the size stands already, and output goes on — a paused console waits for the pump, which
-    ///   needs the replay lock (ADR-0562).
-    #[test]
-    fn a_size_stands_before_the_console_is_told_and_a_console_that_blocks_stops_no_output() {
-        const GUARD: Duration = Duration::from_secs(60);
-        let (entered_tx, entered) = std::sync::mpsc::channel();
-        let (let_on, held) = std::sync::mpsc::channel::<()>();
-        let held = Mutex::new(held);
-        let session = Arc::new(session_resizing(true, move |_core, _cols, _rows| {
-            let _ = entered_tx.send(());
-            let _ = held.lock().unwrap().recv_timeout(3 * GUARD);
-            Ok(())
-        }));
-        print(&session.core, "before");
-        let resizing = std::thread::spawn({
-            let session = session.clone();
-            move || session.resize(100, 30)
-        });
-        entered
-            .recv_timeout(GUARD)
-            .expect("the console was never told");
-
-        let (seen_tx, seen) = std::sync::mpsc::channel();
-        let printing = std::thread::spawn({
-            let core = session.core.clone();
-            move || {
-                print(&core, "meanwhile");
-                let _ = seen_tx.send(replay_sizes(&core));
-            }
-        });
-        let sizes = seen.recv_timeout(GUARD);
-        let _ = let_on.send(());
-        assert!(resizing.join().unwrap().unwrap());
-        printing.join().unwrap();
-        assert_eq!(
-            sizes.expect("the resize holds the replay lock over the call"),
-            [(0, 80, 24), (1, 100, 30)]
-        );
-    }
-
-    /// The console's redraw is addressed for the new size, so that size has to stand in front of it, whatever the program prints meanwhile.
-    #[test]
-    fn a_redraw_never_stands_in_front_of_its_size_while_a_program_prints() {
-        const PRINTED: usize = 2_000;
-        let session = session_resizing(true, |core, cols, rows| {
-            print(core, &format!("redraw {cols} {rows}"));
-            Ok(())
-        });
-        let start = Arc::new(std::sync::Barrier::new(2));
-        let program = std::thread::spawn({
-            let (core, start) = (session.core.clone(), start.clone());
-            move || {
-                start.wait();
-                for _ in 0..PRINTED {
-                    print(&core, "line");
-                }
-            }
-        });
-        start.wait();
-        for rows in 30..80 {
-            session.resize(100, rows).unwrap();
-        }
-        program.join().unwrap();
-
-        let sizes = replay_sizes(&session.core);
-        let mut redraws = 0;
-        for chunk in session.snapshot() {
-            let text = String::from_utf8(chunk.data).unwrap();
-            let Some(size) = text.strip_prefix("redraw ") else {
-                continue;
-            };
-            let in_force = sizes.iter().rfind(|(from, ..)| *from <= chunk.seq);
-            let (_, cols, rows) = in_force.expect("a size from the start");
-            assert_eq!(size, format!("{cols} {rows}"), "frame {}", chunk.seq);
-            redraws += 1;
-        }
-        assert_eq!(redraws, 50);
-    }
-
-    #[test]
-    fn a_refused_resize_puts_the_old_size_back() {
-        let prints = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let session = session_resizing(true, {
-            let prints = prints.clone();
-            move |core, _cols, _rows| {
-                if prints.load(Ordering::SeqCst) {
-                    print(core, "meanwhile");
-                }
-                Err(PtyError::SpawnFailed("resize: refused".into()))
-            }
-        });
-        print(&session.core, "before");
-        assert!(session.resize(100, 30).is_err());
-        assert_eq!(replay_sizes(&session.core), [(0, 80, 24)]);
-
-        prints.store(true, Ordering::SeqCst);
-        assert!(session.resize(100, 30).is_err());
-        assert_eq!(
-            replay_sizes(&session.core),
-            [(0, 80, 24), (1, 100, 30), (2, 80, 24)]
-        );
-        assert_eq!((session.cols(), session.rows()), (80, 24));
-    }
-
-    #[test]
-    fn an_agent_without_a_terminal_has_no_sizes() {
-        let session = session_resizing(false, |_core, _cols, _rows| Ok(()));
-        session.resize(100, 30).unwrap();
-        assert_eq!(replay_sizes(&session.core), []);
     }
 
     // ── Raw encoder (terminal path regression invariant) ──
@@ -1657,7 +1269,7 @@ mod tests {
     ) {
         let (session, probe) = probed(InputEncoder::TransportFramed, MidTurnPolicy::TransportOwned);
         let events = Arc::new(Mutex::new(Vec::new()));
-        let latch = SessionIdLatch::new(session.id, 0, recording_port(&events));
+        let latch = SessionIdLatch::new(session.id(), 0, recording_port(&events));
         (
             session.with_session_id_latch(latch.clone()),
             probe,
@@ -1697,7 +1309,7 @@ mod tests {
             .expect("hands over");
         latch.offer("sid-1");
         let id = typed.msg_uuid.to_string();
-        session.core.emit(queued(&id));
+        session.session.core.emit(queued(&id));
         *probe.withdraw_answer.lock().unwrap() = Some(Withdraw::Withdrawn);
 
         assert_eq!(
@@ -1760,7 +1372,7 @@ mod tests {
             let reply =
                 session.subscribe_from(sink(), None, None, |r| at_ready = Some(r.incarnation));
             let expected = Incarnation {
-                epoch: session.epoch,
+                epoch: session.epoch(),
                 continues_conversation: continues,
             };
             assert_eq!(reply.incarnation, expected);
@@ -1800,7 +1412,7 @@ mod tests {
         });
         let session = Arc::new(session);
         let (attached, done) = std::sync::mpsc::channel();
-        let resizing = session.resizing.lock().unwrap();
+        let resizing = session.session.resizing.lock().unwrap();
         let attaching = std::thread::spawn({
             let session = session.clone();
             move || {
@@ -1951,7 +1563,7 @@ mod tests {
     #[test]
     fn a_policy_none_agent_never_reports_inputs_pending() {
         let (session, _captured, turns, pending) = in_turn_policy_none_session(InputEncoder::Raw);
-        let id = session.id;
+        let id = session.id();
         for origin in [InputOrigin::User, InputOrigin::Mail] {
             session.write_input_from(b"typed\r", origin).unwrap();
         }
@@ -1976,7 +1588,7 @@ mod tests {
     fn cancel_under_policy_none_is_not_found_and_touches_nothing() {
         let (session, captured) = session_with(InputEncoder::Raw);
         // Defense: there is no way for a list row to stand under policy None, but even if one stood, it does not reach the link.
-        session.core.emit(queued("q1"));
+        session.session.core.emit(queued("q1"));
         let seen = watch(&session);
         assert!(matches!(
             session.cancel_queued_input("q1"),
@@ -2071,8 +1683,8 @@ mod tests {
     #[test]
     fn a_second_cancel_of_a_cancelling_item_is_requested_without_events_or_vendor_calls() {
         let (session, probe) = probed(InputEncoder::TransportFramed, MidTurnPolicy::TransportOwned);
-        session.core.emit(queued("q1"));
-        session.core.emit(OutputEvent::QueuedInput(
+        session.session.core.emit(queued("q1"));
+        session.session.core.emit(OutputEvent::QueuedInput(
             QueuedInputEvent::CancelRequested { id: "q1".into() },
         ));
         let seen = watch(&session);
@@ -2090,8 +1702,9 @@ mod tests {
     #[test]
     fn cancel_of_an_unknown_or_settled_id_is_not_found_under_the_listing_policy() {
         let (session, probe) = probed(InputEncoder::TransportFramed, MidTurnPolicy::TransportOwned);
-        session.core.emit(queued("done"));
+        session.session.core.emit(queued("done"));
         session
+            .session
             .core
             .emit(OutputEvent::QueuedInput(QueuedInputEvent::Delivered {
                 id: "done".into(),
@@ -2118,7 +1731,7 @@ mod tests {
         ] {
             let (session, probe) =
                 probed(InputEncoder::TransportFramed, MidTurnPolicy::TransportOwned);
-            session.core.emit(queued("q1"));
+            session.session.core.emit(queued("q1"));
             *probe.withdraw_answer.lock().unwrap() = Some(answer);
             let seen = watch(&session);
 
@@ -2140,9 +1753,9 @@ mod tests {
     fn the_listing_marks_what_the_transport_holds_unconfirmed_on_queued_rows_only() {
         let (session, probe) = probed(InputEncoder::TransportFramed, MidTurnPolicy::TransportOwned);
         for id in ["q1", "q2", "q3"] {
-            session.core.emit(queued(id));
+            session.session.core.emit(queued(id));
         }
-        session.core.emit(OutputEvent::QueuedInput(
+        session.session.core.emit(OutputEvent::QueuedInput(
             QueuedInputEvent::CancelRequested { id: "q3".into() },
         ));
         *probe.unconfirmed.lock().unwrap() = vec!["q2".into(), "q3".into(), "gone".into()];
@@ -2182,7 +1795,7 @@ mod tests {
             (vec![], None),
             "an incarnation without list events — empty list · no as_of_seq"
         );
-        session.core.emit(queued("q1"));
+        session.session.core.emit(queued("q1"));
         let (rows, as_of_seq) = session.list_queued_inputs();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].state, ListedState::Queued);

@@ -1823,7 +1823,7 @@ mod kill_mid_burst {
         std::thread::sleep(Duration::from_millis(300));
 
         // The kill runs on its own thread so a regression fails on the watchdog instead of hanging the
-        // suite. Same two verbs as `AgentSession::kill`.
+        // suite. Same two verbs as `Session::kill`.
         let (done_tx, done_rx) = mpsc::channel();
         let kill_core = core.clone();
         std::thread::spawn(move || {
@@ -2129,7 +2129,7 @@ pub(crate) mod paused_by_a_viewer {
             }
         }
 
-        /// The two verbs of `AgentSession::kill` on a thread of their own, so a hang fails on the caller's guard.
+        /// The two verbs of `Session::kill` on a thread of their own, so a hang fails on the caller's guard.
         fn kill(&self) -> Receiver<()> {
             let (done_tx, done) = mpsc::channel();
             let (transport, core) = (self.transport.clone(), self.core.clone());

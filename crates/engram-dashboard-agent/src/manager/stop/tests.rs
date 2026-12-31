@@ -346,7 +346,7 @@ impl Terminal {
 
     fn stop(&self) -> StopOutcome {
         self.manager
-            .stop_agent(self.session.id, WHEN_WORKING_LEAVE)
+            .stop_agent(self.session.id(), WHEN_WORKING_LEAVE)
             .expect("the agent is live")
     }
 }
@@ -371,7 +371,7 @@ fn terminal_rules() -> [(WorkingRule, &'static str, &'static str); 2] {
 fn a_terminal_that_says_it_works_is_left_alone_until_it_says_it_does_not() {
     for (rule, working, idle) in terminal_rules() {
         let terminal = Terminal::start(rule, &[working, idle]);
-        let id = terminal.session.id;
+        let id = terminal.session.id();
         terminal.comes_to_work(true);
         assert_eq!(terminal.stop(), StopOutcome::Working { epoch: EPOCH });
         assert!(matches!(terminal.session.status(), AgentStatus::Running));

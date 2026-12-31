@@ -1154,7 +1154,7 @@ pub struct SubscribeOutcome {
 
 /// The **incarnation facts** a subscription response carries — a value type, not a session field.
 ///
-/// ★Do not put a field of this type in the session★: the incarnation marker's home is `AgentSession::epoch` alone; a second marker
+/// ★Do not put a field of this type in the session★: the incarnation marker's home is `Session::epoch` alone; a second marker
 ///   diverging would leave unknown which is the incarnation. It is assembled on the spot when the response is built.
 // ADR-0226
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

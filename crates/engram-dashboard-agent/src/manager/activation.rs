@@ -943,11 +943,11 @@ impl AgentManager {
         };
         // ★★A differing marker is **not touched**★★: this cleanup arrives as late as the decision and the incarnation may have been collected and **the next one launched**;
         //   killing by id alone would kill **the healthy successor** and `revoke` would erase its token. ★Match/mismatch only★ (ADR-0163/0164).
-        if session.epoch != incarnation {
+        if session.epoch() != incarnation {
             tracing::info!(
                 agent = %id,
                 expected = incarnation,
-                live = session.epoch,
+                live = session.epoch(),
                 "skipping cleanup of the failed activation — another incarnation stood in between (not killing a live session)"
             );
             return;
@@ -956,7 +956,7 @@ impl AgentManager {
         session.begin_retire();
         // Launch materials are not reclaimed here — the reaper reclaims them after the child ends (the same line as `kill_agent`).
         // TRD S25 §5-2 4 (c2) ④
-        self.control.revoke(id, session.epoch);
+        self.control.revoke(id, session.epoch());
         let _ = session.enter_exiting();
         session.kill(Duration::from_secs(5));
     }

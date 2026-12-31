@@ -56,9 +56,9 @@ impl AgentManager {
                     Err(PtyError::NotFound(_)) => return Ok(StopOutcome::Stopped),
                     found => found?,
                 };
-                if session.epoch != asked {
+                if session.epoch() != asked {
                     return Ok(StopOutcome::Replaced {
-                        epoch: session.epoch,
+                        epoch: session.epoch(),
                     });
                 }
                 session
@@ -66,7 +66,7 @@ impl AgentManager {
         };
         if condition.unless_working && self.is_working(&session) {
             return Ok(StopOutcome::Working {
-                epoch: session.epoch,
+                epoch: session.epoch(),
             });
         }
         self.kill_session(&session);
@@ -85,7 +85,7 @@ impl AgentManager {
     pub(super) fn is_working(&self, session: &AgentSession) -> bool {
         let held = session.holds_work();
         let handshake = session.in_handshake();
-        let Some(turn) = self.turns.get(session.id, session.epoch) else {
+        let Some(turn) = self.turns.get(session.id(), session.epoch()) else {
             return false;
         };
         held || (turn.in_turn && !handshake)

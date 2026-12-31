@@ -414,7 +414,7 @@ impl AgentManager {
             let info = self.agent_info_with(
                 session,
                 profiles
-                    .get(&session.id)
+                    .get(&session.id())
                     .and_then(|p| p.display_name.as_deref()),
             );
             // A corpse (terminal) stays in the map until reaped — split by state, not existence (the ADR-0116 predicate). ★The profile is left in the map★: the corpse's profile must come up as an **asleep**
@@ -613,7 +613,7 @@ impl AgentManager {
     /// The mail delivery verb: one completed message = one turn, for the one incarnation the caller asked about. If the backend requires submit bytes (terminal) they go out
     /// again as a separate write after the body (`AgentSession::submit_input_observed`); keystrokes, where a person types Enter, go through `write_stdin`.
     /// ★Another incarnation gets nothing (`Replaced`)★: it can be starting, and then the text stands in its input box and the Enter answers whatever question is open.
-    /// ★Comparison and write use the same session★: `input_session` clones the `Arc<AgentSession>` and releases the map (ADR-0006), and `AgentSession.epoch` is immutable, so
+    /// ★Comparison and write use the same session★: `input_session` clones the `Arc<AgentSession>` and releases the map (ADR-0006), and `Session::epoch` is immutable, so
     /// text, pause and Enter go to exactly the session that was compared, also when the agent restarts in between.
     /// The address of a letter stays the agent (ADR-0111): the caller queues a refused one again and asks about the new incarnation.
     // ADR-0111
@@ -625,9 +625,9 @@ impl AgentManager {
         data: &[u8],
     ) -> Result<SubmitOutcome, PtyError> {
         let session = self.input_session(agent_id)?;
-        if session.epoch != expected_epoch {
+        if session.epoch() != expected_epoch {
             return Ok(SubmitOutcome::Replaced {
-                epoch: session.epoch,
+                epoch: session.epoch(),
             });
         }
         session
@@ -641,7 +641,7 @@ impl AgentManager {
     // ADR-0590
     pub fn input_ready(&self, agent_id: AgentId, epoch: u32) {
         if let Ok(session) = self.get_session(agent_id) {
-            if session.epoch == epoch {
+            if session.epoch() == epoch {
                 session.input_ready();
             }
         }
@@ -655,7 +655,7 @@ impl AgentManager {
     /// ★★No consumers★★: the only caller was the daemon messaging group broadcast ("only to the incarnation alive at sending"), abolished by ADR-0111 decision 6 — mail is
     /// addressed to the agent. A rule that drops mail for a new incarnation needs that decision reopened (a v2 personal mail option, spec §8).
     /// ★Why it really closes the window (ADR-0006)★: `get_session` clones the `Arc<AgentSession>` and **releases**; comparison and write use **the same Arc** and
-    /// `AgentSession.epoch` is immutable, so `Ok` means "wrote to exactly the session with epoch == expected".
+    /// `Session::epoch` is immutable, so `Ok` means "wrote to exactly the session with epoch == expected".
     /// ★Mismatch = `PtyError::Unsupported` (no dedicated variant)★: the caller only needs "could not be performed **on this target now**, nothing written"; the message carries
     /// requested/current epoch; a new variant would widen every caller's match.
     // ADR-0088
@@ -668,10 +668,10 @@ impl AgentManager {
     ) -> Result<crate::types::WriteOutcome, PtyError> {
         let session = self.get_session(agent_id)?;
         // ★Zero side-effect guarantee★: a mismatch leaves **before** touching the transport, so the caller can settle this `Err` as "not sent" (reparking and skip decisions rely on it).
-        if session.epoch != expected_epoch {
+        if session.epoch() != expected_epoch {
             return Err(PtyError::Unsupported(format!(
                 "epoch mismatch: agent {agent_id} is now at epoch {}, caller required {expected_epoch} — nothing was written",
-                session.epoch
+                session.epoch()
             )));
         }
         session.write_input_observed(data)
@@ -686,12 +686,12 @@ impl AgentManager {
         let (rows, as_of_seq) = session.list_queued_inputs();
         let stopped_after_error = self
             .turns
-            .get(agent_id, session.epoch)
+            .get(agent_id, session.epoch())
             .is_some_and(|observed| observed.last_end_failed);
         Ok(QueuedListing {
             rows,
             as_of_seq,
-            epoch: session.epoch,
+            epoch: session.epoch(),
             stopped_after_error,
         })
     }
@@ -721,7 +721,7 @@ impl AgentManager {
         self.sessions
             .write()
             .expect("sessions poisoned")
-            .insert(session.id, session);
+            .insert(session.id(), session);
     }
 
     /// ★Harness only★ — the pair of `insert_test_session`: builds an `OutputCore` **connected to this manager's notification path and turn observation table** (spawn_session's wiring).
@@ -772,11 +772,11 @@ impl AgentManager {
 
     /// Ends this one incarnation, in the order of ADR-0001.
     fn kill_session(&self, session: &AgentSession) {
-        let agent_id = session.id;
+        let agent_id = session.id();
         // ★The retreat notice is the first step — before the permission revoke · intent · `Exiting` · `session.kill`★: it narrows the window where the link's background work overlaps the termination. It collects no
         //   resources, so the ADR-0001 causality is unchanged; the roster lock was released by `get_session` (ADR-0006).
         session.begin_retire();
-        let epoch = session.epoch;
+        let epoch = session.epoch();
 
         // 0. ★Discard the control channel token immediately — **before** the blocking kill (FIX 4)★: after `session.kill` (up to a 5s join) the dying agent's token would stay valid for that window
         //    and it could issue commands (TOCTOU). No lock held (registry is a leaf lock, §10 · ADR-0006); revoke is idempotent, so overlap with the reaper's terminal revoke is harmless (backstop).
@@ -826,7 +826,7 @@ impl AgentManager {
             .read()
             .expect("sessions poisoned")
             .get(&agent_id)
-            .map(|s| s.epoch)
+            .map(|s| s.epoch())
     }
 
     pub fn shutdown_all(&self) {
@@ -888,16 +888,16 @@ impl AgentManager {
     ///   name derives from **the same value** (session.cwd).
     // ADR-0101
     fn resolve_canonical_name(&self, session: &Arc<AgentSession>) -> String {
-        let cwd = session.cwd.to_string_lossy();
+        let cwd = session.cwd().to_string_lossy();
         // get() takes the profiles lock, clones and releases — this function is called without the sessions lock held, so the two are never held together (§10 lock order).
-        let display_name = self.profiles.get(session.id).and_then(|p| p.display_name);
-        crate::name::canonical_name_or_id_fallback(display_name.as_deref(), &cwd, session.id)
+        let display_name = self.profiles.get(session.id()).and_then(|p| p.display_name);
+        crate::name::canonical_name_or_id_fallback(display_name.as_deref(), &cwd, session.id())
     }
 
     /// Called only without holding the sessions lock.
     fn agent_info(&self, session: &Arc<AgentSession>) -> AgentInfo {
         // get() takes the profiles lock, clones and releases — called without the sessions lock held, so the two are never held together (§10 lock order).
-        let display_name = self.profiles.get(session.id).and_then(|p| p.display_name);
+        let display_name = self.profiles.get(session.id()).and_then(|p| p.display_name);
         self.agent_info_with(session, display_name.as_deref())
     }
 
@@ -908,16 +908,16 @@ impl AgentManager {
         session: &Arc<AgentSession>,
         display_name: Option<&str>,
     ) -> AgentInfo {
-        let cwd = session.cwd.to_string_lossy().to_string();
-        let name = crate::name::canonical_name_or_id_fallback(display_name, &cwd, session.id);
+        let cwd = session.cwd().to_string_lossy().to_string();
+        let name = crate::name::canonical_name_or_id_fallback(display_name, &cwd, session.id());
         AgentInfo {
-            id: session.id,
+            id: session.id(),
             name,
             cwd,
             status: session.status(),
-            cols: session.cols.load(Ordering::Relaxed),
-            rows: session.rows.load(Ordering::Relaxed),
-            epoch: session.epoch,
+            cols: session.cols(),
+            rows: session.rows(),
+            epoch: session.epoch(),
             capabilities: session.capabilities(),
             // Drawn from the same session Arc — so consumers do not have to ask back later (that field's doc).
             reads_messages: session.reads_messages(),

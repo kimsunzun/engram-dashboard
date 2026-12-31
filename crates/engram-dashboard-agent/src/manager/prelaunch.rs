@@ -2673,7 +2673,7 @@ mod tests {
         assert_in_order(
             &reap,
             &[
-                "Some(s)ifs.epoch==msg.epoch=>sessions.remove(&msg.id),",
+                "Some(s)ifs.epoch()==msg.epoch=>sessions.remove(&msg.id),",
                 "letlease=removed.take_launch_lease();",
                 "drop(removed);",
                 "self.control.revoke(msg.id,msg.epoch);",

@@ -2,7 +2,7 @@
 //!   (emit/finish/subscribe/...) out of transport · session.
 //!
 //! Output fanout · terminal transitions · subscription are identical for PTY and API regardless of transport kind: a transport only
-//!   produces bytes/events and hands them to `emit`/`finish`; manager/AgentSession query via subscribe/status/snapshot.
+//!   produces bytes/events and hands them to `emit`/`finish`; manager/`Session` query via subscribe/status/snapshot.
 //!
 //! tauri import 0. The S9 drain/session lock discipline and invariants are preserved literally.
 
@@ -39,7 +39,7 @@ type OnTerminalHook = Box<dyn Fn(TerminalReason) + Send + Sync>;
 // ADR-0172
 pub(crate) const DIAGNOSTIC_CAP_BYTES: usize = 8 * 1024;
 
-/// An agent's output-side core state. An independent Mutex per field (same as the split motive in the session.rs module comment):
+/// An agent's output-side core state. An independent Mutex per field (same as the split motive in the session module's head comment):
 /// while emit holds only the replay/subscribers lock briefly, it can run in parallel with other paths (status, etc.) without deadlock.
 pub struct OutputCore {
     // ── Immutable (no change after creation) ──────────────────
@@ -921,7 +921,7 @@ impl OutputCore {
         self.remove_subscribers(&[sink_id]);
     }
 
-    /// Notes that everything put out from now on is written at this size. The one caller is the session (`AgentSession::new` · `resize`); it
+    /// Notes that everything put out from now on is written at this size. The one caller is the session (`Session::new` · `resize`); it
     ///   decides which agents have a size.
     // ADR-0567
     pub(crate) fn record_pty_size(&self, cols: u16, rows: u16) {
