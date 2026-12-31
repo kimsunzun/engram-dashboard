@@ -565,6 +565,21 @@ describe('its place', () => {
       expect(standsAt()).toEqual(at(804, 120))
     })
 
+    // Until the shell's first word the zoom counts as 100 %, so the scale taken then is wrong.
+    it('it waits for the right scale in a window that starts zoomed and is zoomed at once', async () => {
+      layOut(WINDOW_WIDTH, 150)
+      render(<ZoomPercent />)
+      zoomTo(150)
+      zoomTo(175)
+      await show()
+      wait(499)
+      await someFrames()
+      expect(region().childElementCount).toBe(0)
+      wait(1)
+      await someFrames()
+      expect(standsAt()).toEqual(at(804, 90))
+    })
+
     it('typing closes it, and it does not come up after that', async () => {
       render(<ZoomPercent />)
       const widened = report()
