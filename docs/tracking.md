@@ -340,7 +340,7 @@ Full text before the simplification (investigation records · reverted attempts 
 
 ### T-192. A first large delivery to a fresh pipe agent can pass the input flush budget
 - **Status:** Suspected · recorded 2026-12-08 from the S57 diagnosis of T-188 (code reading only).
-- `INPUT_FLUSH_BUDGET` (5 s, `crates/engram-dashboard-agent/src/session.rs`) starts at submit. A message larger than the pipe buffer, sent right after a pipe-mode agent starts on a loaded machine, may not drain in 5 s: the caller gets an error while the bytes still go out later, so a retry could deliver twice (known residual noted at `session.rs` near the budget). Terminal-mode agents are less exposed (the console host reads input eagerly).
+- `INPUT_FLUSH_BUDGET` (5 s, `crates/engram-dashboard-agent/src/session/agent.rs`) starts at submit. A message larger than the pipe buffer, sent right after a pipe-mode agent starts on a loaded machine, may not drain in 5 s: the caller gets an error while the bytes still go out later, so a retry could deliver twice (known residual noted at `session/agent.rs` near the budget). Terminal-mode agents are less exposed (the console host reads input eagerly).
 - Options when it matters: measure from when the receiver is ready, or change the budget — a product decision; the trade-off comments sit next to the constant.
 
 ### T-191. A refused resume of terminal-mode claude may be reported as success
