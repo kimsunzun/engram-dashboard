@@ -123,8 +123,9 @@ const APP_SHOTS = {
 
 const heights = async () => {
   const HEIGHT = PANEL + '.scrollHeight'
-  // Without the line of a block, which is the one exception, and the border between it and the next row.
-  const REST = '(() => { const line = ' + T('pc-state-line') + '; return ' + HEIGHT + ' - (line ? line.offsetHeight + 1 : 0) })()'
+  // Without the line of a block, which is the one exception, and the border between it and the next row; and without the lines under a list that a
+  //   person's press brings (the switch or every method off), each with the 9 px above it.
+  const REST = '(() => { const line = ' + T('pc-state-line') + '; const said = [' + T('pc-knocks-why') + ', ' + T('pc-others-why') + '].filter(Boolean); return ' + HEIGHT + ' - (line ? line.offsetHeight + 1 : 0) - said.reduce((sum, e) => sum + e.offsetHeight + 9, 0) })()'
   const ROWS = '(() => { const ids = a => [...document.querySelectorAll("[" + a + "]")].map(e => e.getAttribute(a)), p = __shots.peer, same = (a, rows) => String(ids(a)) === String(rows.map(r => r.id));'
     + ' const knocks = ["pc", "phone"].flatMap(k => p.knocks.filter(r => r.kind === k)), nearby = ids("data-nearby");'
     + ' return { shown: JSON.stringify(["data-pc", "data-phone", "data-knock", "data-nearby"].map(ids)), listed: same("data-pc", p.pcs) && same("data-phone", p.phones) && same("data-knock", knocks) && (nearby.length === 0 || same("data-nearby", p.nearby)) } })()'

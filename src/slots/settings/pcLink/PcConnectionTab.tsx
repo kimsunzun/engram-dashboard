@@ -3,8 +3,8 @@
 //   (what blocks the page, Name, ID, the new-ID-key action), Other PCs, PCs nearby, Phones and Connection methods.
 // ★A text that changes by itself leaves the page as long as it is★ (ADR-0592, ui-rules R56): a place whose words change with a link, the daemon,
 //   another PC or a phone has them all in one cell (`OneCellText`), and a text that only a state brings may not stand in a line of its own — but for the
-//   line that says a block. What a person's press came to may, and an entry that comes or goes (a PC or phone that asks, a PC nearby) makes the page
-//   longer or shorter. `docs/process/S100-pc-connection-page/capture-harness` measures it.
+//   line that says a block. What a person's press came to may (so does the line under a list that says why it is off), and an entry that comes
+//   or goes (a PC or phone that asks, a PC nearby) makes the page longer or shorter. `docs/process/S100-pc-connection-page/capture-harness` measures it.
 // ★While "Connect with other PCs" is off★ (ADR-0586 decision 5) Other PCs and PCs nearby are off, with one line each that says so, and the connection
 //   methods unless phones may connect — but for a method whose value has to be corrected before the switch goes on: typed and
 //   not landed, or stored and named by the switch's last refusal.
@@ -923,13 +923,8 @@ function MethodsSection({ network, controls, switchOff }: { network: PeerStateNe
         {...row('relay')}
         control={methods.relay}
         name={t('pcLink.methodRelay')}
-        description={
-          <>
-            <div>{t('pcLink.descRelay')}</div>
-            {/* ui-rules R31: nothing tells whether another device is on another network. */}
-            <div>{t('pcLink.relayNeeded')}</div>
-          </>
-        }
+        // Always there: nothing tells whether another device is on another network (ui-rules R31).
+        description={t('pcLink.descRelay')}
       >
         <ServerField control={methods.relay} field="relay" testId="pc-relay-value" />
       </MethodRow>

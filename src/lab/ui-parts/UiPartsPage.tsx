@@ -168,7 +168,7 @@ function Settings() {
           />
           <SettingsRow
             name="Relay server"
-            description="Connects PCs on other networks. Its operator can see the ID and IP."
+            description="Needed when the other PC or phone is on another network."
             error="Engram did not answer in time."
             control={ids => <Switch checked={false} onChange={nothing} aria-labelledby={ids.nameId} />}
           >

@@ -43,7 +43,7 @@ export function OtherPcsSection({
   const copied = useCopyResult('pcLink')
   const blocked = useBlocked()
   const here = readFrom === undefined
-  const why = blocked ? null : switchOff ? 'off' : notLinking(state) === 'noMethod' ? 'noMethod' : null
+  const why = blocked ? null : switchOff ? t('pcLink.othersOff') : notLinking(state) === 'noMethod' ? t('pcLink.othersNoMethod') : null
   const copyFailed = copied.result === 'failed' && <CopyFailed />
   return (
     <SettingsGroup
@@ -59,13 +59,8 @@ export function OtherPcsSection({
       }
       note={
         <>
-          {here && state.pcs.length > 0 && (
-            <OneCellText
-              testId="pc-others-why"
-              texts={{ none: '', off: t('pcLink.othersOff'), noMethod: t('pcLink.othersNoMethod'), copyFailed: copyFailed || t('pcLink.copyFailed') }}
-              shown={copyFailed ? 'copyFailed' : (why ?? 'none')}
-            />
-          )}
+          {/* Only while it says something: a person's press brings it, and a place kept for it would be a gap (ui-rules R56). */}
+          {here && state.pcs.length > 0 && (copyFailed || why) && <div data-testid="pc-others-why">{copyFailed || why}</div>}
           <div data-testid="pc-others-line">
             {!here && copyFailed ? copyFailed : <RemovalNotice what={PC_REMOVAL} line={line} forget={() => setLine(undefined)} />}
           </div>

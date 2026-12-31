@@ -7,7 +7,6 @@ import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import { Button } from '../../../components/ui/Button'
 import { useDaemonWait } from '../../../components/ui/daemonWait'
-import { OneCellText } from '../../../components/ui/OneCellText'
 import { SendButton } from '../../../components/ui/SendButton'
 import { SettingsGroup, SettingsRow } from '../../../components/ui/SettingsParts'
 import { t } from '../../../i18n'
@@ -30,8 +29,8 @@ const kindOf = (knock: Knock): AskingKind => (knock.kind === 'phone' ? 'phone' :
 /**
  * PCs or phones asking to connect — a section for each (ui-rules R31, R35), shown while it lists a row, holds its line or holds the focus: an
  * ignored row goes with the push, often before the answer brings the line, and the focus it held is handed to the section's heading, so the
- * section stays until the focus leaves it. The page is longer by its rows (ui-rules R56), never by the line that says why no PC can be added: that
- * one's place is there with the rows.
+ * section stays until the focus leaves it. The line that says why no PC can be added is there only while the switch is off: a person turns that, so
+ * it may move the page (ui-rules R56), and a place kept for it would be a gap under this list only.
  */
 export function KnocksSection({
   kind,
@@ -106,9 +105,7 @@ export function KnocksSection({
     }
   })
   if (rows.length === 0 && notice === undefined && !holdsFocus) return null
-  const why = kind === 'pc' && rows.length > 0 && (
-    <OneCellText testId="pc-knocks-why" texts={{ none: '', off: t('pcLink.knocksOff') }} shown={switchOff && !blocked ? 'off' : 'none'} />
-  )
+  const why = kind === 'pc' && rows.length > 0 && switchOff && !blocked && <div data-testid="pc-knocks-why">{t('pcLink.knocksOff')}</div>
   return (
     <SettingsGroup
       title={t(words.title)}

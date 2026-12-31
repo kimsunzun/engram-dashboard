@@ -82,7 +82,8 @@ describe('what is off', () => {
     expect([text('pc-others-why'), text('pc-nearby-none'), text('pc-methods-note')]).toEqual([en.pcLink.othersOff, en.pcLink.nearbySwitchOff, note])
     push(on({ phone_access }))
     expect(offOf(['pc-add', 'pc-nearby-add', ...METHODS])).toEqual([])
-    expect([text('pc-others-why'), text('pc-methods-note')]).toEqual(['', en.pcLink.methodsNote])
+    // No empty place is left under the list (ui-rules R56).
+    expect([screen.queryByTestId('pc-others-why'), text('pc-methods-note')]).toEqual([null, en.pcLink.methodsNote])
   })
 
   it('it follows the switch at the press, and is back when the daemon refuses', async () => {
@@ -129,13 +130,12 @@ describe('what is off', () => {
     expect(text('pc-knocks-why')).toBe(en.pcLink.knocksOff)
     push(on())
     expect(offOf(['pc-knock-add'])).toEqual([])
-    // The place of the line stays (ui-rules R56).
-    expect(text('pc-knocks-why')).toBe('')
+    expect(screen.queryByTestId('pc-knocks-why')).toBeNull()
   })
 
   it('a block says it once for the whole page: none of these lines', async () => {
     await mount(page({ state: 'list_changed_outside' }))
-    expect([text('pc-others-why'), text('pc-nearby-none'), text('pc-methods-note')]).toEqual(['', en.pcLink.nearbyBlocked, ''])
+    expect([screen.queryByTestId('pc-others-why'), text('pc-nearby-none'), text('pc-methods-note')]).toEqual([null, en.pcLink.nearbyBlocked, ''])
   })
 })
 
@@ -263,13 +263,13 @@ describe('a nearby PC that goes with the focus on its [Add]', () => {
 
 describe('the line under Other PCs', () => {
   const NO_METHOD = { lan: false, relay_on: false, direct: false, lookup_on: false }
-  it.each<[string, PeerState, string]>([
+  it.each<[string, PeerState, string | undefined]>([
     ['every method off', on({ endpoint: 'off' }, NO_METHOD), en.pcLink.othersNoMethod],
-    ['an endpoint error, which the switch says', on({ endpoint: 'error', endpoint_error: 'bind failed' }), ''],
-    ['the endpoint off for a moment', on({ endpoint: 'off' }), ''],
+    ['an endpoint error, which the switch says', on({ endpoint: 'error', endpoint_error: 'bind failed' }), undefined],
+    ['the endpoint off for a moment', on({ endpoint: 'off' }), undefined],
   ])('with the switch on, %s', async (_name, s, line) => {
     await mount(s)
-    expect(text('pc-others-why')).toBe(line)
+    expect(screen.queryByTestId('pc-others-why')?.textContent).toBe(line)
   })
 
   it('is there only while a PC is listed', async () => {

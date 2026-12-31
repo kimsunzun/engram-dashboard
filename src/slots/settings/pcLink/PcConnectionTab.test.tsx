@@ -866,7 +866,7 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
     const group = screen.getByRole('region', { name: t('pcLink.methods') })
     for (const [id, name, desc] of [
       ['lan', 'methodLan', t('pcLink.descLan')],
-      ['relay', 'methodRelay', t('pcLink.descRelay') + t('pcLink.relayNeeded')],
+      ['relay', 'methodRelay', t('pcLink.descRelay')],
       ['direct', 'methodDirect', t('pcLink.descDirect')],
       ['lookup', 'methodLookup', t('pcLink.descLookup') + t('pcLink.descLookupExposes')],
     ] as const) {
@@ -1448,7 +1448,7 @@ describe('other PCs', () => {
   it('that another network needs the relay server stands in its row, whatever a PC does', async () => {
     await mount(state({ pcs: [pc('offline')] }))
     const relayRow = document.querySelector('[data-method="relay"]') as HTMLElement
-    expect(within(relayRow).getByText(t('pcLink.relayNeeded'))).toBeTruthy()
+    expect(within(relayRow).getByText(t('pcLink.descRelay'))).toBeTruthy()
     expect(visibleText(document.querySelector(`[data-pc="${PC_ID}"]`)!)).toBe(`office${t('pcLink.stateDisconnected')}`)
   })
 
@@ -1513,11 +1513,11 @@ describe('other PCs', () => {
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
     try {
       await mount(state({ pcs: [pc('online')] }))
-      const line = () => screen.getByTestId('pc-others-why').textContent
+      const line = () => screen.queryByTestId('pc-others-why')?.textContent
       await rowAction('copy-id')
       expect(line()).toBe(t('pcLink.copyFailed'))
       await rowAction('copy-id')
-      expect(line()).toBe('')
+      expect(line()).toBeUndefined()
       const mine = within(screen.getByTestId('pc-this'))
       await click(mine.getByRole('button', { name: t('peers.copy') }))
       expect(mine.getByRole('alert')).toBeTruthy()
@@ -1542,7 +1542,7 @@ describe('other PCs', () => {
       await click(copy)
       expect([screen.getByTestId('pc-others-why').textContent, mine.queryByRole('alert')?.textContent]).toEqual([t('pcLink.copyFailed'), t('peers.copyFailed')])
       await advance(1500)
-      expect([screen.getByTestId('pc-others-why').textContent, mine.queryByRole('alert')]).toEqual(['', null])
+      expect([screen.queryByTestId('pc-others-why'), mine.queryByRole('alert')]).toEqual([null, null])
       await click(copy)
       expect(copy.textContent).toBe(t('peers.copied'))
       await advance(1500)
