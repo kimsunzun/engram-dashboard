@@ -645,3 +645,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0598](0598-a-switch-or-choice-of-the-settings-that-could-not-be-saved.md) | A switch or choice of the settings that could not be saved is said in the notice band for 15 s, not under its row | Accepted |
 | [0601](0601-the-zoom-box-takes-its-place-when-it-comes-up-and-keeps-it.md) | The zoom box takes its place when it comes up and keeps it on the screen until it goes, also over a notice band | Accepted |
 | [0602](0602-a-pane-shows-its-scroll-bar-only-while-it-scrolls-a-box-cut.md) | A pane shows its scroll bar only while it scrolls, a box cut to a height keeps it in view | Accepted |
+| [0603](0603-a-plain-terminal-is-a-thing-opened-in-a-slot-not-an-agent.md) | A plain terminal is a thing opened in a slot, not an agent, and only a close or its own exit ends it | Accepted |
