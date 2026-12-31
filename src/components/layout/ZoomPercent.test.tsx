@@ -44,8 +44,16 @@ const zoomTo = (value: number) =>
     layOut(WINDOW_WIDTH)
     frameListeners.forEach(l => l())
   })
-/** The page of a window that wide, laid out at the zoom it has. */
-const layOut = (width: number) => vi.stubGlobal('innerWidth', (width * 100) / percent)
+/** The screen's: device px per window px. */
+const SCALE = 1.25
+/** The zoom the page is laid out at. The shell's word of it can come before or after. */
+let pageZoom = 100
+/** The page of a window that wide is laid out at `zoom`. */
+const layOut = (width: number, zoom = percent, scale = SCALE) => {
+  pageZoom = zoom
+  vi.stubGlobal('innerWidth', (width * 100) / zoom)
+  vi.stubGlobal('devicePixelRatio', (scale * zoom) / 100)
+}
 const defaultTo = (value: string) =>
   act(() => {
     defaultZoom = value
@@ -60,14 +68,24 @@ const off = (name: string) => button(name).getAttribute('aria-disabled') === 'tr
 // Not the fake clock's: that would take 16 ms a frame off the time the box shows.
 const frames = new Map<number, () => void>()
 let lastFrame = 0
-const nextFrame = () =>
-  act(async () => {
-    const due = [...frames.values()]
-    frames.clear()
-    due.forEach(run => run())
-  })
+/** Runs what waits for the next frame, up to where the browser paints it: what React would draw later is not drawn, as it is with `act`. */
+const paint = () => {
+  const due = [...frames.values()]
+  frames.clear()
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false)
+  due.forEach(run => run())
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+}
+const nextFrame = async () => {
+  paint()
+  await act(async () => {})
+}
+/** More than the box needs to take a place. */
+const someFrames = async () => {
+  for (let i = 0; i < 4; i++) await nextFrame()
+}
 /** A person's zoom: the box is asked for, and is not up yet. */
-const ask = () => act(async () => useZoomPercentStore.getState().show())
+const ask = () => act(async () => useZoomPercentStore.getState().show(SCALE))
 const show = async () => {
   await ask()
   await nextFrame()
@@ -285,14 +303,15 @@ describe("it is in nobody's way", () => {
 })
 
 describe('its place', () => {
-  /** The box's place now, its lengths in window px. */
+  /** The box as it is drawn on the page as that is laid out: its place and its width, in window px. */
   const standsAt = () => {
     const { results } = vi.mocked(zoomBoxPlace).mock
     const place = results[results.length - 1].value as Record<string, string>
-    const inWindowPx = (value: string) => value.replace(/([\d.]+)px/g, (_, n: string) => `${Math.round(Number(n) * percent) / 100}px`)
-    return Object.fromEntries(Object.entries(place).map(([side, value]) => [side, inWindowPx(value)]))
+    const inWindowPx = (value: string) => value.replace(/([\d.]+)px/g, (_, n: string) => `${Math.round(Number(n) * pageZoom) / 100}px`)
+    const { width, zoom } = (region().firstElementChild!.firstElementChild as HTMLElement).style
+    return { top: inWindowPx(place.top), left: inWindowPx(place.left), width: Math.round(parseFloat(width) * Number(zoom) * pageZoom) / 100 }
   }
-  const at = (left: number, top: number) => ({ top: `clamp(0px, ${top}px, 100vh - 42px)`, left: `clamp(0px, ${left}px, 100vw - 176px)` })
+  const at = (left: number, top: number) => ({ top: `clamp(0px, ${top}px, 100vh - 42px)`, left: `clamp(0px, ${left}px, 100vw - 176px)`, width: 176 })
   const hide = () => act(() => useZoomPercentStore.getState().hide())
   /** The shell moves the window there; the page gets no event for it. */
   const moveWindow = (x: number, y: number) => {
@@ -311,9 +330,6 @@ describe('its place', () => {
       zoomTo(step)
       await show()
       expect(standsAt(), `${step}%`).toEqual(at(804, 20 + (40 * step) / 100))
-      const frame = place().firstElementChild as HTMLElement
-      expect(frame.style.width).toBe('176px')
-      expect(Number(frame.style.zoom) * (step / 100)).toBeCloseTo(1)
       hide()
     }
   })
@@ -334,7 +350,7 @@ describe('its place', () => {
       endAt(bottom)
       fireEvent(window, new Event('resize'))
       zoomTo(percent + 25)
-      await nextFrame()
+      await someFrames()
       expect(standsAt(), `bands down to ${bottom}`).toEqual(at(804, 60))
     }
   })
@@ -350,7 +366,7 @@ describe('its place', () => {
       await zoomFurther()
       zoomTo(step)
       fireEvent(window, new Event('resize'))
-      await nextFrame()
+      await someFrames()
       expect(standsAt(), `${step}%`).toEqual(at(804, 60))
     }
   })
@@ -358,15 +374,56 @@ describe('its place', () => {
   it('stays where it came up when the pointer comes and leaves, also with a zoom after each', async () => {
     render(<ZoomPercent />)
     await show()
+    // The window has moved meanwhile: a place taken now would be another one.
+    moveWindow(900, 200)
+    const there = at(904, 160)
     fireEvent.pointerEnter(place())
-    expect(standsAt()).toEqual(at(804, 60))
+    await someFrames()
+    expect(standsAt()).toEqual(there)
     zoomTo(200)
-    expect(standsAt()).toEqual(at(804, 60))
+    await someFrames()
+    expect(standsAt()).toEqual(there)
     fireEvent.pointerLeave(place())
-    expect(standsAt()).toEqual(at(804, 60))
+    await someFrames()
+    expect(standsAt()).toEqual(there)
     zoomTo(400)
     await ask()
-    expect(standsAt()).toEqual(at(804, 60))
+    await someFrames()
+    expect(standsAt()).toEqual(there)
+  })
+
+  // Neither comes at the same time as the other, and each frame between them is painted.
+  it.each([
+    ['the page is laid out at the new zoom before the shell tells it', true],
+    ['the shell tells the new zoom before the page is laid out at it', false],
+  ])('no frame shows it at another place or in another size: %s', async (_name, pageFirst) => {
+    render(<ZoomPercent />)
+    zoomTo(110)
+    await show()
+    for (const step of [100, 90, 110, 500, 25]) {
+      const before = percent
+      if (pageFirst) layOut(WINDOW_WIDTH, step)
+      else {
+        zoomTo(step)
+        layOut(WINDOW_WIDTH, before)
+      }
+      paint()
+      expect(standsAt(), `${step}%, one of the two`).toEqual(at(804, 64))
+      expect(label()).toBe(`${pageFirst ? before : step}%`)
+      zoomTo(step)
+      paint()
+      expect(standsAt(), `${step}%, both`).toEqual(at(804, 64))
+      expect(label()).toBe(`${step}%`)
+    }
+  })
+
+  it('has its size again soon after the window came to a screen of another scale', async () => {
+    render(<ZoomPercent />)
+    zoomTo(150)
+    await show()
+    layOut(WINDOW_WIDTH, 150, 2)
+    for (let i = 0; i < 12; i++) await nextFrame()
+    expect(standsAt()).toEqual(at(804, 80))
   })
 
   // An ordinary window at the right edge of the screen moves left as it widens; a settings window at the lower edge moves up as it grows.
@@ -400,7 +457,7 @@ describe('its place', () => {
       zoomTo(200)
       const widened = report()
       await ask()
-      await nextFrame()
+      await someFrames()
       expect(region().childElementCount).toBe(0)
       widen()
       await widened()
@@ -414,13 +471,22 @@ describe('its place', () => {
       await ask()
       zoomTo(200)
       const widened = report()
-      await nextFrame()
-      await nextFrame()
+      await someFrames()
       expect(region().childElementCount).toBe(0)
       widen()
       await widened()
       await nextFrame()
       expect(standsAt()).toEqual(at(904, 100))
+    })
+
+    it('it stands right also when the page is laid out at the new zoom and the shell has not told it yet', async () => {
+      render(<ZoomPercent />)
+      layOut(WINDOW_WIDTH, 200)
+      await show()
+      expect(standsAt()).toEqual(at(804, 100))
+      zoomTo(200)
+      await someFrames()
+      expect(standsAt()).toEqual(at(804, 100))
     })
 
     it('typing closes it, and it does not come up after that', async () => {

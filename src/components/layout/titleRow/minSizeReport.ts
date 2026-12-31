@@ -14,7 +14,7 @@ export interface MinWindowSize {
   height: number
 }
 
-// Cap on how long the first-screen notice waits for the report — shorter than the shell's show deadline (1500 ms). A normal answer takes a few ms; it waits through one retry after a first failure (150 ms — `retryAsync` default). Beyond it the first screen is announced and the report finishes in the background (the window may widen after it shows — the look TRD T1 accepted).
+// Cap on how long the first-screen notice, and the zoom box each time it comes up (`ZoomPercent.tsx`), waits for the report — shorter than the shell's show deadline (1500 ms). A normal answer takes a few ms; it waits through one retry after a first failure (150 ms — `retryAsync` default). Beyond it the first screen is announced and the report finishes in the background (the window may widen after it shows — the look TRD T1 accepted).
 export const MIN_SIZE_WAIT_CAP_MS = 300
 
 // Cap on how long one attempt waits for an answer — beyond it the attempt counts as failed and is retried (a newer value, if taken, is sent instead). Normally a few ms, so this only reclaims the report line from a stuck response; too short and a slow response sends the same value twice.

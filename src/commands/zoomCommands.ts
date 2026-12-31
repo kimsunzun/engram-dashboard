@@ -7,6 +7,7 @@ import { invoke } from '@tauri-apps/api/core'
 
 import type { WindowZoom } from '../../src-tauri/bindings/WindowZoom'
 import type { ZoomStep } from '../../src-tauri/bindings/ZoomStep'
+import { windowZoom } from '../components/layout/dock/windowFrame'
 import { t } from '../i18n'
 import { AREA } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
@@ -23,9 +24,10 @@ function registerZoom(id: string, title: () => string, step: ZoomStep, keys: rea
     oncePerPress: true,
     help: { summary: `${summary} Reply = percent, the zoom of the window now, default_percent = the default zoom, and changed: false when it had that zoom already.`, effect: 'write', args: {} },
     run: async (_args, context) => {
+      const scale = window.devicePixelRatio / windowZoom()
       const zoom = await tagShellRejection(id, invoke<WindowZoom>('zoom_window', { step }))
       // ADR-0589: only a person's own change brings the box up.
-      if (zoom.changed && context?.human) useZoomPercentStore.getState().show()
+      if (zoom.changed && context?.human) useZoomPercentStore.getState().show(scale)
       return zoom
     },
   })

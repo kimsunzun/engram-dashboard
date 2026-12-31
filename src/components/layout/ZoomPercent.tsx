@@ -1,9 +1,11 @@
 // The box after a person's zoom, "120%" [-] [+] [Reset], for a moment at the window's top right, under the title row. Once per window (`App`).
 // - ★It is in nobody's way★: it takes no focus, not from a press on it either, and is no popup of the keymap, so a terminal goes on getting the keys, Esc
 //   too. A press beside it and typing close it and go where they were meant for.
-// - ★From when it comes up until it goes it keeps its place on the screen and its size in window px★ (`held`), so [+] is under the pointer for the next press:
+// - ★From when it comes up until it goes it keeps its place on the screen and its size in window px★, so [+] is under the pointer for the next press:
 //   no zoom, no notice, no pointer and no move of the window by the shell takes it along. It may lie over the ✕ of a notice: it goes by itself.
-// - ★Its number is the zoom the window has★, whoever changed it, and each change starts its time again; only a person's own change brings it up.
+// - ★Its place and size follow the page's own layout, its number the shell★: a page laid out at a new zoom is painted before or after `window:frame` tells the zoom, so
+//   what is drawn takes the zoom from `devicePixelRatio`, in the same frame. The number is the zoom the window has, whoever changed it, and each change starts its
+//   time again; only a person's own change brings it up.
 // ADR-0589
 // ADR-0595
 // ADR-0596
@@ -11,6 +13,7 @@
 
 import { Minus, Plus } from 'lucide-react'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { flushSync } from 'react-dom'
 
 import { settingsClient } from '../../api/settingsClient'
 import { fireAndForget } from '../../commands/dispatch'
@@ -42,21 +45,18 @@ export function ZoomPercent() {
   )
 }
 
-/** Where this window stands on the screen. Window px at every zoom (measured, ADR-0578). */
-const windowOrigin = (): { x: number; y: number } => ({ x: window.screenX, y: window.screenY })
+/** So long are `devicePixelRatio` and `windowZoom` still before they count as told of the same zoom. */
+const STILL_FRAMES = 10
 
-function Box({ shown }: { shown: object }) {
+function Box({ shown }: { shown: { scale: number } }) {
   const hide = useZoomPercentStore(s => s.hide)
   const box = useRef<HTMLDivElement>(null)
-  const zoom = useSyncExternalStore(windowFrame.subscribe, windowZoom)
+  const percent = Math.round(useSyncExternalStore(windowFrame.subscribe, windowZoom) * 100)
   const defaultZoom = useSyncExternalStore(settingsClient.subscribe, () => settingsClient.get('zoom.default') ?? '100')
-  // Its place on the screen, in window px. `null` = not up yet: the zoom that brings it up is under way.
-  // ADR-0601
-  const [held, setHeld] = useState<{ x: number; y: number } | null>(null)
-  const [origin, setOrigin] = useState(windowOrigin)
+  // Where it is drawn now, in window px from the window's top left, and the zoom the page is laid out at. `null` = not up yet: the zoom that brings it up is under way.
+  const [drawn, setDrawn] = useState<{ left: number; top: number; zoom: number } | null>(null)
   const [pointed, setPointed] = useState(false)
   const [time, setTime] = useState(SHOWN_MS)
-  const percent = Math.round(zoom * 100)
 
   useEffect(() => {
     if (pointed) return
@@ -64,21 +64,37 @@ function Box({ shown }: { shown: object }) {
     return () => clearTimeout(timer)
   }, [shown, percent, pointed, time, hide])
 
+  // ADR-0601
   useEffect(() => {
     let frame = 0
     let gone = false
-    // The page is not told of a move of its window. A larger zoom raises the window's minimum size (`minSizeReport.ts`): the shell widens the window, and at an edge of
-    //   the screen moves it too, a settings window also upwards (`fit_min_width`, `fit_settings_min` of `landing.rs`); it moves first and sizes after (`move_steps`),
-    //   so no event says that the new place can be read. Hence each frame, a few seconds: whenever the move comes, the next frame has it.
-    const follow = (): void => {
-      const now = windowOrigin()
-      setOrigin(before => (before.x === now.x && before.y === now.y ? before : now))
-      frame = requestAnimationFrame(follow)
-    }
+    // Later changes keep the first one's: they come while the page may still be on its way to the zoom before.
+    let { scale } = shown
     const comeUp = (): void => {
       const { top, right } = belowTitleRow()
-      const { x, y } = windowOrigin()
-      setHeld({ x: x + right * windowZoom() - ZOOM_BOX_EDGE - ZOOM_BOX.width, y: y + top * windowZoom() + ZOOM_BOX_EDGE })
+      const zoomThen = window.devicePixelRatio / scale
+      // On the screen. `screenX` and `screenY` are window px at every zoom (measured, ADR-0578).
+      const x = window.screenX + right * zoomThen - ZOOM_BOX_EDGE - ZOOM_BOX.width
+      const y = window.screenY + top * zoomThen + ZOOM_BOX_EDGE
+      let ratio = 0
+      let told = 0
+      let still = 0
+      let last = { left: 0, top: 0, zoom: 0 }
+      // Each frame, a few seconds, for no event comes in time:
+      // - a new zoom has to be met before the first frame at it is painted, hence `flushSync` too;
+      // - the page is not told of a move of its window. A larger zoom raises the window's minimum size (`minSizeReport.ts`): the shell widens the window, and at an edge
+      //   of the screen moves it too, a settings window also upwards (`fit_min_width`, `fit_settings_min` of `landing.rs`); it moves first and sizes after (`move_steps`).
+      const follow = (): void => {
+        still = ratio === window.devicePixelRatio && told === windowZoom() ? still + 1 : 0
+        ratio = window.devicePixelRatio
+        told = windowZoom()
+        // The window can have come to a screen of another scale.
+        if (still === STILL_FRAMES) scale = ratio / told
+        const next = { left: x - window.screenX, top: y - window.screenY, zoom: ratio / scale }
+        if (next.left !== last.left || next.top !== last.top || next.zoom !== last.zoom) flushSync(() => setDrawn(next))
+        last = next
+        frame = requestAnimationFrame(follow)
+      }
       follow()
     }
     // The shell answers the zoom before it widens the window: `window:frame` brings the title row to report the new minimum size, and that report widens. The answer can
@@ -116,13 +132,13 @@ function Box({ shown }: { shown: object }) {
     fireAndForget(command)
   }
 
-  if (held === null) return null
+  if (drawn === null) return null
   return (
     <div
       ref={box}
       className="fixed"
       style={{
-        ...zoomBoxPlace(held.y - origin.y, held.x - origin.x, zoom),
+        ...zoomBoxPlace(drawn.top, drawn.left, drawn.zoom),
         fontFamily: 'var(--font-ui)',
         zIndex: LAYER.zoomPercent,
       }}
@@ -131,7 +147,7 @@ function Box({ shown }: { shown: object }) {
       onPointerEnter={() => setPointed(true)}
       onPointerLeave={() => setPointed(false)}
     >
-      <PopupFrame className="flex items-center gap-1 p-1.5" style={{ width: ZOOM_BOX.width, zoom: 1 / zoom }}>
+      <PopupFrame className="flex items-center gap-1 p-1.5" style={{ width: ZOOM_BOX.width, zoom: 1 / drawn.zoom }}>
         {/* One text, so that a change is read whole. */}
         <span className="flex-1 text-center text-[13px] leading-5 font-medium tabular-nums">{`${percent}%`}</span>
         <IconButton small tabIndex={-1} label={t('window.zoomOut')} disabled={percent <= SMALLEST_ZOOM} onClick={press('window.zoomOut')}>
