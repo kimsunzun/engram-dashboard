@@ -1,5 +1,5 @@
-// The frame of every light window: a title row to move it by, with the title and ×, and the content under it. A kind gives the title and the content; it draws no title,
-//   close button or Esc of its own.
+// The frame of every light window: a title row to move it by, with an icon, the title and × (`CompactTitleRow.tsx`), and the content under it. A kind gives the icon, the
+//   title and the content; it draws no title, close button or Esc of its own.
 // - Esc closes the window unless a control inside used it (it stops the key: a menu, a search popover, a typed folder, a dialog). A press elsewhere or a lost
 //   focus closes nothing.
 // - A right-click brings up WebView2's own menu (with Reload) only on text to type in or to copy; a menu of the content opens as elsewhere.
@@ -8,18 +8,17 @@
 // ADR-0591
 
 import { useContext, useEffect, useLayoutEffect, type CSSProperties, type ReactNode, type RefObject } from 'react'
-import { X } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 
-import { t } from '../../i18n'
-import { CaptionButton, GLYPH, GLYPH_STROKE } from '../layout/titleRow/CaptionButtons'
-import { dragProps } from '../layout/titleRow/dragRegion'
-import { MODAL_LIVE, TITLE_ROW_HEIGHT_VAR } from '../ui/modalStack'
+import { TITLE_ROW_HEIGHT_VAR } from '../ui/modalStack'
+import { COMPACT_ROW_H } from './compactTitle'
+import CompactTitleRow from './CompactTitleRow'
 import { LightWindowContext } from './lightWindow'
-
-/** Page px. */
-const TITLE_H = 32
+import { useWindowFocused } from './useWindowFocused'
 
 export interface LightWindowFrameProps {
+  /** The kind's icon; `null` = the kind is not known. */
+  icon: LucideIcon | null
   title: string
   /** The content's root: a column as high as the window leaves it. */
   contentRef: RefObject<HTMLDivElement | null>
@@ -28,8 +27,9 @@ export interface LightWindowFrameProps {
   children?: ReactNode
 }
 
-export default function LightWindowFrame({ title, contentRef, className, children }: LightWindowFrameProps) {
+export default function LightWindowFrame({ icon, title, contentRef, className, children }: LightWindowFrameProps) {
   const { close } = useContext(LightWindowContext)
+  const focused = useWindowFocused()
 
   // A layout effect: a content that takes the focus as it appears has done so by now, and no focus-entry trigger is registered yet.
   useLayoutEffect(() => {
@@ -39,7 +39,7 @@ export default function LightWindowFrame({ title, contentRef, className, childre
 
   // ADR-0540: a modal's overlay starts below the row, which still moves the window.
   useLayoutEffect(() => {
-    document.documentElement.style.setProperty(TITLE_ROW_HEIGHT_VAR, `${TITLE_H}px`)
+    document.documentElement.style.setProperty(TITLE_ROW_HEIGHT_VAR, `${COMPACT_ROW_H}px`)
     return () => {
       document.documentElement.style.removeProperty(TITLE_ROW_HEIGHT_VAR)
     }
@@ -65,31 +65,15 @@ export default function LightWindowFrame({ title, contentRef, className, childre
 
   return (
     <div data-light-window="" style={FRAME}>
-      <div
-        {...dragProps()}
-        data-window-active="true"
-        data-testid="light-title-row"
-        // A held Enter presses the focused × again with every repeat (as a held Esc above).
-        onKeyDown={e => {
-          if (e.repeat && e.key === 'Enter') e.preventDefault()
+      <CompactTitleRow
+        icon={icon}
+        title={title}
+        focused={focused}
+        // The second click of a double click would be a second request (as a held Esc above).
+        onClose={e => {
+          if (e.detail < 2) close()
         }}
-        style={TITLE_ROW}
-      >
-        <h1 {...dragProps()} {...MODAL_LIVE} title={title} style={TITLE}>
-          {title}
-        </h1>
-        <CaptionButton
-          testId="light-window-close"
-          name={t('window.captionClose')}
-          closesWindow
-          // The second click of a double click would be a second request (as a held Esc above).
-          onPress={e => {
-            if (e.detail < 2) close()
-          }}
-        >
-          <X aria-hidden size={GLYPH} strokeWidth={GLYPH_STROKE} />
-        </CaptionButton>
-      </div>
+      />
       <div ref={contentRef} tabIndex={-1} className={className} style={CONTENT}>
         {children}
       </div>
@@ -136,28 +120,6 @@ const FRAME: CSSProperties = {
   color: 'var(--text)',
   fontFamily: 'var(--font-ui)',
   fontSize: 12,
-}
-
-const TITLE_ROW: CSSProperties = {
-  display: 'flex',
-  alignItems: 'stretch',
-  flexShrink: 0,
-  height: TITLE_H,
-  background: 'var(--tab-bar-bg)',
-  userSelect: 'none',
-}
-
-const TITLE: CSSProperties = {
-  flex: 1,
-  minWidth: 0,
-  margin: 0,
-  paddingLeft: 12,
-  fontSize: 12,
-  fontWeight: 400,
-  lineHeight: `${TITLE_H}px`,
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
 }
 
 const CONTENT: CSSProperties = { flex: 1, minHeight: 0, outline: 'none', display: 'flex', flexDirection: 'column' }

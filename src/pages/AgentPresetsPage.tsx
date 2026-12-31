@@ -11,6 +11,7 @@ import { useWindowEditor } from '../components/preset/useWindowEditor'
 import LightWindowFrame from '../components/window/LightWindowFrame'
 import { t } from '../i18n'
 import { useLanguage } from '../i18n/react'
+import { kindIcon } from '../slots/library/kindIcon'
 import { useAgentPresetsView } from '../slots/library/libraryQueries'
 import { reportFirstPaint } from '../theme/firstPaint'
 import type { LightWindowKindProps } from './LightWindowPage'
@@ -25,6 +26,7 @@ export default function AgentPresetsPage({ agentId, name, attached }: LightWindo
   useEffect(() => reportFirstPaint(null), [])
   return (
     <LightWindowFrame
+      icon={kindIcon('Preset')}
       title={t('slot.presetsTitle', { agent: agent.trim() === '' ? t('slot.presetsAgentUnknown') : agent })}
       contentRef={rootRef}
       className={`p-[12px] ${WHOLE_REASONS}`}

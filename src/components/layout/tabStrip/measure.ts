@@ -45,7 +45,7 @@ export function tabsEnd(B: StripBounds): number {
 }
 
 /**
- * Base rectangle of the tab bar zone (viewport CSS px — `bands.stripZone` widens it above and below). Horizontal = the empty width before the first tab (`TAB_STRIP_INSET` — its left flare; a drop there goes before it) ~ `+` right end (no `+` → right end of the last visible head; no visible head → `+` only), cut at the tab bar row's right end (beyond it the tab bar clips). To its right (empty space · empty draggable area · number badge · window buttons) is not the zone — dropping gives a new window (its own tab is detached).
+ * Base rectangle of the tab bar zone (viewport CSS px — `bands.stripZone` widens it above and below). Horizontal = the empty width `inset` before the first tab (`TAB_STRIP_INSET` — its left flare; before a title `COMPACT_INSET`; a drop there goes before it) ~ `+` right end (no `+` → right end of the last visible head; no visible head → `+` only), cut at the tab bar row's right end (beyond it the tab bar clips). To its right (empty space · empty draggable area · number badge · window buttons) is not the zone — dropping gives a new window (its own tab is detached).
  * Vertical = top to bottom of `title` (the title row holding the tab bar, top margin included) if present, otherwise the tab bar row.
  */
 // T-66: only where tabs are (first tab ~ `+`) is the tab bar zone; its own tab too, past `+`, is outside (detached), and the canvas top under the right of `+` is the outer top band.
@@ -54,8 +54,9 @@ export function stripZoneArea(
   m: StripMeasure,
   bounds: StripBounds,
   title: { top: number; bottom: number } | null,
+  inset: number = TAB_STRIP_INSET,
 ): RectCss {
-  const x0 = m.left - TAB_STRIP_INSET
+  const x0 = m.left - inset
   const x1 = Math.max(m.left, Math.min(m.row.x1, m.left + tabsEnd(bounds) + m.addWidth))
   return title === null
     ? { x0, y0: m.row.y0, x1, y1: m.row.y1 }

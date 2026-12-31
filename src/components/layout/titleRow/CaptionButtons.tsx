@@ -7,6 +7,8 @@ import { Copy, EyeOff, Minus, Square, X } from 'lucide-react'
 import { fireAndForget } from '../../../commands/dispatch'
 import { t } from '../../../i18n'
 import { MODAL_LIVE } from '../../ui/modalStack'
+import { COMPACT_CLOSE, COMPACT_GLYPH, COMPACT_GLYPH_STROKE } from '../../window/compactTitle'
+import { dragProps } from './dragRegion'
 import { CAPTION_BUTTON_W } from './metrics'
 import { useSnapOverlay, type SnapOverlayIpc } from './snapOverlay'
 
@@ -17,8 +19,8 @@ interface CaptionButtonsProps {
   maximized: boolean
   /** Is it a build where the shell turned on the snap layout overlay (window fact `caption.snap_overlay`) — the maximize button rectangle is reported only when true. Default `false`. */
   snapOverlay?: boolean
-  /** Draws the third button only. Default `false`. */
-  // ADR-0594
+  /** Draws the third button only, in the look of the small windows; the row draws the line under it. Default `false`. */
+  // ADR-0594, ADR-0599
   closeOnly?: boolean
   /** Only tests swap it in — the Tauri contact point for overlay reporting · hover listening. */
   snapIpc?: SnapOverlayIpc
@@ -29,7 +31,12 @@ export default function CaptionButtons({ label, main, maximized, snapOverlay = f
   const maxRef = useRef<HTMLButtonElement>(null)
   const snapHover = useSnapOverlay(snapOverlay && !closeOnly, maxRef, snapIpc)
   return (
-    <div data-testid="caption-buttons" style={{ display: 'flex', flex: '0 0 auto', alignSelf: 'stretch', borderBottom: '1px solid var(--tab-bar-edge)' }}>
+    <div
+      data-testid="caption-buttons"
+      // The small × leaves some of the row bare around it, which moves the window as the rest of the row does.
+      {...(closeOnly ? dragProps() : {})}
+      style={{ display: 'flex', flex: '0 0 auto', alignSelf: 'stretch', borderBottom: closeOnly ? undefined : '1px solid var(--tab-bar-edge)' }}
+    >
       {!closeOnly && (
         <>
           <CaptionButton testId="caption-minimize" name={t('window.captionMinimize')} onPress={() => fireAndForget('window.minimize', target)}>
@@ -52,20 +59,37 @@ export default function CaptionButtons({ label, main, maximized, snapOverlay = f
           <EyeOff aria-hidden size={GLYPH} strokeWidth={GLYPH_STROKE} />
         </CaptionButton>
       ) : (
-        <CaptionButton testId="caption-close" name={t('window.captionClose')} closesWindow onPress={() => fireAndForget('window.close', target)}>
-          <X aria-hidden size={GLYPH} strokeWidth={GLYPH_STROKE} />
-        </CaptionButton>
+        <CloseWindowButton testId="caption-close" compact={closeOnly} onPress={() => fireAndForget('window.close', target)} />
       )}
     </div>
   )
 }
 
-/** One window button. A light window's frame uses it for its × (`components/window/LightWindowFrame.tsx`). */
-export function CaptionButton({
+/** The × that closes this window. `compact` = the small windows' (`window/compactTitle.ts`): round, a quiet hover, and an Enter held on it is one press. */
+// ADR-0599
+export function CloseWindowButton({
+  testId,
+  compact = false,
+  onPress,
+}: {
+  testId: string
+  compact?: boolean
+  onPress: (e: MouseEvent<HTMLButtonElement>) => void
+}) {
+  return (
+    <CaptionButton testId={testId} name={t('window.captionClose')} closesWindow compact={compact} onPress={onPress}>
+      <X aria-hidden size={compact ? COMPACT_GLYPH : GLYPH} strokeWidth={compact ? COMPACT_GLYPH_STROKE : GLYPH_STROKE} />
+    </CaptionButton>
+  )
+}
+
+/** One window button. */
+function CaptionButton({
   ref,
   testId,
   name,
   closesWindow = false,
+  compact = false,
   snapHover,
   onPress,
   children,
@@ -73,8 +97,10 @@ export function CaptionButton({
   ref?: Ref<HTMLButtonElement>
   testId: string
   name: string
-  /** Closes this window: red hover, and blocked while a modal is open — closing would drop what is typed in the dialog. */
+  /** Closes this window: red hover (unless `compact`), and blocked while a modal is open — closing would drop what is typed in the dialog. */
   closesWindow?: boolean
+  /** `CloseWindowButton`'s. */
+  compact?: boolean
   /** Snap overlay hover (maximize button only) — `undefined` = the attribute is not attached. */
   snapHover?: boolean
   onPress: (e: MouseEvent<HTMLButtonElement>) => void
@@ -91,8 +117,10 @@ export function CaptionButton({
       aria-label={name}
       title={name}
       onClick={onPress}
-      className={closesWindow ? DANGER_CLASS : BUTTON_CLASS}
-      style={BUTTON_STYLE}
+      // A held Enter presses the focused button again with every repeat, and a second request to close does not wait for what the first one waits for.
+      onKeyDown={compact ? e => { if (e.repeat && e.key === 'Enter') e.preventDefault() } : undefined}
+      className={closesWindow && !compact ? DANGER_CLASS : BUTTON_CLASS}
+      style={compact ? { ...BUTTON_STYLE, ...COMPACT_CLOSE } : BUTTON_STYLE}
     >
       {children}
     </button>
@@ -100,9 +128,9 @@ export function CaptionButton({
 }
 
 // Glyph size = the spike value — not compared with the Windows 11 glyphs (untested · S11).
-export const GLYPH = 14
+const GLYPH = 14
 const GLYPH_BOX = 12
-export const GLYPH_STROKE = 1.5
+const GLYPH_STROKE = 1.5
 
 // ★Keep class names as whole strings★ — Tailwind scans source text, so joined fragments generate no classes. No color · hover background in inline style — inline beats the hover class and the hover disappears. The focus border is drawn inside (the rightmost button touches the window edge and an outer border is clipped). `data-snap-hover` hover is on the maximize button only.
 const BUTTON_CLASS =

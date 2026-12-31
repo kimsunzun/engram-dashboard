@@ -158,6 +158,7 @@ describe('AgentPresetsPage (ADR-0591)', () => {
     daemon.attach.mockImplementation(() => new Promise<void>(resolve => (attached = resolve)))
     await mount()
     expect(title()).toBe('Presets - reviewer')
+    expect(screen.getByTestId('compact-title-icon').classList).toContain('lucide-layers')
     expect(firstPaint).toHaveBeenCalledWith(null)
     expect(editor()).toBeNull()
     expect(daemon.busCommand).not.toHaveBeenCalled()

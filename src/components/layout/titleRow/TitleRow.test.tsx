@@ -513,14 +513,24 @@ describe('TitleRow — minimum window size report', () => {
       })
     expect(drawn()).toEqual(['caption-close'])
     expect(screen.getByTestId('title-grab-gap').hasAttribute('data-tauri-drag-region')).toBe(true)
-    expect(screen.getByTestId('title-row').style.height).toBe('40px')
+    // ADR-0599: what stands on the row's height (a dialog's overlay, the zoom percentage) reads the published one and is told of a change by a resize.
+    const heights = () => [screen.getByTestId('title-row').style.height, document.documentElement.style.getPropertyValue('--title-row-height')]
+    expect(heights()).toEqual(['32px', '32px'])
+    const close = screen.getByTestId('caption-close')
+    const resized = vi.fn()
+    window.addEventListener('resize', resized)
 
     view.rerender(row(false))
+    window.removeEventListener('resize', resized)
     await settle()
     expect(drawn()).toHaveLength(5)
     expect(screen.getByTestId('tab-bar')).toBe(tabBar)
-    expect(screen.getByTestId('title-row').style.height).toBe('40px')
+    expect(screen.getByTestId('caption-close')).toBe(close)
+    expect(heights()).toEqual(['40px', '40px'])
+    expect(resized).toHaveBeenCalledTimes(1)
     expect(minReports()).toEqual([{ width: 334, height: 70 }])
+    view.rerender(row(true))
+    expect(heights()).toEqual(['32px', '32px'])
   })
 
   it('if the number of digits changes it re-measures the marker width and sends (one · two · three digits)', async () => {

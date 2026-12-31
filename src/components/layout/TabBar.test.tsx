@@ -2,6 +2,7 @@
 // Drag expectations by hand: row x 100..800 · y 40..68 · `+` 40 → usable width 660; four tabs at 160 → head x 0 · 160 · 320 · 480. Press tab a (head x 100..260) at x 180 (grab offset 80).
 
 import { act, cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react'
+import { Network } from 'lucide-react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The tab bar emits the window fact pull (`window_frame`) on every mount — answer in the contract shape so it raises no warning.
@@ -45,6 +46,7 @@ import type { ViewMeta } from '../../api/layoutTypes'
 import { DOCK_CONSTANTS } from '../../../src-tauri/bindings/DockConstants'
 import type { TabDrop } from '../../../src-tauri/bindings/TabDrop'
 import { __resetKeyFailuresForTest, keyFailures } from '../../keymap/keyFailures'
+import { useViewStore } from '../../store/viewStore'
 import { localDrag } from './dock/localDrag'
 import type { TabDragValue } from './dock/tabDragData'
 import { TAB_EXPANDED_W, TAB_MIN_ACTIVE_W } from './tabStrip/layout'
@@ -1103,35 +1105,42 @@ describe('TabBar — tab drag (OS drag source)', () => {
     expect(localDrag.readStripGeometry()!.zoneViewport).toEqual({ x0: 88, y0: 25, x1: 300, y1: 83 })
     const title = head('a')
 
-    bar.rerender({ compact: true })
+    bar.rerender({ compactIcon: Network })
     expect(head('a')).toBe(title)
     expect(drawn()).toEqual([])
     expect(nameOf('a').textContent).toBe(ABCD[0].name)
     expect(title.draggable).toBe(true)
-    expect(localDrag.readStripGeometry()).toMatchObject({ left: 100, available: 700, zoneViewport: { x0: 88, y0: 25, x1: 208, y1: 83 } })
+    expect(localDrag.readStripGeometry()).toMatchObject({ left: 100, available: 700, zoneViewport: { x0: 95, y0: 25, x1: 228, y1: 83 } })
+    // The sign that it can be dragged, all over the head and under the text.
+    expect(screen.queryByTestId('tab-hover')).toBeNull()
     fireEvent.pointerEnter(title)
+    const fill = screen.getByTestId('tab-hover')
+    expect([fill.style.borderRadius, fill.style.background, fill.style.pointerEvents]).toEqual(['5px', 'var(--tab-hover-bg)', 'none'])
+    expect([fill.style.left, fill.style.right]).toEqual(['0px', '0px'])
+    expect(fill.compareDocumentPosition(nameOf('a')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.pointerLeave(title)
     expect(screen.queryByTestId('tab-hover')).toBeNull()
     fireEvent.doubleClick(nameOf('a'))
     expect(screen.queryByTestId('tab-rename-input')).toBeNull()
 
-    bar.rerender({ compact: false })
+    bar.rerender({ compactIcon: null })
     expect(drawn()).toHaveLength(6)
     expect(title.style.width).toBe('160px')
     expect(localDrag.readStripGeometry()).toMatchObject({ available: 660 })
   })
 
-  // ADR-0594: the padding of a tab's name is 12 + 5. What the head does not cover is the row, and a press on that goes to the window.
+  // ADR-0594, ADR-0599: a title has 37 beside its text: 7, the icon 15, 7 and 8. What the head does not cover is the row, and a press on that goes to the window.
   it('compact — the head is as wide as its title: what is right of it drags the window, takes its double press and is no place to drop a tab', async () => {
     const named = (name: string) => [{ ...ABCD[0], name }]
     nameWidth = 90.3
     const bar = await mount('a', named('Reference graph'), 'slot-popup-1')
-    bar.rerender({ compact: true })
+    bar.rerender({ compactIcon: Network })
     const width = () => {
       const w = parseFloat(head('a').style.width)
       expect(localDrag.readStripGeometry()!.zoneViewport.x1).toBe(100 + w)
       return w
     }
-    expect(width()).toBe(108)
+    expect(width()).toBe(128)
     const row = head('a').parentElement!
     expect(row.hasAttribute('data-tauri-drag-region')).toBe(true)
     expect(Array.from(row.children)).toEqual([head('a')])
@@ -1140,19 +1149,19 @@ describe('TabBar — tab drag (OS drag source)', () => {
 
     nameWidth = 8
     bar.rerender({ tabs: named('G') })
-    expect(width()).toBe(25)
+    expect(width()).toBe(45)
     // A long one is cut where a tab's name is, and in a narrow row at the row's end; wide again, it has its width back.
     nameWidth = 400
     bar.rerender({ tabs: named('A title longer than a tab') })
     expect(width()).toBe(160)
     expect(nameOf('a').style.textOverflow).toBe('ellipsis')
     rowWidth = 120
-    bar.rerender({ compact: false })
-    bar.rerender({ compact: true })
+    bar.rerender({ compactIcon: null })
+    bar.rerender({ compactIcon: Network })
     expect(width()).toBe(120)
     rowWidth = 700
-    bar.rerender({ compact: false })
-    bar.rerender({ compact: true })
+    bar.rerender({ compactIcon: null })
+    bar.rerender({ compactIcon: Network })
     expect(width()).toBe(160)
   })
 
@@ -1161,11 +1170,42 @@ describe('TabBar — tab drag (OS drag source)', () => {
     nameWidth = 63
     invokeMock.mockImplementation(async (cmd: string) => (cmd === 'window_frame' ? { ...FRAME, maximized: true } : undefined))
     const bar = await mount('a', [ABCD[0]], 'slot-popup-1')
-    bar.rerender({ compact: true })
+    bar.rerender({ compactIcon: Network })
     fireEvent.pointerDown(head('a'), { button: 0, pointerId: 1, clientX: 160, clientY: 50 })
     const dt = fakeDt()
     drag('dragStart', head('a'), dt)
     expect(valueOf(dt).grab).toEqual({ x: 160, y: 50 })
+  })
+
+  // ADR-0599: the graph's window has a row of 32 px, not 40; another tab's window has the full one.
+  it('a reference graph dragged out of the full row is grabbed at the same share of the lower row it gets', async () => {
+    const graph = { type: 'slot', id: 's', content: { type: 'reference_graph' } }
+    useViewStore.setState({ layouts: { a: { layout: graph } } } as never)
+    try {
+      const bar = await mount('a')
+      const grabY = (id: string, x: number) => {
+        fireEvent.pointerDown(head(id), { button: 0, pointerId: 1, clientX: x, clientY: 50 })
+        const dt = fakeDt()
+        drag('dragStart', head(id), dt)
+        drag('dragEnd', head(id), dt)
+        return valueOf(dt).grab.y
+      }
+      expect(grabY('a', 180)).toBe(40)
+      await nextTask()
+      bar.rerender({ active: 'b' })
+      expect(grabY('b', 340)).toBe(50)
+    } finally {
+      useViewStore.setState({ layouts: {} })
+    }
+  })
+
+  it('compact — in a maximized window the title also takes the press in the 4 px above it', async () => {
+    const bar = await mount('a', [ABCD[0]], 'slot-popup-1')
+    bar.rerender({ compactIcon: Network })
+    expect(screen.queryByTestId('tab-press-above')).toBeNull()
+    emit('window:frame', { ...FRAME, maximized: true })
+    const above = screen.getByTestId('tab-press-above').style
+    expect([above.top, above.height]).toEqual(['-4px', '4px'])
   })
 
   // ADR-0580: hidden, the row measures as nothing at the window's top left; a tab dropped there goes beside the top slot.

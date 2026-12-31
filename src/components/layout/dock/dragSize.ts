@@ -5,7 +5,9 @@ import type { Insets } from '../../../../src-tauri/bindings/Insets'
 import { DOCK_CONSTANTS } from '../../../../src-tauri/bindings/DockConstants'
 import type { PointCss } from '../../../../src-tauri/bindings/PointCss'
 import type { SizeCss } from '../../../../src-tauri/bindings/SizeCss'
+import { COMPACT_ROW_H } from '../../window/compactTitle'
 import { tabStripLayout } from '../tabStrip/layout'
+import { TITLE_ROW_H } from '../titleRow/metrics'
 
 const { MAXIMIZED_INSET_DIP } = DOCK_CONSTANTS
 
@@ -65,7 +67,7 @@ export function dragSizes(s: SourceWindow): DragSizes {
 
 /** Input of `dragGrab` — coordinates are source viewport CSS px. */
 export interface GrabInput {
-  /** Pressed point — the new window's tab bar stands at the same height as the source's. */
+  /** Pressed point — the new window's tab bar stands at the same height as the source's, unless `toCompact`. */
   pressed: PointCss
   /** Horizontal range of the dragged head at press time. */
   head: { x0: number; x1: number }
@@ -80,6 +82,9 @@ export interface GrabInput {
   /** The dragged head is the window's title, as wide as its text (`TabBar` `compact`). Default `false`. */
   // ADR-0594
   compact?: boolean
+  /** Dragged out of a full row into a window whose row is compact, which is lower: the point keeps its share of the height. Default `false`. */
+  // ADR-0599
+  toCompact?: boolean
 }
 
 /**
@@ -91,7 +96,7 @@ export function dragGrab(g: GrabInput): PointCss {
   const width = g.head.x1 - g.head.x0
   const r = width > 0 ? (g.pressed.x - g.head.x0) / width : 0
   const w1 = g.compact ? width : tabStripLayout(g.headRoom, 1, 0).widths[0]
-  return { x: g.stripLeft + r * w1, y: g.pressed.y }
+  return { x: g.stripLeft + r * w1, y: g.toCompact ? (g.pressed.y * COMPACT_ROW_H) / TITLE_ROW_H : g.pressed.y }
 }
 
 /** Shell `f64::max` — returns the non-NaN side (`Math.max` gives NaN). */

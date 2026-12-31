@@ -29,6 +29,8 @@ import { localDrag, type StripGeometry } from '../dock/localDrag'
 import { tabDropClient } from '../dock/tabDrop'
 import { buildTabDragType, buildTabDragValue, shapeOf } from '../dock/tabDragData'
 import { windowFrame, windowZoom } from '../dock/windowFrame'
+import { COMPACT_INSET } from '../../window/compactTitle'
+import { compactIconOf } from '../titleRow/compactKinds'
 import { createAppIdentifier } from './appIdentifier'
 import { createDragSource, type DragSource, type DragSourcePorts, type DragSourceSnapshot, type DragStart } from './dragSource'
 import { TAB_STRIP_INSET } from './layout'
@@ -311,11 +313,13 @@ function plan(
   const addW = o.add.current?.getBoundingClientRect().width ?? 0
   // `TAB_STRIP_INSET` and `addW` are page px, so the new width is taken to page px first.
   const headRoom = newWidth === null ? null : Math.max(0, newWidth / zoom - TAB_STRIP_INSET - addW)
-  const at0 = dragGrab({ pressed, head, stripLeft, headRoom, single, maximized, compact: o.compact })
+  const layout = useViewStore.getState().layouts[view]?.layout
+  // The dragged tab stands alone in the window it makes, so its content alone says which row that window gets.
+  const toCompact = !o.compact && layout?.type === 'slot' && compactIconOf(layout.content.type) !== null
+  const at0 = dragGrab({ pressed, head, stripLeft, headRoom, single, maximized, compact: o.compact, toCompact })
   const grab: PointCss = { x: at0.x * zoom, y: at0.y * zoom }
 
   const drag = crypto.randomUUID()
-  const layout = useViewStore.getState().layouts[view]?.layout
   return {
     type: buildTabDragType({ app, drag, original: sizes.original, shape: layout === undefined ? null : shapeOf(layout) }),
     value: buildTabDragValue({ drag, view, from: o.label, initial, size: sizes.size, grab }),
@@ -347,7 +351,7 @@ function geometryOf(o: UseTabDragSourceOptions, d: DrawnStrip | null): StripGeom
   const m = measureStrip({ row, add: o.add.current })
   const title = o.titleRow?.current?.getBoundingClientRect()
   // Base = just before the first tab ~ `+` × title row (the tab bar row if absent) — to its right is not the zone (`stripZoneArea` · T-66).
-  const area = stripZoneArea(m, d.bounds, title === undefined ? null : { top: title.top, bottom: title.bottom })
+  const area = stripZoneArea(m, d.bounds, title === undefined ? null : { top: title.top, bottom: title.bottom }, o.compact ? COMPACT_INSET : TAB_STRIP_INSET)
   return { left: m.left, bounds: d.bounds, available: d.available, zoneViewport: stripZone(area), tabs: d.order }
 }
 

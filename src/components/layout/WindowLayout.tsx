@@ -32,6 +32,7 @@ import ShownTabFocus from './ShownTabFocus'
 import ViewLayoutRenderer from './ViewLayoutRenderer'
 import TabBar from './TabBar'
 import TitleRow from './titleRow/TitleRow'
+import { compactIconOf } from './titleRow/compactKinds'
 import { dragProps } from './titleRow/dragRegion'
 import { minWindowSizeSettled } from './titleRow/minSizeReport'
 import { watchSpareMode, type WindowMode } from './spareMode'
@@ -188,7 +189,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
   // ADR-0587
   const settingsWindow = onlyContent === 'settings'
   // ADR-0594
-  const compact = onlyContent === 'reference_graph'
+  const compactIcon = compactIconOf(onlyContent)
   const tabsShown = !framed && tabs !== undefined && activeLaidOut
   const firstScreen = bootFailed || tabsShown
   useEffect(() => {
@@ -310,7 +311,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%' }}>
-      <TitleRow ref={titleRowRef} label={label} number={framed ? null : (win?.number ?? null)} standby={framed} settingsWindow={settingsWindow} compact={compact}>
+      <TitleRow ref={titleRowRef} label={label} number={framed ? null : (win?.number ?? null)} standby={framed} settingsWindow={settingsWindow} compact={compactIcon !== null}>
         {tabs ? (
           <TabBar
             label={label}
@@ -335,7 +336,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
             onCollapse={viewId => void collapseSlot(viewId).catch(e => reportClickFailure('slot.toggleExpand', e))}
             canvas={canvasOf}
             unsaved={unsavedTabs}
-            compact={compact}
+            compactIcon={compactIcon}
             // Do not pull while the mode is unknown either — for a waiting window the shell does not know that window and the call fails.
             pullFrame={normal}
           />

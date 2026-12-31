@@ -22,7 +22,7 @@ import {
   type RefObject,
 } from 'react'
 
-import { Minimize2, Plus, X } from 'lucide-react'
+import { Minimize2, Plus, X, type LucideIcon } from 'lucide-react'
 import type { KeybindingsClient } from '../../api/keybindingsClient'
 import type { ViewMeta } from '../../api/layoutTypes'
 import { reportClickFailure } from '../../commands/dispatch'
@@ -33,6 +33,16 @@ import { useKeyLabels, usePlaceChain, withKey, type PlaceTarget } from '../../ke
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import { IconButton } from '../ui/Button'
 import type { ContextMenuPlace } from '../ui/ContextMenu'
+import {
+  COMPACT_BAR_H,
+  COMPACT_INSET,
+  COMPACT_TITLE_BOX,
+  COMPACT_TITLE_HOVER,
+  COMPACT_TITLE_PAD,
+  COMPACT_TITLE_TEXT,
+  COMPACT_TOP_GAP,
+} from '../window/compactTitle'
+import { CompactTitleIcon } from '../window/CompactTitleRow'
 import { shownTab, stripHeld } from './dock/dragOverride'
 import { useLocalDrag } from './dock/localDrag'
 import { windowFrame } from './dock/windowFrame'
@@ -77,9 +87,9 @@ interface TabBarProps {
   unsaved?: ReadonlySet<string>
   /** The keybindings whose keys the tooltips show — a test plugs in a fake here (ADR-0012); production uses the window's client. */
   keybindings?: KeybindingsClient
-  /** The one tab is drawn as the window's title: as wide as its name, no tab shape, no buttons, no rename on a double click. It stays the drag source and the drop zone; right of it is the window's draggable area. Default `false`. */
-  // ADR-0594
-  compact?: boolean
+  /** The one tab is drawn as the window's title, this icon before it: as wide as its name, no tab shape, no buttons, no rename on a double click. It stays the drag source and the drop zone; right of it is the window's draggable area. `null` (default) = tabs. */
+  // ADR-0594, ADR-0599
+  compactIcon?: LucideIcon | null
 }
 
 /** One head to draw — `x` = CSS px from the left of the tab bar row. */
@@ -108,8 +118,9 @@ export default function TabBar({
   titleRow,
   keybindings,
   unsaved,
-  compact = false,
+  compactIcon = null,
 }: TabBarProps) {
+  const compact = compactIcon !== null
   // R12: the close and new-tab tooltips show the key that runs their command in the tab bar (`tabbar → global`), live.
   const barRef = useRef<HTMLDivElement>(null)
   const labels = useKeyLabels(keybindings)
@@ -343,10 +354,10 @@ export default function TabBar({
       style={{
         display: 'flex',
         alignItems: 'stretch',
-        height: TAB_BAR_H,
+        height: compact ? COMPACT_BAR_H : TAB_BAR_H,
         boxSizing: 'border-box',
         // Padding, not a part of the row — the row's left stays the left of the first head (`measure.ts`), and the clip below leaves the left flare.
-        paddingLeft: TAB_STRIP_INSET,
+        paddingLeft: compact ? COMPACT_INSET : TAB_STRIP_INSET,
         // In the title row only the tab bar shrinks — when the row narrows, the measured width (`useStripAvailable`) shrinks and tabs shrink first (TRD S26-window-chrome §7-1).
         flex: '1 1 0px',
         minWidth: 0,
@@ -356,8 +367,8 @@ export default function TabBar({
         //   Light · e-ink = the bar is one step darker than the content · dark = the bar is lighter so the active tab is the darkest (Zed Ayu Dark style — ADR-0298 decision 1).
         //   ☞ A layout with the active tab darker than the bar was reverted for light · e-ink (the active tab read as a hole); for dark ADR-0298 reversed it (with a #000 bar the active tab was invisible). Mixing in `--text` to lift the bar became a gray band at odds with the tree panel and was reverted.
         background: 'var(--tab-bar-bg)',
-        // 1px line under the bar — broken only where the active surface · flare covers it. Only in e-ink does the line separate bar and content; in dark · light the surface brightness does, so it is transparent (its space remains so the row height is unchanged — removing the border grows the row by 1px, and the active surface's `bottom: -1` must be fixed together).
-        borderBottom: '1px solid var(--tab-bar-edge)',
+        // 1px line under the bar — broken only where the active surface · flare covers it. Only in e-ink does the line separate bar and content; in dark · light the surface brightness does, so it is transparent (its space remains so the row height is unchanged — removing the border grows the row by 1px, and the active surface's `bottom: -1` must be fixed together). Under a title the title row draws it.
+        borderBottom: compact ? undefined : '1px solid var(--tab-bar-edge)',
         fontFamily: 'var(--font-ui)',
         fontSize: '12px',
         userSelect: 'none',
@@ -438,10 +449,13 @@ export default function TabBar({
                 color: fg,
               }}
             >
-              {maximized && <span aria-hidden data-testid="tab-press-above" style={PRESS_ABOVE} />}
+              {maximized && <span aria-hidden data-testid="tab-press-above" style={compact ? PRESS_ABOVE_TITLE : PRESS_ABOVE} />}
               {/* The surface · flare · separator only draw (`pointer-events: none`) — the head box (press · grab decision) is unchanged, and a press on a flare sticking out over a neighbor belongs to the neighbor.
                   ★Do not bring back the accent underline★ — the 2px blue line stood out most in the frame and was the main culprit of the "high contrast" (compared with Orca). */}
-              {compact ? null : isActive ? (
+              {compact ? (
+                // The sign that the title can be dragged.
+                motion === null && id === hovered && <span aria-hidden data-testid="tab-hover" style={COMPACT_TITLE_HOVER} />
+              ) : isActive ? (
                 <>
                   <span aria-hidden data-testid="tab-surface" style={ACTIVE_SURFACE} />
                   <span aria-hidden data-testid="tab-flare-left" style={FLARE_LEFT} />
@@ -467,7 +481,8 @@ export default function TabBar({
                   <span style={SEPARATOR_LINE} />
                 </span>
               )}
-              <div style={HEAD_CONTENT}>
+              <div style={compact ? TITLE_CONTENT : HEAD_CONTENT}>
+                {compactIcon !== null && <CompactTitleIcon icon={compactIcon} />}
                 {editing ? (
                   <input
                     data-testid="tab-rename-input"
@@ -663,13 +678,9 @@ function placeAt(ids: readonly string[], view: string, index: number): string[] 
 
 // While the window is maximized the bar above a head belongs to that head, so a press at the top edge of the screen reaches the tab — Chrome does not extend the drag handle above tabs there (Chromium `TabStrip::CanExtendDragHandle`). In normal state it is a window draggable area (`metrics.ts` `TOP_GAP`).
 // ADR-0303
-const PRESS_ABOVE: CSSProperties = {
-  position: 'absolute',
-  top: -TOP_GAP,
-  height: TOP_GAP,
-  left: 0,
-  right: 0,
-}
+const pressAbove = (gap: number): CSSProperties => ({ position: 'absolute', top: -gap, height: gap, left: 0, right: 0 })
+const PRESS_ABOVE = pressAbove(TOP_GAP)
+const PRESS_ABOVE_TITLE = pressAbove(COMPACT_TOP_GAP)
 
 // Active tab shape = exactly Chrome (PRD R27 · ADR-0295 decision 1 · Chromium `tab_style.cc` `GetTopCornerRadius` · `GetBottomCornerRadius`) — top corner radius and bottom outer flare radius differ.
 const CORNER_RADIUS = 10
@@ -691,12 +702,14 @@ const HEAD_CONTENT: CSSProperties = {
   whiteSpace: 'nowrap',
 }
 
+// ADR-0599: over the hover fill, which stands before it.
+const TITLE_CONTENT: CSSProperties = { ...COMPACT_TITLE_BOX, position: 'absolute', top: 0, left: 0, right: 0, overflow: 'hidden' }
+
 const NAME: CSSProperties = { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }
 // ADR-0594: a title is as wide as its text, whatever its head's width: the head takes its width from it (`useTitleWidth`), so it must not follow the head.
-const TITLE_NAME: CSSProperties = { ...NAME, flex: '0 0 auto' }
-const TITLE_PAD = TAB_HEAD_PAD_LEFT + TAB_HEAD_PAD_RIGHT
+const TITLE_NAME: CSSProperties = { ...COMPACT_TITLE_TEXT, flex: '0 0 auto' }
 /** The widest a title may be before it is cut with an ellipsis: a tab's limit, and the row's. */
-const titleRoom = (available: number | null): number => Math.max(0, Math.min(TAB_STANDARD_W, available ?? Infinity) - TITLE_PAD)
+const titleRoom = (available: number | null): number => Math.max(0, Math.min(TAB_STANDARD_W, available ?? Infinity) - COMPACT_TITLE_PAD)
 
 // `bottom: -1` = also covers the border (1px) under the bar so it joins the content without a break.
 const ACTIVE_SURFACE: CSSProperties = {
@@ -820,14 +833,14 @@ function useStripAvailable(
   return available
 }
 
-/** Width the head needs for the title `el`, its padding included, re-measured whenever that size changes; `null` = none is drawn or it has no layout (jsdom). */
+/** Width the head needs for the title `el`, its icon and padding included, re-measured whenever that size changes; `null` = none is drawn or it has no layout (jsdom). */
 function useTitleWidth(el: HTMLElement | null, name: string | undefined, available: number | null): number | null {
   const [width, setWidth] = useState<number | null>(null)
   useLayoutEffect(() => {
     if (el === null) return
     const measure = () => {
       const w = el.getBoundingClientRect().width
-      setWidth(w > 0 ? w + TITLE_PAD : null)
+      setWidth(w > 0 ? w + COMPACT_TITLE_PAD : null)
     }
     measure()
     if (typeof ResizeObserver === 'undefined') return

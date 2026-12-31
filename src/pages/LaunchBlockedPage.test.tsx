@@ -212,6 +212,8 @@ describe('LaunchBlockedPage — boot', () => {
     expect(calls('agent.presets')).toEqual([['agent.presets', { target: AGENT }]])
     expect(calls('agent.launchBlocks')).toEqual([['agent.launchBlocks', { target: AGENT }]])
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Launch blocked - reviewer')
+    // The symbol of a refused start in the agent tree.
+    expect(screen.getByTestId('compact-title-icon').classList).toContain('lucide-ban')
   })
 
   it('says so when its view cannot be read, shows no editor and still reports its first paint', async () => {
@@ -243,7 +245,7 @@ describe('LaunchBlockedPage — boot', () => {
     // The window button names its own colour by class, so nothing here may be inline.
     expect(screen.getByRole('button', { name: 'Close window' }).className.split(' ')).toContain('text-[color:var(--caption-fg)]')
     expect(screen.getByRole('button', { name: 'Close window' }).style.color).toBe('')
-    expect(screen.getByRole('heading', { level: 1 }).style.color, 'inherits the root colour').toBe('')
+    expect(screen.getByRole('heading', { level: 1 }).style.color, "takes its row's colour, which dims").toBe('')
   })
 })
 

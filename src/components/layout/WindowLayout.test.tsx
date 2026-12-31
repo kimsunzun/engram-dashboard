@@ -1246,9 +1246,11 @@ describe('WindowLayout — title row', () => {
     })
     render(<WindowLayout label={label} />)
     const compact = () => screen.queryByTestId('tab-add') === null && screen.queryByTestId('tab-settings') === null && screen.queryByTestId('caption-maximize') === null
+    const height = () => screen.getByTestId('title-row').style.height
     await waitFor(() => expect(screen.getByTestId('view-renderer')).toBeTruthy())
-    expect(compact()).toBe(true)
+    expect([compact(), height()]).toEqual([true, '32px'])
     expect(screen.getByTestId('tab-name').textContent).toBe('Reference graph')
+    expect(screen.getByTestId('compact-title-icon').classList).toContain('lucide-network')
     expect(screen.getByTestId('caption-close')).toBeTruthy()
 
     const tabs = (ids: string[], version: number) =>
@@ -1261,11 +1263,12 @@ describe('WindowLayout — title row', () => {
         version,
       })
     act(() => tabs(['v1', 'v2'], 2))
-    expect(compact()).toBe(false)
+    expect([compact(), height()]).toEqual([false, '40px'])
+    expect(screen.queryByTestId('compact-title-icon')).toBeNull()
     expect(screen.getAllByTestId('tab-close').length).toBeGreaterThan(0)
     await waitFor(() => expect(mountCounts.get('v2')).toBe(1))
     act(() => tabs(['v1'], 3))
-    expect(compact()).toBe(true)
+    expect([compact(), height()]).toEqual([true, '32px'])
 
     const layout = (tree: ViewSnapshot['layout'], version: number) =>
       act(() => useViewStore.getState().applyLayoutUpdated({ ...slotSnap('v1', version), layout: tree }))

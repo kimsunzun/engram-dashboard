@@ -4,7 +4,8 @@
 // ★Waiting mode (prewarmed window — ADR-0299) also draws this row, leaving out only the settings button, the number badge and the window buttons (`standby` · `number` = `null`)★ — it is outside the shell window model, so there is no number and window commands cannot find it. Removing the row would remount the tab bar on adoption (the tab bar row node changes — the empty frame clause of `WindowLayout`), and the waiting-time canvas size the shell copies into the model on adoption (`src-tauri/src/pc/spare/mod.rs`) would be off from the screen by the top margin. Loading · boot failure screens also draw this row — with no OS frame it is the only place to move and close the window.
 // ADR-0580: ★in full screen the row is hidden, never unmounted★ — the tab bar in it receives the window facts, without which the page would not hear that full screen ended. Its published height is 0 then. Loading · boot failure draw it there too: it is the only way to close that window.
 // The minimum window size (§7-7) is computed from what this row drew — ★sent only after the window number is received★ (waiting · loading · boot failure do not send). The shell withdraws the open mark set at window open on that window's next report (head of `src-tauri/src/pc/chrome/book.rs`), but for a prewarmed window the report during waiting and the one after adoption are on the same page and cannot be told apart by sequence number — a waiting-time report would withdraw the adoption-time mark first and the adopted window would not be pulled wider. Widening by the width of a screen without a number (no badge) is the same mismatch.
-// ADR-0594: ★the compact row is a mode of this one★ — the same nodes in the same places, so neither the tab bar nor the content is mounted again when it changes. Its minimum window width is still that of the full row (the number badge stays, unseen, to be measured), so a tab that joins never lands in a window too narrow for its row.
+// ADR-0594: ★the compact row is a mode of this one★ — the same nodes in the same places, so neither the tab bar nor the content is mounted again when it changes. Its minimum window size is still that of the full row (the number badge stays, unseen, to be measured), so a tab that joins never lands in a window too narrow for its row.
+// ADR-0599: how the compact row looks, its height included, is the small windows' (`window/compactTitle.ts`), which draw it alike. It draws the line under it itself; under the full row every part draws its own piece, broken at the active tab.
 // ADR-0540: ★this row stays usable under a modal★ — the empty draggable area and the window buttons carry `MODAL_LIVE` (a popout's ✕ does not), so the modal stack leaves them and this row alone; the tab bar, the settings button and the badge go inert, and a press on them reaches this row and moves the window. The row publishes its height, which the modal's overlay starts below. ★A new part of this row is blocked under a modal unless it carries `MODAL_LIVE`★.
 
 import {
@@ -20,6 +21,7 @@ import type { KeybindingsClient } from '../../../api/keybindingsClient'
 import { useCoarsePointer } from '../../../device/pointer'
 import { MAIN_WINDOW_LABEL } from '../../../store/viewStore'
 import { MODAL_LIVE, TITLE_ROW_HEIGHT_VAR } from '../../ui/modalStack'
+import { COMPACT_ROW, COMPACT_ROW_H } from '../../window/compactTitle'
 import { windowFrame, type WindowFrameSource } from '../dock/windowFrame'
 import CaptionButtons from './CaptionButtons'
 import { dragProps } from './dragRegion'
@@ -37,7 +39,7 @@ interface TitleRowProps {
   /** This window is a pop-out whose only tab holds only the settings slot: its minimum size is larger. Default `false`. */
   // ADR-0587
   settingsWindow?: boolean
-  /** Draws nothing but the title (the tab bar's own `compact`), the draggable area and ✕. Default `false`. */
+  /** Draws nothing but the title (the tab bar's own `compactIcon`), the draggable area and ✕. Default `false`. */
   // ADR-0594
   compact?: boolean
   /** Window facts — receiving (`install`) is attached by the tab bar's drag hook (`pullFrame`). Tests swap it in. */
@@ -72,7 +74,7 @@ export default function TitleRow({
   const coarse = useCoarsePointer()
 
   // ADR-0540: in the commit that changes the row's height, before paint — an open modal's overlay moves with the row.
-  const published = hidden ? 0 : TITLE_ROW_H
+  const published = hidden ? 0 : compact ? COMPACT_ROW_H : TITLE_ROW_H
   const before = useRef(published)
   useLayoutEffect(() => {
     document.documentElement.style.setProperty(TITLE_ROW_HEIGHT_VAR, `${published}px`)
@@ -116,19 +118,14 @@ export default function TitleRow({
       data-window-active={active ? 'true' : 'false'}
       data-maximized={maximized ? 'true' : 'false'}
       style={{
+        ...(compact ? COMPACT_ROW : FULL_ROW),
         display: hidden ? 'none' : 'flex',
         alignItems: 'flex-end',
-        flexShrink: 0,
-        height: TITLE_ROW_H,
-        boxSizing: 'border-box',
         paddingLeft: leading,
-        background: 'var(--tab-bar-bg)',
-        fontFamily: 'var(--font-ui)',
-        userSelect: 'none',
       }}
     >
       {children}
-      <div data-testid="title-grab-gap" aria-hidden {...dragProps()} {...MODAL_LIVE} style={GRAB_GAP} />
+      <div data-testid="title-grab-gap" aria-hidden {...dragProps()} {...MODAL_LIVE} style={compact ? COMPACT_GRAB_GAP : GRAB_GAP} />
       {number !== null && !compact && <SettingsButton keybindings={keybindings} />}
       {number !== null && <NumberMarker ref={markerRef} n={number} unseen={compact} />}
       {buttons && (
@@ -144,9 +141,18 @@ export default function TitleRow({
   )
 }
 
-const GRAB_GAP: CSSProperties = {
+const FULL_ROW: CSSProperties = {
+  flexShrink: 0,
+  height: TITLE_ROW_H,
+  boxSizing: 'border-box',
+  background: 'var(--tab-bar-bg)',
+  fontFamily: 'var(--font-ui)',
+  userSelect: 'none',
+}
+
+const COMPACT_GRAB_GAP: CSSProperties = {
   flex: `0 0 ${GRAB_MIN_W}px`,
   alignSelf: 'stretch',
   boxSizing: 'border-box',
-  borderBottom: '1px solid var(--tab-bar-edge)',
 }
+const GRAB_GAP: CSSProperties = { ...COMPACT_GRAB_GAP, borderBottom: '1px solid var(--tab-bar-edge)' }
