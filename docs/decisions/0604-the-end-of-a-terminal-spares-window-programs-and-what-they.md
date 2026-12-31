@@ -10,7 +10,7 @@ An agent's end takes its whole process group along. With a plain terminal that w
 1. **At the regular end of a terminal** (closed, its own exit, the daemon stops) **the members of its group are ended one by one, before the console is closed; window programs (PE subsystem GUI) and what they started are spared.** A program whose file cannot be read is spared only if it has a visible window.
 2. Hidden servers and programs with a console of their own end, as with an agent.
 3. Kill-on-close stays on the group until then, so a daemon that dies takes everything along, as today.
-4. The close of the console runs beside, with a bound: a spared program can still be attached, and the close can hang then (ADR-0562 decision 7). The terminal ends on the shell's exit code.
+4. The close of the console runs beside, and nothing waits for it: a spared program can still be attached, and the close can hang then (ADR-0562 decision 7). The terminal ends on the shell's exit code. A window program that has attached itself to this console ends with the console (measured 2027-01-01).
 5. Agents keep the end they have.
 
 ## Rejected alternatives

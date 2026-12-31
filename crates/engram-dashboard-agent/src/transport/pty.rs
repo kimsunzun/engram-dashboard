@@ -1,4 +1,4 @@
-//! PtyTransport — the AgentTransport implementation shared by console programs (the shell, and claude · codex in terminal mode). Zero
+//! PtyTransport — the AgentTransport implementation shared by console programs (a plain terminal's shell, and claude · codex in terminal mode). Zero
 //!   tauri imports, zero unsafe.
 
 use std::io::{self, Read, Write};
@@ -6,12 +6,12 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use engram_dashboard_base::panic::{contain, Caught};
 use engram_dashboard_base::sync;
 use engram_dashboard_platform::env::env_key_eq;
-use engram_dashboard_platform::group::GroupOwner;
+use engram_dashboard_platform::group::{GroupOwner, GroupRef};
 use engram_dashboard_platform::pty::{
     env_entry_passable, spawn_console_line, ConsoleChild, PseudoConsole, CLOSE_NEEDS_DRAIN,
 };
@@ -22,15 +22,28 @@ use crate::mechanisms::working_report::{InputReadyRule, ReportWatch, WorkingRule
 use crate::output_core::OutputCore;
 use crate::output_pause::PauseGate;
 use crate::transport::input_queue::{self, InputQueue};
+use crate::transport::spare_windows::{end_console_programs, is_window_program, EXIT_BUDGET};
 use crate::transport::spawn::{new_group_with, ChildGuard, Reap};
 use crate::transport::AgentTransport;
 use crate::types::{
-    CommandSpec, ControlCaps, InputCaps, InputEvent, OutputCaps, OutputEvent, PtyError,
+    AgentId, CommandSpec, ControlCaps, InputCaps, InputEvent, OutputCaps, OutputEvent, PtyError,
     TerminalReason, TransportCaps,
 };
 
 #[cfg(test)]
 type CloseHook = Box<dyn Fn() + Send>;
+
+/// Whom of its process group a path ends with it — by [`PtyTransport::shutdown`] and when its child exits by itself. A process that owns the
+///   group and dies takes all of it along either way.
+// ADR-0604
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EndOfGroup {
+    /// Everybody — an agent.
+    #[default]
+    All,
+    /// Everybody but window programs and what they started — a plain terminal. As `All` on an OS without a list of the members.
+    SpareWindowPrograms,
+}
 
 /// `child` is shared by the pump (try_wait) and shutdown (kill+wait) as Arc<Mutex>; the shutdown flag is an Arc too — shutdown sets
 ///   (Release), the pump's termination part reads (Acquire).
@@ -75,6 +88,10 @@ pub struct PtyTransport {
     input_ready_rule: Option<InputReadyRule>,
     /// What the output last said by `working_rule`; `false` again before the pump announces the end. Only the pump writes it.
     working: Arc<AtomicBool>,
+    end_of_group: EndOfGroup,
+    /// How to announce the end while the console still closes — `Some` from `start()` on for a path that spares window programs.
+    // ADR-0604
+    unread_end: Mutex<Option<UnreadEnd>>,
     /// Runs under the master lock, right before the watcher closes the terminal of a child that ended by itself.
     #[cfg(test)]
     on_natural_close: Arc<Mutex<Option<CloseHook>>>,
@@ -114,6 +131,8 @@ impl PtyTransport {
             working_rule: None,
             input_ready_rule: None,
             working: Arc::new(AtomicBool::new(false)),
+            end_of_group: EndOfGroup::All,
+            unread_end: Mutex::new(None),
             #[cfg(test)]
             on_natural_close: Arc::default(),
             group,
@@ -136,6 +155,119 @@ impl PtyTransport {
     pub fn with_input_ready_rule(mut self, rule: Option<InputReadyRule>) -> Self {
         self.input_ready_rule = rule;
         self
+    }
+
+    /// Default = [`EndOfGroup::All`] — before `start()`.
+    // ADR-0604
+    pub fn with_end_of_group(mut self, end: EndOfGroup) -> Self {
+        self.end_of_group = end;
+        self
+    }
+
+    /// The group whose window programs live on; `None` = the whole group ends.
+    fn sparing(&self) -> Option<GroupRef> {
+        match self.end_of_group {
+            EndOfGroup::All => None,
+            EndOfGroup::SpareWindowPrograms => self.group.downgrade(),
+        }
+    }
+}
+
+/// How long the end of a path that spares window programs waits for the last output. The pump ends the path when it has read the console to
+///   its end; that end does not come while a spared program is still attached, or while another process holds the write end of the console's
+///   pipe. Usually 5 to 35 ms (measured, Windows 26200).
+// ADR-0604
+const LAST_OUTPUT_WAIT: Duration = Duration::from_millis(500);
+
+/// A close that took longer is told in the log; nothing can stop it. The bound an agent's kill has (`Session::kill`, ADR-0001).
+// ADR-0604
+const CLOSE_BOUND: Duration = Duration::from_secs(5);
+
+/// The end of a path whose pump may not come to one ([`LAST_OUTPUT_WAIT`]).
+// ADR-0604
+#[derive(Clone)]
+struct UnreadEnd {
+    core: Arc<OutputCore>,
+    shutdown: Arc<AtomicBool>,
+    /// The pump's own completion signal ([`OutputCore::join_pump`]).
+    done: mpsc::Sender<()>,
+}
+
+impl UnreadEnd {
+    /// Gives the pump `wait` to announce the end and announces it itself otherwise. The pump then goes on reading — the close needs that —
+    ///   and drops what it reads.
+    fn announce(&self, code: Option<i32>, wait: Duration) {
+        let deadline = Instant::now() + wait;
+        while self.core.status().is_live() {
+            if Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            tracing::warn!(agent = %self.core.id(), "PTY output has no end yet; ending without it");
+            let killed = self.shutdown.swap(true, Ordering::AcqRel);
+            self.core.finish(if killed {
+                TerminalReason::Killed
+            } else {
+                TerminalReason::Exited { code }
+            });
+            let _ = self.done.send(());
+        }
+    }
+}
+
+/// Ends the group's console programs; logs who may be left.
+// ADR-0604
+fn end_sparing(group: &GroupRef, agent: Option<AgentId>) {
+    let started = Instant::now();
+    let swept = end_console_programs(group, &is_window_program, EXIT_BUDGET);
+    let agent = agent.map(tracing::field::display);
+    let took_ms = started.elapsed().as_millis() as u64;
+    let (rounds, ended, spared) = (swept.rounds, swept.ended, swept.spared);
+    match &swept.incomplete {
+        None => tracing::debug!(agent, rounds, ended, spared, took_ms, "PTY group ended"),
+        Some(why) => {
+            tracing::warn!(
+                agent,
+                rounds,
+                ended,
+                spared,
+                took_ms,
+                "PTY group ended in part: {why}"
+            );
+        }
+    }
+}
+
+/// Closes `master` on a thread of its own and publishes it in `master_closed` then: a spared program can still be attached to the console,
+///   and nobody may wait for a close that hangs. ★The pump keeps reading until then★ ([`run_pump`]).
+// ADR-0604
+fn close_beside(master: Option<Master>, master_closed: Arc<AtomicBool>, agent: Option<AgentId>) {
+    let Some(master) = master else {
+        return;
+    };
+    let published = master_closed.clone();
+    let spawned = std::thread::Builder::new()
+        .name("engram-pty-close".into())
+        .spawn(move || {
+            let started = Instant::now();
+            drop(master);
+            published.store(true, Ordering::Release);
+            let took = started.elapsed();
+            if took > CLOSE_BOUND {
+                tracing::warn!(
+                    agent = agent.map(tracing::field::display),
+                    took_ms = took.as_millis() as u64,
+                    "PTY console closed late"
+                );
+            }
+        });
+    if let Err(e) = spawned {
+        // The thread's closure is gone, and with it the console: it closed on this thread.
+        master_closed.store(true, Ordering::Release);
+        tracing::warn!(
+            agent = agent.map(tracing::field::display),
+            "PTY close thread did not start: {e}"
+        );
     }
 }
 
@@ -542,6 +674,15 @@ impl AgentTransport for PtyTransport {
         }
 
         let (done_tx, done_rx) = mpsc::channel();
+        let sparing = self.sparing().map(|group| {
+            let end = UnreadEnd {
+                core: core.clone(),
+                shutdown: self.shutdown.clone(),
+                done: done_tx.clone(),
+            };
+            *sync::lock(&self.unread_end) = Some(end.clone());
+            (group, end, self.master_closed.clone())
+        });
         let pump_core = core.clone();
         let child = self.child.clone();
         let shutdown = self.shutdown.clone();
@@ -585,11 +726,19 @@ impl AgentTransport for PtyTransport {
                 if watcher_shutdown.load(Ordering::Relaxed) {
                     return;
                 }
-                let exited = {
-                    let mut child = sync::lock(&watcher_child);
-                    matches!(child.try_wait(), Ok(Some(_)))
-                };
-                if exited {
+                let exited = sync::lock(&watcher_child).try_wait().ok().flatten();
+                if let (Some(code), Some((group, unread_end, closed))) = (exited, &sparing) {
+                    // The gate, the group and the master in the order of the branch below, and for its reasons. The close leaves the lock:
+                    //   nobody waits for one that hangs, and only the closing thread publishes `master_closed`.
+                    // ADR-0604
+                    watcher_gate.open_for_good();
+                    end_sparing(group, Some(watcher_agent));
+                    let master = watcher_master.lock().expect("master poisoned").take();
+                    close_beside(master, closed.clone(), Some(watcher_agent));
+                    unread_end.announce(Some(code as i32), LAST_OUTPUT_WAIT);
+                    return;
+                }
+                if exited.is_some() {
                     // ADR-0562: before the master lock — the close below waits for a reader, and a pump paused by a slow viewer would
                     //   leave it holding that lock for as long as the pause lasts, with `resize` and a kill waiting behind it. What the
                     //   console still holds is read out past the marks. Elsewhere the close waits for nobody and the pause stays: a
@@ -669,7 +818,7 @@ impl AgentTransport for PtyTransport {
                 )
             }));
 
-            // ★Finalize once★: finish is called only here, outside the closure — normal and panic branches converge into one reason
+            // ★Finalize once★: the pump calls finish only here, outside the closure — normal and panic branches converge into one reason
             //   (normal → the closure's; panic → Error), and overlapping calls pass exactly once via OutputCore.finalized.swap(AcqRel)
             //   (ADR-0005).
             let reason = resolve_pump_reason(normal_reason);
@@ -740,7 +889,7 @@ impl AgentTransport for PtyTransport {
         ))
     }
 
-    /// Resource closing stages 1~5 are in **absolute order**.
+    /// Resource closing stages 1~5 are in **absolute order**: child, group, terminal.
     // ADR-0001
     fn shutdown(&self) {
         // 1. shutdown signal — so the pump transitions to Killed at termination — then the pause gate, ★before anything below that can
@@ -772,6 +921,22 @@ impl AgentTransport for PtyTransport {
                 let _ = child.kill();
             }
             let _ = child.wait();
+        }
+
+        // ADR-0604: 4 and 5 for a path that spares window programs — the same order, but the close runs beside, publishes itself, and
+        //   nobody waits for it. Without a pump the thread of 1a reads for it.
+        if let Some(group) = self.sparing() {
+            let unread_end = sync::lock(&self.unread_end).clone();
+            let agent = unread_end.as_ref().map(|end| end.core.id());
+            end_sparing(&group, agent);
+            let master = self.master.lock().expect("master poisoned").take();
+            close_beside(master, self.master_closed.clone(), agent);
+            // Not under the reader's lock: `start` waits for it, and announces the end itself then.
+            drop(unstarted);
+            if let Some(end) = unread_end {
+                end.announce(None, LAST_OUTPUT_WAIT);
+            }
+            return;
         }
 
         // 4. Terminate the whole group → down to grandchild processes → release the ConPTY slave handle. Unix: the session leader's
@@ -3127,5 +3292,64 @@ mod env_remove_child {
             set,
             "the key the spec sets ({kept}) did not reach the PTY child"
         );
+    }
+}
+
+/// The end of a path that spares window programs, without a console: what is announced when the pump does not come to its end. What the
+///   real end spares = `tests/terminal.rs`.
+#[cfg(test)]
+mod unread_end {
+    use super::tests::CapturingStatusSink;
+    use super::*;
+    use crate::output_core::TurnWiring;
+    use crate::types::AgentStatus;
+
+    fn unread(shutdown: bool) -> (UnreadEnd, mpsc::Receiver<()>) {
+        let (done, through) = mpsc::channel();
+        let core = Arc::new(OutputCore::new(
+            uuid::Uuid::new_v4(),
+            0,
+            CapturingStatusSink::new(),
+            TurnWiring::detached(),
+        ));
+        let shutdown = Arc::new(AtomicBool::new(shutdown));
+        let end = UnreadEnd {
+            core,
+            shutdown,
+            done,
+        };
+        (end, through)
+    }
+
+    #[test]
+    fn a_pump_that_does_not_end_is_not_waited_for_and_goes_on_draining() {
+        let (end, through) = unread(false);
+        end.announce(Some(4), Duration::ZERO);
+        assert!(matches!(
+            end.core.status(),
+            AgentStatus::Exited { code: Some(4) }
+        ));
+        assert!(through.try_recv().is_ok(), "a kill waits for this");
+        assert!(
+            end.shutdown.load(Ordering::Acquire),
+            "it drops what it reads"
+        );
+
+        let (end, _through) = unread(true);
+        end.announce(None, Duration::ZERO);
+        assert!(matches!(end.core.status(), AgentStatus::Killed));
+    }
+
+    #[test]
+    fn the_end_the_pump_announced_stands() {
+        let (end, through) = unread(false);
+        end.core.finish(TerminalReason::Exited { code: Some(1) });
+        end.announce(Some(2), Duration::ZERO);
+        assert!(matches!(
+            end.core.status(),
+            AgentStatus::Exited { code: Some(1) }
+        ));
+        assert!(through.try_recv().is_err());
+        assert!(!end.shutdown.load(Ordering::Acquire));
     }
 }

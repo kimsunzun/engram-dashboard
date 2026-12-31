@@ -8,11 +8,11 @@
 //!   below. No other crate has a production `cfg` OS branch (ADR-0291 closed
 //! ADR-0275 decision 15's time-limited exception); runtime OS rules without `cfg` are outside ④.
 //!
-//! Residents: [`process`] (PID liveness, start time and its three-way verdict, process table, child PIDs, identity list under a root,
+//! Residents: [`process`] (PID liveness, start time and its three-way verdict, process table, child PIDs, the programs a process runs, identity list under a root,
 //!   ending a process tree — Windows `taskkill`, ending one identity only if it still runs) ·
 //! [`group`] (strong owner of a process group, weak handles, held members, join-notification port — Windows Job Object; unix the
 //!   child's process group, owner only) · [`file_holders`]
-//!   (processes holding a file open — Restart Manager) · [`fs`] (opening while denying
+//!   (processes holding a file open — Restart Manager) · [`program_file`] (the subsystem a program was linked for) · [`fs`] (opening while denying
 //! others' writes, classifying that failure, verdict and retry for a brief-holder failure, folder sync, creating and walking directory
 //!   links — Windows junction, path keys and path comparison, folder-path normalization, the Win32 reserved-device-name test, file
 //!   identity, the network share a path is on, the kind of a path's root (local, absent, network), a rename that never
@@ -21,9 +21,9 @@
 //!   listing a folder through it, whether a path is under another) · [`spawn`] (windowless spawn,
 //!   tree-root spawn with a kill handle — Windows = suspended, put in the group, resume; preparing a child a group owner adopts;
 //! "program not found" verdict; spawning outside this process's Job — Windows WMI, unix `setsid`) · [`shell`] (interactive default
-//!   shell, wrapping a CLI in a console shell, resolving a program as its child would and the refusal rule of that wrapping) · [`env`] (home dir, executable name/sibling path, env var name
+//!   shell, where PowerShell and Command Prompt are, wrapping a CLI in a console shell, resolving a program as its child would and the refusal rule of that wrapping) · [`env`] (home dir, executable name/sibling path, env var name
 //! comparison) · [`window`] (identity, placement and z-order, restoring placement, topmost window under the cursor, diagnostics,
-//!   foreground checks, title bar chrome, snap overlay behind feature `snap-overlay`) ·
+//!   foreground checks, whether a process shows a window, title bar chrome, snap overlay behind feature `snap-overlay`) ·
 //! [`input`] (cursor position, primary button, Esc state) · [`os`] (whether the host uses Windows path rules, the host OS family, the
 //!   key of the Node.js build for the host — ADR-0469) · [`pty`] (whether closing a pseudo-terminal waits for its output to be read,
 //!   a pseudo console whose one child starts from a command line given as is — Windows ConPTY) · [`account`] (current account id,
@@ -60,7 +60,7 @@
 //!   is **the caller's** small trait, so this API has no test seam traits.
 //! 3. **Unix branches are real implementations where a decision lists them; the rest are placeholders** (ADR-0430, which
 //!    ends ADR-0266 decision 7's "no implementation for another OS"). Placeholders are the branches that existed when moved (an
-//!    empty answer, a `bash`/`HOME` one-liner) — window, input, snap overlay, `file_holders`, the process table and child pids,
+//!    empty answer, a `bash`/`HOME` one-liner) — window, input, the lookup of PowerShell and Command Prompt, snap overlay, `file_holders`, the process table and child pids,
 //!    and `group`'s weak handle, member pins and birth watching; `pty::spawn_console_line` answers `Unsupported`
 //!    (no console line is made there). Implemented on unix (ADR-0430): the instance lock
 //!    (`fs::open_deny_write` — an exclusive `flock`, owner-only file); process identity and liveness (`process::process_start` ·
@@ -253,6 +253,7 @@ pub mod input;
 pub mod os;
 pub mod owner_only;
 pub mod process;
+pub mod program_file;
 pub mod pty;
 pub mod secret;
 pub mod shell;

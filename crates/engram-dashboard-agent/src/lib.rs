@@ -1,6 +1,7 @@
 //! # engram-dashboard-agent — agent core (zero Tauri imports)
 //!
-//! The agent runtime the daemon links; the shell (src-tauri) does not depend on it.
+//! The agent runtime the daemon links, and the plain terminals that run on the same sessions (`terminal`, ADR-0603); the shell (src-tauri)
+//!   does not depend on it.
 //! Output/status flow only through the `types::{OutputSink, StatusSink}` traits (agnostic of the transport method).
 //!
 //! ## Isolation gate (invariant): `rg "^\s*use tauri" src/` → 0 lines. (anchored on import lines — prevents false hits on self-quotes like this comment)
@@ -53,6 +54,8 @@ pub mod session_id;
 // ADR-0226
 pub(crate) mod session_id_latch;
 pub mod session_tracker;
+// ADR-0603
+pub mod terminal;
 pub mod transport;
 pub mod turn;
 pub mod types;

@@ -137,13 +137,13 @@ impl TurnWiring {
         Self { table, classify }
     }
 
-    /// ★Only for assemblies that do not use observation (harness · standalone smoke)★ — its own table nobody reads + a silent classifier;
-    ///   it produces no signal, so for the consumer that agent was never observed.
+    /// ★Only for a session that has no turns★ — a plain terminal, the one production caller (`terminal::TerminalManager`), and tests: its
+    ///   own table nobody reads + a silent classifier, so no consumer ever observes it.
     ///
-    /// ★The production spawn path never uses it★: that agent's turn gate would be silently off (mid-turn injection); production must use
+    /// ★An agent's spawn path never uses it★: that agent's turn gate would be silently off (mid-turn injection); it must use
     ///   `new(manager table, backend classifier)` — hence the different names. ★No device enforces that★: no grep gate blocks this call
-    ///   (unlike the `use tauri` or messaging isolation), so it is
-    /// convention, checked in review (production calls = 0).
+    ///   (unlike the `use tauri` or messaging isolation), so it is convention, checked in review.
+    // ADR-0603
     ///
     /// ★Not locked behind the `test-harness` feature (recorded trade-off)★: core's own integration tests (`tests/*.rs`) would link the lib
     ///   **as an external crate** with that feature off, needing a self-dev-dependency (a pattern that exists in this workspace — the
@@ -609,7 +609,7 @@ impl OutputCore {
     /// Terminal transition — called once by the pump after it leaves the loop; the finalize exactly-once gate absorbs duplicate calls.
     ///
     /// The terminal notification emitter is the pump (= here) alone — except a link whose pump thread could not start, which calls this
-    ///   itself (`acp/link.rs` `start`); the reason→AgentStatus mapping is the impl-spec table. ★The remaining
+    ///   itself (`acp/link.rs` `start`), and a plain terminal whose console stays open (`transport/pty.rs` `UnreadEnd`, ADR-0604); the reason→AgentStatus mapping is the impl-spec table. ★The remaining
     ///   list items' `Dropped{AgentEnded}` go out before the terminal transition (ADR-0231)★ — subscribers see the terminal after the list
     ///   is closed.
     pub fn finish(&self, reason: TerminalReason) {
@@ -761,6 +761,13 @@ impl OutputCore {
         if let Some(rx) = rx {
             let _ = rx.recv_timeout(timeout);
         }
+    }
+
+    /// Whether somebody waits, or has waited, for the pump ([`Self::join_pump`]).
+    #[cfg(test)]
+    pub(crate) fn join_begun(&self) -> bool {
+        let done = self.drain_done_rx.lock().expect("drain_done_rx poisoned");
+        done.is_none()
     }
 
     /// Load the pump handle/done_rx — called after transport.start (stage 3) has launched the pump thread.

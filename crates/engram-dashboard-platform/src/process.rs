@@ -349,12 +349,62 @@ pub fn child_pids(parent: u32) -> Vec<u32> {
         .collect()
 }
 
-/// `(pid, ppid)` of all processes currently running — **one** Toolhelp snapshot. `None` = the list could not be read to the end (snapshot
-///   creation, first entry, a walk error that is not "end"). ★It never returns a truncated
-/// list★ — a missing line would read as "that process does not exist". The ppid caveat is as [`child_pids`].
+/// `(pid, ppid)` of all processes currently running — [`process_table`] without the names.
+// ADR-0257
+pub fn process_parent_table() -> Option<Vec<(u32, u32)>> {
+    Some(
+        process_table()?
+            .into_iter()
+            .map(|row| (row.pid, row.ppid))
+            .collect(),
+    )
+}
+
+/// One line of [`process_table`]. `name` = the file name of its program (`ping.exe`), no folder.
+struct ProcessRow {
+    pid: u32,
+    ppid: u32,
+    name: String,
+}
+
+/// The names of the programs `parent` runs now, its console host left out; empty when `parent` itself is gone. `None` = not known (the
+///   process table did not read, or this OS has none) — not "nothing runs".
+/// A process born before `parent` is not its child (the ppid caveat of [`child_pids`]); one whose start time cannot be read counts,
+///   because the caller asks whether something runs.
+// ADR-0603
+pub fn programs_run_by(parent: ProcessIdentity) -> Option<Vec<String>> {
+    let table = process_table()?;
+    if process_creation_time(parent.pid) != Some(parent.start_time) {
+        return Some(Vec::new());
+    }
+    Some(
+        table
+            .into_iter()
+            .filter(|row| row.ppid == parent.pid && !is_console_host(&row.name))
+            .filter(|row| {
+                process_creation_time(row.pid).is_none_or(|born| born >= parent.start_time)
+            })
+            .map(|row| row.name)
+            .collect(),
+    )
+}
+
+/// Whether `program` (a file name or a path) is the console host: the process Windows starts beside a program that gets a console of its
+///   own. It is linked as a window program, runs nothing of its own and ends with the last program on its console.
+// ADR-0604
+pub fn is_console_host(program: &str) -> bool {
+    let name = program.rsplit(['\\', '/']).next().unwrap_or(program);
+    ["conhost.exe", "OpenConsole.exe"]
+        .iter()
+        .any(|host| name.eq_ignore_ascii_case(host))
+}
+
+/// All processes currently running — **one** Toolhelp snapshot. `None` = the list could not be read to the end (snapshot creation, first
+///   entry, a walk error that is not "end"). ★It never returns a truncated list★ — a missing line would read as "that process does not
+///   exist". The ppid caveat is as [`child_pids`].
 // ADR-0257
 #[cfg(windows)]
-pub fn process_parent_table() -> Option<Vec<(u32, u32)>> {
+fn process_table() -> Option<Vec<ProcessRow>> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -373,7 +423,13 @@ pub fn process_parent_table() -> Option<Vec<(u32, u32)>> {
         unsafe { Process32FirstW(snapshot, &mut entry) }.ok()?;
         let mut rows = Vec::new();
         loop {
-            rows.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            let name = &entry.szExeFile;
+            let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+            rows.push(ProcessRow {
+                pid: entry.th32ProcessID,
+                ppid: entry.th32ParentProcessID,
+                name: String::from_utf16_lossy(&name[..len]),
+            });
             // SAFETY: the same valid handle + entry.
             match unsafe { Process32NextW(snapshot, &mut entry) } {
                 Ok(()) => {}
@@ -546,9 +602,10 @@ pub fn terminate_if_same(pid: u32, start_time: u64) -> std::io::Result<bool> {
 
 // ── unix ─────────────────────────────────────────────────────────────────────────
 
-/// Placeholder: the process table is not read on unix (ADR-0430 leaves it for a later part), so [`child_pids`] is empty there.
+/// Placeholder: the process table is not read on unix (ADR-0430 leaves it for a later part), so [`child_pids`] is empty there and
+///   [`programs_run_by`] does not know.
 #[cfg(not(windows))]
-pub fn process_parent_table() -> Option<Vec<(u32, u32)>> {
+fn process_table() -> Option<Vec<ProcessRow>> {
     None
 }
 
@@ -1545,5 +1602,58 @@ mod tests {
             before.saturating_sub(ONE_TICK) <= created,
             "{before} - one tick <= {created}"
         );
+    }
+
+    /// The child runs without a window, so it has a console host of its own beside the program it starts.
+    #[cfg(windows)]
+    #[test]
+    fn the_programs_of_a_process_are_named_without_its_console_host() {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut child = crate::testing::spawn_gated_cmd("ping -n 30 127.0.0.1", CREATE_NO_WINDOW);
+        let parent = ProcessIdentity {
+            pid: child.id(),
+            start_time: process_creation_time(child.id()).expect("the child's creation time"),
+        };
+        crate::testing::wait_until("the console host", || {
+            process_table()?
+                .iter()
+                .any(|row| row.ppid == parent.pid && is_console_host(&row.name))
+                .then_some(())
+        });
+        assert_eq!(programs_run_by(parent), Some(Vec::new()));
+        let another = ProcessIdentity {
+            start_time: parent.start_time + 1,
+            ..parent
+        };
+
+        crate::testing::open_gate(&mut child);
+        let names = crate::testing::wait_until("ping", || {
+            programs_run_by(parent).filter(|names| !names.is_empty())
+        });
+        let of_another = programs_run_by(another);
+        for ping in child_pids(parent.pid) {
+            if crate::testing::is_ping(ping) {
+                let _ = terminate_if_same(ping, process_creation_time(ping).unwrap_or(0));
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert!(names[0].eq_ignore_ascii_case("ping.exe"), "{names:?}");
+        assert_eq!(of_another, Some(Vec::new()), "a reused pid");
+    }
+
+    #[test]
+    fn a_console_host_is_told_by_its_file_name() {
+        for host in [
+            r"C:\Windows\System32\conhost.exe",
+            "CONHOST.EXE",
+            "x/OpenConsole.exe",
+        ] {
+            assert!(is_console_host(host), "{host}");
+        }
+        for other in ["", "myconhost.exe", r"C:\conhost.exe\ping.exe"] {
+            assert!(!is_console_host(other), "{other}");
+        }
     }
 }

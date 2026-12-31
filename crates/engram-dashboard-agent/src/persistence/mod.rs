@@ -1,4 +1,5 @@
-//! Profile persistence — the store of the profile file ([`PROFILES_FILE`]).
+//! Profile persistence — the store of the profile file ([`PROFILES_FILE`]) and the common store under it, which the file of the plain
+//! terminals (`terminal/store.rs`) uses too.
 //!
 //! ★The old version's `agents.json` is not this store's file★ (ADR-0314 decision 5 — old data is dropped without asking) — it is
 //! never read, changed or deleted, and its temp-file names are not swept. So a folder holding only the old file starts with an empty
@@ -18,7 +19,8 @@
 //!   makes the whole file damaged. Kept entries come only from the first load the registry came from; a refused load keeps none.
 //!   The registry gets their stored links through `ProfileStore::kept_agents` (ADR-0485).
 //!
-//! ★Serializing saves is the caller's job★ — the registry saves while holding its own map lock (ADR-0071) and is the only production caller.
+//! ★Serializing saves is the caller's job★ — the registry saves while holding its own map lock (ADR-0071), the terminals under their
+//! writer lock; nobody else saves in production.
 //! This module holds one leaf lock (the store-state field) and does no IO, logging or outside calls under it — lock order =
 //! `latch → expected field → profiles → store-state field`.
 // ADR-0291
@@ -257,17 +259,17 @@ fn retry_load(attempt: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()> {
 // ── Common store ──────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy)]
-struct FileKind {
-    name: &'static str,
+pub(crate) struct FileKind {
+    pub(crate) name: &'static str,
     /// The top-level field carrying the list.
-    list_key: &'static str,
+    pub(crate) list_key: &'static str,
     /// `Some(tag)` for an entry this build keeps as read instead of reading it ([`read_list`]).
     // ADR-0485
-    unknown_entry: fn(&Value) -> Option<String>,
-    spec: file::Spec,
+    pub(crate) unknown_entry: fn(&Value) -> Option<String>,
+    pub(crate) spec: file::Spec,
 }
 
-struct FileStore {
+pub(crate) struct FileStore {
     dir: PathBuf,
     kind: FileKind,
     /// The store-state field — a leaf lock. Held only at the moment of reading and writing (not held during decisions, disk IO or logging).
@@ -299,7 +301,7 @@ enum LoadVerdict {
 }
 
 impl FileStore {
-    fn new(dir: PathBuf, kind: FileKind) -> Self {
+    pub(crate) fn new(dir: PathBuf, kind: FileKind) -> Self {
         Self {
             dir,
             kind,
@@ -323,7 +325,7 @@ impl FileStore {
     /// ★The load refusal and `Claim` are set only on the first call★ — later calls only read, and do not lower a `Claim` raised by an
     /// earlier successful write. The first call also sweeps leftover temp files (this process's too), so call it when no save of the same
     ///   file is in progress (registry creation).
-    fn load<R>(
+    pub(crate) fn load<R>(
         &self,
         read: impl Fn(&Map<String, Value>) -> Result<(R, Vec<Value>), String>,
     ) -> Option<R> {
@@ -438,7 +440,7 @@ impl FileStore {
     /// on a re-decision refusal (no write) · [`StoreError::Io`] on a serialization, cap, copy-aside or write failure (file left as is).
     ///   Logs are emitted here.
     // ADR-0291 R8 · R15 · R16 · R17
-    fn save(&self, count: usize, payload: &impl Serialize) -> Result<(), StoreError> {
+    pub(crate) fn save(&self, count: usize, payload: &impl Serialize) -> Result<(), StoreError> {
         let name = self.kind.name;
         let (load_refusal, claim) = {
             let state = sync::lock(&self.state);
@@ -543,7 +545,7 @@ impl FileStore {
         StoreError::Refused(refusal)
     }
 
-    fn status(&self) -> StoreStatus {
+    pub(crate) fn status(&self) -> StoreStatus {
         let state = sync::lock(&self.state);
         match (state.load_refusal, state.last_refusal) {
             (Some(refusal), _) => StoreStatus::ReadOnly(refusal),
@@ -584,7 +586,7 @@ impl FileStore {
 /// The owner's shape check (`Spec::shape`) — loading gets the value through the same [`read_list`], so the two definitions of damage
 ///   cannot diverge.
 // ADR-0291 R7 (D1)
-fn list_shape<T: DeserializeOwned>(
+pub(crate) fn list_shape<T: DeserializeOwned>(
     kind: &FileKind,
     version: u64,
     doc: &Map<String, Value>,
@@ -605,16 +607,16 @@ const WARN_KINDS: usize = 8;
 const WARN_KIND_CHARS: usize = 64;
 
 /// What [`read_list`] read: the entries this build reads, and the ones it keeps as read (in file order).
-struct ListRead<T> {
-    items: Vec<T>,
-    kept: Vec<Value>,
+pub(crate) struct ListRead<T> {
+    pub(crate) items: Vec<T>,
+    pub(crate) kept: Vec<Value>,
 }
 
 /// Reads the list field (`kind.list_key`) entry by entry — an entry `kind.unknown_entry` names is kept as read; any other entry that
 ///   does not read fails the whole list. The version key is not required — `file::parse` has already looked at the edition (no key =
 ///   edition 1).
 // ADR-0485
-fn read_list<T: DeserializeOwned>(
+pub(crate) fn read_list<T: DeserializeOwned>(
     doc: &Map<String, Value>,
     kind: &FileKind,
 ) -> Result<ListRead<T>, String> {

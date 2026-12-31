@@ -52,7 +52,7 @@ pub const GROUP_GONE: io::ErrorKind = io::ErrorKind::NotConnected;
 pub const OWNER_KILL_ENDS_MEMBERS: bool = cfg!(windows);
 
 /// The strong owner of a group — while alive the group exists. Dropping it on Windows closes the Job handle and the OS ends the remaining
-///   members (`KILL_ON_JOB_CLOSE`) — if a [`GroupRef`] or a [`LeaderExitSweep`] is mid-call the handle closes when that call ends.
+///   members (`KILL_ON_JOB_CLOSE`), unless [`GroupRef::outlive_owner`] let them go — if a [`GroupRef`] or a [`LeaderExitSweep`] is mid-call the handle closes when that call ends.
 /// ★Not `Clone`★ — the type enforces only "one strong owner per group"; who that owner is (launch path, tree handle) is kept by the
 ///   arrangement (ADR-0275 decision 11). Outward it hands out only weak handles ([`Self::downgrade`], [`Self::after_leader_exit`]).
 /// Unix = the process group the first adopted child leads; it records that group's id and the leader's start time, nothing more
@@ -465,6 +465,23 @@ impl GroupRef {
         {
             let _ = (pid, kill);
             Ok(None)
+        }
+    }
+
+    /// Lets the members that are left live on when the owner goes ([`GroupOwner`] ends them otherwise) — for good. `Ok` when the owner is
+    ///   already gone; `Unsupported` on an OS without a weak handle.
+    // ADR-0604
+    pub fn outlive_owner(&self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            match self.job.upgrade() {
+                Some(job) => job.outlive_close(),
+                None => Ok(()),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Err(no_group_here())
         }
     }
 
@@ -1522,6 +1539,27 @@ mod tests {
                 Some(EXIT_CODE)
             );
             assert!(orphan.exited().expect("has it ended"));
+        }
+    }
+
+    /// ★The first round is the premise★: without the call the same member ends with its owner. A member that lives on runs its line and gives
+    ///   its own exit code.
+    #[test]
+    fn a_member_lives_on_only_after_the_group_was_let_go() {
+        const OWN_CODE: i32 = 7;
+        for let_go in [false, true] {
+            let owner = GroupOwner::new().expect("create group");
+            let group = owner.downgrade().expect("a weak handle");
+            let mut member = spawn_gated_cmd("exit 7", CREATE_NO_WINDOW.0);
+            owner.adopt(member.id()).expect("join the group");
+            if let_go {
+                group.outlive_owner().expect("let go");
+            }
+            drop(owner);
+            open_gate(&mut member);
+            let code = member.wait().expect("exit").code();
+            assert_eq!(code == Some(OWN_CODE), let_go, "let go {let_go}: {code:?}");
+            assert!(group.outlive_owner().is_ok(), "an owner that is gone");
         }
     }
 }

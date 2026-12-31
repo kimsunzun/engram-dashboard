@@ -70,6 +70,22 @@ pub fn non_utf8_path(text: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
+/// Attaches this process, which has no console, to the console of the program that started it. `false` = it did not (there is none, or this
+///   OS has no such call). Its standard streams stay as they are: open `CONOUT$` to write.
+// ADR-0604
+pub fn attach_to_parent_console() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+        // SAFETY: a call with one value argument.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Is the executable of that number `ping.exe`. `false` if it cannot be opened.
 #[cfg(windows)]
 pub fn is_ping(pid: u32) -> bool {

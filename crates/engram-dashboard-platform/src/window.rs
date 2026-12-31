@@ -258,6 +258,21 @@ pub fn foreground_is_current_process() -> Option<bool> {
     None
 }
 
+/// Whether the process `pid` has a top-level window that is shown now. `false` also when there is no means on this OS or the windows could
+///   not be listed. Only the windows of this process's desktop are seen.
+// ADR-0604
+pub fn has_visible_window(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        win::has_visible_window(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 /// Is that window the OS foreground window now (at most one window is true). `None` = no means on this OS — the caller decides with its
 ///   own (as [`foreground_is_current_process`]).
 /// Windows = `GetForegroundWindow` is that top-level window; handle not obtained or window gone → `Some(false)`. It may differ from the
@@ -351,16 +366,18 @@ mod win {
     use std::io;
 
     use raw_window_handle::HasWindowHandle;
-    use windows::Win32::Foundation::{GetLastError, SetLastError, HWND, RECT, WIN32_ERROR};
+    use windows::Win32::Foundation::{
+        GetLastError, SetLastError, BOOL, HWND, LPARAM, RECT, WIN32_ERROR,
+    };
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows::Win32::Graphics::Gdi::{
         CreateRectRgn, DeleteObject, GetMonitorInfoW, GetWindowRgn, MonitorFromRect, PtInRegion,
         HRGN, MONITORINFO, MONITOR_DEFAULTTONEAREST, RGN_ERROR,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, GetLayeredWindowAttributes, GetTopWindow, GetWindow,
-        GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-        IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowPlacement, SetWindowPos,
+        EnumWindows, GetClassNameW, GetForegroundWindow, GetLayeredWindowAttributes, GetTopWindow,
+        GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId,
+        IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowPlacement, SetWindowPos,
         GWL_EXSTYLE, GW_HWNDNEXT, HWND_TOP, HWND_TOPMOST, LAYERED_WINDOW_ATTRIBUTES_FLAGS,
         LWA_ALPHA, LWA_COLORKEY, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
         SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
@@ -385,6 +402,29 @@ mod win {
         } else {
             Err(WindowError::NoWindow)
         }
+    }
+
+    pub(super) fn has_visible_window(pid: u32) -> bool {
+        struct Search {
+            pid: u32,
+            found: bool,
+        }
+        /// `FALSE` ends the listing.
+        unsafe extern "system" fn look(hwnd: HWND, search: LPARAM) -> BOOL {
+            // SAFETY: `search` is the live local `EnumWindows` was called with below; it calls back on the same thread, during that call.
+            let search = unsafe { &mut *(search.0 as *mut Search) };
+            let mut owner = 0u32;
+            // SAFETY: two queries on a handle the listing just gave — a vanished window answers 0 and false.
+            unsafe {
+                GetWindowThreadProcessId(hwnd, Some(&mut owner));
+                search.found = owner == search.pid && IsWindowVisible(hwnd).as_bool();
+            }
+            BOOL::from(!search.found)
+        }
+        let mut search = Search { pid, found: false };
+        // SAFETY: `search` outlives the call and nothing else holds it. The `Err` of a listing the callback ended is no failure.
+        let _ = unsafe { EnumWindows(Some(look), LPARAM(&mut search as *mut Search as isize)) };
+        search.found
     }
 
     fn native(hwnd: HWND) -> NativeWindow {
@@ -1220,6 +1260,24 @@ mod tests {
                 y: rect.y + 10,
             };
             assert_eq!(top_level_at(p), Some(w.native()));
+        }
+
+        /// Of this process only "yes" can be asked: the tests beside this one show windows of the same process.
+        #[test]
+        fn a_process_has_a_visible_window_only_while_it_shows_one() {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let w = TestWindow::new(true);
+            // The returned value is the previous visibility, not whether it succeeded.
+            // SAFETY: a live window held by this test.
+            let _ = unsafe { ShowWindow(w.hwnd(), SW_SHOWNOACTIVATE) };
+            assert!(visible(&w));
+            assert!(has_visible_window(std::process::id()));
+
+            let mut child = crate::testing::spawn_gated_cmd("rem", CREATE_NO_WINDOW);
+            let shown = has_visible_window(child.id());
+            crate::testing::open_gate(&mut child);
+            let _ = child.wait();
+            assert!(!shown, "a program without a window");
         }
 
         /// It shows an ordinary (non-tool) window, so it briefly appears on the viewer's screen — run by hand in a desktop session.

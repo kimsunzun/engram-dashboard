@@ -5,12 +5,12 @@
 //! - [`AgentSession`] (`agent.rs`) — owns one `Session` and adds what only an agent has.
 //!
 //! Ownership split: the child, its terminal or pipes, its process group and the shutdown → transport (a chat link also its turn state
-//!   and input queue — `acp/link.rs` `State`); subscribers/replay/seq/status/finalized and the waiting-input registry with its seal → core
-//!   (OutputCore — the session only reads that registry, ADR-0231); id/cwd/epoch/cols/rows and the exit intent → `Session`; the
+//!   and input queue — `acp/link.rs` `State`); subscribers/replay/seq/status/finalized and the waiting-input registry with its seal, id and
+//!   epoch → core (OutputCore — the session only reads that registry, ADR-0231); cwd/cols/rows and the exit intent → `Session`; the
 //!   first-submission latch and the mid-turn policy → `AgentSession`.
 //! Every method touches only its own fields (cols/rows atomics) or delegates to core/transport. Zero tauri imports.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -32,10 +32,11 @@ pub use agent::AgentSession;
 
 /// One running program. ★Nothing that only an agent has goes in here★ (backend, turns, mail, session id) — a plain terminal is no agent.
 // ADR-0603
+///
+/// Its id and epoch are the core's, so a subscribe reply never names another incarnation than the frames that follow it.
+// ADR-0226
 pub struct Session {
-    pub id: AgentId,
-    pub cwd: PathBuf,
-    pub epoch: u32,
+    cwd: PathBuf,
     cols: AtomicU16,
     rows: AtomicU16,
     /// Held over one whole [`Self::resize`] — readers of the size do not take it. Order: this one, then the replay lock for a moment
@@ -57,11 +58,8 @@ fn draws_terminal(transport: &dyn AgentTransport) -> bool {
 impl Session {
     /// Composite session creation. **The pump is not started here** — the owner starts it once the session stands (`start_pump`), and never before: the terminal's first size, recorded below, must stand in front of its first byte.
     // ADR-0567
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
-        id: AgentId,
         cwd: PathBuf,
-        epoch: u32,
         cols: u16,
         rows: u16,
         intent: Arc<AtomicU8>,
@@ -73,9 +71,7 @@ impl Session {
             core.record_pty_size(cols, rows);
         }
         Self {
-            id,
             cwd,
-            epoch,
             cols: AtomicU16::new(cols),
             rows: AtomicU16::new(rows),
             resizing: Mutex::new(()),
@@ -83,6 +79,19 @@ impl Session {
             core,
             transport,
         }
+    }
+
+    pub fn id(&self) -> AgentId {
+        self.core.id()
+    }
+
+    /// The marker of this run — fixed from its creation on.
+    pub fn epoch(&self) -> u32 {
+        self.core.epoch()
+    }
+
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
     }
 
     /// User exit intent tagging (ADR-0019) — a kill calls it **before** transport.shutdown, because the finish hook snapshots the
@@ -182,10 +191,10 @@ impl Session {
         on_ready: impl FnOnce(&SubscribeReply),
     ) -> SubscribeReply {
         let incarnation = Incarnation {
-            epoch: self.epoch,
+            epoch: self.epoch(),
             continues_conversation,
         };
-        let epoch_matches = requested_epoch == Some(self.epoch);
+        let epoch_matches = requested_epoch == Some(self.epoch());
         let draws_terminal = draws_terminal(&*self.transport);
         let mut pty = None;
         let outcome = self
@@ -253,6 +262,7 @@ mod tests {
     use super::testing::{harness_caps, CapturingTransport, EmitCapturingSink, NoopStatusSink};
     use super::*;
     use crate::types::{OutputEvent, ReplayKind, StatusSink, TerminalReason, TransportCaps};
+    use engram_dashboard_base::testing::wait_until;
 
     const EPOCH: u32 = 7;
     const GUARD: Duration = Duration::from_secs(60);
@@ -265,16 +275,13 @@ mod tests {
         status_sink: Arc<dyn StatusSink>,
         transport: Box<dyn AgentTransport>,
     ) -> Session {
-        let id = uuid::Uuid::new_v4();
         Session::new(
-            id,
             PathBuf::from("."),
-            EPOCH,
             80,
             24,
             Arc::new(AtomicU8::new(0)),
             Arc::new(OutputCore::new(
-                id,
+                uuid::Uuid::new_v4(),
                 EPOCH,
                 status_sink,
                 crate::output_core::TurnWiring::detached(),
@@ -628,22 +635,27 @@ mod tests {
         }
     }
 
-    /// A program whose pump prints once and then waits for its end: the one `end` gives, or the shutdown.
+    /// A program whose pump prints once and then waits for its end: the one `end` gives, or the shutdown. It says that it is through only
+    ///   once somebody waits for that — until then the end it announced can be seen and the pump still runs.
     struct EndingTransport {
         end: std::sync::mpsc::Sender<TerminalReason>,
         ends: Mutex<Option<std::sync::mpsc::Receiver<TerminalReason>>>,
+        order: Arc<Mutex<Vec<&'static str>>>,
     }
     impl AgentTransport for EndingTransport {
         fn start(&self, core: Arc<OutputCore>) {
             let ends = self.ends.lock().unwrap().take().expect("started once");
             let (done, done_rx) = std::sync::mpsc::channel();
             let pump = std::thread::spawn({
-                let core = core.clone();
+                let (core, order) = (core.clone(), self.order.clone());
                 move || {
                     print(&core, "prompt");
                     if let Ok(reason) = ends.recv_timeout(3 * GUARD) {
                         core.finish(reason);
                     }
+                    let nobody_waited = || !order.lock().unwrap().is_empty();
+                    wait_until(GUARD, || core.join_begun() || nobody_waited());
+                    order.lock().unwrap().push("pump through");
                     let _ = done.send(());
                 }
             });
@@ -666,33 +678,48 @@ mod tests {
         }
     }
 
-    type Ending = (
-        Session,
-        std::sync::mpsc::Sender<TerminalReason>,
-        Arc<Mutex<Vec<String>>>,
-    );
+    struct Ending {
+        session: Session,
+        end: std::sync::mpsc::Sender<TerminalReason>,
+        told: Arc<Mutex<Vec<String>>>,
+        order: Arc<Mutex<Vec<&'static str>>>,
+    }
 
     fn ending() -> Ending {
         let (end, ends) = std::sync::mpsc::channel();
         let told = Arc::new(Mutex::new(Vec::new()));
+        let order = Arc::new(Mutex::new(Vec::new()));
         let session = session_telling(
             Arc::new(RecordingStatusSink(told.clone())),
             Box::new(EndingTransport {
                 end: end.clone(),
                 ends: Mutex::new(Some(ends)),
+                order: order.clone(),
             }),
         );
-        (session, end, told)
+        Ending {
+            session,
+            end,
+            told,
+            order,
+        }
     }
 
     #[test]
     fn a_plain_session_is_over_when_its_kill_returns() {
-        let (session, _end, told) = ending();
+        let Ending {
+            session,
+            end: _end,
+            told,
+            order,
+        } = ending();
         session.start_pump();
         session.set_intent(TerminationIntent::UserKill);
         assert!(session.enter_exiting());
         session.kill(GUARD);
+        order.lock().unwrap().push("kill returned");
 
+        assert_eq!(*order.lock().unwrap(), ["pump through", "kill returned"]);
         assert!(matches!(session.status(), AgentStatus::Killed));
         assert_eq!(session.termination_intent(), TerminationIntent::UserKill);
         assert_eq!(*told.lock().unwrap(), ["Exiting of 7", "Killed of 7"]);
@@ -702,7 +729,9 @@ mod tests {
 
     #[test]
     fn a_plain_session_that_exits_by_itself_keeps_its_code_and_its_screen() {
-        let (session, end, told) = ending();
+        let Ending {
+            session, end, told, ..
+        } = ending();
         session.start_pump();
         end.send(TerminalReason::Exited { code: Some(3) }).unwrap();
         session.core.join_pump(GUARD);

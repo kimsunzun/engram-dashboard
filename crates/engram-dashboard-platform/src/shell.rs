@@ -1,4 +1,4 @@
-//! OS rules for launching console programs — the default interactive shell · wrapping a CLI in that OS's console shell ·
+//! OS rules for launching console programs — the default interactive shell · where the shells a person works in are (`interactive_shell`) · wrapping a CLI in that OS's console shell ·
 //! which path and text values survive that wrapping · resolving a program as its child would and picking how to start it
 //! (`resolve_program` · `launch_command`) · a pipe-spawn `Command` for that start (`process_command`). Uses only std.
 
@@ -13,6 +13,69 @@ pub fn default_shell() -> &'static str {
 #[cfg(not(windows))]
 pub fn default_shell() -> &'static str {
     "bash"
+}
+
+/// A shell a person works in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InteractiveShell {
+    PowerShell,
+    CommandPrompt,
+}
+
+/// The program file of `shell`, `None` when it is not available on this system (always outside Windows). PowerShell = `pwsh.exe`, else
+///   `powershell.exe`; each is looked for in the `PATH` of this process, then in the folder it is installed in. Relative `PATH` entries are
+///   skipped — they would be taken against the working folder of this process.
+// ADR-0603
+pub fn interactive_shell(shell: InteractiveShell) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let folder = |variable: &str| std::env::var_os(variable).map(PathBuf::from);
+        find_shell(
+            shell,
+            std::env::var_os("PATH").as_deref(),
+            folder("ProgramFiles").as_deref(),
+            folder("SystemRoot").as_deref(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = shell;
+        None
+    }
+}
+
+#[cfg(windows)]
+fn find_shell(
+    shell: InteractiveShell,
+    path: Option<&std::ffi::OsStr>,
+    program_files: Option<&Path>,
+    system_root: Option<&Path>,
+) -> Option<PathBuf> {
+    let programs: &[(&str, Option<&Path>, &str)] = match shell {
+        InteractiveShell::PowerShell => &[
+            ("pwsh.exe", program_files, "PowerShell\\7"),
+            (
+                "powershell.exe",
+                system_root,
+                "System32\\WindowsPowerShell\\v1.0",
+            ),
+        ],
+        InteractiveShell::CommandPrompt => &[("cmd.exe", system_root, "System32")],
+    };
+    programs.iter().find_map(|&(name, base, folder)| {
+        path.iter()
+            .flat_map(std::env::split_paths)
+            .filter(|entry| entry.is_absolute())
+            .chain(base.map(|base| base.join(folder)))
+            .map(|folder| folder.join(name))
+            .find(|file| is_program_file(file))
+    })
+}
+
+/// `symlink_metadata` = an app execution alias (a reparse point under WindowsApps) counts without being followed.
+#[cfg(windows)]
+fn is_program_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir())
 }
 
 /// Turns one CLI program into the `(program, args)` to launch — Windows = `("cmd.exe", ["/c", program, args…])`, elsewhere = as received.
@@ -142,8 +205,6 @@ fn find_in(
     env_set: &[(String, String)],
     env_remove: &[String],
 ) -> Option<ResolvedProgram> {
-    // `symlink_metadata` = an app execution alias (a reparse point under WindowsApps) counts without being followed.
-    let present = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir());
     let classify = |path: PathBuf| {
         let direct = path
             .extension()
@@ -154,7 +215,7 @@ fn find_in(
             shim: !direct,
         }
     };
-    if candidate.extension().is_some() && present(candidate) {
+    if candidate.extension().is_some() && is_program_file(candidate) {
         return Some(classify(candidate.to_path_buf()));
     }
     let pathext = crate::env::child_env(env_set, env_remove, "PATHEXT")
@@ -172,7 +233,7 @@ fn find_in(
         let mut name = candidate.as_os_str().to_owned();
         name.push(ext);
         let path = PathBuf::from(name);
-        present(&path).then(|| classify(path))
+        is_program_file(&path).then(|| classify(path))
     })
 }
 
@@ -815,5 +876,59 @@ mod tests {
         assert!(status.success());
         assert!(marker.exists(), "the second command did not run");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_shell_is_looked_for_in_the_path_first_and_pwsh_before_powershell() {
+        use InteractiveShell::{CommandPrompt, PowerShell};
+        let root = std::env::temp_dir().join(format!("engram-shells-{}", uuid::Uuid::new_v4()));
+        let put = |file: &str| {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "").unwrap();
+            file
+        };
+        let (files, system) = (root.join("files"), root.join("system"));
+        let path = std::env::join_paths([
+            PathBuf::from("relative"),
+            root.join("nothing"),
+            root.join("a"),
+            root.join("b"),
+        ])
+        .unwrap();
+        let find = |shell| find_shell(shell, Some(&path), Some(&files), Some(&system));
+
+        assert_eq!(find(PowerShell), None);
+        assert_eq!(find(CommandPrompt), None);
+        let old_installed = put(r"system\System32\WindowsPowerShell\v1.0\powershell.exe");
+        assert_eq!(find(PowerShell), Some(old_installed));
+        let old_in_path = put(r"b\powershell.exe");
+        assert_eq!(find(PowerShell), Some(old_in_path));
+        let new_installed = put(r"files\PowerShell\7\pwsh.exe");
+        assert_eq!(find(PowerShell), Some(new_installed));
+        std::fs::create_dir_all(root.join(r"a\pwsh.exe")).unwrap();
+        let new_in_path = put(r"b\pwsh.exe");
+        assert_eq!(
+            find(PowerShell),
+            Some(new_in_path),
+            "a folder is no program"
+        );
+        let cmd = put(r"system\System32\cmd.exe");
+        assert_eq!(find(CommandPrompt), Some(cmd));
+        assert_eq!(find_shell(CommandPrompt, Some(&path), None, None), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_system_without_the_shells_says_so_and_windows_has_both() {
+        for shell in [
+            InteractiveShell::PowerShell,
+            InteractiveShell::CommandPrompt,
+        ] {
+            let found = interactive_shell(shell);
+            assert_eq!(found.is_some(), cfg!(windows), "{shell:?}: {found:?}");
+            assert!(found.is_none_or(|file| file.is_absolute()));
+        }
     }
 }

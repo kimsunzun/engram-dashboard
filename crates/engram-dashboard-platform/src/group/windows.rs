@@ -39,7 +39,7 @@ use windows::Win32::System::JobObjects::{
     JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
     SetInformationJobObject, TerminateJobObject, JOBOBJECT_ASSOCIATE_COMPLETION_PORT,
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows::Win32::System::Threading::{
     GetProcessIdOfThread, GetProcessTimes, OpenProcess, OpenThread, QueryFullProcessImageNameW,
@@ -162,28 +162,32 @@ impl JobObjectHandle {
         // SAFETY: CreateJobObjectW — all arguments are None (an anonymous Job with no security attributes and no name).
         let handle = unsafe { CreateJobObjectW(None, None) }.map_err(win_err)?;
 
-        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // Dropping it on a failure closes the handle.
+        let job = Self { handle };
+        job.set_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+        Ok(job)
+    }
 
-        // SAFETY: SetInformationJobObject — passes the valid Job handle created above
-        // the pointer to the info struct on the stack and its exact size. The class and the struct type match (Extended).
-        let result = unsafe {
+    /// Takes `KILL_ON_JOB_CLOSE` off, the only limit the Job has: members left when the last handle closes live on.
+    // ADR-0604
+    pub(crate) fn outlive_close(&self) -> io::Result<()> {
+        self.set_limits(JOB_OBJECT_LIMIT::default())
+    }
+
+    fn set_limits(&self, limits: JOB_OBJECT_LIMIT) -> io::Result<()> {
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = limits;
+        // SAFETY: a valid Job handle, the pointer to the info struct on the stack and its exact size. The class and the struct type match
+        //   (Extended).
+        unsafe {
             SetInformationJobObject(
-                handle,
+                self.handle,
                 JobObjectExtendedLimitInformation,
                 &info as *const _ as *const core::ffi::c_void,
                 core::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             )
-        };
-        if let Err(e) = result {
-            // SAFETY: closes the valid handle just created, exactly once.
-            unsafe {
-                let _ = CloseHandle(handle);
-            }
-            return Err(win_err(e));
         }
-
-        Ok(Self { handle })
+        .map_err(win_err)
     }
 
     /// ★Putting it in after launching leaves children launched before as outside the Job★ (the gap of the three agent paths) — closed by

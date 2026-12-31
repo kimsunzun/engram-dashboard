@@ -13,6 +13,7 @@ pub mod api;
 pub mod input_queue;
 pub(crate) mod process_group;
 pub mod pty;
+pub(crate) mod spare_windows;
 pub(crate) mod spawn;
 // ADR-0579
 #[cfg(any(test, feature = "test-support"))]

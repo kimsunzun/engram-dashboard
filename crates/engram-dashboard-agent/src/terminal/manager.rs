@@ -1,0 +1,718 @@
+//! The entries of the plain terminals: opened, started, closed, ended, listed.
+//!
+//! - **Order**: the calls that open, start or end one terminal run in the order they arrived ([`TerminalManager::place`]); those for different
+//!   terminals run side by side.
+//! - **Locks**: `writer` → `state`. `writer` is held over one whole change — the file is written under it, before the list goes out; `state` only
+//!   for a look or the last step of a change. ★Neither is held while a program starts or ends★. The list goes out under `state`
+//!   ([`TerminalSink::list_changed`], the one exception to ADR-0006 here).
+//! - **An end**: a close ends the program and takes the entry out itself. A program that ended by itself is taken by this manager's own reaper
+//!   thread, which compares the epoch, so a late end never touches the next run. Both leave everything as it is once the daemon stops.
+// ADR-0603
+// ADR-0006
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use engram_dashboard_base::path::normalize_spelling;
+use engram_dashboard_base::sync;
+use engram_dashboard_base::time::now_epoch_ms;
+use engram_dashboard_platform::env::home_dir;
+
+use super::order::{InLine, Order};
+use super::program::{LaunchRefused, Launched, ShellPrograms, TerminalLauncher};
+use super::store::{StoredTerminal, TerminalStore};
+use super::{
+    ShellKind, TerminalId, TerminalList, TerminalRefused, TerminalRow, TerminalSink, TerminalState,
+};
+use crate::manager::{DEFAULT_COLS, DEFAULT_ROWS};
+use crate::output_core::{OutputCore, TurnWiring};
+use crate::profile::{next_incarnation_tag, StoreStatus};
+use crate::reaper::{spawn_reaper_loop, ReaperCmd};
+use crate::session::Session;
+use crate::types::{
+    AgentId, AgentInfo, AgentStatus, PtyError, ReapMsg, StatusSink, TerminalReason,
+    TerminationIntent,
+};
+
+/// Entries of any state. Unverified; no person comes near it, and an agent that opens terminals in a loop is stopped here.
+pub const MAX_TERMINALS: usize = 64;
+
+/// How long the end of a program may wait for its last output — as an agent's (`AgentManager` `kill_session`).
+// ADR-0001
+const END_WAIT: Duration = Duration::from_secs(5);
+
+/// The answer to an open or a start: the terminal's row, and the revision of the first list that has it so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub rev: u64,
+    pub row: TerminalRow,
+}
+
+/// Who says that it does not show a terminal any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asker {
+    /// The app of this PC: its slots count whether it is connected or not, until it says otherwise.
+    App,
+    /// Another device. Its word ends nothing while the app shows the terminal.
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closed {
+    /// The program is over and the entry is gone.
+    Ended,
+    /// Somebody else shows it.
+    RunsOn,
+    /// There was no such terminal — for who closes it, that is as good as closed.
+    Unknown,
+}
+
+pub struct TerminalManager {
+    inner: Arc<Inner>,
+    reaper: Option<JoinHandle<()>>,
+}
+
+struct Inner {
+    order: Arc<Order>,
+    /// Held over one whole change ([`Self::change`]).
+    writer: Mutex<()>,
+    state: Mutex<State>,
+    /// Set for good by `shutdown_all` under `writer`, so a change that saw it unset is over before the programs to end are counted.
+    stopping: Arc<AtomicBool>,
+    store: Arc<dyn TerminalStore>,
+    sink: Arc<dyn TerminalSink>,
+    launcher: Arc<dyn TerminalLauncher>,
+    reaper_tx: Sender<ReaperCmd>,
+}
+
+struct State {
+    rev: u64,
+    /// In the order they were opened.
+    entries: Vec<Entry>,
+    /// Ids whose program starts for the first time — not listed yet, but counted against [`MAX_TERMINALS`].
+    opening: HashSet<TerminalId>,
+}
+
+#[derive(Clone)]
+struct Entry {
+    id: TerminalId,
+    shell: ShellKind,
+    cwd: String,
+    opened_at: i64,
+    /// True from the open on, false after the app's own close.
+    app_shows: bool,
+    /// The size of the last run, for the next one.
+    size: (u16, u16),
+    /// The marker of the last run; 0 before the first.
+    last_epoch: u32,
+    phase: Phase,
+}
+
+#[derive(Clone)]
+enum Phase {
+    Running(Arc<Run>),
+    /// The run is kept for its screen: a slot that moves or a phone subscribes to it anew.
+    Ended {
+        run: Arc<Run>,
+        code: Option<i32>,
+    },
+    Failed(String),
+    Stored,
+}
+
+struct Run {
+    session: Arc<Session>,
+    busy: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+/// Takes what a run says of itself and tells nobody: whether a terminal runs is judged by the list alone.
+struct Untold;
+
+impl StatusSink for Untold {
+    fn status_changed(&self, _id: AgentId, _status: AgentStatus, _epoch: u32) {}
+    fn agent_list_updated(&self, _agents: Vec<AgentInfo>) {}
+}
+
+impl Entry {
+    fn run(&self) -> Option<&Arc<Run>> {
+        match &self.phase {
+            Phase::Running(run) | Phase::Ended { run, .. } => Some(run),
+            Phase::Failed(_) | Phase::Stored => None,
+        }
+    }
+
+    fn size(&self) -> (u16, u16) {
+        self.run()
+            .map_or(self.size, |run| (run.session.cols(), run.session.rows()))
+    }
+
+    /// The next phase, with what has to outlive the present run taken out of it.
+    fn turn_to(&mut self, phase: Phase) {
+        self.size = self.size();
+        if let Phase::Running(run) = &phase {
+            self.last_epoch = run.session.epoch();
+        }
+        self.phase = phase;
+    }
+
+    fn row(&self) -> TerminalRow {
+        let (cols, rows) = self.size();
+        TerminalRow {
+            id: self.id,
+            shell: self.shell,
+            cwd: self.cwd.clone(),
+            cols,
+            rows,
+            opened_at: self.opened_at,
+            state: match &self.phase {
+                Phase::Running(run) => TerminalState::Running {
+                    epoch: run.session.epoch(),
+                },
+                Phase::Ended { run, code } => TerminalState::Ended {
+                    epoch: run.session.epoch(),
+                    code: *code,
+                },
+                Phase::Failed(reason) => TerminalState::Failed {
+                    reason: reason.clone(),
+                },
+                Phase::Stored => TerminalState::Stored,
+            },
+        }
+    }
+}
+
+fn rows(entries: &[Entry]) -> Vec<TerminalRow> {
+    entries.iter().map(Entry::row).collect()
+}
+
+fn stored(entries: &[Entry]) -> Vec<StoredTerminal> {
+    entries
+        .iter()
+        .map(|entry| StoredTerminal {
+            id: entry.id,
+            shell: entry.shell,
+            cwd: entry.cwd.clone(),
+            app_shows: entry.app_shows,
+        })
+        .collect()
+}
+
+fn find(entries: &mut [Entry], id: TerminalId) -> Option<&mut Entry> {
+    entries.iter_mut().find(|entry| entry.id == id)
+}
+
+/// `Some` = the terminal stays for that somebody; the asker's own slot does not count.
+fn stays_open(entry: &Entry, asker: Asker, others_show_it: impl FnOnce() -> bool) -> bool {
+    (asker == Asker::Other && entry.app_shows) || others_show_it()
+}
+
+impl TerminalManager {
+    /// Takes up the terminals of the file, each waiting to be started; the ones the app did not show any more are dropped. Starts nothing.
+    pub fn new(store: Arc<dyn TerminalStore>, sink: Arc<dyn TerminalSink>) -> Self {
+        Self::with_launcher(store, sink, Arc::new(ShellPrograms))
+    }
+
+    /// [`Self::new`] with another way to start a program — for tests that start none.
+    pub fn with_launcher(
+        store: Arc<dyn TerminalStore>,
+        sink: Arc<dyn TerminalSink>,
+        launcher: Arc<dyn TerminalLauncher>,
+    ) -> Self {
+        let now = now_epoch_ms();
+        let mut entries: Vec<Entry> = Vec::new();
+        for kept in store.load() {
+            if kept.app_shows && !entries.iter().any(|entry| entry.id == kept.id) {
+                entries.push(Entry {
+                    id: kept.id,
+                    shell: kept.shell,
+                    cwd: kept.cwd,
+                    opened_at: now,
+                    app_shows: true,
+                    size: (DEFAULT_COLS, DEFAULT_ROWS),
+                    last_epoch: 0,
+                    phase: Phase::Stored,
+                });
+            }
+        }
+        // The reaper gets the entries through a weak handle: a strong one would keep them, and with them the programs, past this manager.
+        let mut reaper = None;
+        let inner = Arc::new_cyclic(|weak: &std::sync::Weak<Inner>| {
+            let ends = weak.clone();
+            let (reaper_tx, thread) = spawn_reaper_loop("engram-terminal-reaper", move |msg| {
+                if let Some(inner) = ends.upgrade() {
+                    inner.take_end(msg);
+                }
+            });
+            reaper = Some(thread);
+            Inner {
+                order: Arc::default(),
+                writer: Mutex::new(()),
+                state: Mutex::new(State {
+                    rev: 1,
+                    entries,
+                    opening: HashSet::new(),
+                }),
+                stopping: Arc::default(),
+                store,
+                sink,
+                launcher,
+                reaper_tx,
+            }
+        });
+        Self { inner, reaper }
+    }
+
+    /// Takes the next place in the line of the calls for `id`. ★Take it where the calls arrive in order (the daemon's inbound lane) and move
+    ///   it to a thread that may block★ — this never waits, its calls do.
+    pub fn place(&self, id: TerminalId) -> Place {
+        Place {
+            line: self.inner.order.stand(id),
+            inner: Arc::clone(&self.inner),
+        }
+    }
+
+    pub fn list(&self) -> TerminalList {
+        list_of(&sync::lock(&self.inner.state))
+    }
+
+    /// What the stream calls go to (subscribe, unsubscribe, snapshot, input) — also after its end, for its last screen; the size goes through
+    ///   [`Self::resize`]. `None` = no such terminal, or one without a run. ★Do not end it here★: the entry would not know.
+    pub fn get(&self, id: TerminalId) -> Option<Arc<Session>> {
+        let state = sync::lock(&self.inner.state);
+        let entry = state.entries.iter().find(|entry| entry.id == id)?;
+        entry.run().map(|run| Arc::clone(&run.session))
+    }
+
+    /// `true` = the size is another one now ([`Session::resize`], which can block); the list then has a new revision and is told to nobody —
+    ///   who draws by it is the caller's to know (ADR-0555).
+    pub fn resize(&self, id: TerminalId, cols: u16, rows: u16) -> Result<bool, PtyError> {
+        let session = self.get(id).ok_or(PtyError::NotFound(id.0))?;
+        let changed = session.resize(cols, rows)?;
+        if changed {
+            sync::lock(&self.inner.state).rev += 1;
+        }
+        Ok(changed)
+    }
+
+    /// Which of `ids` would end now if `asker` closed them, and have something running in them. `others_show_it` as in [`Place::close`].
+    pub fn busy(
+        &self,
+        ids: &[TerminalId],
+        asker: Asker,
+        others_show_it: impl Fn(TerminalId) -> bool,
+    ) -> Vec<TerminalId> {
+        let asked: Vec<Entry> = {
+            let state = sync::lock(&self.inner.state);
+            let asked = state.entries.iter().filter(|entry| ids.contains(&entry.id));
+            asked.cloned().collect()
+        };
+        asked
+            .into_iter()
+            .filter(|entry| match &entry.phase {
+                Phase::Running(run) => {
+                    !stays_open(entry, asker, || others_show_it(entry.id)) && (run.busy)()
+                }
+                _ => false,
+            })
+            .map(|entry| entry.id)
+            .collect()
+    }
+
+    /// Whether the file can be written ([`StoreStatus`]), as `AgentManager::agents_store_status` answers for the roster.
+    pub fn store_status(&self) -> StoreStatus {
+        self.inner.store.status()
+    }
+
+    #[cfg(test)]
+    pub(super) fn take_end_for_tests(&self, msg: ReapMsg) {
+        self.inner.take_end(msg);
+    }
+
+    /// The daemon stops: every open and start from now on is refused, and every program is ended. Neither the file nor the list changes, so
+    ///   the next daemon opens the same terminals again.
+    pub fn shutdown_all(&self) {
+        let running: Vec<Arc<Run>> = {
+            let _writer = sync::lock(&self.inner.writer);
+            self.inner.stopping.store(true, Ordering::SeqCst);
+            let state = sync::lock(&self.inner.state);
+            let runs = state.entries.iter().filter_map(|entry| match &entry.phase {
+                Phase::Running(run) => Some(Arc::clone(run)),
+                _ => None,
+            });
+            runs.collect()
+        };
+        std::thread::scope(|threads| {
+            for run in &running {
+                threads.spawn(|| run.end());
+            }
+        });
+    }
+}
+
+impl Drop for TerminalManager {
+    /// The sessions' finish hooks hold senders of the reaper's channel, so it is told to stop (as `AgentManager`'s).
+    fn drop(&mut self) {
+        let _ = self.inner.reaper_tx.send(ReaperCmd::Stop);
+        if let Some(thread) = self.reaper.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// A place in the line of the calls for one terminal ([`TerminalManager::place`]); each call waits for its turn and uses the place up. One
+///   that is dropped lets the next go on.
+#[must_use = "a place that is dropped has done nothing"]
+pub struct Place {
+    // Before `inner`: the line moves on first.
+    line: InLine,
+    inner: Arc<Inner>,
+}
+
+impl Place {
+    /// Blocks until the calls before this one are through — for a check of the caller's that belongs right before the call.
+    pub fn wait(&self) {
+        self.line.wait();
+    }
+
+    /// Opens a new terminal, or answers the row of one that is there; either way the app shows it from now on.
+    /// A program that does not start is no refusal: the entry says so ([`TerminalState::Failed`]). `cwd` = `None`: the user's home.
+    pub fn open(self, shell: ShellKind, cwd: Option<&str>) -> Result<Answer, TerminalRefused> {
+        self.wait();
+        let (id, inner) = (self.line.id(), &self.inner);
+        let known = inner.change_unless_stopping(|entries| {
+            find(entries, id).map(|entry| {
+                entry.app_shows = true;
+                entry.row()
+            })
+        })?;
+        if let (Some(row), rev) = known {
+            return Ok(Answer { rev, row });
+        }
+        let _reserved = inner.reserve(id)?;
+        let cwd = match cwd {
+            Some(cwd) => normalize_spelling(cwd),
+            None => {
+                let home = home_dir().ok_or(TerminalRefused::NoHome)?;
+                normalize_spelling(&home.to_string_lossy())
+            }
+        };
+        let entry = Entry {
+            id,
+            shell,
+            cwd,
+            opened_at: now_epoch_ms(),
+            app_shows: true,
+            size: (DEFAULT_COLS, DEFAULT_ROWS),
+            last_epoch: 0,
+            phase: Phase::Stored,
+        };
+        let phase = match inner.launch(&entry) {
+            Ok(run) => Phase::Running(run),
+            Err(LaunchRefused::NotAvailable) => return Err(TerminalRefused::NotAvailable(shell)),
+            Err(LaunchRefused::Failed(reason)) => Phase::Failed(reason),
+        };
+        inner.publish(phase, |entries, phase| {
+            let mut entry = entry;
+            entry.turn_to(phase);
+            let row = entry.row();
+            entries.push(entry);
+            row
+        })
+    }
+
+    /// Starts the shell of a terminal that does not run: one from the file or one that failed, and one that ended only if `after_epoch` names
+    ///   that end, so that Enter on two devices starts it once. Answers the row of any other as it is.
+    pub fn start(self, after_epoch: Option<u32>) -> Result<Answer, TerminalRefused> {
+        self.wait();
+        let (id, inner) = (self.line.id(), &self.inner);
+        if inner.stopping.load(Ordering::SeqCst) {
+            return Err(TerminalRefused::Stopping);
+        }
+        let entry = inner.entry(id).ok_or(TerminalRefused::NotFound(id))?;
+        let starts = match &entry.phase {
+            Phase::Stored | Phase::Failed(_) => true,
+            Phase::Ended { run, .. } => after_epoch == Some(run.session.epoch()),
+            Phase::Running(_) => false,
+        };
+        if !starts {
+            return inner.answer(id);
+        }
+        let phase = match inner.launch(&entry) {
+            Ok(run) => Phase::Running(run),
+            Err(LaunchRefused::NotAvailable) => {
+                Phase::Failed(TerminalRefused::NotAvailable(entry.shell).to_string())
+            }
+            Err(LaunchRefused::Failed(reason)) => Phase::Failed(reason),
+        };
+        inner.publish(phase, |entries, phase| {
+            let mut entry = entry;
+            entry.turn_to(phase);
+            let row = entry.row();
+            // It is still there: only a call in this line takes out an entry that does not run.
+            if let Some(kept) = find(entries, id) {
+                *kept = entry;
+            }
+            row
+        })
+    }
+
+    /// `asker` does not show the terminal any more: it ends unless somebody else does. `others_show_it` = whether another connected device
+    ///   shows it, asked when this call's turn has come. Returns after the end; an unknown id is `Ok`.
+    pub fn close(
+        self,
+        asker: Asker,
+        others_show_it: impl FnOnce() -> bool,
+    ) -> Result<Closed, TerminalRefused> {
+        self.wait();
+        let (id, inner) = (self.line.id(), &self.inner);
+        // Before the end, so that a daemon that dies meanwhile does not open it again.
+        let (entry, _) = inner.change_unless_stopping(|entries| {
+            find(entries, id).map(|entry| {
+                if asker == Asker::App {
+                    entry.app_shows = false;
+                }
+                entry.clone()
+            })
+        })?;
+        let Some(entry) = entry else {
+            return Ok(Closed::Unknown);
+        };
+        if stays_open(&entry, asker, others_show_it) {
+            return Ok(Closed::RunsOn);
+        }
+        inner.end(&entry);
+        Ok(Closed::Ended)
+    }
+
+    /// Ends the terminal for everybody, whoever shows it. Returns after the end.
+    pub fn end_for_all(self) -> Result<Closed, TerminalRefused> {
+        self.wait();
+        let (id, inner) = (self.line.id(), &self.inner);
+        if inner.stopping.load(Ordering::SeqCst) {
+            return Err(TerminalRefused::Stopping);
+        }
+        let Some(entry) = inner.entry(id) else {
+            return Ok(Closed::Unknown);
+        };
+        inner.end(&entry);
+        Ok(Closed::Ended)
+    }
+}
+
+impl Run {
+    /// Ends the program in the kill order of an agent.
+    // ADR-0001
+    fn end(&self) {
+        self.session.set_intent(TerminationIntent::UserKill);
+        self.session.enter_exiting();
+        self.session.kill(END_WAIT);
+    }
+}
+
+impl Inner {
+    fn entry(&self, id: TerminalId) -> Option<Entry> {
+        let state = sync::lock(&self.state);
+        state.entries.iter().find(|entry| entry.id == id).cloned()
+    }
+
+    fn answer(&self, id: TerminalId) -> Result<Answer, TerminalRefused> {
+        let state = sync::lock(&self.state);
+        let entry = state.entries.iter().find(|entry| entry.id == id);
+        entry
+            .map(|entry| Answer {
+                rev: state.rev,
+                row: entry.row(),
+            })
+            .ok_or(TerminalRefused::NotFound(id))
+    }
+
+    fn reserve(&self, id: TerminalId) -> Result<Reserved<'_>, TerminalRefused> {
+        let mut state = sync::lock(&self.state);
+        let listed = |id| state.entries.iter().any(|entry| entry.id == id);
+        // An id that has just been listed can still be reserved for a moment: it counts once.
+        let taken = state.entries.len() + state.opening.iter().filter(|id| !listed(**id)).count();
+        if taken >= MAX_TERMINALS {
+            return Err(TerminalRefused::Full {
+                limit: MAX_TERMINALS,
+            });
+        }
+        state.opening.insert(id);
+        Ok(Reserved { inner: self, id })
+    }
+
+    /// Starts the program of `entry` for a new run. The pump does not run yet ([`Self::publish`]).
+    fn launch(&self, entry: &Entry) -> Result<Arc<Run>, LaunchRefused> {
+        let (cols, rows) = entry.size();
+        let Launched { transport, busy } =
+            self.launcher
+                .launch(entry.shell, Path::new(&entry.cwd), cols, rows)?;
+        let (id, epoch) = (entry.id.0, next_incarnation_tag(entry.last_epoch));
+        let core = Arc::new(OutputCore::new(
+            id,
+            epoch,
+            Arc::new(Untold),
+            TurnWiring::detached(),
+        ));
+        let intent = Arc::new(AtomicU8::new(TerminationIntent::None as u8));
+        core.set_on_terminal(Box::new({
+            let (intent, stopping) = (intent.clone(), self.stopping.clone());
+            let ends = self.reaper_tx.clone();
+            move |reason: TerminalReason| {
+                let _ = ends.send(ReaperCmd::Reap(ReapMsg {
+                    id,
+                    epoch,
+                    reason,
+                    intent_at_finish: TerminationIntent::from_u8(intent.load(Ordering::SeqCst)),
+                    shutting_down_at_finish: stopping.load(Ordering::SeqCst),
+                }));
+            }
+        }));
+        let session = Session::new(
+            Path::new(&entry.cwd).to_owned(),
+            cols,
+            rows,
+            intent,
+            core,
+            transport,
+        );
+        tracing::info!(terminal = %entry.id, epoch, shell = %entry.shell, "terminal started");
+        Ok(Arc::new(Run {
+            session: Arc::new(session),
+            busy,
+        }))
+    }
+
+    /// Puts a started run (or a failed start) into the entries and only then starts its pump, so that its end always finds the entry. Once the
+    ///   daemon stops nothing is put in and the program is ended.
+    // ADR-0019
+    fn publish(
+        &self,
+        phase: Phase,
+        put: impl FnOnce(&mut Vec<Entry>, Phase) -> TerminalRow,
+    ) -> Result<Answer, TerminalRefused> {
+        let started = match &phase {
+            Phase::Running(run) => Some(Arc::clone(run)),
+            _ => None,
+        };
+        let published = self.change_unless_stopping(|entries| put(entries, phase));
+        if let Some(run) = started {
+            match &published {
+                Ok(_) => run.session.start_pump(),
+                Err(_) => run.end(),
+            }
+        }
+        published.map(|(row, rev)| Answer { rev, row })
+    }
+
+    /// Ends the program of `entry`, if it runs, and takes the entry out. The caller holds its place in the line, so nobody starts it meanwhile.
+    fn end(&self, entry: &Entry) {
+        if let Phase::Running(run) = &entry.phase {
+            run.end();
+        }
+        let writer = sync::lock(&self.writer);
+        self.change(&writer, |entries| {
+            entries.retain(|other| other.id != entry.id);
+        });
+        drop(writer);
+        tracing::info!(terminal = %entry.id, "terminal closed");
+    }
+
+    /// The end of a program that nobody closed, on the reaper thread. After 0 the terminal goes, after anything else its screen stays.
+    fn take_end(&self, msg: ReapMsg) {
+        let closed = msg.intent_at_finish == TerminationIntent::UserKill;
+        if closed || msg.shutting_down_at_finish {
+            return;
+        }
+        let code = match &msg.reason {
+            TerminalReason::Exited { code } => *code,
+            _ => None,
+        };
+        let id = TerminalId(msg.id);
+        if matches!(msg.reason, TerminalReason::Error(_)) {
+            // The pump broke, not the program: nobody reads it any more, so it is ended.
+            if let Some(run) = self.entry(id).as_ref().and_then(Entry::run) {
+                if run.session.epoch() == msg.epoch {
+                    run.session.kill(END_WAIT);
+                }
+            }
+        }
+        let taken = self.change_unless_stopping(|entries| {
+            let ended = entries.iter().position(|entry| {
+                entry.id == id
+                    && matches!(&entry.phase, Phase::Running(run) if run.session.epoch() == msg.epoch)
+            });
+            let Some(at) = ended else {
+                return false;
+            };
+            if code == Some(0) {
+                entries.remove(at);
+            } else if let Phase::Running(run) = entries[at].phase.clone() {
+                entries[at].turn_to(Phase::Ended { run, code });
+            }
+            true
+        });
+        if matches!(taken, Ok((true, _))) {
+            tracing::info!(terminal = %id, epoch = msg.epoch, ?code, "terminal ended");
+        }
+    }
+
+    fn change_unless_stopping<R>(
+        &self,
+        edit: impl FnOnce(&mut Vec<Entry>) -> R,
+    ) -> Result<(R, u64), TerminalRefused> {
+        let writer = sync::lock(&self.writer);
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err(TerminalRefused::Stopping);
+        }
+        Ok(self.change(&writer, edit))
+    }
+
+    /// ★The only way the entries change★: the file first, when it would say something else, then the entries, their revision and the list that
+    ///   goes out, in one look at `state`. Answers `edit`'s value and the revision after it.
+    /// A failed write is logged by the store and the change stands: a terminal that ended comes back as a new shell after a restart of the
+    ///   daemon, or one just opened is not there then.
+    fn change<R>(
+        &self,
+        _writer: &MutexGuard<'_, ()>,
+        edit: impl FnOnce(&mut Vec<Entry>) -> R,
+    ) -> (R, u64) {
+        let before = sync::lock(&self.state).entries.clone();
+        let mut after = before.clone();
+        let answer = edit(&mut after);
+        if stored(&after) != stored(&before) {
+            let _ = self.store.save(&stored(&after));
+        }
+        let mut state = sync::lock(&self.state);
+        let told = rows(&after) != rows(&before);
+        state.entries = after;
+        if told {
+            state.rev += 1;
+            self.sink.list_changed(&list_of(&state));
+        }
+        (answer, state.rev)
+    }
+}
+
+/// An id that counts as open while its first program starts.
+struct Reserved<'a> {
+    inner: &'a Inner,
+    id: TerminalId,
+}
+
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        sync::lock(&self.inner.state).opening.remove(&self.id);
+    }
+}
+
+fn list_of(state: &State) -> TerminalList {
+    TerminalList {
+        rev: state.rev,
+        terminals: rows(&state.entries),
+    }
+}

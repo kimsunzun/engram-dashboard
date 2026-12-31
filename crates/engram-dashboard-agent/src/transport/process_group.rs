@@ -140,10 +140,7 @@ impl ProcessGroup {
     /// `kill` = also open ending permission. `Ok(None)` = no such process · outside our group · the path vanished · no group on this OS.
     /// `Err` = open failure (other than absence, e.g. permission denied) · membership query failure.
     pub(crate) fn pin(&self, pid: u32, kill: bool) -> io::Result<Option<Box<dyn Pinned>>> {
-        Ok(self
-            .group
-            .pin_member(pid, kill)?
-            .map(|member| Box::new(Member::from(member)) as Box<dyn Pinned>))
+        pin_member(&self.group, pid, kill)
     }
 
     /// Make the join notification port, hand it to `start`, and attach the group to it **only if `start` is `Ok`** (an `Err` of `start` is
@@ -179,6 +176,17 @@ impl ProcessGroup {
     pub(crate) fn is_gone(&self) -> bool {
         self.group.is_gone()
     }
+}
+
+/// [`ProcessGroup::pin`] on a handle that is not wrapped.
+pub(crate) fn pin_member(
+    group: &GroupRef,
+    pid: u32,
+    kill: bool,
+) -> io::Result<Option<Box<dyn Pinned>>> {
+    Ok(group
+        .pin_member(pid, kill)?
+        .map(|member| Box::new(Member::from(member)) as Box<dyn Pinned>))
 }
 
 /// The OS layer's held member + the facts carried over into this crate's values — held together so [`Pinned::facts`] can hand out a reference.

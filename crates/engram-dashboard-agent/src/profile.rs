@@ -1464,7 +1464,7 @@ impl ProfileRegistry {
     ///   deterministically inherit a dead incarnation's value**. A random number removes the determinism.
     /// ★"Different for a new process" is **not** guaranteed★: the field is not read from disk (`skip_deserializing`), so a restored
     ///   profile compares against 0 and the comparison does not happen. Guaranteed:
-    ///   **adjacency** — different from the immediately previous incarnation in the same process (the while loop below; every consumer
+    ///   **adjacency** — different from the immediately previous incarnation in the same process ([`next_incarnation_tag`]; every consumer
     ///   guard — ADR-0084 · ADR-0086 · ADR-0113 — compares by match/mismatch
     ///   alone). A cross-process collision remains at 2^-32 and disables that agent's incarnation guards for one incarnation.
     /// ★Decision and commit in one lock (load-bearing)★: split, a `remove` slipping in would plant a marker on a vanished profile.
@@ -1479,12 +1479,8 @@ impl ProfileRegistry {
     pub fn epoch_for_spawn(&self, id: AgentId) -> Option<u32> {
         let mut guard = self.lock();
         let p = guard.map.get_mut(&id)?;
-        let mut next = random_incarnation_tag();
-        while next == p.epoch {
-            next = random_incarnation_tag();
-        }
-        p.epoch = next;
-        Some(next)
+        p.epoch = next_incarnation_tag(p.epoch);
+        Some(p.epoch)
     }
 }
 
@@ -1961,6 +1957,17 @@ fn default_preset_attached() -> bool {
 /// A leftover placeholder — always writes `0` regardless of the live marker (grounds = the `AgentProfile::epoch` comment).
 fn serialize_zero_placeholder<S: serde::Serializer>(_tag: &u32, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_u32(0)
+}
+
+/// A new incarnation's marker, never the one of the run before it (`previous`; what a comparison by match alone needs).
+// ADR-0007
+pub(crate) fn next_incarnation_tag(previous: u32) -> u32 {
+    loop {
+        let next = random_incarnation_tag();
+        if next != previous {
+            return next;
+        }
+    }
 }
 
 /// Issues one incarnation marker. ★Uses the bytes of a uuid v4 to avoid bringing in a random-number crate★ — v4 is filled by the OS CSPRNG
@@ -2544,7 +2551,7 @@ mod tests {
         let id = p.id;
         reg.upsert(p);
 
-        // Adjacency guarantee = the only thing the while loop actually guards. Every consumer guard tells two
+        // Adjacency guarantee = the only thing the loop of `next_incarnation_tag` actually guards. Every consumer guard tells two
         //   incarnations apart by match/mismatch alone, so if the value overlapped with the previous incarnation being drained, those
         //   guards would be disabled entirely.
         let mut seen = Vec::new();

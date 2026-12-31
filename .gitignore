@@ -41,6 +41,7 @@ launch/release/
 #   unrelated folders.
 **/data/daemon/run/
 **/data/daemon/state/agent-profiles.json*
+**/data/daemon/state/terminals.json*
 **/data/daemon/state/agents.json*
 # Secret files of the old flat layout — the code no longer reads or deletes them (ADR-0264 decision 5), but they stay listed so leftover tokens · plaintext env
 #   do not show up as untracked and get committed by mistake.

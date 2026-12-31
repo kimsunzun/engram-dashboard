@@ -67,6 +67,7 @@ A path after "daemon" or "the agent crate" is under `crates/engram-dashboard-dae
 |---|---|
 | Starting, stopping, resuming and listing agents | `crates/engram-dashboard-agent/src/manager.rs` · `manager/` |
 | Terminal mode · chat mode | the agent crate's `transport/` · `acp/` |
+| Plain terminals (PowerShell, Command Prompt), which are no agents | the agent crate's `terminal/` · what their end spares = `transport/spare_windows.rs` |
 | Output, status, replay | the agent crate's `output_core.rs` |
 | claude and codex specifics | `plugins/builtin-agent-harnesses/` · loader = `crates/engram-dashboard-plugin-host/` · dispatch = the agent crate's `backend/` |
 | Node and adapter install | the agent crate's `runtime/` · daemon `runtime_wiring.rs` · release bundle = `scripts/build-release.ps1` |
@@ -96,16 +97,16 @@ An index, not the text: read the comment before touching the area. If the code d
 
 | # | Invariant | Stated in full at |
 |---|---|---|
-| I1 | Killing an agent shuts its transport down first (child, group, terminal, in that order), then waits up to 5 s for the output pump. | agent transport/pty.rs `PtyTransport::shutdown` · acp/link.rs `AcpLink::shutdown` (its own order) · session/mod.rs `Session::kill` |
+| I1 | Killing an agent or a plain terminal shuts its transport down first (child, group, terminal, in that order), then waits up to 5 s for the output pump. | agent transport/pty.rs `PtyTransport::shutdown` · acp/link.rs `AcpLink::shutdown` (its own order) · session/mod.rs `Session::kill` |
 | I2 | An agent's terminal transition and its notice happen exactly once; a launch still preparing is settled exactly once by whoever ends it. | agent output_core.rs `OutputCore::finish` · manager/preparing.rs header |
-| I3 | Locks are taken in one fixed order, and nothing calls out or sends while holding one, except the exceptions named at the code. | agent manager.rs header (the base rule) · headers of pending_launch.rs, queued_input.rs, acp/link.rs, acp/births.rs, acp/sweep.rs · output_core.rs `record_list_event` · output_pause.rs header · types.rs `OutputSink::send` · daemon connection_core/multiview.rs header |
-| I4 | The manager announces Exiting; the pump, or the settler of a preparing launch, announces the end; viewers judge the end from the agent list. | agent output_core.rs `enter_exiting` · pending_launch.rs `one_row_per_agent` |
+| I3 | Locks are taken in one fixed order, and nothing calls out or sends while holding one, except the exceptions named at the code. | agent manager.rs header (the base rule) · headers of pending_launch.rs, queued_input.rs, acp/link.rs, acp/births.rs, acp/sweep.rs · output_core.rs `record_list_event` · output_pause.rs header · terminal/manager.rs header · types.rs `OutputSink::send` · daemon connection_core/multiview.rs header |
+| I4 | The manager announces Exiting; the pump, or the settler of a preparing launch, announces the end; viewers judge the end from the agent list, a plain terminal's from the terminal list. | agent output_core.rs `enter_exiting` · pending_launch.rs `one_row_per_agent` · terminal/mod.rs `TerminalList` |
 | I5 | A new subscriber gets the replay before live output, and no output sequence number is ever skipped. | agent output_core.rs `subscribe` · protocol placeholder.rs header · shell daemon_client/frame_relay.rs header · `src/api/protocolClient.ts` header |
-| I6 | Each run of an agent carries a random marker (`epoch`), compared only for equality and never restored from disk. | agent profile.rs `AgentProfile::epoch` · `ProfileRegistry::epoch_for_spawn` |
-| I7 | Transport owns process and channel, core owns output, status and the waiting-input registry, session owns identity; each process group has one owner. | agent session/mod.rs header · platform group/mod.rs `GroupOwner` |
+| I6 | Each run of an agent or a plain terminal carries a random marker (`epoch`), compared only for equality and never restored from disk. | agent profile.rs `AgentProfile::epoch` · `ProfileRegistry::epoch_for_spawn` · `next_incarnation_tag` |
+| I7 | Transport owns process and channel, core owns identity (id, `epoch`), output, status and the waiting-input registry, session owns folder, size and exit intent; each process group has one owner. | agent session/mod.rs header · platform group/mod.rs `GroupOwner` |
 | I8 | A run's turn observation is removed at exactly two points; a third caller, or a missed one, blocks mail or lets it in mid-turn. | agent turn.rs `TurnObservations::forget` · output_core.rs `apply_turn_signal` |
 | I9 | Waiting input is one event stream reduced by the same rule in Rust and TypeScript, and it never counts as turn activity. | agent queued_input.rs header · output_core.rs `emit_batch_without_turn_observation` |
-| I10 | A session is registered before its output pump starts. | agent manager/spawn.rs `spawn_session` · session/mod.rs `Session::start_pump` |
+| I10 | A session is registered before its output pump starts. | agent manager/spawn.rs `spawn_session` · terminal/manager.rs `publish` · session/mod.rs `Session::start_pump` |
 | I11 | A session id is saved only once the conversation has a first turn, by compare-and-swap, through one latch; the one exception is claude terminal `/clear` tracking. | agent session_id_latch.rs header · profile.rs `commit_session_id` · session_tracker.rs header |
 | I12 | Every change to what the library answers signals viewers through one port, or through the agent and profile lists; nothing watches folders or polls. | asset-library lib.rs `ChangedPort` · gate.rs header |
 | I13 | Harnesses are reached only through a port the agent crate defines; built-in ids are reserved, and untrusted plugins never run. | agent harness_lookup.rs `HarnessLookup` · daemon harnesses.rs `RESERVED_IDS`, `scan_folders` |

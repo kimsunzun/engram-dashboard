@@ -209,24 +209,33 @@ fn session_info(session: &Arc<AgentSession>, profiles: &Arc<ProfileRegistry>) ->
 }
 
 pub fn spawn_reaper(deps: ReaperDeps) -> (Sender<ReaperCmd>, JoinHandle<()>) {
+    spawn_reaper_loop("engram-reaper", move |msg| deps.reap_one(msg))
+}
+
+/// The thread that takes one manager's ends, off the pump threads that send them: a session is not dropped from inside its own pump. The
+///   agents and the plain terminals each have their own (`terminal/manager.rs`).
+pub(crate) fn spawn_reaper_loop(
+    thread: &str,
+    reap: impl Fn(ReapMsg) + Send + 'static,
+) -> (Sender<ReaperCmd>, JoinHandle<()>) {
     let (tx, rx): (Sender<ReaperCmd>, Receiver<ReaperCmd>) = std::sync::mpsc::channel();
     let handle = std::thread::Builder::new()
-        .name("engram-reaper".into())
+        .name(thread.into())
         .spawn(move || {
             while let Ok(cmd) = rx.recv() {
                 match cmd {
-                    // ★The reaper is not contained (ADR-0292)★ — in production a reap_one panic is ended by the hook, so this catch_unwind
-                    //   is reached only in test builds without it. There it prevents the one global reaper thread dying on a panic (lock
-                    //   poison→expect, decide/apply) and **every later session staying in the map as a zombie**. &deps is reused after
+                    // ★The reaper is not contained (ADR-0292)★ — in production a panic of `reap` is ended by the hook, so this catch_unwind
+                    //   is reached only in test builds without it. There it prevents the manager's one reaper thread dying on a panic (lock
+                    //   poison→expect, decide/apply) and **every later session staying in the map as a zombie**. `reap` is reused after
                     //   unwinding → AssertUnwindSafe.
                     ReaperCmd::Reap(msg) => {
-                        let deps = &deps;
+                        let reap = &reap;
                         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                            move || deps.reap_one(msg),
+                            move || reap(msg),
                         ));
                         if let Err(e) = result {
                             let detail = payload_text(&*e);
-                            tracing::error!(panic = %detail, "reap_one panicked — reaper loop survives, continuing with the next message");
+                            tracing::error!(panic = %detail, "reaping one end panicked — reaper loop survives, continuing with the next message");
                         }
                     }
                     ReaperCmd::Stop => break,

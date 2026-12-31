@@ -83,7 +83,9 @@ fn blocking_sleep(d: Duration) {
 }
 
 impl AgentSession {
-    /// Creates the `Session` too, under the same promise about the pump ([`Session::new`]).
+    /// Creates the `Session` too, under the same promise about the pump ([`Session::new`]). ★`id` and `epoch` must be `core`'s★, which the
+    ///   session goes by.
+    // ADR-0226
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: AgentId,
@@ -98,8 +100,13 @@ impl AgentSession {
         core: Arc<OutputCore>,
         transport: Box<dyn AgentTransport>,
     ) -> Self {
+        assert_eq!(
+            (id, epoch),
+            (core.id(), core.epoch()),
+            "the output core of another incarnation"
+        );
         Self {
-            session: Session::new(id, cwd, epoch, cols, rows, intent, core, transport),
+            session: Session::new(cwd, cols, rows, intent, core, transport),
             backend_caps,
             encoder,
             reads_messages,
@@ -166,15 +173,15 @@ impl AgentSession {
     }
 
     pub fn id(&self) -> AgentId {
-        self.session.id
+        self.session.id()
     }
 
     pub fn cwd(&self) -> &Path {
-        &self.session.cwd
+        self.session.cwd()
     }
 
     pub fn epoch(&self) -> u32 {
-        self.session.epoch
+        self.session.epoch()
     }
 
     pub fn reads_messages(&self) -> bool {
@@ -286,7 +293,7 @@ impl AgentSession {
             bytes_requested: n,
             bytes_written: n,
             msg_uuid,
-            epoch: self.session.epoch,
+            epoch: self.session.epoch(),
         })
     }
 
@@ -316,8 +323,8 @@ impl AgentSession {
             //   **the receiver's read boundary**, so the reference point is the time it went out to the OS.
             self.confirm_written().map_err(|e| {
                 tracing::warn!(
-                    agent = %self.session.id,
-                    epoch = self.session.epoch,
+                    agent = %self.session.id(),
+                    epoch = self.session.epoch(),
                     bytes = bytes.len(),
                     "body write confirmation failed — not attempting the submit: {e}"
                 );
@@ -339,8 +346,8 @@ impl AgentSession {
             //   leaving the leftover recognizable to a person is all that can be done here.
             if let Err(e) = self.session.write_raw(submit) {
                 tracing::warn!(
-                    agent = %self.session.id,
-                    epoch = self.session.epoch,
+                    agent = %self.session.id(),
+                    epoch = self.session.epoch(),
                     bytes = bytes.len(),
                     "the body was written but the submit write failed — an unsubmitted envelope remains in the receiver's input box and a retry will overwrite it: {e}"
                 );
@@ -355,8 +362,8 @@ impl AgentSession {
         //   contract★` above sets `Err`.
         self.confirm_written().map_err(|e| {
             tracing::warn!(
-                agent = %self.session.id,
-                epoch = self.session.epoch,
+                agent = %self.session.id(),
+                epoch = self.session.epoch(),
                 bytes = bytes.len(),
                 "delivery write confirmation failed — not issuing a receipt: {e}"
             );
@@ -388,8 +395,8 @@ impl AgentSession {
         }
         if self.termination_intent() == TerminationIntent::UserKill {
             tracing::info!(
-                agent = %self.session.id,
-                epoch = self.session.epoch,
+                agent = %self.session.id(),
+                epoch = self.session.epoch(),
                 bytes = bytes.len(),
                 "a turn submission that came while the user is exiting, so it is not sent — the session id is not persisted either"
             );
@@ -650,6 +657,46 @@ mod tests {
         //   (without time
         //   measurement). Actually sleeping here would hold the unit tests 0.5 seconds per call.
         .with_submit_pacing(Duration::ZERO, |_| {})
+    }
+
+    /// A subscribe reply names the session's incarnation and the frames after it the core's: a pair that differs is refused at once.
+    // ADR-0226
+    #[test]
+    fn a_core_of_another_incarnation_is_refused() {
+        const EPOCH: u32 = 7;
+        let own = uuid::Uuid::new_v4();
+        let session_over = |id, epoch| {
+            let core = Arc::new(OutputCore::new(
+                own,
+                EPOCH,
+                Arc::new(NoopStatusSink),
+                crate::output_core::TurnWiring::detached(),
+            ));
+            let transport = CapturingTransport {
+                captured: Arc::default(),
+                fail_from: None,
+            };
+            let command = crate::profile::AgentLaunch::program("cmd.exe", vec![]);
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                AgentSession::new(
+                    id,
+                    PathBuf::from("."),
+                    epoch,
+                    80,
+                    24,
+                    Arc::new(AtomicU8::new(0)),
+                    ShellBackend.capabilities(&command),
+                    InputEncoder::Raw,
+                    true,
+                    core,
+                    Box::new(transport),
+                )
+            }))
+        };
+        let session = session_over(own, EPOCH).expect("its own core");
+        assert_eq!((session.id(), session.epoch()), (own, EPOCH));
+        assert!(session_over(uuid::Uuid::new_v4(), EPOCH).is_err());
+        assert!(session_over(own, EPOCH + 1).is_err());
     }
 
     // ── Raw encoder (terminal path regression invariant) ──
