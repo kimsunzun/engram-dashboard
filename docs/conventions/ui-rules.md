@@ -1,6 +1,6 @@
 # UI rules — Engram decisions (engram-dashboard)
 
-**Status:** living document, started 2026-12-19. The UI behaviour Engram settled, one row per rule, with its decision record and how it relates to the researched conventions in `ui-conventions.md` (same, or departs — and why). Add a row whenever a UI rule is settled; a rule that departs from a convention must say why. This file is an index: the decision record named in each row is canonical — if they differ, the record wins and this row is fixed.
+**Status:** living document, started 2026-12-19. The UI behaviour Engram settled, one row per rule, with its decision record and how it relates to the researched conventions in `ui-conventions.md` (same, or departs — and why). Add a row for every UI rule that is settled (when = step 6 below); a rule that departs from a convention must say why. This file is an index: the decision record named in each row is canonical — if they differ, the record wins and this row is fixed.
 
 ## How a screen change is worked
 
@@ -11,8 +11,8 @@ The way the 2026-12-27 session settled R24 – R41 (user: 「이걸 공용룰에
 3. **Show, do not describe.** One HTML page: the screen as it is now beside three or four alternatives, each named after the app it follows, with a recommendation and what it costs. Use the app's real texts, and made-up names and IDs. Draw only what has a basis; do not mark open points on the picture. Save the page in the task's folder, `docs/process/<task>/<what-is-decided>.html`.
 4. **Ask one thing at a time,** in words about what is seen on the screen. No list of open items above the question.
 5. **Apply the answer everywhere at once:** redraw the page that holds every screen (`docs/process/S37-multi-daemon/ui-all-chrome-style.html`), so parts that no longer match show.
-6. **Write it down before going on:** the rule here with the user's words, its source in `ui-conventions.md`, the survey in `docs/research/` (and its line in that folder's `README.md`). Say when it changes an earlier decision.
-7. **With a basis, go ahead without asking; without one, change nothing and list it.** Ask where products split or an earlier user decision would change.
+6. **Write it down first once the user orders the start, before coding** (with no work to follow, when the talk is over)**:** the rule here with the user's words, its source in `ui-conventions.md`. The survey is saved in `docs/research/` when it is made (with its line in that folder's `README.md`). Say when it changes an earlier decision.
+7. **With a basis, do not ask which way to go; without one, change nothing and list it.** Ask where products split or an earlier user decision would change.
 8. **Code only after that,** from the shared parts, and check the built screen against the page.
 
 ## Rules

@@ -27,4 +27,4 @@ Both went into an empty slot of the tab and refused when there was none. The use
 - `origin/v0.5.0/fix/pc-connection-page` (S100) changes `ports.rs`, `settings_screen.rs`, `placement.rs`, `popout.rs`, `AgentList.tsx` and has reusable placement with work areas (`WindowHost::place_over`, `on_a_monitor`, `state/landing.rs`): take it in first if it is on master by then.
 - Seen while reading, not tried: today's block window is placed without leaving out the taskbar (`placement::monitors`); "hide all windows" may leave it on the screen (`ui_windows`).
 - The shared tooltip of the app is T-391: not part of this topic's first step, but it is to stand on the same placement.
-- `trd.md`: Implemented, 2026-12-30. What QA saw: `test-result.html`. Start there; it says what not to read again.
+- `trd.md`: Implemented, 2026-12-30. What QA saw: `S102-light-windows/test-result.html` in the repository `engram-dashboard-qa`. Start there; it says what not to read again.

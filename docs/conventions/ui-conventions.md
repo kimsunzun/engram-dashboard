@@ -1,6 +1,6 @@
 # UI conventions — researched (engram-dashboard)
 
-**Status:** living document, started 2026-12-19. Industry and open-source UI conventions found by research, with sources. This file says what others do; what Engram decided is in `ui-rules.md` (it may depart from these). Add a row whenever a research report settles a UI convention.
+**Status:** living document, started 2026-12-19. Industry and open-source UI conventions found by research, with sources. This file says what others do; what Engram decided is in `ui-rules.md` (it may depart from these). Add a row for every UI convention a research report settles (when = `ui-rules.md` 「How a screen change is worked」 step 6).
 
 Confidence: certain = original source checked · likely = official doc or code read by a collector · unverified = knowledge or search summary only (research again before relying on it).
 

@@ -6,9 +6,9 @@ Guide to the project docs (status · decisions · timeline · to-dos · user che
 
 ## Development order
 
-- Work that needs a new decision: user decision → TRD → user decision → implementation. Before a user decision, do not finalize the design or start implementing.
+- Work that needs a new decision: user decision → TRD → user decision → implementation. Before a user decision, do not finalize the design. A decision is not the order to start: implement only what the user ordered.
 - Make code changes with `/engram-implement`.
-- Record significant decisions as an ADR (`/engram-adr`) the moment they are made.
+- Record significant decisions as an ADR (`/engram-adr`) the moment they are made. Exceptions: decided before the user orders the start = the first step after the order (with no work to follow, when the talk is over); TRD decisions = the time the implement binding sets.
 - Save the pages you show the user (explanation, figure, mock) in the task's folder `docs/process/<task>/`, not in `.claude/explain/`, and commit them with the work. Nothing has to be written about them. The repository is public: no real names, accounts or company marks on them; pictures of other apps are fine.
 
 ## Conventions first
@@ -20,8 +20,8 @@ Guide to the project docs (status · decisions · timeline · to-dos · user che
   - Collect questions that come up later into one more batch — not one research per question.
   - One research worker is the default; run `/engram-research` only when conventions diverge or the decision is significant.
   - Every convention carries a source — a link or repo path to source code or an official doc. A convention without one is unverified: research it again before using it.
-  - Keep the UI knowledge as it is found: add each researched UI convention to `docs/conventions/ui-conventions.md`, and each settled UI rule to `docs/conventions/ui-rules.md` — a rule that departs from a convention says why.
-  - Change how a screen looks or behaves only on an outside basis (a named product with its source). With one, go ahead without asking; without one, leave it as it is and list it for the user; where products split or an earlier user decision would change, ask, with mocks.
+  - Keep the UI knowledge (when = `docs/conventions/ui-rules.md` 「How a screen change is worked」 step 6): add each researched UI convention to `docs/conventions/ui-conventions.md`, and each settled UI rule to `docs/conventions/ui-rules.md` — a rule that departs from a convention says why.
+  - Change how a screen looks or behaves only on an outside basis (a named product with its source). With one, do not ask which way to go; without one, leave it as it is and list it for the user; where products split or an earlier user decision would change, ask, with mocks.
   - Before coding a new or reworked screen, show the user rendered mocks of it, several alternatives beside the screens of well-known apps — procedure = `docs/conventions/ui-rules.md` 「How a screen change is worked」.
   - Save the result as a `docs/research/` report, add its line to `docs/research/README.md`, and cite it per decision in the PRD · TRD.
 - Before asking the user anything (options · review holds · defaults), give every option its basis and offer the convention as the default proposal.
@@ -33,7 +33,7 @@ Guide to the project docs (status · decisions · timeline · to-dos · user che
 
 ## Branches and commits
 
-- One branch = one topic, branched from master. Collect minor changes in a single `v<next release>/chore/misc` branch.
+- One branch = one topic, branched from master. Fixes collected in one talk with the user go on one branch. Collect minor changes in a single `v<next release>/chore/misc` branch.
 - Branch name = `v<version>/<type>/<slug>` — the version is the next release this work ships in. Commit title = `S<n>: <type>(<scope>): <summary>` — get a fresh `S<n>` for each topic. Do not prefix merge commits.
 - Do not commit directly to master. Integration = push → full CI run started by hand, its `full suite` job green → `--no-ff` merge, and never check out master.
 - Open `docs/workflow/branch-commit.md` when starting a topic (getting `S<n>`) and when integrating.
