@@ -1296,6 +1296,108 @@ async fn a_stop_has_written_the_last_time_of_what_it_ended() {
     b.stop().await;
 }
 
+/// A write that failed is made up for by the next one, here the stop's, with nothing linked any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_end_whose_write_failed_is_written_by_the_stop() {
+    let dir = TempDir::new();
+    let a = start(dir.path()).await;
+    let phone = TrustedPhone {
+        id: PeerId::from_bytes([0x91; 32]),
+        name: "Galaxy S24".to_string(),
+    };
+    a.add_phone(phone.clone()).unwrap();
+    let admission = a.core.phones.admissions.admit(phone.id);
+    let link = a.core.clone().linked(&admission);
+    // Returns once every note before it was written, or failed to be, by this or by the write of that note.
+    let write = || {
+        let core = a.core.clone();
+        async move {
+            tokio::task::spawn_blocking(move || core.save_addrs())
+                .await
+                .unwrap();
+        }
+    };
+    write().await;
+    long_ago(&a, phone.id);
+    let newer = r#"{"version":99,"pcs":{}}"#;
+    std::fs::write(addrs_file(&dir), newer).unwrap();
+    drop(link);
+    write().await;
+    assert_eq!(std::fs::read_to_string(addrs_file(&dir)).unwrap(), newer);
+    std::fs::remove_file(addrs_file(&dir)).unwrap();
+    a.stop().await;
+    let (book, why) = AddrBook::load(&addrs_file(&dir));
+    assert_eq!(why, None);
+    assert!(book.last_connected_ms(&phone.id) > Some(1));
+}
+
+/// ADR-0600 decision 3: between the cut of a link and its end the time noted is the link's start, which nobody is shown as the last time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pc_cut_by_the_switch_shows_no_time_until_its_link_has_closed() {
+    let (da, db) = (TempDir::new(), TempDir::new());
+    let (a, _, _, b, b_id) = linked_pair(&da, &db).await;
+    long_ago(&a, b_id);
+    let row = || {
+        let rows = a.snapshot().peers;
+        let row = rows.iter().find(|p| p.peer.id == b_id).unwrap();
+        (row.online, row.last_connected_ms)
+    };
+    assert_eq!(row(), (Online::Online, Some(1)));
+    let go_on = hold_actor(&a).await;
+    a.patch_network(&NetworkPatch {
+        enabled: Some(false),
+        ..NetworkPatch::default()
+    })
+    .unwrap();
+    assert_eq!(row(), (Online::Offline, None), "still closing");
+    go_on.send(()).unwrap();
+    settled(&a).await;
+    let (online, last) = row();
+    assert_eq!(online, Online::Offline);
+    assert!(last > Some(1), "{last:?}");
+    a.stop().await;
+    b.stop().await;
+}
+
+/// As for a PC: phone access going off, and an endpoint that goes down or restarts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_that_was_cut_shows_no_time_until_its_link_has_closed() {
+    let dir = TempDir::new();
+    let a = start(dir.path()).await;
+    let phone = TrustedPhone {
+        id: PeerId::from_bytes([0x91; 32]),
+        name: "Galaxy S24".to_string(),
+    };
+    a.add_phone(phone.clone()).unwrap();
+    let row = || {
+        let row = a.snapshot().phones.remove(0);
+        (row.connected, row.last_connected_ms)
+    };
+    for by_the_switch in [true, false] {
+        a.set_network(NetworkSettings {
+            enabled: false,
+            phone_access: true,
+            ..quiet(free_port())
+        })
+        .unwrap();
+        settled(&a).await;
+        let admission = a.core.phones.admissions.admit(phone.id);
+        let link = a.core.clone().linked(&admission);
+        long_ago(&a, phone.id);
+        assert_eq!(row(), (true, Some(1)));
+        if by_the_switch {
+            a.switch_phones_off().unwrap().unwrap();
+        } else {
+            a.core.leave();
+        }
+        assert_eq!(row(), (false, None), "by the switch: {by_the_switch}");
+        drop(link);
+        let (connected, last) = row();
+        assert!(!connected && last > Some(1), "{last:?}");
+    }
+    a.stop().await;
+}
+
 /// ADR-0600 decision 3: a phone's too, and only when its last link goes. One that was removed takes nothing to an entry made since.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_end_of_the_last_link_is_a_phones_last_time() {

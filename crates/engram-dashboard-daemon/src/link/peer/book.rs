@@ -323,6 +323,15 @@ impl LinkBook {
         out
     }
 
+    /// Every link ended with its endpoint or the switch; [`LinkBook::restart`] sets up the dialing handles when links may come again.
+    pub(crate) fn links_gone(&mut self) {
+        for n in self.nodes.values_mut() {
+            n.links.clear();
+            n.chosen = None;
+            n.probe = None;
+        }
+    }
+
     /// The PC's current dialing handle, if it has one.
     pub(crate) fn dial_of(&self, node: &PeerId) -> Option<LinkKey> {
         self.nodes.get(node).and_then(Node::dial_key)

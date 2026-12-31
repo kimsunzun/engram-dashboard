@@ -135,9 +135,14 @@ impl AddrBook {
         went
     }
 
-    /// Whether the file is due, once: the caller writes it.
+    /// Whether the file is due, once: the caller writes it, and says so when that failed ([`AddrBook::not_written`]).
     pub(crate) fn take_due(&mut self) -> bool {
         std::mem::take(&mut self.due)
+    }
+
+    /// What [`AddrBook::take_due`] handed out did not reach the file: it stays due for the next write, whatever that one is for.
+    pub(crate) fn not_written(&mut self) {
+        self.due = true;
     }
 
     /// The whole file text.

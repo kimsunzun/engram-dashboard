@@ -11,7 +11,7 @@
 //   they only fill the PCs the state lists. Both stay while the connection is not up; the next one starts from pushes of its own.
 // ★What only the daemon can know is no claim of this store without it★ (ADR-0600 decisions 1, 2): once the daemon has not been reached for
 //   [`SHOW_AFTER_MS`] (`unreached`) every PC of the state and of `listedPcs` is offline and every phone not connected, without a last time, route or
-//   warning. ★This is the one place of that rule★: the PC connection page, a phone's list of the other PCs and the agent tree read the store and ask no
+//   warning, and nothing is said of an endpoint that failed. ★This is the one place of that rule★: the PC connection page, a phone's list of the other PCs and the agent tree read the store and ask no
 //   connection. It ends with the connection; what the PCs are then comes with the daemon's next state.
 // ★A daemon still loading its peer link does not know its list yet★ (`not_started`, no PC): `listedPcs` keeps the ones it had, none of them
 //   connected.
@@ -80,11 +80,12 @@ function byId({ pcs }: PeerAgents): ReadonlyMap<string, PeerAgentsPc> {
   return new Map(pcs.map(pc => [pc.id, pc]))
 }
 
-/** `state` with no PC and no phone connected, and nothing said of a link. */
+/** `state` with no PC and no phone connected, and nothing said of a link or of why there can be none. */
 // ADR-0600 decision 2
 function unlinked(state: PeerState): PeerState {
   return {
     ...state,
+    ...(state.endpoint === 'error' && { endpoint: 'off', endpoint_error: null, endpoint_reason: null }),
     pcs: state.pcs.map(pc => ({ ...pc, online: 'offline', warning: null, last_connected_ms: null, route: null, address_in_use: null })),
     ...(state.phones && { phones: state.phones.map(phone => ({ ...phone, connected: false, last_connected_ms: null })) }),
   }

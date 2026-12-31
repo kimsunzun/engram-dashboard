@@ -131,7 +131,7 @@ declare_commands! {
         /// Its agents, sorted by name — reach one as `name@pc` (or by bare name when no other PC has it). Empty with `--agents false`.
         agents: Vec<PeerAgentRow>,
         /// When it was last linked: the end of the last link, or its start while it runs and after a daemon that died with it (milliseconds since
-        /// the Unix epoch, kept across restarts); absent = never linked.
+        /// the Unix epoch, kept across restarts); absent = never linked, or its link was just cut and is still closing.
         last_connected_ms: Option<i64>,
         /// How its live link runs now: direct | relay; absent = not linked, or not known yet.
         route: Option<String>,
@@ -144,7 +144,7 @@ declare_commands! {
         id: String,
         name: String,
         connected: bool,
-        /// When it was last linked, as a PC's; absent = never.
+        /// When it was last linked, absent as a PC's is.
         last_connected_ms: Option<i64>,
     }
 

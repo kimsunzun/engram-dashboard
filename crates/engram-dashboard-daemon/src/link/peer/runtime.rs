@@ -59,13 +59,14 @@
 //!   leaves the trusted list.
 //! - Lock order: the store lock before the addresses book (a removal's clean-up) and before the verdict gate's write side, then the published state and the copies (a removal; a verdict holds
 //!   the gate's read side over the trust check, the link book and the mail kernel's lock); the publisher before the routes; the link book
-//!   before the copies (the rows); the store lock before the entry tokens; the addresses file's write lock before the addresses book. ★The
+//!   before the copies (the rows) and before the addresses book, and the connected phones' lock before the addresses book (the end of a last link is
+//!   noted as it leaves either: [`Core::end_links`], [`LinkedPhone`]); the store lock before the entry tokens; the addresses file's write lock before the addresses book. ★The
 //!   published state is innermost★: trust is read again under the refused-knock list, the link book, the copies, the publisher and the
 //!   addresses book, and nothing takes a lock while holding the published state. The knock list and the addresses book otherwise, the
 //!   nearby list, the link paths, the endpoint view, the network ring limiter, the in-flight counts, the receive and overdue queues and the resync state
 //!   are each taken alone and briefly (the handshake and the accept gate take theirs on transport tasks). The host's checks of directory rows run before
-//!   the copies' lock is taken — again under it when this PC's agent ids changed in between. The connected phones' lock, the
-//!   PCs' cuts and the book of admissions are leaves; an admission's mark is held open over the connected phones' lock and the addresses book
+//!   the copies' lock is taken — again under it when this PC's agent ids changed in between. The PCs' cuts
+//!   and the book of admissions are leaves; an admission's mark is held open over the connected phones' lock and the addresses book
 //!   ([`Core::linked`]), and nothing marks under those.
 //!
 //! Not here: who may call which operation and asking a human (approvals), `peer.*` commands, and what mail means to the agents (the
@@ -74,7 +75,7 @@
 // ADR-0388, ADR-0389, ADR-0390, ADR-0391, ADR-0401, ADR-0411, ADR-0552
 
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
@@ -289,7 +290,7 @@ pub(crate) struct PeerRow {
     /// The copy of its agent directory, sorted by name — `None` = unknown this run (no copy since this daemon started).
     pub(crate) agents: Option<Vec<DirAgent>>,
     /// While it is linked, when a link last came up; else when the last one ended, or came up where the daemon died with it. Milliseconds since the Unix
-    ///   epoch (the addresses file) — `None` = never linked.
+    ///   epoch (the addresses file) — `None` = never linked, or its link was cut and is not closed yet, so when it ended is not noted.
     pub(crate) last_connected_ms: Option<i64>,
     /// How its live link runs now — `None` while it is not online or iroh has not said yet; ★never read as "over a relay"★.
     pub(crate) path: Option<LinkPath>,
@@ -636,7 +637,7 @@ struct Core {
     /// That file — `None` where no peer files can exist (nothing is written).
     addrs_path: Option<PathBuf>,
     /// Held across one write of the addresses file, so writes land in the order their text was taken. `true` = the last write of this run was made
-    ///   ([`PeerLink::stop`]) and nothing writes the file any more: the next run may have it.
+    ///   ([`PeerLink::stop`]) and nothing writes the file any more. The next run may have it once that write has returned, not before.
     addrs_write: Mutex<bool>,
     endpoint: Mutex<EndpointView>,
     /// This daemon run — the `Hello` instance.
@@ -889,6 +890,9 @@ impl Core {
 
     /// The rows of the listed PCs: link state, warning, directory copy, when last linked.
     fn rows(&self, published: &Published, endpoint: &EndpointView) -> Vec<PeerRow> {
+        let paths = lock(&self.paths).clone();
+        let book = lock(&self.book);
+        // Under the link book: a link that has left it has its end noted ([`Core::end_links`]).
         let last_connected: Vec<Option<i64>> = {
             let addrs = lock(&self.addrs);
             published
@@ -897,8 +901,6 @@ impl Core {
                 .map(|peer| addrs.last_connected_ms(&peer.id))
                 .collect()
         };
-        let paths = lock(&self.paths).clone();
-        let book = lock(&self.book);
         let copies = lock(&self.copies);
         let pcs_may_link = published.pcs_may_link();
         published
@@ -918,7 +920,10 @@ impl Core {
                     online,
                     warning: book.warning(&peer.id),
                     agents: copies.get(&peer.id).map(|copy| copy.agents.clone()),
-                    last_connected_ms,
+                    // Cut and still closing: the time noted is that link's start.
+                    last_connected_ms: last_connected_ms.filter(|_| {
+                        online == Online::Online || book.online(&peer.id) != Online::Online
+                    }),
                     // A path is known before the Hello and a moment after the end — only a link that is up has one to show.
                     path: (online == Online::Online)
                         .then(|| paths.get(&peer.id).copied())
@@ -933,19 +938,25 @@ impl Core {
         // Copied out: a mark is not looked at under this lock (module head).
         let links: Vec<(PeerId, Mark)> = lock(&self.linked_phones).values().cloned().collect();
         // A cut link is cleaned up a moment later, by when the phone may be listed again.
-        let connected: HashSet<PeerId> = links
+        let (connected, closing): (Vec<_>, Vec<_>) = links
             .into_iter()
-            .filter(|(_, mark)| mark.get().is_none())
-            .map(|(phone, _)| phone)
-            .collect();
+            .partition(|(_, mark)| mark.get().is_none());
+        let has =
+            |links: &[(PeerId, Mark)], id: &PeerId| links.iter().any(|(phone, _)| phone == id);
         let addrs = lock(&self.addrs);
         published
             .phones
             .iter()
-            .map(|phone| PhoneRow {
-                phone: phone.clone(),
-                connected: connected.contains(&phone.id),
-                last_connected_ms: addrs.last_connected_ms(&phone.id),
+            .map(|phone| {
+                let connected = has(&connected, &phone.id);
+                PhoneRow {
+                    phone: phone.clone(),
+                    connected,
+                    // As in [`Core::rows`].
+                    last_connected_ms: addrs
+                        .last_connected_ms(&phone.id)
+                        .filter(|_| connected || !has(&closing, &phone.id)),
+                }
             })
             .collect()
     }
@@ -971,9 +982,17 @@ impl Core {
         }
     }
 
-    /// A link with the PC `node` is up.
-    fn is_linked(&self, node: &PeerId) -> bool {
-        lock(&self.book).online(node) == Online::Online
+    /// `end` takes links of `nodes` out of the link book; each of them left without one is noted under the same lock, so nobody sees it unlinked with an
+    ///   older time.
+    // ADR-0600 decision 3
+    fn end_links<T>(self: &Arc<Self>, nodes: &[PeerId], end: impl FnOnce(&mut LinkBook) -> T) -> T {
+        let mut book = lock(&self.book);
+        let mut linked = nodes.to_vec();
+        linked.retain(|node| book.online(node) == Online::Online);
+        let out = end(&mut book);
+        linked.retain(|node| book.online(node) != Online::Online);
+        self.note_linked(&linked);
+        out
     }
 
     /// Notes `addrs` as `node`'s last direct addresses — only while it is listed. ★Read under the addresses lock★: a removal publishes
@@ -1030,6 +1049,7 @@ impl Core {
         match written {
             Ok(()) => lock(&self.addrs).wrote(),
             Err(e) => {
+                lock(&self.addrs).not_written();
                 tracing::warn!(path = %path.display(), "the peer addresses file was not written: {e}")
             }
         }
@@ -1265,18 +1285,19 @@ struct LinkedPhone {
 
 impl Drop for LinkedPhone {
     fn drop(&mut self) {
-        let ended = {
-            let mut links = lock(&self.core.linked_phones);
-            links
-                .remove(&self.number)
-                .filter(|(phone, _)| !links.values().any(|(other, _)| other == phone))
-        };
         // A removed phone may be listed anew by now, and that entry has not been linked. The mark is looked at outside the lock (module head).
-        if let Some((phone, mark)) = ended {
-            if mark.get() != Some(PhoneCut::NotAdded) {
+        let mark = lock(&self.core.linked_phones)
+            .get(&self.number)
+            .map(|(_, mark)| mark.clone());
+        let removed = mark.is_some_and(|mark| mark.get() == Some(PhoneCut::NotAdded));
+        let mut links = lock(&self.core.linked_phones);
+        if let Some((phone, _)) = links.remove(&self.number) {
+            if !removed && !links.values().any(|(other, _)| *other == phone) {
+                // Under the lock, as in [`Core::end_links`].
                 self.core.note_linked(&[phone]);
             }
         }
+        drop(links);
         self.core.bump();
     }
 }
@@ -2366,20 +2387,15 @@ struct PcLinks {
 
 /// ★No link outlives its `PcLinks`★: every handle is cut at once and its drain task aborted (a drain task's `Peer` clone would otherwise
 ///   keep its supervisor alive). After [`Actor::stop_pcs`] only what did not finish within the flush is left to cut. The events of links that end
-///   with it reach nobody, so their end is noted here; the link book has them up until it starts over.
+///   with it reach nobody, so they leave the link book here.
 impl Drop for PcLinks {
     fn drop(&mut self) {
         for handle in self.handles.values() {
             handle.peer.abort(CloseCode::GOING_AWAY, "going away");
             handle.drain.abort();
         }
-        let linked: Vec<PeerId> = self
-            .handles
-            .values()
-            .map(|handle| handle.node)
-            .filter(|node| self.core.is_linked(node))
-            .collect();
-        self.core.note_linked(&linked);
+        let nodes: Vec<PeerId> = self.handles.values().map(|handle| handle.node).collect();
+        self.core.end_links(&nodes, LinkBook::links_gone);
     }
 }
 
@@ -3385,7 +3401,6 @@ impl Actor {
         };
         let (node, dir) = (handle.node, handle.dir);
         let now = core.clock.now();
-        let was_linked = core.is_linked(&node);
         let actions = match event {
             LinkEvent::Up => match handle.notes.take_run() {
                 Some(run) => {
@@ -3419,7 +3434,7 @@ impl Actor {
                 }
             },
             LinkEvent::Down => {
-                let actions = lock(&core.book).link_down(key, now);
+                let actions = core.end_links(&[node], |book| book.link_down(key, now));
                 tracing::info!(pc = %node, ?dir, "peer link down");
                 actions
             }
@@ -3439,9 +3454,6 @@ impl Actor {
                 Vec::new()
             }
         };
-        if was_linked && !core.is_linked(&node) {
-            core.note_linked(&[node]);
-        }
         self.execute(actions);
         self.core.bump();
     }
@@ -3452,11 +3464,10 @@ impl Actor {
         };
         let node = pcs.handles.remove(&key).map(|handle| handle.node);
         lock(&self.core.resyncs).links.remove(&key);
-        let linked = node.filter(|node| self.core.is_linked(node));
-        let actions = lock(&self.core.book).handle_ended(key, self.core.clock.now());
-        if let Some(node) = linked.filter(|node| !self.core.is_linked(node)) {
-            self.core.note_linked(&[node]);
-        }
+        let now = self.core.clock.now();
+        let actions = self
+            .core
+            .end_links(node.as_slice(), |book| book.handle_ended(key, now));
         self.execute(actions);
         self.core.bump();
     }

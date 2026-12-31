@@ -24,7 +24,7 @@ directory: string,
 agents: Array<PeerStateAgent>, 
 /**
  * When it was last linked: the end of the last link, or its start while it runs and after a daemon that died with it (milliseconds since the
- * Unix epoch, kept across restarts); absent = never.
+ * Unix epoch, kept across restarts); absent = never, or its link was just cut and is still closing.
  */
 last_connected_ms: number | null, 
 /**

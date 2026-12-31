@@ -288,6 +288,20 @@ describe('a daemon that is not reached', () => {
     expect(screen.getByTestId('phone-state').parentElement!.textContent).toContain('Last connected 3 hours ago')
   })
 
+  it('an endpoint that failed is not said to have, at either switch, until the daemon says so again', async () => {
+    const down = page({ endpoint: 'error', endpoint_error: 'bind failed', endpoint_reason: { reason: 'port_in_use', port: 47120 }, phone_access: true })
+    await mount(down)
+    const said = () => ['pc-switch-line', 'phone-access-line'].map(id => screen.getByTestId(id).textContent)
+    const failure = en.pcLink.endpointPortInUse.replace('{port}', '47120')
+    expect(said()).toEqual([failure, failure])
+    await gone()
+    expect(said()).toEqual([en.pcLink.switchHow, en.phones.accessExposes])
+    connection(true)
+    expect(said()).toEqual([en.pcLink.switchHow, en.phones.accessExposes])
+    push(down)
+    expect(said()).toEqual([failure, failure])
+  })
+
   it('it ends as soon as the connection is back', async () => {
     await mount(linked())
     await gone()

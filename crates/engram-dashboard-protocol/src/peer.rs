@@ -124,7 +124,7 @@ pub struct PeerStatePc {
     #[serde(default)]
     pub agents: Vec<PeerStateAgent>,
     /// When it was last linked: the end of the last link, or its start while it runs and after a daemon that died with it (milliseconds since the
-    /// Unix epoch, kept across restarts); absent = never.
+    /// Unix epoch, kept across restarts); absent = never, or its link was just cut and is still closing.
     // ADR-0600 decision 3
     #[serde(default)]
     #[ts(type = "number | null")]
@@ -180,7 +180,7 @@ pub struct PeerStatePhone {
     /// Chosen by the person at the PC — render as text only.
     pub name: String,
     pub connected: bool,
-    /// When it was last linked, as [`PeerStatePc::last_connected_ms`]; absent = never.
+    /// When it was last linked, as [`PeerStatePc::last_connected_ms`].
     #[serde(default)]
     #[ts(type = "number | null")]
     pub last_connected_ms: Option<i64>,
