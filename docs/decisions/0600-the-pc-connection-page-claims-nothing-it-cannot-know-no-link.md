@@ -1,7 +1,7 @@
 # ADR-0600: The PC connection page claims nothing it cannot know: no link while the daemon is gone, the end of a link as its last time
 
 - Status: Accepted (2027-01-01, basis: the two-PC run of 2026-12-31, T-397 and T-398; the user ordered all of it fixed 2027-01-01, 「어쨋든 그것까지 다 해서 QA하고 내가 확인할게.」; the forms are Claude's)
-- Related: Amends ADR-0464 (decision 4 on which time is kept) · Amends ADR-0586 (decision 1 for a daemon that is not reached and decision 4 on a request asked again) · TODO other related · ADR-0350 (decision 1: buttons in the main window only) · ADR-0391, ADR-0550 (decision 3: the last list of a PC that is not connected) · `docs/conventions/ui-rules.md` R37, R40, R54, R55
+- Related: Amends ADR-0464 (decision 4 on which time is kept) · Amends ADR-0586 (decision 1 for a daemon that is not reached and decision 4 on a request asked again) · ADR-0350 (decision 1: buttons in the main window only) · ADR-0391, ADR-0550 (decision 3: the last list of a PC that is not connected) · `docs/conventions/ui-rules.md` R37, R40, R54, R55
 
 ## Context
 In the two-PC run the settings window went on saying "Connected", in green and with every control usable, for four minutes after the daemon was gone, and the agent tree kept the green dot of the other PC's agents. "Last connected 5 minutes ago" stood on a PC whose link had ended seconds before, since the time was written when a link came up and never when it ended. An answer named a field by its raw key, a Korean dialog carried the daemon's English sentence, "now" stood for 40 s, "Done" kept an empty section on the page, and a typed address could not be cleared while its method was off.
