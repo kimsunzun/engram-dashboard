@@ -168,6 +168,7 @@ import { setLanguage } from '../../i18n'
 import { ANCHOR_GAP } from '../ui/floatingPlacement'
 import type { LayoutNode, SlotContent, SplitDir } from '../../api/layoutTypes'
 import type { AgentInfo, Capabilities } from '../../api/types'
+import { useTerminalPickerStore } from '../../store/terminalPickerStore'
 import { useTerminalStore } from '../../store/terminalStore'
 import { useViewStore } from '../../store/viewStore'
 import { rectsFor } from './testing/rects'
@@ -1392,6 +1393,28 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
       act(() => useTerminalStore.setState({ terminals: [running('t-shown'), running('t-alone')] }))
       expect(await rows()).toEqual(['Open terminals…'])
     })
+  })
+
+  // ADR-0603
+  it('on a phone New content ▸ Terminal… stands there alone with no terminal open, and opens the picker', async () => {
+    document.documentElement.dataset.device = 'phone'
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32')
+    const shownTerminals = vi.fn(async () => [])
+    useViewStore.setState({ shownTerminals } as never)
+    useTerminalStore.setState({ terminals: [{ id: 't', shell: 'Cmd', cwd: 'C:/x', cols: 80, rows: 24, opened_at: 0, state: { type: 'Running', epoch: 1 } }], loaded: true })
+    try {
+      openMenu('slot-Q', null)
+      openNewContentFlyout()
+      expect(screen.queryByText('Terminal')).toBeNull()
+      fireEvent.click(screen.getByText('Terminal…'))
+      await waitFor(() => expect(useTerminalPickerStore.getState().target).toEqual({ viewId: ACTIVE_VIEW, slotId: 'slot-Q' }))
+      expect(shownTerminals).not.toHaveBeenCalled()
+    } finally {
+      delete document.documentElement.dataset.device
+      vi.restoreAllMocks()
+      useTerminalPickerStore.setState({ target: null })
+      useTerminalStore.setState({ terminals: [], loaded: false })
+    }
   })
 
   it('a plain terminal: its slot is a content slot that names it, and its menu has the slot\'s own entries only', () => {

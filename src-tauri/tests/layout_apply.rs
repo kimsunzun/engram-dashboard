@@ -9005,7 +9005,7 @@ impl Daemon {
             return Err(failure);
         }
         if !opens && self.app_shows(row.id).is_none() {
-            return Err(NotOpened::Gone("terminal not found".into()));
+            return Err(NotOpened::Refused("terminal not found".into()));
         }
         self.open.lock().unwrap().insert(row.id, true);
         let link = self.link.load(Ordering::Relaxed);
@@ -9462,19 +9462,27 @@ async fn a_refused_open_changes_nothing_and_an_occupied_or_missing_place_is_not_
     );
     assert_eq!(w.told(&daemon).await, ["open Cmd home"], "and no close");
 
-    // Ended a moment ago, and the list that says so is still on its way: it is not opened anew.
-    let gone = Uuid::new_v4();
-    daemon.lists(&[gone]);
+    // Refused: it is not opened anew, and only the newest list says that it is gone.
+    let picked = Uuid::new_v4();
+    let pick = || w.open_terminal(&daemon, main, TerminalAsk::Listed(picked));
+    daemon.lists(&[picked]);
+    *daemon.fails.lock().unwrap() = Some(NotOpened::Refused("the lane is full".into()));
+    assert_eq!(
+        pick().await.unwrap_err().to_string(),
+        format!("terminal {picked} could not be shown (the lane is full). Nothing was opened.")
+    );
     daemon.open.lock().unwrap().clear();
-    let refused = w
-        .open_terminal(&daemon, main, TerminalAsk::Listed(gone))
-        .await
-        .unwrap_err();
+    daemon.pushes_its_list();
+    let refused = pick().await.unwrap_err();
     assert!(
-        matches!(&refused, OpenTerminalError::Refused(text) if text.contains("not open any more")),
+        matches!(&refused, OpenTerminalError::Refused(text) if text.contains("not open any more (terminal not found")),
         "{refused}"
     );
-    assert_eq!(w.told(&daemon).await, [show_of(gone)], "and nothing opened");
+    assert_eq!(
+        w.told(&daemon).await,
+        [show_of(picked), show_of(picked)],
+        "and nothing opened"
+    );
     assert_eq!(w.snapshot(view), before);
 
     apply::set_slot_content(&w.state, &w.subs, &w.ev, view, slot, SlotContent::AgentList).unwrap();
@@ -9698,7 +9706,11 @@ async fn the_question_names_what_no_other_slot_shows() {
         "in every window, each once"
     );
     let leaving = |scope: CloseScope| apply::terminals_leaving(&w.state, &scope);
-    let slot = |view_id, slot_id| CloseScope::Slot { view_id, slot_id };
+    let slot = |view_id, slot_id| CloseScope::Slot {
+        view_id,
+        slot_id,
+        library: None,
+    };
 
     assert_eq!(leaving(slot(tabs[0], slot_a)), Ok(vec![a]));
     assert_eq!(leaving(slot(tabs[0], slot_b)), Ok(vec![]), "main shows it");
@@ -9710,6 +9722,19 @@ async fn the_question_names_what_no_other_slot_shows() {
     };
     assert_eq!(leaving(main_window), Ok(vec![]), "closing main hides it");
     assert!(leaving(slot(tabs[0], Uuid::new_v4())).is_err());
+
+    // A Library is put there only while no slot of any window has its number.
+    let library_slot = w.empty_slot(tabs[1]);
+    let content = SlotContent::Library { number: 2 };
+    apply::set_slot_content(&w.state, &w.subs, &w.ev, tabs[1], library_slot, content).unwrap();
+    for (number, goes) in [(2, vec![]), (3, vec![a])] {
+        let filled = CloseScope::Slot {
+            view_id: tabs[0],
+            slot_id: slot_a,
+            library: Some(number),
+        };
+        assert_eq!(leaving(filled), Ok(goes), "Library {number}");
+    }
     assert!(leaving(CloseScope::Window {
         window: "slot-popup-99".into()
     })
@@ -9867,20 +9892,29 @@ async fn an_agent_opened_from_the_tree_leaves_a_terminal_that_took_the_slot() {
     let view = w.main_active();
     let (id, slot) = w.terminal_in(&daemon, view).await;
     w.forget();
-    let agent = || Uuid::new_v4().to_string();
-    let open =
-        |agent| apply::assign_agent_beside_terminals(&w.state, &w.subs, &w.ev, view, slot, agent);
+    let open = |let_go| {
+        let agent = Uuid::new_v4().to_string();
+        apply::assign_agent_beside_terminals(&w.state, &w.subs, &w.ev, view, slot, agent, let_go)
+    };
 
-    let refused = open(agent()).unwrap_err();
-    assert!(refused.contains("holds a terminal"), "{refused}");
+    for let_go in [None, Some(Uuid::new_v4())] {
+        let refused = open(let_go).unwrap_err();
+        assert!(refused.contains("holds a terminal"), "{refused}");
+    }
     assert_eq!(w.content(view, slot), terminal(id));
     assert_eq!(w.layout_events() + w.tab_events(), 0);
     assert!(w.told(&daemon).await.is_empty());
 
     for taken in [SlotContent::Empty, SlotContent::AgentList] {
         apply::set_slot_content(&w.state, &w.subs, &w.ev, view, slot, taken).unwrap();
-        open(agent()).expect("anything else gives way, as before");
+        open(None).expect("anything else gives way, as before");
     }
+
+    apply::set_slot_content(&w.state, &w.subs, &w.ev, view, slot, SlotContent::Empty).unwrap();
+    w.told(&daemon).await;
+    let (let_go, _) = w.terminal_in(&daemon, view).await;
+    open(Some(let_go)).expect("the one the person let go");
+    assert_eq!(w.told(&daemon).await, [close_of(let_go)]);
 }
 
 #[tokio::test(start_paused = true)]

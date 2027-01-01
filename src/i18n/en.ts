@@ -49,6 +49,7 @@ export const en = {
     newContent: 'New content', // ADR-0065 "New content ▶" submenu container label.
     newContentLibrary: 'Library', // ADR-0514 "New content ▶ Library ▶" container label.
     newContentTerminal: 'Terminal', // "New content ▶ Terminal ▶" container label.
+    newContentTerminalPick: 'Terminal…', // A phone's "New content ▶ Terminal…": the picker of the open ones.
     renderModeSet: 'Set render mode',
     renderModeClear: 'Clear render mode',
     domModeEnable: 'Turn on DOM mode',
@@ -486,6 +487,7 @@ export const en = {
     pickerLabel: 'Open terminals — show one in this slot',
     pickerSearch: 'Search terminals (name, path)',
     noneWithoutSlot: 'All open terminals are shown in a slot already.',
+    noneOnPc: 'No terminals are open on the PC.', // A phone's picker.
     // Written into the terminal under its last output, in Windows Terminal's words.
     ended: '[process exited]',
     endedWithCode: '[process exited with code {code} ({hex})]',

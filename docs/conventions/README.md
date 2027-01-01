@@ -9,6 +9,7 @@ The shared rules of this repository. Read the file for what you are touching bef
 | A settings page | `settings-ui-conventions.md` · `ui-rules.md` R26, R31–R33, R37, R38, R53–R58 |
 | A control that waits for the daemon, on any screen | `settings-ui-conventions.md` rule 6 (shared piece `src/components/ui/daemonWait.tsx`) |
 | A notice band | `ui-rules.md` R14 (shared piece `src/components/layout/NoticeBand.tsx`) |
+| A terminal: an agent's, or a plain one in a slot (menu, question before closing, end lines) | `ui-rules.md` R51, R62, R44, R45 · `ui-conventions.md` C62, C84–C86 |
 | Telling someone that something failed | `failure-reporting-conventions.md` |
 | Any other UI behaviour | `ui-rules.md` (what Engram settled) → `ui-conventions.md` (what other apps do, with sources) |
 | UI wording | `CLAUDE.md` 「Language」 — no rule file yet |

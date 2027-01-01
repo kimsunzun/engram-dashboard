@@ -58,6 +58,10 @@ pub enum CloseScope {
         view_id: Uuid,
         #[ts(type = "string")]
         slot_id: Uuid,
+        /// The Library number it is to show. One that some slot has already is shown there instead, and nothing leaves this one.
+        #[serde(default)]
+        #[ts(optional)]
+        library: Option<u8>,
     },
     Tab {
         #[ts(type = "string")]
@@ -201,9 +205,18 @@ impl ViewManager {
         if let Some(missing) = views.iter().find(|view| !self.views.contains_key(view)) {
             return Err(format!("view not found: {missing}"));
         }
-        if let CloseScope::Slot { view_id, slot_id } = scope {
+        if let CloseScope::Slot {
+            view_id,
+            slot_id,
+            library,
+        } = scope
+        {
             if !tree::contains_slot(&self.views[view_id].layout, *slot_id) {
                 return Err(format!("slot not found: {slot_id}"));
+            }
+            // As `apply::open_unique` decides it.
+            if library.is_some_and(|number| self.library_slot(number).is_some()) {
+                return Ok(Vec::new());
             }
         }
         let (mut inside, mut outside) = (BTreeSet::new(), BTreeSet::new());

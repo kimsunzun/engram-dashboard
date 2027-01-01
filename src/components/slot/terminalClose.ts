@@ -17,19 +17,24 @@ export function holdsTerminal(scope: CloseScope): boolean {
   return scope instanceof Element && (scope.matches(TERMINAL_SLOT) || scope.querySelector(TERMINAL_SLOT) !== null)
 }
 
+/** The plain terminal the slot in `frame` shows, as this window draws it. */
+export function terminalIn(frame: Element | null): string | null {
+  return frame?.getAttribute('data-slot-terminal') ?? null
+}
+
 /** The same in the shell's words; `null` = it is neither a slot nor a tab nor the window. */
-function shellScope(scope: CloseScope): ShellScope | null {
+function shellScope(scope: CloseScope, library: number | undefined): ShellScope | null {
   if (scope === 'window') return { type: 'window', window: readWindowLabelFromHash() }
   if (!(scope instanceof Element)) return null
   const view_id = scope.closest('[data-view-id]')?.getAttribute('data-view-id')
   if (!view_id) return null
   const slot_id = scope.getAttribute('data-slot-id')
-  return slot_id ? { type: 'slot', view_id, slot_id } : { type: 'tab', view_id }
+  return slot_id ? { type: 'slot', view_id, slot_id, ...(library === undefined ? {} : { library }) } : { type: 'tab', view_id }
 }
 
-/** How many terminals would end although something runs in them. An unanswered question counts as one: then the person is asked. */
-export async function busyTerminalsIn(scope: CloseScope): Promise<number> {
-  const asked = shellScope(scope)
+/** How many terminals would end although something runs in them. `library` = the Library number the slot is to show (`replaceAsking`). An unanswered question counts as one: then the person is asked. */
+export async function busyTerminalsIn(scope: CloseScope, library?: number): Promise<number> {
+  const asked = shellScope(scope, library)
   if (asked === null) return 0
   try {
     return (await useViewStore.getState().terminalsLeaving(asked)).busy.length

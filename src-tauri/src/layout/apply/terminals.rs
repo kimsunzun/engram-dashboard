@@ -105,9 +105,9 @@ pub async fn open_terminal(
         TerminalAsk::New { .. } => Uuid::new_v4(),
         TerminalAsk::Listed(id) => *id,
     };
+    let terminals = host.terminals();
     // Until the slot holds it: a list that came in between lacks it, and a close noted before must not go out now.
-    let _opening = host
-        .terminals()
+    let _opening = terminals
         .opening(id)
         .map_err(|_| Refused(format!("terminal {id} is being closed")))?;
 
@@ -129,11 +129,14 @@ pub async fn open_terminal(
     };
     let row = match answer {
         Ok(row) => row,
-        Err(NotOpened::Refused(text)) => return Err(Refused(text)),
-        Err(NotOpened::Gone(text)) => {
-            return Err(Refused(format!(
-                "terminal {id} is not open any more ({text}; terminal.list shows the open ones)"
-            )))
+        Err(NotOpened::Refused(text)) if made_here => return Err(Refused(text)),
+        // Gone only by the newest list's word: the daemon refuses for other reasons too, such as a full lane.
+        Err(NotOpened::Refused(text)) => {
+            return Err(Refused(if terminals.list_lacks(id) {
+                format!("terminal {id} is not open any more ({text}; terminal.list shows the open ones)")
+            } else {
+                format!("terminal {id} could not be shown ({text})")
+            }))
         }
         Err(NotOpened::NoAnswer(text)) => {
             let mut mgr = lock_for(state).map_err(|e| NotPlaced(e.to_string()))?;

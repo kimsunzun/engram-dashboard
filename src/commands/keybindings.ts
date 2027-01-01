@@ -181,7 +181,7 @@ function warnProblems(snap: KeybindingsSnapshot): void {
 export function installKeybindings(source: KeybindingsClient = keybindingsClient): () => void {
   client = source
   const onKeyDown = (e: KeyboardEvent): void => {
-    // Here for every key: the terminal's hook hands on no composing one but a paste key.
+    // Here for every key: the terminal's hook hands on no composing one but a copy or a paste key.
     notePress(e)
     // ADR-0505: keys aimed at a terminal are resolved by its pre-key hook (`TerminalView.tsx`) through `handleKeydown` — skipped here
     //   so one keydown is resolved once.

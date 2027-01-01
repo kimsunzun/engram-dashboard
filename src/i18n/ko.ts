@@ -40,6 +40,7 @@ export const ko = {
     newContent: '새 콘텐츠', // ADR-0065 "New content ▶" submenu container label.
     newContentLibrary: '라이브러리', // ADR-0514 "New content ▶ Library ▶" container label.
     newContentTerminal: '터미널',
+    newContentTerminalPick: '터미널…',
     renderModeSet: '렌더 모드 지정',
     renderModeClear: '렌더 모드 해제',
     domModeEnable: 'DOM 모드 켜기',
@@ -427,6 +428,7 @@ export const ko = {
     pickerLabel: '열린 터미널 — 이 슬롯에 표시',
     pickerSearch: '터미널 검색 (이름·경로)',
     noneWithoutSlot: '열린 터미널이 모두 슬롯에 표시되어 있습니다.',
+    noneOnPc: 'PC에 열린 터미널이 없습니다.',
     ended: '[프로세스가 종료되었습니다]',
     endedWithCode: '[프로세스가 종료되었습니다. 코드 {code} ({hex})]',
     enterRestarts: 'Enter 키를 누르면 다시 시작합니다.',

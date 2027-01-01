@@ -483,7 +483,7 @@ pub fn rename_tab(
     apply::rename_tab(&state, &TauriEvents { app: &app }, view_id, name)
 }
 
-// `keep_terminal` = the page chose the slot by itself, so a plain terminal that took it meanwhile keeps it (ADR-0603).
+// `keep_terminal` = the page looked at the slot some time before, so a plain terminal that took it meanwhile keeps it; `let_go` = the one it held then, which goes (ADR-0603).
 #[tauri::command]
 pub fn assign_agent(
     app: AppHandle,
@@ -494,18 +494,20 @@ pub fn assign_agent(
     slot_id: Uuid,
     agent_id: String,
     keep_terminal: Option<bool>,
+    let_go: Option<Uuid>,
 ) -> Result<(), String> {
-    let assign = if keep_terminal == Some(true) {
-        apply::assign_agent_beside_terminals
-    } else {
-        apply::assign_agent
-    };
     let subs = RouterSubs {
         router: &router,
         client: &client,
     };
     let events = TauriEvents { app: &app };
-    assign(&state, &subs, &events, view_id, slot_id, agent_id)
+    if keep_terminal == Some(true) {
+        apply::assign_agent_beside_terminals(
+            &state, &subs, &events, view_id, slot_id, agent_id, let_go,
+        )
+    } else {
+        apply::assign_agent(&state, &subs, &events, view_id, slot_id, agent_id)
+    }
 }
 
 #[tauri::command]

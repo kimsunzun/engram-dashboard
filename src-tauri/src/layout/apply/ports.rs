@@ -200,7 +200,7 @@ pub trait TerminalHost: Send + Sync {
         cwd: Option<String>,
     ) -> Pin<Box<dyn Future<Output = Result<TerminalInfo, NotOpened>> + Send + '_>>;
     /// Tells the daemon that this shell shows a terminal that is open already, whatever its state. ★Never opens one★: one that ended meanwhile is
-    /// [`NotOpened::Gone`].
+    /// refused. Whether it is gone is the newest list's to say, not the refusal's.
     fn show(
         &self,
         id: TerminalId,
@@ -218,12 +218,9 @@ pub trait TerminalHost: Send + Sync {
 // ADR-0603
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NotOpened {
-    /// The daemon refused, or nothing was sent: it opened nothing.
+    /// The daemon refused, or nothing was sent: it opened nothing, or takes the terminal as shown no more than before.
     #[error("{0}")]
     Refused(String),
-    /// There is no such terminal to show ([`TerminalHost::show`]).
-    #[error("{0}")]
-    Gone(String),
     /// It was sent and no answer came: the terminal may be open.
     #[error("{0}")]
     NoAnswer(String),

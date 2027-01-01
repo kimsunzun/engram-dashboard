@@ -1,3 +1,4 @@
+use engram_dashboard_protocol::TerminalId;
 use uuid::Uuid;
 
 use super::notices::{notify, owner_tabs};
@@ -288,8 +289,8 @@ pub fn assign_agent(
     })
 }
 
-/// [`assign_agent`] for a slot the page picked itself from its last picture (opening an agent from the tree): refused, with nothing changed, when a
-/// plain terminal took the slot meanwhile.
+/// [`assign_agent`] for a slot the page looked at some time before (picked from its last picture, or asked about): refused, with nothing changed, when a
+/// plain terminal took the slot meanwhile. `let_go` = the one that may go: it stood there at that look.
 // ADR-0603
 pub fn assign_agent_beside_terminals(
     state: &LayoutState,
@@ -298,9 +299,10 @@ pub fn assign_agent_beside_terminals(
     view_id: Uuid,
     slot_id: Uuid,
     agent_id: String,
+    let_go: Option<TerminalId>,
 ) -> Result<(), String> {
     slot_write_by_id(state, subs, events, view_id, slot_id, |mgr, view, slot| {
-        mgr.assign_agent_beside_terminals(view, slot, agent_id)
+        mgr.assign_agent_beside_terminals(view, slot, agent_id, let_go)
     })
 }
 

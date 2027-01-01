@@ -38,6 +38,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use engram_dashboard_protocol::TerminalId;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -1088,8 +1089,9 @@ impl ViewManager {
     }
 
     /// Like [`Self::close_window`] but that OS window is already gone: frees the number right away. For callers where that window's `Destroyed` already passed or never comes (a boot restore popout that could not be opened · a copy window that vanished before the swap · a window still in the model at `Destroyed`). Calling it while the OS window remains gives a new window the same number before that window closes.
+    ///
+    /// The plain terminals in it are not closed but run on: a close by a person, a command or the system takes the window out before its OS window goes, so nobody closed this one.
     // ADR-0300 — window numbers (TRD S26-window-chrome §4-1)
-    /// Nobody closed it: a person's or a command's close takes the window out before its OS window goes. So the plain terminals in it are not closed but run on.
     // ADR-0603
     pub fn drop_window_gone(&mut self, label: &str) -> Result<Vec<ViewId>, LayoutError> {
         let dropped = self.remove_window(label, Os::Gone)?;
@@ -1379,15 +1381,17 @@ impl ViewManager {
         Ok(())
     }
 
-    /// Puts an agent opened from the tree into the slot the page picked from its last picture, unless a plain terminal took it meanwhile.
+    /// Puts an agent into a slot the page looked at some time before, unless a plain terminal is there that it did not let go (`let_go`).
     // ADR-0603
     pub fn assign_agent_beside_terminals(
         &mut self,
         view_id: Uuid,
         slot_id: Uuid,
         agent_id: String,
+        let_go: Option<TerminalId>,
     ) -> Result<(), LayoutError> {
-        if self.slot_content(view_id, slot_id)?.terminal_id().is_some() {
+        let there = self.slot_content(view_id, slot_id)?.terminal_id();
+        if there.is_some() && there != let_go {
             return Err(LayoutError::TerminalThere(slot_id));
         }
         self.assign_agent(view_id, slot_id, agent_id)

@@ -81,11 +81,11 @@ register({
 
 /**
  * Runs `act`, which empties slot `slotId` or puts something else there. A plain terminal in it ends with that, so a person is asked first while something runs
- * in it; the bus and the LLM are not.
+ * in it; the bus and the LLM are not. `library` as in `replaceAsking`.
  */
 // ADR-0603 decision 3
-export function replacing<T>(slotId: string, context: RunContext | undefined, act: () => T | Promise<T>): T | Promise<T | undefined> {
-  return context?.human ? replaceAsking(slotFrame(slotId), act) : act()
+export function replacing<T>(slotId: string, context: RunContext | undefined, act: () => T | Promise<T>, library?: number): T | Promise<T | undefined> {
+  return context?.human ? replaceAsking(slotFrame(slotId), act, library) : act()
 }
 
 /**

@@ -1,7 +1,8 @@
 // What the app itself writes into a terminal: a few grey lines under the last output of a program that is gone — how it ended and the key that starts it again.
 //   They are written into xterm and never to the program, as Windows Terminal writes its own (`ControlCore.cpp`).
 // ★Output always goes above them★: a list that says "ended" and the last output come by different ways, so output can come after the lines were written. The
-//   whole replay is then asked for again and the lines are written under it once more. The same when the lines change, as with the language.
+//   whole replay is then asked for again and the lines are written under it once more. The same when the lines change, as with the language, and when a replay
+//   that only goes on from where the view was (a reconnect, output that was cut off) drew more under lines that stood.
 // ADR-0603
 
 import { useEffect, useRef, type RefObject } from 'react'
@@ -52,6 +53,8 @@ export function useTerminalNote({ terminalRef, viewId, note }: Noted): NotedOutp
   /** The lines that stand in the terminal. */
   const written = useRef<string | null>(null)
   const wroteAlone = useRef(false)
+  /** Output was drawn under the lines while more was on its way: at its end all of it is asked for again. */
+  const passed = useRef(false)
 
   const write = (): void => {
     const terminal = terminalRef.current
@@ -82,6 +85,7 @@ export function useTerminalNote({ terminalRef, viewId, note }: Noted): NotedOutp
   }
   const again = (): void => {
     written.current = null
+    passed.current = false
     settled.current = false
     agentClient.replayView(viewId)
   }
@@ -93,15 +97,20 @@ export function useTerminalNote({ terminalRef, viewId, note }: Noted): NotedOutp
     onPhase: phase => {
       // A new subscription has just cleared the terminal.
       if (phase === null) written.current = null
+      if (written.current === null) passed.current = false
       // 'error': no replay will come, and the lines are still to be read.
       settled.current = phase === 'live' || phase === 'error'
-      write()
+      if (phase === 'live' && passed.current) again()
+      else write()
     },
     onReset: () => {
       written.current = null
+      passed.current = false
     },
     onOutput: () => {
-      if (written.current !== null && latest.current !== null && settled.current) again()
+      if (written.current === null || latest.current === null) return
+      if (settled.current) again()
+      else passed.current = true
     },
   }
 }

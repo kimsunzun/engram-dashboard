@@ -122,7 +122,7 @@ describe('core content (slotContentCommands) routing', () => {
     info.mockRestore()
     expect(pickMock.pickFolder).toHaveBeenCalledWith('Select agent working directory')
     expect(clientMock.spawnAgent).toHaveBeenCalledWith('C:/picked', 'claude')
-    expect(vs.assignAgent).toHaveBeenCalledWith('v1', 's1', 'brand-new')
+    expect(vs.assignAgent).toHaveBeenCalledWith('v1', 's1', 'brand-new', null)
   })
   it('slot.createAgentHere: picker cancelled (null) → no spawn/assign (no-op)', async () => {
     pickMock.pickFolder.mockResolvedValue(null)
@@ -180,11 +180,13 @@ describe('core content (slotContentCommands) routing', () => {
       'slot.fill.agentList',
       'slot.fill.usage',
       'container:slot.newContent.terminal',
+      // A phone's row in place of that submenu (`shown`).
+      'slot.fill.openTerminal',
       'slot.fill.referenceGraph',
       'container:slot.newContent.library',
     ])
     // ADR-0514: Library 1–4 one level deeper.
-    expect(items[1].children?.[4].children?.map(c => c.id)).toEqual([
+    expect(items[1].children?.[5].children?.map(c => c.id)).toEqual([
       'slot.fill.library1',
       'slot.fill.library2',
       'slot.fill.library3',
@@ -248,13 +250,13 @@ describe('language switch — slot menu and list() titles', () => {
     expect(ids(after)).toEqual(ids(before))
     const container = before.find(i => i.id === 'container:slot.newContent')!
     expect(container.title).toBe('New content')
-    expect(container.children!.map(c => c.title)).toEqual(['Open agent tree', 'Open usage limits', 'Terminal', 'Open reference graph', 'Library'])
-    expect(container.children![4].children!.map(c => c.title)).toEqual(['Library 1', 'Library 2', 'Library 3', 'Library 4'])
+    expect(container.children!.map(c => c.title)).toEqual(['Open agent tree', 'Open usage limits', 'Terminal', 'Open terminals…', 'Open reference graph', 'Library'])
+    expect(container.children![5].children!.map(c => c.title)).toEqual(['Library 1', 'Library 2', 'Library 3', 'Library 4'])
     expect(before.find(i => i.id === 'slot.split.topBottom')!.title).toBe('Split horizontally')
     const afterContainer = after.find(i => i.id === 'container:slot.newContent')!
     expect(afterContainer.title).toBe('새 콘텐츠') // hangul-ok
-    expect(afterContainer.children![4].title).toBe('라이브러리') // hangul-ok
-    expect(afterContainer.children![4].children![1].title).toBe('라이브러리 2') // hangul-ok
+    expect(afterContainer.children![5].title).toBe('라이브러리') // hangul-ok
+    expect(afterContainer.children![5].children![1].title).toBe('라이브러리 2') // hangul-ok
   })
 
   it('list() returns titles in the current language', () => {

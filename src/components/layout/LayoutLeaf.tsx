@@ -502,8 +502,9 @@ function SlotMenu({
     return view !== null && view.expanded && view.focusedSlotId === node.id
   })
   const alone = useViewStore(s => selectView(s, targetViewId)?.layout.type === 'slot')
-  // ADR-0603: only an empty slot offers them.
-  const unshown = useUnshownTerminals(content.type !== 'empty')
+  const phone = isPhone()
+  // ADR-0603: only an empty slot offers them, and a phone's offers the picker in any case.
+  const unshown = useUnshownTerminals(phone || content.type !== 'empty')
   return (
     <SlotContextMenu
       {...anchor}
@@ -516,7 +517,8 @@ function SlotMenu({
         expanded,
         alone,
         // The daemon of an app runs on the same system; a phone's is another PC, which takes no new terminal from it.
-        opensShells: isWindowsPlatform() && !isPhone(),
+        opensShells: isWindowsPlatform() && !phone,
+        phone,
         unshownTerminals: unshown !== null && unshown.length > 0,
       }}
       onClose={onClose}

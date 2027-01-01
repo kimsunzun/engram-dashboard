@@ -707,7 +707,7 @@ export class ProtocolClient implements AgentClient {
   /**
    * When the connection drops, every view settles into detached — **neither the screen nor the progress cursor is touched** (only the pipe is gone; the intent "this slot watches this agent" stays).
    * Only the buffer is dropped: it is an incomplete replay fragment of the disconnected generation and would mix in among new frames if the next attach is a new incarnation. epoch is kept — it is "the incarnation I was reading" for the next roster check.
-   * The rosters are dropped too: it belongs to the daemon that just disconnected, and using it for a live daemon would read agents that vanished after a restart as alive.
+   * The rosters are dropped too: they belong to the daemon that just disconnected, and used for a live one they would read agents and terminals that vanished after a restart as alive.
    */
   private detachAllViews(): void {
     this.rosters = { agent: null, terminal: null }

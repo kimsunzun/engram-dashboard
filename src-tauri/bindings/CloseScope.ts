@@ -3,4 +3,8 @@
 /**
  * What a person is about to close: one slot (also when it is emptied or filled with something else), a tab or a window.
  */
-export type CloseScope = { "type": "slot", view_id: string, slot_id: string, } | { "type": "tab", view_id: string, } | { "type": "window", window: string, };
+export type CloseScope = { "type": "slot", view_id: string, slot_id: string, 
+/**
+ * The Library number it is to show. One that some slot has already is shown there instead, and nothing leaves this one.
+ */
+library?: number, } | { "type": "tab", view_id: string, } | { "type": "window", window: string, };

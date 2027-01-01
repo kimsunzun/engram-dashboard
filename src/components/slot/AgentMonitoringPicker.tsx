@@ -13,21 +13,24 @@ import { useViewStore } from '../../store/viewStore'
 import { replaceAsking } from '../preset/draftClose'
 import { filterMonitoringCandidates } from './monitoringPickerFilter'
 import SlotPicker, { targetFrame } from './SlotPicker'
+import { terminalIn } from './terminalClose'
 
 /**
  * ADR-0512: the choice is what takes the slot's panel away, so the leave question is asked here. ADR-0603: so is the one about a plain terminal in it, which
- * only a person's own key row can bring the picker to. `false` = Cancel in either, nothing assigned. A failure shows this window's failure band.
+ * only a person's own key row can bring the picker to; one that took the slot since keeps it. `false` = Cancel in either, nothing assigned. A failure shows this window's failure band.
  */
 async function assign(agentId: string, target: SlotPickerTarget): Promise<boolean> {
   try {
     if (!(await confirmLeave([target.slotId]))) return false
-    const assigned = await replaceAsking(targetFrame(target), async () => {
+    const frame = targetFrame(target)
+    const letGo = terminalIn(frame)
+    const assigned = await replaceAsking(frame, async () => {
       const { slotGenerations, assignAgent } = useViewStore.getState()
       const request: SlotFocusRequest = { ...target, agentId, generation: slotGenerations[target.slotId] ?? 0 }
       const { ask, drop } = useSlotFocusRequest.getState()
       // Before the call: the slot can show the agent before the shell answers.
       ask(request)
-      await assignAgent(target.viewId, target.slotId, agentId).catch(e => {
+      await assignAgent(target.viewId, target.slotId, agentId, letGo).catch(e => {
         drop(request)
         throw e
       })

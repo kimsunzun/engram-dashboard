@@ -10,6 +10,8 @@ import { runLibraryScreenCommand } from '../api/libraryScreenCommand'
 import { pickFolder } from '../api/localOs'
 import { SLOT_CONTENT_KINDS, SLOT_CONTENT_TYPES } from '../api/slotContentKinds'
 import { stopAsPerson } from '../components/agent/stopAgent'
+import { slotFrame } from '../components/preset/draftClose'
+import { terminalIn } from '../components/slot/terminalClose'
 import { handOverLaunchAnswer } from '../lib/launchFeedback'
 import { useMonitoringPickerStore } from '../store/monitoringPickerStore'
 import { useViewStore } from '../store/viewStore'
@@ -18,7 +20,7 @@ import { leavesSlot } from './leavesSlot'
 import { register } from './registry'
 import { replacing } from './slotCommands'
 import { registerSlotMenu } from './slotMenu'
-import { TERMINAL_SUBMENU } from './terminalSlotCommands'
+import { TERMINAL_PICK, TERMINAL_SUBMENU } from './terminalSlotCommands'
 
 // ADR-0512: every command here that replaces the slot's content declares `leaves`, though no menu offers it on a slot that can hold edits —
 //   a person's own key row can run it there.
@@ -86,7 +88,7 @@ for (const number of LIBRARY_NUMBERS) {
     leaves: leavesSlot,
     run: async (args, context) => {
       const { viewId, slotId } = requireCoords(args, id)
-      await replacing(slotId, context, () => runLibraryScreenCommand('libraryView.open', { number, view_id: viewId, slot_id: slotId }))
+      await replacing(slotId, context, () => runLibraryScreenCommand('libraryView.open', { number, view_id: viewId, slot_id: slotId }), number)
     },
   })
 }
@@ -112,10 +114,12 @@ register({
     //   is out of the menu (ADR-0067 — comment below). The mode is the harness's default.
     // ADR-0491: the reply goes to the screen's launch consumer (popup + acknowledgement); the command answers `{agent, notices}`
     //   once the agent is placed — the rows a person sees (failure-reporting rule e).
+    const letGo = terminalIn(slotFrame(slotId))
     return replacing(slotId, context, async () => {
       const { agent, notices } = await handOverLaunchAnswer(null, agentClient.spawnAgent(cwd, DEFAULT_HARNESS))
       // ADR-0035: assignment is a backend-authoritative invoke too (assign_agent) — reflected by emit with no optimistic update.
-      await useViewStore.getState().assignAgent(viewId, slotId, agent.id)
+      // ADR-0603: the start took its time, and a terminal that came to the slot meanwhile stays.
+      await useViewStore.getState().assignAgent(viewId, slotId, agent.id, letGo)
       return { agent, notices }
     })
   },
@@ -141,7 +145,7 @@ register({
 
 // group='content' — rendered above the common slot-ops.
 // ★"New content ▶" submenu (ADR-0065)★: folds the content-filling items into one container to tidy the empty slot menu ("what goes
-//   into this area" = separating the content plane). Child order = tree → usage → "Terminal ▶" → reference graph → "Library ▶".
+//   into this area" = separating the content plane). Child order = tree → usage → "Terminal ▶" (a phone: "Terminal…") → reference graph → "Library ▶".
 // ADR-0514: Library 1–4 sit one level deeper under "Library ▶" so New content stays short.
 //   The commands stay directly callable as the registry single source (§5 unchanged) — the submenu is presentation only.
 //   An extension spot where future backend types (codex/gemini) attach as children.
@@ -156,6 +160,7 @@ registerSlotMenu('empty', [
       { commandId: 'slot.fill.agentList', group: 'content', order: 10 },
       { commandId: 'slot.fill.usage', group: 'content', order: 30 },
       TERMINAL_SUBMENU,
+      TERMINAL_PICK,
       { commandId: 'slot.fill.referenceGraph', group: 'content', order: 40 },
       {
         id: 'slot.newContent.library',

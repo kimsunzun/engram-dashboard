@@ -109,8 +109,8 @@ class FakeTransport implements Transport {
     act(() => this.msgCb!({ kind: 'control', event }))
   }
   /** The daemon's list: this terminal in `state`, or without it. */
-  list(state: TerminalInfo['state'] | null): void {
-    const terminals = state === null ? [] : [{ id: ID, shell: 'PowerShell', cwd: 'C:/home', cols: 80, rows: 24, opened_at: 0, state }]
+  list(state: TerminalInfo['state'] | null, size = { cols: 80, rows: 24 }): void {
+    const terminals = state === null ? [] : [{ id: ID, shell: 'PowerShell', cwd: 'C:/home', ...size, opened_at: 0, state }]
     this.control({ TerminalListUpdated: { socketEpoch: this.socket, rev: ++this.rev, terminals } })
   }
   output(epoch: number, seq: number, text: string): void {
@@ -256,6 +256,35 @@ describe('one that ended with an error', () => {
     expect(text()).toBe(`almost done\n${ENDED}\n${ENTER}`)
   })
 
+  it('so does output that comes with a replay that only goes on from there, after a reconnect and after output was cut off', async () => {
+    await endedWith(1, 'one')
+    t.setState('reconnecting')
+    t.setState('connected')
+    t.list({ type: 'Ended', epoch: 7, code: 1 })
+    await act(async () => {})
+    t.output(7, 1, ' two')
+    t.replay(7, 'one')
+    await act(async () => {})
+    t.output(7, 1, ' two')
+    t.replay(7, 'one')
+    await drawn()
+    expect(text()).toBe(`one two\n${ENDED}\n${ENTER}`)
+
+    t.control({ OutputLost: { agent_id: ID } })
+    await act(async () => {})
+    for (let replays = 0; replays < 2; replays += 1) {
+      t.output(7, 1, ' two')
+      t.output(7, 2, ' three')
+      t.replay(7, 'one')
+      await act(async () => {})
+    }
+    await drawn()
+    expect(text()).toBe(`one two three\n${ENDED}\n${ENTER}`)
+    const asked = t.replaysAsked()
+    await drawn()
+    expect(t.replaysAsked()).toBe(asked)
+  })
+
   it('the lines follow the language', async () => {
     await endedWith(1)
     act(() => setLanguage('ko'))
@@ -353,6 +382,50 @@ describe('one that the daemon knows from before it was started again', () => {
     expect([text(), veil()]).toEqual([`the daemon is stopping\n${ENTER}`, null])
     await press('\r')
     expect(t.started()).toHaveLength(2)
+  })
+})
+
+describe('on a phone', () => {
+  const sized = (cols: number, rows: number, state: TerminalInfo['state'] = { type: 'Running', epoch: 7 }) => t.list(state, { cols, rows })
+  const size = () => {
+    const { cols, rows } = holder.terminal as XTerm
+    return [cols, rows]
+  }
+  beforeEach(() => {
+    document.documentElement.dataset.device = 'phone'
+  })
+  afterEach(() => {
+    delete document.documentElement.dataset.device
+  })
+
+  it('it is drawn at the size of the list and follows it with all of the output again; it sends no size; what is typed goes out', async () => {
+    sized(120, 40)
+    await mount()
+    t.replay(7, 'PS C:> ')
+    await drawn()
+    expect([size(), text()]).toEqual([[120, 40], 'PS C:>'])
+    const asked = t.replaysAsked()
+    sized(90, 30)
+    await act(async () => {})
+    expect(t.replaysAsked()).toBe(asked + 1)
+    t.replay(7, 'PS C:> dir')
+    await drawn()
+    expect([size(), text()]).toEqual([[90, 30], 'PS C:> dir'])
+    expect(t.sent).toEqual([])
+    await press('ls\r')
+    expect(t.sent).toMatchObject([{ WriteStdin: { agent_id: ID, data: [108, 115, 13] } }])
+  })
+
+  it('one that ended with an error starts again at Enter', async () => {
+    sized(120, 40)
+    await mount()
+    t.replay(7, 'PS> exit 1')
+    await drawn()
+    sized(120, 40, { type: 'Ended', epoch: 7, code: 1 })
+    await drawn()
+    expect(text()).toBe(`PS> exit 1\n${ENDED}\n${ENTER}`)
+    await press('\r')
+    expect(t.sent).toMatchObject([{ StartTerminal: { id: ID, after_epoch: 7 } }])
   })
 })
 

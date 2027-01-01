@@ -450,8 +450,8 @@ pub enum AgentCommand {
         request_id: RequestId,
     },
     /// No slot of the sender shows the terminal any more. It ends unless somebody else shows it: the app of this PC until it says this itself,
-    /// connected or not, and every connected phone that is subscribed to it. Answer = `Ack` once that is through — also for an id that is not
-    /// there; after an `Error` or without an answer the sender sends it again.
+    /// connected or not, and every connected phone that is subscribed to it and has not closed it since. Answer = `Ack` once that is through — also
+    /// for an id that is not there; after an `Error` or without an answer the sender sends it again.
     CloseTerminal {
         #[ts(type = "string")]
         id: TerminalId,

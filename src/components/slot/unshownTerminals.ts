@@ -1,10 +1,11 @@
-// The plain terminals of the daemon that no slot of this device shows: what "Open terminals…" offers. A page knows the tabs of its own window only, so the shell
-//   is asked which ones are shown.
+// The plain terminals of the daemon that no slot of this device shows: what "Open terminals…" offers on the PC. A page knows the tabs of its own window only, so
+//   the shell is asked which ones are shown. A phone offers every open one (`useOfferedTerminals`).
 // ADR-0603
 
 import { useEffect, useState } from 'react'
 
 import type { TerminalInfo } from '../../api/types'
+import { isPhone } from '../../device/phone'
 import { useTerminalStore } from '../../store/terminalStore'
 import { useViewStore } from '../../store/viewStore'
 
@@ -31,4 +32,14 @@ export function useUnshownTerminals(off = false): TerminalInfo[] | null {
   }, [none, terminals])
   if (none) return []
   return shown === null ? null : terminals.filter(({ id }) => !shown.has(id))
+}
+
+/** What the picker of open terminals lists on this device; `null` = not known yet. */
+export function useOfferedTerminals(off: boolean): TerminalInfo[] | null {
+  const phone = isPhone()
+  const unshown = useUnshownTerminals(off || phone)
+  const terminals = useTerminalStore(s => s.terminals)
+  const loaded = useTerminalStore(s => s.loaded)
+  if (!phone) return unshown
+  return loaded ? terminals : null
 }

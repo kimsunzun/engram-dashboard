@@ -94,6 +94,22 @@ describe('the picker of open terminals', () => {
     expect(empty()).toBe('All open terminals are shown in a slot already.')
   })
 
+  it('on a phone it lists every open one without asking which are shown, and says so when none is', async () => {
+    document.documentElement.dataset.device = 'phone'
+    try {
+      useTerminalStore.setState({ loaded: false, terminals: [] })
+      await open()
+      expect([rows(), empty()]).toEqual([[], ''])
+      act(() => useTerminalStore.getState().setTerminals([]))
+      expect(empty()).toBe('No terminals are open on the PC.')
+      act(() => useTerminalStore.getState().setTerminals([terminal('a', 'PowerShell', 'C:/work'), terminal('b', 'Cmd', 'C:/shown')]))
+      expect(rows().map(([name]) => name)).toEqual(['PowerShell', 'Command Prompt'])
+      expect(shownTerminals).not.toHaveBeenCalled()
+    } finally {
+      delete document.documentElement.dataset.device
+    }
+  })
+
   it('a choice shows it in the slot the picker was opened for, which then gets the focus', async () => {
     await open()
     fireEvent.click(document.querySelector('[data-terminal-candidate="c"]')!)

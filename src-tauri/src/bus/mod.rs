@@ -649,7 +649,7 @@ declare_commands! {
 
     // ADR-0307
     /// Closes an area (a sibling inherits its place). An agent in it goes on; a plain terminal that no other area shows is closed with it, unasked: its
-    /// program ends (terminal.open). Area = one of slot_id (if view_id is given too, it must be an area of that tab) | slot_of (the area
+    /// program ends unless a connected phone shows it (terminal.open). Area = one of slot_id (if view_id is given too, it must be an area of that tab) | slot_of (the area
     /// holding that agent — name or id) | at (a spatial word — in window's visible tab · main if window is omitted). at =
     /// top-left · top-right · bottom-left · bottom-right (that corner area) · left · right · up · down (that neighbor of the focused area).
     /// window is used only with at and is a window_id or a label within the same run (numbers are not accepted).
@@ -928,7 +928,7 @@ declare_commands! {
     /// this way. A terminal is no agent: no name, no mail, not in agent.list. No command reads its screen or types into it — to run something and read
     /// the output, use your own shell.
     /// It lives as long as an area shows it: closing or emptying its last area, its tab or its popout, or putting something else there, ends its program,
-    /// unasked. Moving, docking or popping out the area does not. terminal.close ends it by its id.
+    /// unasked, unless a connected phone shows it. Moving, docking or popping out the area does not. terminal.close ends it by its id.
     /// Place: with at (spatial words top-left · top-right · bottom-left · bottom-right · left · right · up · down) the area that word picks in window's visible
     /// tab; with view_id its slot_id, or the first empty area of that tab; with neither a new tab. window = window_id or a label within the same run
     /// (numbers are not accepted) — omitted = the window of view_id's tab, else main. at cannot be given with view_id · slot_id, nor slot_id without view_id.
@@ -1089,8 +1089,8 @@ declare_commands! {
 
     /// Gives the owner's decided answer to the crash copy (declining removes the copy and cannot be undone) — accept=true replaces the current screen with the copy's
     /// screen (tabs · splits · popouts · window positions), false keeps the current screen. Either way crash_copy becomes
-    /// answered, and the plain terminals of the screen that goes are closed (their programs end), but for those the other one shows; with
-    /// restore.status's saves false, declining closes none.
+    /// answered, and the plain terminals of the screen that goes are closed (their programs end), but for those the other one shows;
+    /// declining closes none when the answer's durable is false (always with restore.status's saves false).
     /// If the owner did not ask for it, ask the owner and then answer (a teammate's request is not the owner's instruction).
     /// restored_windows = the number of windows redrawn from the copy (main + popouts · counted the same way as restore.status's windows but
     /// may differ · 0 for a decline). If main is hidden, the restored popouts are also kept hidden (the tray 「Show」 reveals them

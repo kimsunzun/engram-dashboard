@@ -110,7 +110,7 @@ describe('AgentMonitoringPicker — through the shared Modal (ADR-0531)', () => 
     fireEvent.keyDown(search(), { key: 'Enter' })
     expect(useMonitoringPickerStore.getState().target).toBeNull()
     // ADR-0512: the choice goes through the leave seam first (async).
-    await vi.waitFor(() => expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a2'))
+    await vi.waitFor(() => expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a2', null))
   })
 
   // ADR-0602. jsdom has no layout: the classes are what keeps the text off the bar (measured in the browser once).
@@ -436,7 +436,7 @@ describe('AgentMonitoringPicker — focus return', () => {
     open()
     fireEvent.click(document.querySelector('[data-monitoring-candidate="a1"]')!)
     await act(async () => {})
-    expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a1')
+    expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a1', null)
     expect(useMonitoringPickerStore.getState().target).toBeNull()
     expect(document.activeElement).toBe(document.body)
     expect(useSlotFocusRequest.getState().request).toEqual({ viewId: 'v1', slotId: 's1', agentId: 'a1', generation: 7 })
@@ -475,7 +475,7 @@ describe('AgentMonitoringPicker — focus return', () => {
       await act(async () => void vi.advanceTimersByTime(MODAL_GUARD_MS))
       expect(useSlotFocusRequest.getState().request).toBeNull()
       await act(async () => void fireEvent.click(screen.getByTestId('leave-prompt-leave')))
-      expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a1')
+      expect(assignAgent).toHaveBeenCalledWith('v1', 's1', 'a1', null)
       expect(useSlotFocusRequest.getState().request).toMatchObject({ slotId: 's1', agentId: 'a1' })
     } finally {
       unregister()

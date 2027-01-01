@@ -178,7 +178,7 @@ export default function SlotPicker({ store, testId, marker, label, searchLabel, 
                   key={row.id}
                   {...{ [`data-${marker}-candidate`]: row.id }}
                   data-slot-picker-row=""
-                  className={cn('mt-1 flex cursor-pointer items-baseline justify-between gap-4 rounded-[var(--radius-control)] px-2.5 py-2', i === activeIndex && 'row-selected')}
+                  className={cn('mt-1 flex cursor-pointer items-center justify-between gap-4 rounded-[var(--radius-control)] px-2.5 py-2', i === activeIndex && 'row-selected')}
                   onClick={() => choose(row.id)}
                   // Not mouseenter: a browser sends that also when the keys scroll the list under a still pointer.
                   onMouseMove={() => setActiveIndex(i)}

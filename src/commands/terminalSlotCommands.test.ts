@@ -27,6 +27,7 @@ beforeEach(() => {
 afterEach(() => {
   setLanguage('en')
   document.body.innerHTML = ''
+  delete document.documentElement.dataset.device
 })
 
 describe('New content ▸ Terminal', () => {
@@ -44,6 +45,17 @@ describe('New content ▸ Terminal', () => {
     expect(rows({})).toEqual([])
     setLanguage('ko')
     expect(rows({ opensShells: true, unshownTerminals: true })).toEqual(['PowerShell', '명령 프롬프트', '열린 터미널…']) // hangul-ok
+  })
+
+  it('on a phone one row leads to the picker, in any case, and there is no submenu', () => {
+    const row = (ctx: Partial<SlotMenuCtx>) =>
+      buildSlotMenu('empty')
+        .find(item => item.id === 'container:slot.newContent')!
+        .children!.filter(item => item.id === 'slot.fill.openTerminal' && item.shown!({ ...AT, ...ctx }))
+        .map(item => item.label!({ ...AT, ...ctx }))
+    expect([row({ phone: true }), rows({ phone: true }), row({ opensShells: true, unshownTerminals: true })]).toEqual([['Terminal…'], [], []])
+    setLanguage('ko')
+    expect(row({ phone: true })).toEqual(['터미널…']) // hangul-ok
   })
 
   it('a command says what it does where the menu does not stand round it', () => {
@@ -77,6 +89,16 @@ describe('opening one', () => {
     fireAndForget('slot.fill.powerShell', AT)
     await vi.waitFor(() => expect(keyFailures()).toMatchObject([{ commandId: 'slot.fill.powerShell', message: '64 terminals are open. Nothing was opened.' }]))
     expect(useSlotFocusRequest.getState().request).toBeNull()
+    vi.restoreAllMocks()
+  })
+
+  it('a phone opens none: one that tries is told so, in the language of the page', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    document.documentElement.dataset.device = 'phone'
+    setLanguage('ko')
+    fireAndForget('slot.fill.commandPrompt', AT)
+    await vi.waitFor(() => expect(keyFailures()).toMatchObject([{ commandId: 'slot.fill.commandPrompt', message: 'PC에서만 할 수 있습니다.' }])) // hangul-ok
+    expect(openTerminal).not.toHaveBeenCalled()
     vi.restoreAllMocks()
   })
 

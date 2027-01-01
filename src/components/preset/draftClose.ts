@@ -15,6 +15,8 @@
 // ★Plain terminals are asked about first★ (`slot/terminalClose.ts`): "Close the terminal?" [Close] [Cancel], once for all of them, and only when something runs in one
 //   the close would end. First, because [Don't save] of a draft cannot be taken back when the person then keeps the terminal. Emptying such a slot or putting
 //   something else there ends the terminal too and asks the same ([`replaceAsking`]), but not about a draft.
+// ★A question never comes up over a dialog the person did not have when they closed★: the look at the terminals takes up to a second, and a close that would have
+//   to ask over a dialog that came up meanwhile does not run.
 // The question is drawn by this window's `DraftQuestionHost`.
 // ADR-0338 decision 10 · ADR-0525 decision 4 · ADR-0603 decision 3
 
@@ -26,6 +28,7 @@ import { escapeControls } from '../../lib/launchText'
 import { pathKey, presetName } from '../../lib/libraryPath'
 import { blockLeaves } from '../../slots/settings/leaveCheck'
 import { busyTerminalsIn, holdsTerminal } from '../slot/terminalClose'
+import { topModal } from '../ui/modalStack'
 import { viewsIn } from './draftViews'
 import type { PresetDraftBinding } from './presetDraftBinding'
 import { closeSaveText, draftRefusalText } from './presetWords'
@@ -235,10 +238,20 @@ function asking<T>(busyTerminals: number, drafts: PresetDraftBinding[], act: () 
 }
 
 /** ★The look at the terminals holds nothing★: it takes up to a second with no dialog up, and another close meanwhile runs by itself. */
-function afterLook<T>(scope: CloseScope, drafts: () => PresetDraftBinding[], act: () => T | Promise<T>): T | Promise<T | undefined> {
+function afterLook<T>(scope: CloseScope, drafts: () => PresetDraftBinding[], act: () => T | Promise<T>, library?: number): T | Promise<T | undefined> {
   if (held()) return Promise.resolve(undefined)
   if (!holdsTerminal(scope)) return asking(0, drafts(), act)
-  return busyTerminalsIn(scope).then(busy => (held() ? undefined : asking(busy, drafts(), act)))
+  const under = topModal()
+  return busyTerminalsIn(scope, library).then(busy => {
+    if (held()) return undefined
+    const dirty = drafts()
+    const top = topModal()
+    if ((busy > 0 || dirty.length > 0) && top !== null && top !== under) {
+      console.warn('[draftClose] closeAsking: another dialog came up before the question — this close does not run')
+      return undefined
+    }
+    return asking(busy, dirty, act)
+  })
 }
 
 /**
@@ -249,10 +262,13 @@ export function closeAsking<T>(scope: CloseScope, close: () => T | Promise<T>): 
   return afterLook(scope, () => dirtyDrafts(scope), close)
 }
 
-/** As [`closeAsking`], for a person's `act` that empties the slot in `frame` or puts something else there: only its plain terminal is asked about. */
+/**
+ * As [`closeAsking`], for a person's `act` that empties the slot in `frame` or puts something else there: only its plain terminal is asked about. `library` =
+ * it puts that Library number there, which is shown where it is instead when some slot has it.
+ */
 // ADR-0603
-export function replaceAsking<T>(frame: Element | null, act: () => T | Promise<T>): T | Promise<T | undefined> {
-  return afterLook(frame, () => [], act)
+export function replaceAsking<T>(frame: Element | null, act: () => T | Promise<T>, library?: number): T | Promise<T | undefined> {
+  return afterLook(frame, () => [], act, library)
 }
 
 /** Gives up the close being asked about, if any — the host's teardown: with no dialog drawn nothing could answer or end it. */

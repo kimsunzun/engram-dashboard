@@ -19,7 +19,11 @@ vi.mock('@tauri-apps/api/core', () => ({
   },
 }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }))
-vi.mock('../../api/clientFactory', () => ({ agentClient: {}, getAgentClient: vi.fn() }))
+vi.mock('../../api/clientFactory', () => ({
+  agentClient: { spawnAgent: async () => ({ agent: { id: 'a1' }, notices: [], noticeToken: null, noticesChanged: false }) },
+  getAgentClient: vi.fn(),
+}))
+vi.mock('../../api/localOs', () => ({ pickFolder: async () => 'C:/x' }))
 
 import '../../commands/slotCommands'
 import '../../commands/slotContentCommands'
@@ -29,6 +33,7 @@ import { setLanguage } from '../../i18n'
 import { useAgentStore } from '../../store/agentStore'
 import { useMonitoringPickerStore } from '../../store/monitoringPickerStore'
 import AgentMonitoringPicker from '../slot/AgentMonitoringPicker'
+import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { resetModalCloseForTest } from '../ui/modalStack'
 import { closeAsking, giveUpClose, tabCanvas } from './draftClose'
 import DraftQuestionHost from './DraftQuestionHost'
@@ -178,7 +183,33 @@ describe('where it is asked', () => {
     expect(shell.calls).toEqual([])
     await pick()
     await answer('confirm')
-    expect(shell.calls).toEqual([['assign_agent', { ...AT, agentId: 'a1' }]])
+    expect(shell.calls).toEqual([['assign_agent', { ...AT, agentId: 'a1', keepTerminal: true, letGo: 't1' }]])
+  })
+
+  it('an agent that comes after a wait takes the place of the terminal that stood there when it was asked for, and of no other', async () => {
+    const assigned = () => shell.calls.filter(([cmd]) => cmd === 'assign_agent').map(([, args]) => args)
+    await runAsHuman('slot.createAgentHere', { viewId: 'v1', slotId: 's2' })
+    expect(assigned()).toEqual([{ viewId: 'v1', slotId: 's2', agentId: 'a1', keepTerminal: true }])
+    shell.calls = []
+    await runAsHuman('slot.createAgentHere', AT)
+    await run('slot.createAgentHere', AT)
+    expect(assigned()).toEqual(Array(2).fill({ ...AT, agentId: 'a1', keepTerminal: true, letGo: 't1' }))
+
+    shell.calls = []
+    useAgentStore.setState({ agents: [{ id: 'a1', cwd: 'C:/x', status: { type: 'Running' } } as never], profiles: [] })
+    render(<AgentMonitoringPicker />)
+    act(() => useMonitoringPickerStore.getState().open('v1', 's2'))
+    fireEvent.click(document.querySelector('[data-monitoring-candidate="a1"]')!)
+    await settled()
+    expect(assigned()).toEqual([{ viewId: 'v1', slotId: 's2', agentId: 'a1', keepTerminal: true }])
+  })
+
+  it('a Library that some slot has already is only shown there, so the shell is told the number and nobody is asked', async () => {
+    const look = vi.fn(async (_scope: unknown) => ({ leaving: [], busy: [] }))
+    shell.leaving = look
+    await runAsHuman('slot.fill.library2', AT)
+    expect(look.mock.calls).toEqual([[{ ...SLOT, library: 2 }]])
+    expect([dialog(), shell.calls.length]).toEqual([null, 1])
   })
 
   it('nobody is asked by an agent\'s call, nor about a slot without a terminal, which closes in the same turn', async () => {
@@ -220,6 +251,35 @@ describe('more than one question, more than one close', () => {
     } finally {
       resetDraftViewsForTest()
     }
+  })
+
+  it('a dialog that came up during the look is not covered by the question: the close does not run, and one with nothing to ask does', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let say!: (busy: string[]) => void
+    shell.leaving = () => new Promise(resolve => (say = ids => resolve({ leaving: ids, busy: ids })))
+    const other = () => render(<ConfirmDialog testId="other" title="Another question" confirmLabel="OK" onAnswer={() => {}} />)
+
+    for (const [ids, calls] of [[['t1'], 0], [[], 1]] as const) {
+      const done = runAsHuman('slot.close', AT)
+      await settled()
+      const dialogs = other()
+      say([...ids])
+      await done
+      expect([screen.queryByTestId('terminal-close-overlay'), shell.calls.length]).toEqual([null, calls])
+      dialogs.unmount()
+    }
+    expect(warn).toHaveBeenCalledTimes(1)
+
+    // One that stood there before, as under a pop-out's ✕, holds nothing back.
+    const dialogs = other()
+    const done = runAsHuman('slot.close', AT)
+    await settled()
+    say(['t1'])
+    await settled()
+    expect(screen.queryByTestId('terminal-close-overlay')).not.toBeNull()
+    act(giveUpClose)
+    await done
+    dialogs.unmount()
   })
 
   it('a second press while the terminals are looked at runs by itself, one under the question does not', async () => {

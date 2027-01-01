@@ -1,7 +1,8 @@
 //! The daemon's plain terminals (PowerShell, Command Prompt opened in a slot) as this shell last heard them, and what it has under way with single ones.
 //! Pure: no layout, no Tauri, no wire.
-//! - The daemon owns the terminals. The shell owns which slot shows which (`layout::terminals` notes a close) and never tells the daemon a set of what
-//!   it shows, so a shell that is silent, starts with an empty screen or cannot read its state ends nothing.
+//! - The daemon owns the terminals. The shell owns which slot shows which (`layout::terminals` notes a close). It tells the daemon each one it shows, once
+//!   on every connection, and each one it closed. Only a close can end one: a shell that is silent, starts with an empty screen or cannot read its state
+//!   ends nothing.
 //! - The daemon link writes the lists in (`daemon_client::connection`); opening, emptying slots and telling of closes are `layout::apply`'s, over its
 //!   `TerminalHost` port, whose Tauri side is `commands::terminals`.
 //! - A phone runs the same code. It cannot open one; its closes go the same way, and the daemon ends nothing the PC's app shows.
@@ -55,6 +56,13 @@ struct State {
     told_shown: BTreeMap<TerminalId, u64>,
     /// Terminals the daemon answered an open with, and the list that has them first: (connection, revision). Dropped once such a list is here.
     opened: BTreeMap<TerminalId, (u64, u64)>,
+}
+
+impl State {
+    fn list_lacks(&self, id: TerminalId) -> bool {
+        let list = self.list.as_ref();
+        list.is_some_and(|list| !list.terminals.iter().any(|row| row.id == id))
+    }
 }
 
 /// An open under way ([`Terminals::opening`]); it ends when this is dropped.
@@ -141,6 +149,11 @@ impl Terminals {
         list.terminals.iter().find(|row| row.id == id).cloned()
     }
 
+    /// Whether the newest list has no such terminal; `false` with no list.
+    pub(crate) fn list_lacks(&self, id: TerminalId) -> bool {
+        self.lock().list_lacks(id)
+    }
+
     /// The daemon is another one from now on: nothing of the old one's list says anything about it.
     // ADR-0554
     pub fn forget(&self) {
@@ -180,12 +193,7 @@ impl Terminals {
     /// come. ★With no list nothing is gone★.
     pub fn is_gone(&self, id: TerminalId) -> bool {
         let state = self.lock();
-        let Some(list) = &state.list else {
-            return false;
-        };
-        !state.opening.contains_key(&id)
-            && !state.opened.contains_key(&id)
-            && !list.terminals.iter().any(|row| row.id == id)
+        state.list_lacks(id) && !state.opening.contains_key(&id) && !state.opened.contains_key(&id)
     }
 
     /// Marks a close of `id` as sent. `false` = not now: an open of it is under way, or another word about it is.

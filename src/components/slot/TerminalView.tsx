@@ -178,11 +178,11 @@ export default function TerminalView({
     term.open(containerRef.current)
     const endLongPress = keepLongPress(containerRef.current)
     // ADR-0505: the terminal's keymap entry (the window listener skips `.xterm` targets). Only a keydown is resolved, so keyup and
-    //   keypress go to xterm as they are. A composing keydown goes to xterm too, but for the paste keys (`Command.whileComposing`): xterm sends the
-    //   syllable at any other key than 229 and again when the IME ends it, so it would stand twice around the pasted text. A consumed key returns false,
+    //   keypress go to xterm as they are. A composing keydown goes to xterm too, but for the copy and paste keys (`Command.whileComposing`): xterm sends the
+    //   syllable at any other key than 229 and again when the IME ends it, so it would stand there twice. A consumed key returns false,
     //   which stops xterm's encoder, and has its default prevented (but for a `keepsDefault` command), which stops the keypress and the textarea's
-    //   `input` event, so it never reaches the PTY. An unbound paste key with Shift is kept from xterm for the same reason while a syllable is composed:
-    //   xterm makes nothing of it but that second syllable. The browser's paste on it is dropped (`heldKeyIsUnbound`).
+    //   `input` event, so it never reaches the PTY. An unbound one of them with Shift is kept from xterm for the same reason while a syllable is composed:
+    //   xterm makes nothing of it but that second syllable. The browser's paste on a paste key is dropped (`heldKeyIsUnbound`).
     term.attachCustomKeyEventHandler(e => {
       if (e.type !== 'keydown' || (e.isComposing && !takesWhileComposing(e))) return true
       return !handleKeydown(e) && !(e.isComposing && e.shiftKey)

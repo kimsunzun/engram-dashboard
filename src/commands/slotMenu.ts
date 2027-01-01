@@ -25,6 +25,8 @@ export interface SlotMenuCtx {
   opensShells?: boolean
   /** A plain terminal is open that no slot of this device shows. */
   unshownTerminals?: boolean
+  /** A phone: it opens no terminal and shows the ones opened on the PC, so Terminal leads straight to the picker. */
+  phone?: boolean
 }
 
 /**

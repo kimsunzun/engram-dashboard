@@ -5519,7 +5519,7 @@ impl TerminalHost for TerminalDaemon {
     > {
         Box::pin(async move {
             let listed = self.terminals.row(id);
-            let row = listed.ok_or_else(|| NotOpened::Gone("terminal not found".into()))?;
+            let row = listed.ok_or_else(|| NotOpened::Refused("terminal not found".into()))?;
             self.answer(format!("show {id}"), row)
         })
     }

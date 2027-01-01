@@ -39,12 +39,8 @@ pub(crate) struct DaemonTerminals {
 }
 
 impl DaemonTerminals {
-    /// Sends `ask`, an `OpenTerminal` or a `ShowTerminal`; `refused` = what the daemon's refusal of it means.
-    async fn ask(
-        &self,
-        ask: AgentCommand,
-        refused: fn(String) -> NotOpened,
-    ) -> Result<TerminalInfo, NotOpened> {
+    /// Sends `ask`, an `OpenTerminal` or a `ShowTerminal`.
+    async fn ask(&self, ask: AgentCommand) -> Result<TerminalInfo, NotOpened> {
         let sent = AtomicBool::new(false);
         let answer = self
             .client
@@ -59,7 +55,7 @@ impl DaemonTerminals {
                 "unexpected answer (expected TerminalOpened): {other:?}"
             ))),
             // ADR-0279: the daemon's refusal goes through as it is.
-            Err(CommandFailure::Daemon { message, .. }) => Err(refused(message)),
+            Err(CommandFailure::Daemon { message, .. }) => Err(NotOpened::Refused(message)),
             Err(CommandFailure::Local(text)) if sent.load(Ordering::Relaxed) => {
                 Err(NotOpened::NoAnswer(text))
             }
@@ -90,7 +86,7 @@ impl TerminalHost for DaemonTerminals {
                 cwd,
                 request_id,
             };
-            self.ask(open, NotOpened::Refused).await
+            self.ask(open).await
         })
     }
 
@@ -102,14 +98,12 @@ impl TerminalHost for DaemonTerminals {
         Box::pin(async move {
             if !self.opens {
                 let listed = self.terminals().row(id);
-                return listed.ok_or_else(|| NotOpened::Gone("not in the PC's list".to_string()));
+                return listed
+                    .ok_or_else(|| NotOpened::Refused("not in the PC's list".to_string()));
             }
             let request_id = RequestId::new();
-            self.ask(
-                AgentCommand::ShowTerminal { id, request_id },
-                NotOpened::Gone,
-            )
-            .await
+            self.ask(AgentCommand::ShowTerminal { id, request_id })
+                .await
         })
     }
 
@@ -305,7 +299,10 @@ mod tests {
             opened_at: 0,
             state: engram_dashboard_protocol::TerminalState::Stored,
         };
-        assert!(matches!(phone.show(row.id).await, Err(NotOpened::Gone(_))));
+        assert!(matches!(
+            phone.show(row.id).await,
+            Err(NotOpened::Refused(_))
+        ));
         let listed = std::slice::from_ref(&row);
         client.terminals().listed(1, 1, listed).expect("the first");
         assert_eq!(phone.show(row.id).await, Ok(row.clone()));
@@ -316,6 +313,65 @@ mod tests {
             opens: true,
         };
         assert!(matches!(pc.show(row.id).await, Err(NotOpened::Refused(_))));
+    }
+
+    /// The pick needs no answer of the daemon, and the close of the slot is noted to be told, as the PC's is.
+    #[tokio::test]
+    async fn a_phone_shows_a_picked_terminal_in_its_slot_and_notes_its_close() {
+        use crate::layout::{SlotContent, SubscriptionSync};
+
+        let client = Arc::new(DaemonClient::unconnected(tokio::runtime::Handle::current()));
+        let phone = DaemonTerminals {
+            client: client.clone(),
+            opens: false,
+        };
+        let (layout, router) = (LayoutState::new(), OutputRouter::new());
+        let subs = RouterSubs {
+            router: &router,
+            client: &client,
+        };
+        let (view, slot) = {
+            let mgr = layout.0.lock().unwrap();
+            let view = mgr.windows[crate::layout::MAIN_WINDOW_LABEL].active;
+            (
+                view,
+                crate::layout::tree::first_slot_id(&mgr.views[&view].layout),
+            )
+        };
+        let id = Uuid::from_u128(1);
+        let row = TerminalInfo {
+            id,
+            shell: ShellKind::PowerShell,
+            cwd: "C:/".into(),
+            cols: 120,
+            rows: 40,
+            opened_at: 0,
+            state: engram_dashboard_protocol::TerminalState::Running { epoch: 7 },
+        };
+        client.terminals().listed(1, 1, &[row]).expect("the first");
+        let open = |ask| {
+            let place = TerminalPlace::In {
+                window: None,
+                tab: Some(view),
+                slot: Some(slot),
+            };
+            apply::open_terminal(&layout, &subs, &NoEvents, &phone, place, ask)
+        };
+
+        let new = TerminalAsk::New {
+            shell: ShellKind::Cmd,
+            cwd: None,
+        };
+        let refused = open(new).await.unwrap_err().to_string();
+        assert!(refused.starts_with(OPENED_ON_THE_PC), "{refused}");
+        open(TerminalAsk::Listed(id)).await.expect("shown");
+
+        let mut mgr = layout.0.lock().unwrap();
+        assert_eq!(mgr.shown_terminals().into_iter().collect::<Vec<_>>(), [id]);
+        mgr.set_slot_content(view, slot, SlotContent::Empty)
+            .unwrap();
+        subs.resync(&mut mgr);
+        assert_eq!(mgr.closed_terminals(), [id]);
     }
 
     /// Takes every word and records it; the list and the marks are the client's own, as the layout writes wake them.
@@ -344,7 +400,7 @@ mod tests {
         ) -> Pin<Box<dyn Future<Output = Result<TerminalInfo, NotOpened>> + Send + '_>> {
             self.told.lock().unwrap().push(format!("show {id}"));
             let row = self.terminals().row(id);
-            Box::pin(async move { row.ok_or_else(|| NotOpened::Gone("no row".into())) })
+            Box::pin(async move { row.ok_or_else(|| NotOpened::Refused("no row".into())) })
         }
 
         fn link(&self) -> Option<u64> {

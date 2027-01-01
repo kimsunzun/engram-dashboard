@@ -7132,7 +7132,7 @@ async fn the_terminal_port_tells_a_refusal_from_an_answer_that_never_came() {
         );
     }
 
-    // A terminal of the list is shown, never opened: the daemon's refusal says that it is gone.
+    // A terminal of the list is shown, never opened, and the daemon's refusal of that is passed on.
     let task = {
         let host = host.clone();
         tokio::spawn(async move { host.show(id).await })
@@ -7151,8 +7151,8 @@ async fn the_terminal_port_tells_a_refusal_from_an_answer_that_never_came() {
         launch_blocked: None,
         created_agent_id: None,
     }));
-    let gone = NotOpened::Gone("terminal not found".into());
-    assert_eq!(joined("show", task).await, Err(gone));
+    let refused = NotOpened::Refused("terminal not found".into());
+    assert_eq!(joined("show", task).await, Err(refused));
 
     for accepted in [true, false] {
         let task = close();

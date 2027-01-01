@@ -86,6 +86,11 @@ export function modalOpen(): boolean {
   return stack.length > 0
 }
 
+/** The topmost modal of this window, `null` = none is open. */
+export function topModal(): HTMLElement | null {
+  return stack[stack.length - 1]?.overlay ?? null
+}
+
 /** Whether a modal is open in this window — everything outside the modals is then under one: inert, but for the live title row. */
 // ADR-0503 d3: a launch-notice popup under an open modal does not count as displayed (`LaunchNoticePopup.tsx`).
 export function useModalOpen(): boolean {

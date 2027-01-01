@@ -153,7 +153,12 @@ interface ViewState {
   collapseSlot: (viewId: string) => Promise<void>
   /** Closes a slot (the sibling is promoted). */
   closeSlot: (viewId: string, slotId: string) => Promise<void>
-  assignAgent: (viewId: string, slotId: string, agentId: string) => Promise<void>
+  /**
+   * Puts an agent into the slot. A plain terminal in it is closed by that, whichever it is; with `letGo` given, only that one (`null` = none): another that took
+   * the slot since the caller looked keeps it, and the shell refuses.
+   */
+  // ADR-0603
+  assignAgent: (viewId: string, slotId: string, agentId: string, letGo?: string | null) => Promise<void>
   /**
    * Opens a plain terminal in an empty slot: a new one of `shell` in the user's home, or one of the list again → its row, also when its shell did not start
    * (`state` says why, and so does the slot). A refusal leaves the slot as it was.
@@ -262,10 +267,11 @@ export const useViewStore = create<ViewState>((set, get) => ({
     get().clearRenderMode(slotId)
     return invoke<void>('close_slot', { viewId, slotId })
   },
-  assignAgent: (viewId, slotId, agentId) => {
+  assignAgent: (viewId, slotId, agentId, letGo) => {
     // A slot UUID is stable across reassignment (only agent_id changes) → an override set for the previous agent must not silently apply to the new one; clear it so the new agent starts with the caps-derived default.
     get().clearRenderMode(slotId)
-    return invoke<void>('assign_agent', { viewId, slotId, agentId })
+    const keep = letGo === undefined ? {} : { keepTerminal: true, ...(letGo === null ? {} : { letGo }) }
+    return invoke<void>('assign_agent', { viewId, slotId, agentId, ...keep })
   },
   openTerminal: (viewId, slotId, what) => invoke<TerminalInfo>('open_terminal', { viewId, slotId, ...what }),
   shownTerminals: () => invoke<string[]>('shown_terminals'),
