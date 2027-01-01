@@ -27,8 +27,8 @@ export interface ViewState {
   fitted: boolean
   /**
    * The viewport when the search began, taken only once a graph was laid out; clearing the search goes back to it. It follows its nodes
-   * when only the widths of the columns change. Null while searching = none was taken, an update with other nodes or edges came since, or
-   * other widths came while `fitted` — clearing then fits the whole graph.
+   * when only the widths of the columns change. Null while searching = none was taken, or an update with other nodes or edges came since —
+   * clearing then fits the whole graph.
    */
   preSearchViewport: Viewport | null
 }

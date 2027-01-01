@@ -174,8 +174,8 @@ function GraphView({ slotId }: { slotId: string }) {
   /** What the last "Go to location" could not do. */
   const [note, setNote] = useState<string | null>(null)
   const animRef = useRef<number | null>(null)
-  /** The nodes of the last fit; see `fittedIds`. */
-  const fitRef = useRef<ReadonlySet<string>>(new Set())
+  /** The nodes of the last move when it was a fit, else null; see `fittedIds`. */
+  const fitRef = useRef<ReadonlySet<string> | null>(null)
   /** That fit was due while the canvas had no size (a hidden tab) — done when it gets one. */
   const pendingFitRef = useRef(false)
   /** This mounted viewer's id with the shell — drawn anew by every registration, so a reload, a remount or a StrictMode
@@ -190,8 +190,8 @@ function GraphView({ slotId }: { slotId: string }) {
   /** The layout being animated to — fits aim at where nodes end up, not at a frame of the move. */
   const targetLayoutRef = useRef<Layout>(layout)
 
-  /** The last size above zero the canvas had; null = it was never drawn. */
-  const drawnSizeRef = useRef<Size | null>(null)
+  /** The last size above zero the canvas had. */
+  const drawnSizeRef = useRef<Size>({ width: 0, height: 0 })
   /** The canvas's size now; null while it is not drawn (another tab, behind an expanded slot). */
   const canvasSize = (): Size | null => {
     const box = canvasRef.current?.getBoundingClientRect()
@@ -199,7 +199,7 @@ function GraphView({ slotId }: { slotId: string }) {
     return (drawnSizeRef.current = { width: box.width, height: box.height })
   }
   /** The size to plan a view for: while the canvas is not drawn, the last one it had. */
-  const drawnSize = (): Size | null => canvasSize() ?? drawnSizeRef.current
+  const drawnSize = (): Size => canvasSize() ?? drawnSizeRef.current
   /** The canvas had a size when the browser last reported one; React Flow reads its own extent from the same reports. */
   const reportedRef = useRef(false)
 
@@ -210,20 +210,15 @@ function GraphView({ slotId }: { slotId: string }) {
 
   /** The viewport this component last asked for — a move that ends anywhere else was the user's (minimap included). */
   const expectedViewportRef = useRef<Viewport | null>(null)
-  /** The same while its animation runs and the user has not touched the canvas. */
+  /** The same while its animation runs; React Flow's promise also resolves when something cuts it short. */
   const flightRef = useRef<Viewport | null>(null)
   const moveTo = (vp: Viewport | null, animate: boolean) => {
     if (vp === null) return
-    pendingFitRef.current = false
     expectedViewportRef.current = vp
     // ★No animation over a canvas without a size★: d3's zoom interpolation divides by its extent, and a move cut short leaves its NaN as the viewport.
-    if (!animate || !reportedRef.current || canvasSize() === null) {
-      flightRef.current = null
-      void rf.setViewport(vp)
-      return
-    }
-    flightRef.current = vp
-    void rf.setViewport(vp, { duration: ANIMATE_MS, ease }).then(() => {
+    const animated = animate && reportedRef.current
+    flightRef.current = animated ? vp : null
+    void rf.setViewport(vp, animated ? { duration: ANIMATE_MS, ease } : undefined).then(() => {
       if (flightRef.current === vp) flightRef.current = null
     })
   }
@@ -231,22 +226,19 @@ function GraphView({ slotId }: { slotId: string }) {
   const fitIds = (ids: Iterable<string>, animate: boolean) => {
     fitRef.current = new Set(ids)
     const size = canvasSize()
-    if (size === null) {
-      pendingFitRef.current = true
-      return
-    }
-    moveTo(fitViewport(fitRef.current, targetLayoutRef.current.positions, size), animate)
+    pendingFitRef.current = size === null
+    if (size !== null) moveTo(fitViewport(fitRef.current, targetLayoutRef.current.positions, size), animate)
   }
 
   /** To a viewport that is no fit. */
-  const goToViewport = (vp: Viewport | null, animate: boolean) => {
-    fitRef.current = new Set()
-    moveTo(vp, animate)
+  const goToViewport = (vp: Viewport | null) => {
+    fitRef.current = null
+    pendingFitRef.current = false
+    moveTo(vp, true)
   }
 
   /** The nodes the view is a fit of; null when it is none, or the user has panned or zoomed since (looked up, not awaited from `onMoveEnd`, which comes late). */
   const fittedIds = (): ReadonlySet<string> | null => {
-    if (fitRef.current.size === 0) return null
     const untouched = pendingFitRef.current || flightRef.current !== null || sameViewport(rf.getViewport(), expectedViewportRef.current)
     return untouched ? fitRef.current : null
   }
@@ -337,12 +329,11 @@ function GraphView({ slotId }: { slotId: string }) {
     const newPositions = newLayout.positions
     const focus = state.focus === null ? null : survivor(state.focus, prev, next, oldPositions)
     const selected = state.selected !== null && next.nodes.has(state.selected) ? state.selected : null
-    const size = drawnSize()
     const move = planViewport({
       focus,
       query: state.query,
       // A view nobody has seen yet is none to keep.
-      fitted: state.fitted || pendingFitRef.current || size === null,
+      fitted: state.fitted || pendingFitRef.current,
       selected: state.selected,
       oldGraph: prev,
       newGraph: next,
@@ -351,14 +342,14 @@ function GraphView({ slotId }: { slotId: string }) {
       oldVisible: visibleIds(prev, state),
       newVisible: visibleIds(next, { ...state, focus, selected }),
       viewport,
-      size: size ?? { width: 0, height: 0 },
+      size: drawnSize(),
     })
     dispatch({ type: 'graphChanged', selected, focus })
     graphRef.current = next
     setGraph(next)
     placeNodes(newLayout)
     if (move?.kind === 'fit') fitIds(move.ids, true)
-    else if (move?.kind === 'viewport') goToViewport(move.viewport, true)
+    else if (move?.kind === 'viewport') goToViewport(move.viewport)
   }
 
   /**
@@ -373,28 +364,24 @@ function GraphView({ slotId }: { slotId: string }) {
     const state = viewRef.current
     const fit = fittedIds()
     const { viewport, oldPositions } = currentView()
-    const size = drawnSize()
-    const same = { oldGraph: g, newGraph: g, newPositions: newLayout.positions, oldVisible: visibleIds(g, state) }
+    const same = { oldGraph: g, newGraph: g, newPositions: newLayout.positions, oldVisible: visibleIds(g, state), size: drawnSize() }
     if (state.preSearchViewport !== null) {
-      const preSearchViewport =
-        state.fitted || size === null ? null : keepViewport({ ...same, selected: null, viewport: state.preSearchViewport, oldPositions: target, size })
+      const preSearchViewport = keepViewport({ ...same, selected: null, viewport: state.preSearchViewport, oldPositions: target })
       dispatch({ type: 'columnsResized', preSearchViewport })
     }
     placeNodes(newLayout)
     if (fit !== null) fitIds(fit, true)
-    else if (size === null) fitDefault(state, false)
-    else goToViewport(keepViewport({ ...same, selected: state.selected, viewport, oldPositions, size }), true)
+    else goToViewport(keepViewport({ ...same, selected: state.selected, viewport, oldPositions }))
   }
   const applyRef = useRef(applyReply)
   applyRef.current = applyReply
 
+  const resizeRef = useRef(resizeColumns)
+  resizeRef.current = resizeColumns
   // ADR-0609: the kinds and the mount states are words of the UI language, so a switch changes the widths.
-  const onLanguage = () => {
-    if (graphRef.current !== null) resizeColumns(graphRef.current)
-  }
-  const onLanguageRef = useRef(onLanguage)
-  onLanguageRef.current = onLanguage
-  useEffect(() => onLanguageRef.current(), [lang])
+  useEffect(() => {
+    if (graphRef.current !== null) resizeRef.current(graphRef.current)
+  }, [lang])
 
   useEffect(() => {
     const stop = startGraphSource({
@@ -490,7 +477,7 @@ function GraphView({ slotId }: { slotId: string }) {
 
   const onCanvasResize = () => {
     reportedRef.current = canvasSize() !== null
-    if (pendingFitRef.current) fitIds(fitRef.current, false)
+    if (pendingFitRef.current) fitIds(fitRef.current!, false)
   }
   const onCanvasResizeRef = useRef(onCanvasResize)
   onCanvasResizeRef.current = onCanvasResize
@@ -588,13 +575,6 @@ function GraphView({ slotId }: { slotId: string }) {
     })
   }, [graph, visuals, layout.routes])
 
-  /** To the viewport from before the search; the whole graph was fitted there if it still counts as fitted. */
-  const goBack = (viewport: Viewport, state: ViewState) => {
-    goToViewport(viewport, true)
-    const g = graphRef.current
-    if (state.fitted && g !== null) fitRef.current = visibleIds(g, state)
-  }
-
   /** The viewport a search goes back to. Before the first graph is laid out, or while a fit is still due, the canvas stands nowhere: none is kept. */
   const viewportToKeep = () => (graphRef.current === null || pendingFitRef.current ? null : currentView().viewport)
 
@@ -610,7 +590,7 @@ function GraphView({ slotId }: { slotId: string }) {
       return
     }
     if (cleared !== null) {
-      goBack(cleared, next)
+      goToViewport(cleared)
       return
     }
     const g = graphRef.current
@@ -661,7 +641,7 @@ function GraphView({ slotId }: { slotId: string }) {
     views.applied(show.id)
     for (const action of plan.actions) dispatch(action)
     if (plan.move?.kind === 'fit') fitIds(plan.move.ids, true)
-    else if (plan.move?.kind === 'viewport') goBack(plan.move.viewport, plan.next)
+    else if (plan.move?.kind === 'viewport') goToViewport(plan.move.viewport)
     // What the request revealed belongs to a fit that is still due.
     else if (pendingFitRef.current) fitDefault(plan.next, false)
   }
@@ -706,11 +686,6 @@ function GraphView({ slotId }: { slotId: string }) {
       releaseFocus()
     }
   }, [])
-
-  /** A drag, on the minimap too, or the wheel stops a running move. */
-  const onCanvasTouch = () => {
-    flightRef.current = null
-  }
 
   /** The Menu key or Shift+F10 on a focused node opens its menu; its other keys are keymap rows (above). */
   const onCanvasKeyDown = (event: ReactKeyboardEvent) => {
@@ -855,8 +830,6 @@ function GraphView({ slotId }: { slotId: string }) {
         //   menu's key-label place (`SlotContextMenu.tsx`).
         data-reference-graph=""
         onKeyDown={onCanvasKeyDown}
-        onPointerDownCapture={onCanvasTouch}
-        onWheelCapture={onCanvasTouch}
       >
         <ReactFlow<GraphFlowNode, RoutedFlowEdge>
           nodes={nodes}

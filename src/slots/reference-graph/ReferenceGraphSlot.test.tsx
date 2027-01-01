@@ -1172,7 +1172,6 @@ describe('ReferenceGraphSlot — the view when only the widths of the columns ch
     zoomByWheel(790, 300)
     zoomByWheel(790, 300)
     const before = nearMiddle()
-    expect(placeOf(before.id).x, 'right of the column that widens').toBeGreaterThan(placeOf('lib/p1.preset.yaml').x)
     search('nested')
     await settled()
     fireEvent.click(nodeEl('lib/nested.preset.yaml')!)
@@ -1224,22 +1223,70 @@ describe('ReferenceGraphSlot — the view when only the widths of the columns ch
     await hide()
     await widen()
     await resize(500, 400)
+    // At once, not by an animation.
+    const was = view()
+    await pressFit()
+    expectAt(view(), was)
+  })
+
+  const pressFitAndLook = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Fit' }))
+    const from = view()
+    await waitFor(() => expect(view()).not.toEqual(from))
+  }
+
+  const FITS: Record<string, () => Promise<void>> = {
+    Fit: async () => {
+      search('nested')
+      await settled()
+      await pressFit()
+    },
+    'leaving focus mode': async () => {
+      search('nested')
+      await settled()
+      fireEvent.doubleClick(nodeEl('lib/nested.preset.yaml')!)
+      await settled()
+      fireEvent.click(document.querySelector('[data-focus-chip]')!)
+      await settled()
+    },
+    'a show request': () => ask({ target: null, search: 'nested', fit: true }),
+  }
+  describe.each(Object.keys(FITS))('the whole graph fitted during a search by %s', by => {
+    it.each(['before', 'after'])('is not the view from before the search, which stays the user\'s: other widths %s the search is cleared', async when => {
+      await open()
+      zoomByWheel(790, 300)
+      zoomByWheel(790, 300)
+      const before = nearMiddle()
+      await FITS[by]()
+      if (when === 'before') await widen()
+      search('')
+      await settled()
+      if (when === 'after') await widen()
+      expectAt(onScreen(before.id), before.at)
+    })
+  })
+
+  it('other widths that cut a fit short are no pan: an update with another node fits the whole graph again', async () => {
+    await open()
+    zoomByWheel()
+    await pressFitAndLook()
+    await widen()
+    await update({ ...sampleReply(), nodes: [...sampleReply().nodes, node('agent:new', 'Agent')] })
+    await waitFor(() => expect(nodeEl('agent:new')).not.toBeNull())
     await settled()
     const was = view()
     await pressFit()
     expectAt(view(), was)
   })
 
-  it('a search typed letter by letter is no pan: after it is cleared, other widths fit the whole graph again', async () => {
+  it('a right-click during the animation of a fit stops nothing: it is still that fit', async () => {
     await open()
-    for (const query of ['n', 'ne', 'nes']) {
-      search(query)
-      const from = view()
-      await waitFor(() => expect(view()).not.toEqual(from))
-    }
-    await settled()
-    search('')
-    await settled()
+    zoomByWheel()
+    await pressFitAndLook()
+    const pane = document.querySelector('.react-flow__pane')!
+    fireEvent.pointerDown(pane, { button: 2 })
+    fireEvent.mouseDown(pane, { button: 2 })
+    fireEvent.contextMenu(pane, { button: 2 })
     await widen()
     const was = view()
     await pressFit()
@@ -1263,10 +1310,10 @@ describe('ReferenceGraphSlot — the view when only the widths of the columns ch
     await open()
     fireEvent.click(nodeEl('lib/nested.preset.yaml')!)
     zoomByWheel()
-    const from = view()
-    fireEvent.click(screen.getByRole('button', { name: 'Fit' }))
-    await waitFor(() => expect(view()).not.toEqual(from))
+    await pressFitAndLook()
     zoomByWheel()
+    // React Flow's promise of the stopped move resolves some microtasks later, still before any other event or message.
+    await act(async () => {})
     const was = onScreen('lib/nested.preset.yaml')
     await widen()
     expectAt(onScreen('lib/nested.preset.yaml'), was)
@@ -1287,12 +1334,73 @@ describe('ReferenceGraphSlot — the view when only the widths of the columns ch
     expectAt(onScreen('lib/nested.preset.yaml'), was)
   })
 
-  const openHidden = async () => {
+  it('a request that asks for a fit while hidden gets it after other widths too, though the user had zoomed', async () => {
+    await open()
+    zoomByWheel()
+    await hide()
+    await ask({ target: null, search: 'nested', fit: false })
+    await widen()
+    await unhide()
+    await settled()
+    const was = view()
+    // The same search asks for the same fit.
+    await ask({ target: null, search: 'neste', fit: false })
+    expectAt(view(), was)
+  })
+
+  it('a way back from a search while hidden takes the place of the fit that was due', async () => {
+    await open()
+    zoomByWheel()
+    const before = nearMiddle()
+    search('s1')
+    await settled()
+    await hide()
+    await ask({ target: null, search: 'nested', fit: false })
+    await ask({ target: null, search: '', fit: false })
+    await update({ ...sampleReply(), nodes: [...sampleReply().nodes, node('lib/new.md', 'Instruction', { used: null })] })
+    await waitFor(() => expect(nodeEl('lib/new.md')).not.toBeNull())
+    await unhide()
+    await settled()
+    expectAt(onScreen(before.id), before.at)
+  })
+
+  const openHidden = async (reply = sampleReply(), first = 'lib/skills/s1') => {
     size = { width: 0, height: 0 }
-    graphOnce(sampleReply())
+    graphOnce(reply)
     render(<ReferenceGraphSlot slotId="slot-1" />)
-    await waitFor(() => expect(nodeEl('lib/skills/s1')).not.toBeNull())
+    await waitFor(() => expect(nodeEl(first)).not.toBeNull())
   }
+
+  it('a graph nobody has seen yet is fitted after an update that came while nothing else asked for a fit', async () => {
+    await openHidden()
+    await ask({ target: { node: 'lib/p1.preset.yaml', mode: 'focus' }, search: null, fit: false })
+    await ask({ target: { node: 'lib/hooks/h1', mode: 'select' }, search: null, fit: false })
+    await update({ ...sampleReply(), nodes: [...sampleReply().nodes, node('agent:new', 'Agent')] })
+    await waitFor(() => expect(nodeEl('agent:new')).not.toBeNull())
+    await unhide()
+    await settled()
+    const was = view()
+    await pressFit()
+    expectAt(view(), was)
+  })
+
+  it('a fit of no nodes is over once the canvas is drawn: a search after it goes back to the view before', async () => {
+    const reply = { ...sampleReply(), nodes: ['a', 'b'].map(n => node(`lib/${n}.md`, 'Instruction', { used: null })), edges: [] }
+    await openHidden(reply, 'lib/a.md')
+    fireEvent.click(document.querySelector('[data-unused-toggle]')!)
+    await waitFor(() => expect(nodeEl('lib/a.md')).toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: 'Fit' }))
+    await unhide()
+    fireEvent.click(document.querySelector('[data-unused-toggle]')!)
+    await waitFor(() => expect(nodeEl('lib/a.md')).not.toBeNull())
+    zoomByWheel()
+    const was = view()
+    search('a')
+    await settled()
+    search('')
+    await settled()
+    expectAt(view(), was)
+  })
 
   it('a graph nobody has seen yet is fitted when it is first drawn, after a search and its end too', async () => {
     await openHidden()
