@@ -641,6 +641,7 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0592](0592-on-a-settings-page-a-text-that-changes-never-moves-the-page.md) | A text that changes by itself never moves the page it is on, an entry that comes or goes may | Accepted |
 | [0593](0593-a-listed-pc-can-be-edited-while-the-pc-link-is-off.md) | A listed PC can be edited while the PC link is off | Accepted |
 | [0594](0594-the-reference-graph-opens-in-an-ordinary-window-that-docks.md) | The reference graph opens in an ordinary window that docks, with a compact title row while it is alone | Accepted (partly replaced by ADR-0599: decision 2, an icon before the title, and the consequence that the row keeps the usual height) |
-| [0599](0599-the-small-windows-share-one-thin-title-row-in-the-colour-of.md) | The small windows share one thin title row in the colour of the tab row | Accepted |
+| [0599](0599-the-small-windows-share-one-thin-title-row-in-the-colour-of.md) | The small windows share one thin title row in the colour of the tab row | Accepted (partly replaced by ADR-0610: decision 3, the icon) |
 | [0605](0605-the-coder-runs-only-the-tests-of-what-it-changed-ci-runs-all.md) | The coder runs only the tests of what it changed, CI runs all of them before a master merge, and qa repeats neither | Accepted |
 | [0609](0609-the-nodes-of-a-reference-graph-column-are-as-wide-as-the.md) | The nodes of a reference graph column are as wide as the widest text in it | Accepted |
+| [0610](0610-a-light-window-has-no-icon-before-its-title-the-graph-window.md) | A light window has no icon before its title, the graph window keeps its own | Accepted |
