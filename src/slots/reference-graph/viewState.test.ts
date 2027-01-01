@@ -2,7 +2,18 @@ import { describe, expect, it } from 'vitest'
 
 import { chain, indexGraph } from './graphModel'
 import { edge, node, sampleReply } from './testing/graphFixtures'
-import { deriveVisuals, edgeClass, INITIAL_VIEW, planShow, pruneHidden, searchClearPlan, viewReducer, type ViewState } from './viewState'
+import {
+  deriveVisuals,
+  edgeClass,
+  fromKept,
+  INITIAL_VIEW,
+  keptText,
+  planShow,
+  pruneHidden,
+  searchClearPlan,
+  viewReducer,
+  type ViewState,
+} from './viewState'
 
 const g = indexGraph(sampleReply())
 const P1 = 'lib/p1.preset.yaml'
@@ -154,7 +165,30 @@ describe('viewReducer + deriveVisuals', () => {
   })
 })
 
+describe('the kept view', () => {
+  it('comes back whole but for the canvas, which the next viewer fits anew', () => {
+    const shown: ViewState = {
+      selected: P2,
+      focus: P1,
+      query: 'p',
+      dimmedKinds: new Set(['Hook', 'Skill']),
+      showUnused: false,
+      fitted: false,
+      preSearchViewport: { x: 1, y: 2, zoom: 3 },
+    }
+    expect(fromKept(keptText(shown))).toEqual({ ...shown, fitted: true, preSearchViewport: null })
+    expect(fromKept(keptText(INITIAL_VIEW))).toEqual(INITIAL_VIEW)
+  })
+})
+
 describe('planShow (referenceGraph.show)', () => {
+  it('a focus or selection that is not in the graph is cleared first', () => {
+    const plan = planShow(g, { ...INITIAL_VIEW, focus: 'lib/gone.md', selected: 'lib/gone.md' }, [{ kind: 'fit' }], null)!
+    expect([plan.next.focus, plan.next.selected]).toEqual([null, null])
+    expect(plan.move).toMatchObject({ kind: 'fit', ids: { size: g.nodes.size } })
+    expect(plan.actions.reduce(viewReducer, { ...INITIAL_VIEW, focus: 'lib/gone.md', selected: 'lib/gone.md' })).toEqual(plan.next)
+  })
+
   const OLD = 'lib/old.md' // unused and unlinked
   const shown = (s: ViewState, id: string) => !deriveVisuals(g, s).nodes.get(id)!.hidden
 

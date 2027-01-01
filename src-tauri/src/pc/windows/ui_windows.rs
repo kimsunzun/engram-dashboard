@@ -1,4 +1,4 @@
-//! Showing and hiding the app's windows — main and the pop-outs together — and the record of which are on screen.
+//! Showing and hiding the app's windows — main, the pop-outs and the light windows together — and the record of which are on screen.
 //! - The one path of every caller: tray clicks, main's X, a relaunch, a held quit, the bus commands and the invokes all call [`show_main_ui`] / [`hide_main_ui`], so what a person's click does an LLM can do too (ADR-0229 · ADR-0055).
 //! - A completed show or hide logs one info line with who asked ([`AskedBy`]); a request that finds no UI to act on is logged by `ui_host`.
 //! - The tray's own part is called there: the menu render (`tray::post_render`) and the first-hide notice (`tray::notices`).
@@ -14,6 +14,7 @@ use crate::daemon_client::DaemonClient;
 use crate::layout::labels::is_popup_label;
 use crate::layout::window_ctl::{self, Activation, HideOrigin, WindowOps};
 use crate::layout::{LayoutState, MAIN_WINDOW_LABEL};
+use crate::light_window::is_light_label;
 use crate::pc::commands::spare::is_spare_window;
 use crate::pc::spare::pool::TrayShow;
 use crate::pc::spare::SpareState;
@@ -97,7 +98,7 @@ pub(crate) fn main_shown(app: &AppHandle) -> bool {
         .is_some_and(|windows| windows.contains(MAIN_WINDOW_LABEL))
 }
 
-// Bring back all of main and the popout windows — hidden windows shown, minimized ones unminimized. `main` stays in the name because the same-named command is the LLM control surface; renaming changes the surface. Two branches (TRD S26-window-chrome §6-2; see the `Activation` docs):
+// Bring back all of main, the popout windows and the light windows — hidden windows shown, minimized ones unminimized. `main` stays in the name because the same-named command is the LLM control surface; renaming changes the surface. Two branches (TRD S26-window-chrome §6-2; see the `Activation` docs):
 // - Click (`TrayClick`): windows already up are also raised above other apps, focus goes last to main so main is on top and the popouts right below. A window waiting for first paint has that wait withdrawn and is shown (a person pressed it — §2-4 invariant 5).
 // - Not stealing focus (`NoSteal`): [`show_main_ui_no_steal`]. Call it only from the main thread — it makes a raw Win32 raise (`SetWindowPos` in `raise_without_activation`); bus · invoke come in as main-thread work of `pc::windows::window_ctl::TauriWindowControl`.
 // A failure on one window (e.g. a popout closed after the list was taken) must not stop the rest and main — no `?`. Prewarm pool windows are shown in neither branch; only one that left the pool by adoption in the meantime is shown like a normal window ([`show_ui_windows`]).
@@ -238,7 +239,7 @@ fn show_ui_windows<'a>(
     );
 }
 
-// Hide all of main and the popout windows (not destruction — the WebView stays resident and [`show_main_ui`] brings it back). Main's X comes here too. Targets equal [`show_main_ui`]'s — a hidden window show cannot bring back could never be recovered. With no UI or a failed one it does nothing (`ui_host::gate`); during the build it hides the windows that exist then, but a popout built later and a window created but not yet held for first paint (its hold is armed after the hide) are revealed at first paint, and that reveal marks the window visible in usage interest again (`first_paint`), overtaking the hide (known limit, ADR-0443 decision 5).
+// Hide all of main, the popout windows and the light windows (not destruction — the WebView stays resident and [`show_main_ui`] brings it back). Main's X comes here too. Targets equal [`show_main_ui`]'s — a hidden window show cannot bring back could never be recovered. With no UI or a failed one it does nothing (`ui_host::gate`); during the build it hides the windows that exist then, but a popout or light window built later and a window (a light one too) created but not yet held for first paint (its hold is armed after the hide) are revealed at first paint, and that reveal marks the window visible in usage interest again (`first_paint`), overtaking the hide (known limit, ADR-0443 decision 5).
 // `asked_by` = who asked: a person's hide (at the tray or elsewhere) that hid at least one window may show the first-hide notice once (`crate::pc::tray::notices`).
 // ADR-0229 · ADR-0299 · ADR-0443 · ADR-0456
 pub(crate) fn hide_main_ui(app: &AppHandle, asked_by: AskedBy) {
@@ -397,7 +398,7 @@ pub(crate) fn with_usage_visibility(app: &AppHandle, run: impl FnOnce(&dyn Usage
     }
 }
 
-// For each window a show or hide of all windows handles ([`ui_windows`] order): handle the OS window (`os` — `true` = applied) and tell usage interest the visibility. A `spare` window (spare pool — TRD S21-slot-docking §3-9) is not handled — it waits hidden, so the show reveals it. Skipped labels go to `skipped` exactly once, after filtering and before the first `os` call (even if nothing was skipped). `spare` is asked once per popout label and that decision passed to `skipped` — a caller asking the pool again races with adoption ① and a label could be handled by neither side.
+// For each window a show or hide of all windows handles ([`ui_windows`] order): handle the OS window (`os` — `true` = applied) and tell usage interest the visibility (not of a light window: it holds no slot, so there is none). A `spare` window (spare pool — TRD S21-slot-docking §3-9) is not handled — it waits hidden, so the show reveals it. Skipped labels go to `skipped` exactly once, after filtering and before the first `os` call (even if nothing was skipped). `spare` is asked once per popout label and that decision passed to `skipped` — a caller asking the pool again races with adoption ① and a label could be handled by neither side.
 // Order differs by direction — toward the side safe if wrong: show = interest first, OS after (a failed show costs only a lookup for an invisible window); hide = OS first, only hidden windows removed from interest (a failed hide removed from interest would stall a visible window's value).
 // `os` is called outside the lock: the production implementation's ViewManager lock is taken and released within a single `set_visible`. This function also runs off the main thread (`pc::windows::placement::TauriRestoreWindows::set_shown`), and OS calls inside that lock risk the same deadlock as the window-host port (`WindowHost` doc of `layout::apply`).
 // ADR-0295 · ADR-0299
@@ -414,7 +415,9 @@ pub(crate) fn for_each_ui_window<'a>(
         .partition(|&label| is_popup_label(label) && spare(label));
     skipped(&spares);
     for label in ui_windows(rest) {
-        if visible {
+        if is_light_label(label) {
+            os(label);
+        } else if visible {
             usage.set_visible(label, true);
             os(label);
         } else if os(label) {
@@ -423,31 +426,38 @@ pub(crate) fn for_each_ui_window<'a>(
     }
 }
 
-// The windows a show or hide of all windows handles = all popouts (ascending number) then main; other windows are left out so a show does not bring up windows not made to be shown to a person.
+// The windows a show or hide of all windows handles = the light windows, all popouts (each in ascending number), then main; other windows are left out so a show does not bring up windows not made to be shown to a person.
 // Main last is the contract: the caller shows · unminimizes · focuses in the order received, and all three activate the window (tao 0.35 Windows = `SW_SHOW` · `SW_RESTORE` · `SetForegroundWindow`) — a popout handled after main takes the focus; for the same reason the largest-number popout sits right below main.
+// Light windows come before the windows that own them, so the focus and the stacking are decided as without them (an owned window stands above its owner anyway — ADR-0591).
 // Do not keep popouts in received order: the `webview_windows()` the caller passes is a new HashMap with a random hasher on every call (tauri 2.11.3 `src/lib.rs:588-601`), so that order would shuffle the popout stacking on every show.
 // ADR-0229
 fn ui_windows<'a>(labels: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
     let mut main = None;
     let mut windows = Vec::new();
+    let mut lights = Vec::new();
     for label in labels {
         if label == MAIN_WINDOW_LABEL {
             main = Some(label);
         } else if is_popup_label(label) {
             windows.push(label);
+        } else if is_light_label(label) {
+            lights.push(label);
         }
     }
     // Numbered first (by number), unnumbered after by label. The same number ("7"·"007") is also split by label for a total order — a comparator mixing numeric·text comparison is not a total order and the sort may panic.
-    windows.sort_by_key(|&label| {
-        let n = popout_number(label);
-        (n.is_none(), n, label)
-    });
-    windows.extend(main);
-    windows
+    for group in [&mut lights, &mut windows] {
+        group.sort_by_key(|&label| {
+            let n = issue_number(label);
+            (n.is_none(), n, label)
+        });
+    }
+    lights.extend(windows);
+    lights.extend(main);
+    lights
 }
 
 // Number = the tail after the last `-`; for an issued label (`slot-popup-<run marker>-<n>` — TRD S26-window-chrome §4-5) it is the issue sequence number n. An empty tail · non-digits · over u64 → `None`.
-fn popout_number(label: &str) -> Option<u64> {
+fn issue_number(label: &str) -> Option<u64> {
     label.rsplit_once('-')?.1.parse().ok()
 }
 
@@ -1011,6 +1021,51 @@ mod tests {
     fn ui_windows_puts_popouts_first_and_main_last() {
         let labels = ["main", "slot-popup-1", "slot-popup-2"];
         assert_eq!(ui_windows(labels), ["slot-popup-1", "slot-popup-2", "main"]);
+    }
+
+    // ADR-0591
+    #[test]
+    fn ui_windows_puts_light_windows_before_the_windows_that_own_them() {
+        let labels = [
+            "light-0a1b2c3d-10",
+            "main",
+            "slot-popup-1",
+            "light-0a1b2c3d-2",
+        ];
+        assert_eq!(
+            ui_windows(labels),
+            [
+                "light-0a1b2c3d-2",
+                "light-0a1b2c3d-10",
+                "slot-popup-1",
+                "main"
+            ],
+        );
+    }
+
+    #[test]
+    fn a_light_window_is_shown_and_hidden_and_never_told_to_the_usage_interest() {
+        for visible in [true, false] {
+            let log = Log::default();
+            for_each_ui_window(
+                ["main", "light-0a1b2c3d-1"],
+                visible,
+                &log,
+                |_| false,
+                |_| {},
+                |label| {
+                    log.0.borrow_mut().push(format!("os:{label}"));
+                    true
+                },
+            );
+            let log = log.0.into_inner();
+            assert_eq!(log[0], "os:light-0a1b2c3d-1", "visible={visible}");
+            assert!(
+                log.iter().all(|line| !line.starts_with("usage:light")),
+                "visible={visible}: {log:?}"
+            );
+            assert!(log.contains(&"os:main".to_owned()));
+        }
     }
 
     #[test]

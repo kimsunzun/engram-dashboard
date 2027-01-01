@@ -358,6 +358,11 @@ export interface RelinkSent {
   drafts: string | null
 }
 
+/** Whether a relink that went through has a line the person has to read: files it could not rewrite, an end it did not reach, drafts that did not follow. */
+export function relinkWarns({ answer, drafts }: RelinkSent): boolean {
+  return answer.skipped.length > 0 || Boolean(answer.stopped) || drafts !== null
+}
+
 /** The mounts as read when a relink popover opened: their `root_generation` and the daemon's id, or why they could not be read. */
 export type Generation =
   | { ok: true; generation: LibraryStatusOk['root_generation']; daemonId: LibraryStatusOk['daemon_id'] }
@@ -598,14 +603,15 @@ export function usePresetAdding({
     setPopover(null)
     try {
       // An agent's relink is queued now, before its mounts are known — an edit pressed after the pick waits for it.
-      const { answer, drafts } = agent !== undefined ? await agent.relink(from, to, generation) : await sendRelink(from, to, generation)
+      const sent = agent !== undefined ? await agent.relink(from, to, generation) : await sendRelink(from, to, generation)
+      const { answer, drafts } = sent
       if (answer.fixed.length > 0) onRelinked?.(new Map(answer.fixed.map(pair => [pair.from, pair.to])))
       const parts = [answer.more > 0 ? t('presetEditorC.relinkedMore', { n: String(answer.more) }) : t('presetEditorC.relinked')]
       if (answer.skipped.length === 1) parts.push(t('presetEditorC.relinkSkippedOne'))
       else if (answer.skipped.length > 1) parts.push(t('presetEditorC.relinkSkipped', { n: String(answer.skipped.length) }))
       if (answer.stopped) parts.push(t('presetEditorC.relinkStopped', { code: escapeControls(answer.stopped.code) }))
       if (drafts !== null) parts.push(t('presetDrafts.notFollowed', { why: drafts }))
-      setResult({ warn: answer.skipped.length > 0 || Boolean(answer.stopped) || drafts !== null, text: parts.join(' · ') })
+      setResult({ warn: relinkWarns(sent), text: parts.join(' · ') })
     } catch (e) {
       // With no mounts read the relink was never sent.
       const sent = (await generation).ok

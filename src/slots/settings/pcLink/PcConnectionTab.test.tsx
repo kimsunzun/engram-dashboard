@@ -1570,7 +1570,7 @@ describe('other PCs', () => {
     for (const words of ['Allow new PCs', 'Stop allowing', 'Receiving connection requests']) expect(document.body.textContent).not.toContain(words)
   })
 
-  // ui-conventions C82
+  // ui-conventions C83
   it('the times on the page go on by themselves, and only while its tab is shown', async () => {
     const s = state({
       pcs: [pc('offline', { last_connected_ms: NOW - 60_000 })],

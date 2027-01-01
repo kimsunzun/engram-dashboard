@@ -6,7 +6,7 @@
 //   flipped to the left at the window's edge — PRD L186). It closes on Esc (`presetEditor.closeCard`, focus in
 //   the editor or the card), ×, a press outside the card and the rows, its own row pressed again, or a press on a row with no card.
 // A folder row's card is the folder scan preview instead (`preset.previewFolder` through `usePresetPreviewFolder`); preset rows open no
-//   card (a press expands them). `noCard` (the block window) draws no card; the row menu ("Show in reference graph" — a right-click,
+//   card (a press expands them). `noCard` (a light window) draws no card; the row menu ("Show in reference graph" — a right-click,
 //   or the Menu key / Shift+F10 on the row, under its rectangle) and the double-click (go to the item in the library) are the same
 //   in every mode and on item rows — in an agent slot a folder row's
 //   double-click, and a missing item's or nested preset's, go to the preset that holds it.

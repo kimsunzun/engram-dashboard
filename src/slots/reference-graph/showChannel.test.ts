@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { createTouchReporter, showSteps, WHEEL_BURST_MS } from './showChannel'
+import { createTouchReporter, createViewReporter, showSteps, VIEW_REPORT_MS, WHEEL_BURST_MS } from './showChannel'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -81,6 +81,44 @@ describe('createTouchReporter', () => {
     touches.wheel()
     touches.dispose()
     vi.advanceTimersByTime(WHEEL_BURST_MS * 2)
+    expect(report).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('createViewReporter', () => {
+  it('many changes make one report, after the first; a later change makes another', () => {
+    const report = vi.fn()
+    const views = createViewReporter(report)
+    for (let i = 0; i < 5; i += 1) {
+      views.changed()
+      vi.advanceTimersByTime(VIEW_REPORT_MS / 10)
+    }
+    expect(report).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(VIEW_REPORT_MS)
+    expect(report.mock.calls).toEqual([[null]])
+    views.changed()
+    vi.advanceTimersByTime(VIEW_REPORT_MS)
+    expect(report).toHaveBeenCalledTimes(2)
+  })
+
+  it('a request that is done is reported by itself, and named in every report after it', () => {
+    const report = vi.fn()
+    const views = createViewReporter(report)
+    views.applied(4)
+    vi.advanceTimersByTime(VIEW_REPORT_MS)
+    views.changed()
+    vi.advanceTimersByTime(VIEW_REPORT_MS)
+    expect(report.mock.calls).toEqual([[4], [4]])
+  })
+
+  it('flush sends what waits, once, and nothing when nothing waits', () => {
+    const report = vi.fn()
+    const views = createViewReporter(report)
+    views.flush()
+    expect(report).not.toHaveBeenCalled()
+    views.changed()
+    views.flush()
+    vi.advanceTimersByTime(VIEW_REPORT_MS * 2)
     expect(report).toHaveBeenCalledTimes(1)
   })
 })

@@ -37,7 +37,7 @@ vi.mock('@tauri-apps/api/core', () => ({
       return { crash_copy: 'none', saved_at_ms: null, windows: null, tabs: null, durable: null, saves: true, state_file: 'ok' }
     }
     if (cmd === 'window_control') return { deferred: false, pending: false, shown_all: false, focused: false, close: 'kept' }
-    if (cmd === 'reference_graph_take') return null
+    if (cmd === 'reference_graph_register' || cmd === 'reference_graph_take') return null
     return undefined
   }),
   Channel: class {

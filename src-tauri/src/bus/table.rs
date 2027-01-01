@@ -15,7 +15,7 @@ use super::settings_verbs::{
 };
 use super::show_verbs::{
     verb_agent_presets_open, verb_library_open, verb_library_reveal, verb_slot_focus_last,
-    verb_slot_open_unique, ShowBlocked,
+    verb_slot_open_unique, OpenPresets, ShowBlocked,
 };
 use super::slot_verbs::{
     verb_resolve_spatial, verb_set_slot_content, verb_slot_assign_agent, verb_slot_close,
@@ -30,7 +30,7 @@ use super::tab_verbs::{
 use super::window_verbs::{
     show_all_reply, unload_all_reply, verb_window_act, verb_window_close, verb_window_create,
     verb_window_get_theme, verb_window_get_zoom, verb_window_list, verb_window_set_theme,
-    verb_window_set_zoom,
+    verb_window_set_zoom, CloseWindow,
 };
 use super::{
     AgentPresetsSetCollapseArgs, LibraryViewBackArgs, LibraryViewBackOk, LibraryViewForwardArgs,
@@ -75,7 +75,12 @@ pub fn make_table(ports: ShellPorts) -> CommandTable {
     let p = Arc::clone(&ports);
     table.plug(
         "window.close",
-        offloaded_handler(move |args: WindowCloseArgs| verb_window_close(&p, args)),
+        Arc::new(CloseWindow {
+            ports: Arc::clone(&ports),
+            tab_windows: offloaded_handler(move |args: WindowCloseArgs| {
+                verb_window_close(&p, args)
+            }),
+        }),
     );
     let p = Arc::clone(&ports);
     table.plug(
@@ -275,7 +280,10 @@ pub fn make_table(ports: ShellPorts) -> CommandTable {
     );
     table.plug(
         "agentPresets.open",
-        targeted_handler(&ports, verb_agent_presets_open),
+        Arc::new(OpenPresets {
+            ports: Arc::clone(&ports),
+            in_area: targeted_handler(&ports, verb_agent_presets_open),
+        }),
     );
     let p = Arc::clone(&ports);
     table.plug(

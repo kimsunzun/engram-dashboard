@@ -11,7 +11,7 @@ use super::LabelSource;
 pub(crate) const POPUP_LABEL_PREFIX: &str = "slot-popup-";
 
 // Run marker — 8 lowercase hex characters drawn once per process (TRD S26-window-chrome §4-5 · main decision M8). The sequence number restarts from 1 each run, so without the marker a bus caller holding a previous run's label would pick a different window of this run. A same-marker collision with a previous run (2⁻³²) is accepted.
-fn run_marker() -> &'static str {
+pub(crate) fn run_marker() -> &'static str {
     static RUN: OnceLock<String> = OnceLock::new();
     RUN.get_or_init(|| Uuid::new_v4().simple().to_string()[..8].to_string())
 }

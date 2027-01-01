@@ -791,9 +791,14 @@ export const en = {
     codexWorkingFolderUnsafe: 'codex terminal mode cannot start in this working folder',
     blockUnknown: 'refused ({code})',
   },
+  // The small windows with one content (`pages/LightWindowPage.tsx`).
+  lightWindow: {
+    readFailed: 'Could not read what this window shows.',
+  },
   // The launch-block window (`src/pages/LaunchBlockedPage.tsx`) — its reasons are `launch.*` lines.
   launchBlocked: {
     title: 'Launch blocked',
+    windowTitle: 'Launch blocked - {agent}',
     close: 'Close',
     readFailed: 'Could not read why the launch was blocked.',
   },
@@ -1062,9 +1067,9 @@ export const en = {
     fileFailed: 'This file could not be read: {why}',
     openFailed: 'This file could not be opened: {why}',
     revealFailed: 'This preset could not be shown: {why}',
-    focusFailed: 'This agent’s preset slot could not be shown: {why}',
+    focusFailed: 'This agent could not be shown: {why}',
     toggleFailed: 'This list could not be opened or closed: {why}',
-    noPresetSlot: 'No preset slot is open for this agent.',
+    agentNotFound: 'No open place found for this agent.', // Neither its preset window, its preset slot nor its agent tree row.
     whyNotFound: 'it is no longer there',
     whyOutsideSkillFolder: 'the file is not inside its skill folder',
     whyOutsideMount: 'the file lies outside its library folder',
@@ -1329,7 +1334,7 @@ export const en = {
     whyOther: 'refused ({code})',
   },
   agentTree: {
-    presets: 'Presets…', // Agent tree row menu — opens the agent's preset slot (agentPresets.open).
+    presets: 'Presets…', // Agent tree row menu — opens the agent's preset window (on a phone a preset slot).
     showInGraph: 'Show in reference graph', // Agent tree row menu (PRD OD6).
     duplicate: 'Duplicate', // Agent tree row menu — the copy is named by the daemon '<name>(1)' (ADR-0386 d8).
     // The launch cue after about 0.3 s (PRD OD8) — the words on the row beside ⟳, its hover text and accessible name.

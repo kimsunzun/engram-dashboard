@@ -37,7 +37,13 @@ use engram_dashboard_lib::layout::bands::{attach_share, PointCss, SizeCss};
 use engram_dashboard_lib::layout::dock::{DockAnchor, DockSide, DOCK_NEW_SHARE};
 use engram_dashboard_lib::layout::geometry::{Insets, PxRect};
 use engram_dashboard_lib::layout::labels::{popup_label, PopupCounter};
+use engram_dashboard_lib::layout::library_view::{
+    AgentPresetsNotice, LibraryCollapseNotice, LibrarySelection, LibraryViewNotice, ViewStateEvents,
+};
 use engram_dashboard_lib::layout::manager::{DockError, DockMove, DockTo, FocusPolicy};
+use engram_dashboard_lib::layout::reference_graph::{
+    GraphShowRequest, GraphShown, GraphViewerError,
+};
 use engram_dashboard_lib::layout::rows::{rows_of_views, LayoutRow, RowFilter, SlotKind};
 use engram_dashboard_lib::layout::settings_window::SETTINGS_WINDOW_SIZE;
 use engram_dashboard_lib::layout::target::{
@@ -59,6 +65,7 @@ use engram_dashboard_lib::tab_drop::plan::{
 };
 use engram_dashboard_lib::tab_drop::wire::{DropAnchor, DropTo, NewWindowBy, TabDrop};
 use engram_dashboard_lib::ui_text::Lang;
+use engram_dashboard_lib::window_size::WindowSize;
 
 // ── lock position probe ───────────────────────────────────────────────────────
 
@@ -215,6 +222,11 @@ struct Host {
     /// What `place_over` answers, and what it was asked.
     over: Mutex<Option<WindowPlace>>,
     asked_over: Mutex<Vec<AskedOver>>,
+    /// What `place_beside` answers, and what it was asked.
+    beside: Mutex<Option<WindowPlace>>,
+    asked_beside: Mutex<Vec<(String, bool, WindowSize, i8)>>,
+    /// For each `place_over` and `place_beside`: was a claimed prewarmed window in hand.
+    claimed_at_place: Mutex<Vec<bool>>,
     /// The places `on_a_monitor` denies.
     off_monitors: Mutex<Vec<WindowBounds>>,
 }
@@ -252,8 +264,16 @@ impl Host {
             one_window: AtomicBool::new(false),
             over: Mutex::new(None),
             asked_over: Mutex::new(Vec::new()),
+            beside: Mutex::new(None),
+            asked_beside: Mutex::new(Vec::new()),
+            claimed_at_place: Mutex::new(Vec::new()),
             off_monitors: Mutex::new(Vec::new()),
         }
+    }
+
+    fn note_claim_at_place(&self) {
+        let claimed = self.claimed.lock().unwrap().is_some();
+        self.claimed_at_place.lock().unwrap().push(claimed);
     }
 
     fn ui(&self, method: &str) -> Result<(), String> {
@@ -419,11 +439,28 @@ impl WindowHost for Host {
         size: (f64, f64),
     ) -> Option<WindowPlace> {
         self.probe.assert_outside("WindowHost::place_over");
+        self.note_claim_at_place();
         self.asked_over
             .lock()
             .unwrap()
             .push((over.map(str::to_string), normal, size));
         *self.over.lock().unwrap()
+    }
+
+    fn place_beside(
+        &self,
+        asking: &str,
+        beside: bool,
+        size: WindowSize,
+        zoom_level: i8,
+    ) -> Option<WindowPlace> {
+        self.probe.assert_outside("WindowHost::place_beside");
+        self.note_claim_at_place();
+        self.asked_beside
+            .lock()
+            .unwrap()
+            .push((asking.to_string(), beside, size, zoom_level));
+        *self.beside.lock().unwrap()
     }
 
     fn on_a_monitor(&self, normal: WindowBounds) -> bool {
@@ -1829,19 +1866,42 @@ fn set_slot_content_replaces_content() {
     assert_eq!(w.layout_events(), 1);
 }
 
-/// `referenceGraph.show` with no viewer open puts one into the empty slot of main's active tab and says where.
+fn graph_request(search: &str) -> GraphShowRequest {
+    GraphShowRequest {
+        target: None,
+        search: Some(search.to_owned()),
+        fit: false,
+    }
+}
+
+/// What the viewer mounted in main's `slot` takes.
+fn taken(w: &World, slot: Uuid) -> Option<GraphShowRequest> {
+    taken_in(w, MAIN_WINDOW_LABEL, slot)
+}
+
+fn taken_in(w: &World, window: &str, slot: Uuid) -> Option<GraphShowRequest> {
+    let mut mgr = w.state.0.lock().unwrap();
+    mgr.register_graph_viewer(slot, "page".into(), window)
+        .unwrap();
+    mgr.take_graph_request(slot, "page", window)
+        .map(|held| held.request)
+}
+
+/// A request with no graph slot open puts one into the empty slot of main's active tab, waits for its viewer there and says where.
 #[test]
-fn open_reference_graph_fills_an_empty_slot_of_mains_active_tab() {
+fn show_in_graph_slot_fills_an_empty_slot_of_mains_active_tab() {
     let w = World::new();
     let view = w.main_active();
     let slot = w.empty_slot(view);
 
-    let opened = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap();
+    let opened =
+        apply::show_in_graph_slot(&w.state, &w.subs, &w.ev, graph_request("a"), None).unwrap();
 
     assert_eq!(
         (opened.window.as_str(), opened.slot, opened.opened),
         (MAIN_WINDOW_LABEL, slot, true)
     );
+    assert_eq!(taken(&w, slot), Some(graph_request("a")));
     assert_eq!(
         tree::find_slot(&w.snapshot(view).layout, slot),
         Some(&SlotContent::ReferenceGraph)
@@ -1849,8 +1909,8 @@ fn open_reference_graph_fills_an_empty_slot_of_mains_active_tab() {
     assert_eq!(w.layout_events(), 1);
 }
 
-/// Two first `show` calls that both saw no viewer: the second open finds the first one's viewer under the lock and
-/// answers it (`opened: false`) instead of opening another in main's second empty slot.
+/// Two first `show` calls: the second finds the first one's viewer under the lock and hands its request to it (`opened: false`) instead
+/// of opening another in main's second empty slot.
 #[test]
 fn a_second_open_answers_the_viewer_the_first_opened_instead_of_opening_another() {
     let w = World::new();
@@ -1860,8 +1920,8 @@ fn a_second_open_answers_the_viewer_the_first_opened_instead_of_opening_another(
         apply::split_slot(&w.state, &w.subs, &w.ev, view, first, SplitDir::LeftRight).unwrap();
     let events = w.layout_events();
 
-    let a = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap();
-    let b = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap();
+    let a = apply::show_in_graph_slot(&w.state, &w.subs, &w.ev, graph_request("a"), None).unwrap();
+    let b = apply::show_in_graph_slot(&w.state, &w.subs, &w.ev, graph_request("b"), None).unwrap();
 
     assert!(a.opened);
     assert_eq!(
@@ -1877,20 +1937,92 @@ fn a_second_open_answers_the_viewer_the_first_opened_instead_of_opening_another(
     assert_eq!(
         w.layout_events(),
         events + 1,
-        "the second open changes nothing"
+        "the second changes no layout"
     );
+    assert_eq!(taken(&w, a.slot), Some(graph_request("b")));
 }
 
-/// An open past the request's deadline changes nothing — the caller has already been answered `TIMEOUT`.
+/// The new window's slot is another one, yet the graph in it is the one that was moved: what it showed and a request it has not applied go along.
 #[test]
-fn open_reference_graph_past_its_deadline_changes_nothing() {
+fn a_graph_moved_out_of_its_slot_takes_its_view_and_its_request_along() {
+    let w = World::new();
+    let view = w.main_active();
+    let slot = w.empty_slot(view);
+    apply::split_slot(&w.state, &w.subs, &w.ev, view, slot, SplitDir::LeftRight).unwrap();
+    w.write_raw(view, slot, SlotContent::ReferenceGraph);
+    let held = {
+        let mut mgr = w.state.0.lock().unwrap();
+        mgr.register_graph_viewer(slot, "old".into(), MAIN_WINDOW_LABEL)
+            .unwrap();
+        mgr.report_graph_view(slot, "old", "shown".into(), None, MAIN_WINDOW_LABEL)
+            .unwrap();
+        mgr.queue_graph_request(slot, graph_request("a")).unwrap();
+        mgr.take_graph_request(slot, "old", MAIN_WINDOW_LABEL)
+    };
+    assert!(held.is_some());
+
+    let moved = apply::move_slot_to_window(
+        &w.state, &w.subs, &w.ev, &w.host, &w.labels, view, slot, None,
+    )
+    .unwrap();
+
+    let landed = w.slots(moved.tab)[0];
+    assert_ne!(landed, slot);
+    let mut mgr = w.state.0.lock().unwrap();
+    assert_eq!(
+        mgr.register_graph_viewer(landed, "new".into(), &moved.window),
+        Ok(Some("shown".into()))
+    );
+    assert_eq!(mgr.take_graph_request(landed, "new", &moved.window), held);
+}
+
+/// Two graphs, the second touched last and then moved out of its slot: a request still goes to that one, and its touch keeps its time.
+// ADR-0493
+#[test]
+fn a_graph_moved_out_of_its_slot_stays_the_one_touched_last() {
+    let w = World::new();
+    let view = w.main_active();
+    let a = w.empty_slot(view);
+    let b = apply::split_slot(&w.state, &w.subs, &w.ev, view, a, SplitDir::LeftRight).unwrap();
+    for slot in [a, b] {
+        w.write_raw(view, slot, SlotContent::ReferenceGraph);
+        let mut mgr = w.state.0.lock().unwrap();
+        mgr.register_graph_viewer(slot, "page".into(), MAIN_WINDOW_LABEL)
+            .unwrap();
+    }
+    let touch = |slot, at_ms| {
+        let mut mgr = w.state.0.lock().unwrap();
+        mgr.touch_graph_viewer(slot, "page", at_ms, MAIN_WINDOW_LABEL)
+    };
+    assert!(touch(a, 10) && touch(b, 20));
+
+    let moved =
+        apply::move_slot_to_window(&w.state, &w.subs, &w.ev, &w.host, &w.labels, view, b, None)
+            .unwrap();
+
+    let landed = w.slots(moved.tab)[0];
+    let chosen = || w.state.0.lock().unwrap().chosen_graph_slot();
+    assert_eq!(chosen(), Some((moved.window.clone(), landed)));
+    assert!(!touch(a, 19), "earlier than the touch that moved along");
+    assert!(touch(a, 21));
+    assert_eq!(chosen(), Some((MAIN_WINDOW_LABEL.to_string(), a)));
+}
+
+/// A request past its deadline changes nothing — the caller has already been answered `TIMEOUT`.
+#[test]
+fn show_in_graph_slot_past_its_deadline_changes_nothing() {
     let w = World::new();
     let view = w.main_active();
     let slot = w.empty_slot(view);
 
-    let err =
-        apply::open_reference_graph(&w.state, &w.subs, &w.ev, Some(std::time::Instant::now()))
-            .unwrap_err();
+    let err = apply::show_in_graph_slot(
+        &w.state,
+        &w.subs,
+        &w.ev,
+        graph_request("a"),
+        Some(std::time::Instant::now()),
+    )
+    .unwrap_err();
 
     assert_eq!(open_refusal(err.clone()).code(), ErrorCode::Internal);
     let err = err.to_string();
@@ -1905,11 +2037,12 @@ fn open_reference_graph_past_its_deadline_changes_nothing() {
 /// No empty slot in main's active tab: a typed refusal (ADR-0503 d7) with the way out (`layout.setSlotContent` into an occupied
 /// area); the Tauri adapter answers it as CONFLICT with the reason the screen words, the text unchanged.
 #[test]
-fn open_reference_graph_without_an_empty_slot_names_layout_set_slot_content() {
+fn show_in_graph_slot_without_an_empty_slot_names_layout_set_slot_content() {
     let w = World::new();
     let (_view, _slot, _content) = w.view_with_filled_slot();
 
-    let refused = apply::open_reference_graph(&w.state, &w.subs, &w.ev, None).unwrap_err();
+    let refused =
+        apply::show_in_graph_slot(&w.state, &w.subs, &w.ev, graph_request("a"), None).unwrap_err();
 
     assert!(
         matches!(refused, apply::OpenGraphError::NoEmptySlot(_)),
@@ -1942,6 +2075,8 @@ struct Raises {
     answer: Mutex<Applied>,
     /// What `state` answers.
     os: Mutex<Option<OsWindowState>>,
+    /// `apply` is refused.
+    refuses: AtomicBool,
 }
 
 impl Raises {
@@ -1951,6 +2086,7 @@ impl Raises {
             calls: Mutex::new(Vec::new()),
             answer: Mutex::new(Applied::default()),
             os: Mutex::new(None),
+            refuses: AtomicBool::new(false),
         }
     }
 
@@ -1966,6 +2102,9 @@ impl WindowControl for Raises {
             .lock()
             .unwrap()
             .push(format!("{label}:{action:?}"));
+        if self.refuses.load(Ordering::Relaxed) {
+            return Err("refused (test port)".to_string());
+        }
         Ok(*self.answer.lock().unwrap())
     }
 
@@ -8857,5 +8996,415 @@ fn a_library_number_opened_elsewhere_during_a_move_into_an_existing_window_rolls
         w.slots(popup_tab),
         vec![popup_slot],
         "the target tab is untouched"
+    );
+}
+
+// ── The reference graph where there are windows (ADR-0594) ──
+
+struct NoViewNews;
+
+impl ViewStateEvents for NoViewNews {
+    fn library_view_updated(&self, _: &[String], _: &LibraryViewNotice) {}
+    fn library_selection(&self, _: &LibrarySelection) {}
+    fn library_collapse(&self, _: &[String], _: &LibraryCollapseNotice) {}
+    fn agent_presets_collapse(&self, _: &[String], _: &AgentPresetsNotice) {}
+}
+
+const GRAPH_AT: WindowPlace = WindowPlace {
+    pos: Some((-1200, 40)),
+    size: Some((970.0, 750.0)),
+};
+
+/// A moment later than every touch a test makes by hand.
+const NOW_MS: u64 = 1_000;
+
+impl World {
+    fn show_graph_by(
+        &self,
+        raises: &Raises,
+        search: &str,
+        asker: apply::GraphAsker<'_>,
+        deadline: Result<Option<std::time::Instant>, GraphViewerError>,
+    ) -> Result<GraphShown, apply::OpenGraphError> {
+        apply::show_reference_graph(
+            &self.state,
+            &self.subs,
+            &self.ev,
+            &NoViewNews,
+            &self.host,
+            &self.labels,
+            raises,
+            &graph_request(search),
+            asker,
+            || deadline,
+            NOW_MS,
+        )
+    }
+
+    fn show_graph(&self, raises: &Raises, search: &str, person: bool) -> GraphShown {
+        self.show_graph_by(raises, search, asker(person), Ok(None))
+            .unwrap()
+    }
+
+    /// Main gets a second, visible tab; its first tab keeps a graph beside an empty slot that fills the tab. Answers (that tab, the graph).
+    fn graph_out_of_sight(&self) -> (Uuid, Uuid) {
+        let view = self.main_active();
+        let other = self.empty_slot(view);
+        let graph = apply::split_slot(
+            &self.state,
+            &self.subs,
+            &self.ev,
+            view,
+            other,
+            SplitDir::LeftRight,
+        )
+        .unwrap();
+        self.write_raw(view, graph, SlotContent::ReferenceGraph);
+        self.state
+            .0
+            .lock()
+            .unwrap()
+            .expand_slot(view, other)
+            .unwrap();
+        apply::create_tab(&self.state, &self.subs, &self.ev, MAIN_WINDOW_LABEL, None).unwrap();
+        self.journal.take();
+        (view, graph)
+    }
+
+    fn graphs(&self) -> usize {
+        rows_of_every_view(&self.state)
+            .iter()
+            .filter(|row| row.content == SlotKind::ReferenceGraph)
+            .count()
+    }
+}
+
+fn rows_of_every_view(state: &LayoutState) -> Vec<LayoutRow> {
+    let mgr = state.0.lock().unwrap();
+    let views: Vec<Uuid> = mgr.views.keys().copied().collect();
+    rows_of_views(&mgr, &views)
+}
+
+fn asker(person: bool) -> apply::GraphAsker<'static> {
+    apply::GraphAsker {
+        window: MAIN_WINDOW_LABEL,
+        zoom_level: 0,
+        person,
+    }
+}
+
+/// None open: the window opens first, then enters the model with one tab that holds only the graph, and in that same write its request.
+#[test]
+fn with_no_graph_open_a_person_gets_a_window_beside_the_asking_one_that_holds_the_request() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+    *w.host.beside.lock().unwrap() = Some(GRAPH_AT);
+
+    // A light window asks: it is in no model, so its zoom comes with the call.
+    let from = apply::GraphAsker {
+        window: "light-00000001-1",
+        zoom_level: 2,
+        person: true,
+    };
+    let shown = w.show_graph_by(&raises, "a", from, Ok(None)).unwrap();
+
+    let label = shown.window.clone();
+    assert!(shown.opened);
+    assert_eq!(
+        *w.host.asked_beside.lock().unwrap(),
+        [("light-00000001-1".to_string(), true, WindowSize::Large, 2)]
+    );
+    assert_eq!(
+        *w.host.opened_at.lock().unwrap(),
+        [(label.clone(), GRAPH_AT, true)]
+    );
+    assert_eq!(*w.host.zoomed.lock().unwrap(), [2]);
+    assert_eq!(
+        w.journal.take(),
+        vec![
+            format!("open_at:{label}"),
+            "layout".to_string(),
+            format!("tabs:{label}"),
+            format!("place:{label}"),
+        ]
+    );
+    let tabs = apply::list_tabs(&w.state, &label).unwrap();
+    assert_eq!(tabs.tabs.len(), 1);
+    assert_eq!(w.slots(tabs.active), vec![shown.slot]);
+    assert_eq!(
+        tree::find_slot(&w.snapshot(tabs.active).layout, shown.slot),
+        Some(&SlotContent::ReferenceGraph)
+    );
+    assert_eq!(
+        w.state
+            .0
+            .lock()
+            .unwrap()
+            .window_attrs(&label)
+            .unwrap()
+            .zoom_level,
+        2
+    );
+    assert_eq!(taken_in(&w, &label, shown.slot), Some(graph_request("a")));
+    assert!(raises.calls().is_empty());
+}
+
+/// The hold of a claimed prewarmed window stands from the claim on: a hide of all windows while the place is worked out finds it and cancels it.
+// ADR-0299
+#[test]
+fn settings_and_the_graph_claim_the_prewarmed_window_before_they_ask_for_the_place() {
+    for graph in [false, true] {
+        let w = World::new();
+        let raises = Raises::new(&w.state);
+        let spare = w.prewarm();
+        let opened = if graph {
+            w.show_graph(&raises, "a", true).window
+        } else {
+            w.open_settings(&raises, None).unwrap().window.window
+        };
+        assert_eq!(opened, spare);
+        assert_eq!(
+            *w.host.claimed_at_place.lock().unwrap(),
+            [true],
+            "graph: {graph}"
+        );
+        assert!(!w.claim_outstanding());
+    }
+}
+
+#[test]
+fn with_no_graph_open_an_llm_gets_a_window_over_main_without_the_foreground() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+
+    // No monitor known: the size stands all the same.
+    let at_110 = apply::GraphAsker {
+        zoom_level: 1,
+        ..asker(false)
+    };
+    let shown = w.show_graph_by(&raises, "a", at_110, Ok(None)).unwrap();
+
+    assert!(shown.opened);
+    assert_eq!(
+        *w.host.asked_beside.lock().unwrap(),
+        [(MAIN_WINDOW_LABEL.to_string(), false, WindowSize::Large, 1)]
+    );
+    let factor = zoom::zoom_factor(1);
+    let at = WindowPlace {
+        pos: None,
+        size: Some((970.0 * factor, 750.0 * factor)),
+    };
+    assert_eq!(
+        *w.host.opened_at.lock().unwrap(),
+        [(shown.window.clone(), at, false)]
+    );
+    assert!(raises.calls().is_empty());
+}
+
+#[test]
+fn an_llm_changes_nothing_that_is_open_but_the_graphs_content() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+    let (view, graph) = w.graph_out_of_sight();
+    let before = (w.main_active(), w.snapshot(view));
+
+    let shown = w.show_graph(&raises, "a", false);
+
+    assert_eq!(
+        shown,
+        GraphShown {
+            window: MAIN_WINDOW_LABEL.to_string(),
+            slot: graph,
+            opened: false
+        }
+    );
+    assert_eq!((w.main_active(), w.snapshot(view)), before);
+    assert!(before.1.expanded && before.0 != view);
+    assert_eq!(w.journal.take(), Vec::<String>::new());
+    assert!(raises.calls().is_empty());
+    assert!(w.host.opened.lock().unwrap().is_empty());
+    assert_eq!(taken(&w, graph), Some(graph_request("a")));
+}
+
+#[test]
+fn a_person_gets_the_graph_docked_in_main_brought_forward() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+    let (view, graph) = w.graph_out_of_sight();
+
+    let shown = w.show_graph(&raises, "a", true);
+
+    assert_eq!((shown.slot, shown.opened), (graph, false));
+    assert_eq!(w.main_active(), view);
+    let after = w.snapshot(view);
+    assert_eq!(
+        (after.focused_slot_id, after.expanded),
+        (Some(graph), false)
+    );
+    assert_eq!(raises.calls(), [format!("{MAIN_WINDOW_LABEL}:Raise")]);
+    assert!(w.host.opened.lock().unwrap().is_empty());
+    assert_eq!(taken(&w, graph), Some(graph_request("a")));
+}
+
+/// The touch of the graph a person was shown counts: it is the one the next request goes to, whoever asks.
+#[test]
+fn the_graph_touched_last_is_the_one_shown_wherever_it_is() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+    let own = w.show_graph(&raises, "a", true);
+    let (_, docked) = w.graph_out_of_sight();
+    assert_eq!(w.show_graph(&raises, "b", false).slot, own.slot);
+    {
+        let mut mgr = w.state.0.lock().unwrap();
+        mgr.register_graph_viewer(docked, "page".into(), MAIN_WINDOW_LABEL)
+            .unwrap();
+        assert!(mgr.touch_graph_viewer(docked, "page", NOW_MS + 1, MAIN_WINDOW_LABEL));
+    }
+    assert_eq!(w.show_graph(&raises, "c", false).slot, docked);
+    assert_eq!(w.host.opened.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_graph_that_appeared_during_the_build_gets_the_request_and_the_new_window_goes_back() {
+    for person in [true, false] {
+        let w = World::new();
+        let raises = Raises::new(&w.state);
+        let view = w.main_active();
+        let slot = w.empty_slot(view);
+        *w.host.during_open.lock().unwrap() = Some(Box::new(move |state: &LayoutState| {
+            state
+                .0
+                .lock()
+                .unwrap()
+                .set_slot_content(view, slot, SlotContent::ReferenceGraph)
+                .unwrap();
+        }));
+
+        let shown = w.show_graph(&raises, "a", person);
+
+        assert_eq!((shown.slot, shown.opened), (slot, false));
+        let label = w.host.opened.lock().unwrap()[0].clone();
+        assert_eq!(*w.host.closed.lock().unwrap(), [label.clone()]);
+        assert!(!w.state.0.lock().unwrap().windows.contains_key(&label));
+        assert_eq!(w.graphs(), 1);
+        assert_eq!(taken(&w, slot), Some(graph_request("a")));
+        assert_eq!(raises.calls().len(), usize::from(person));
+    }
+}
+
+#[test]
+fn past_its_deadline_a_graph_request_changes_nothing_and_opens_nothing() {
+    for open in [false, true] {
+        for past in [
+            Ok(Some(std::time::Instant::now())),
+            Err(GraphViewerError::PastDeadline),
+        ] {
+            let w = World::new();
+            let raises = Raises::new(&w.state);
+            let graph = open.then(|| w.graph_out_of_sight().1);
+            let version = w.state.0.lock().unwrap().version;
+            let refused = w
+                .show_graph_by(&raises, "a", asker(false), past)
+                .unwrap_err();
+            assert!(refused.to_string().contains("deadline"), "{refused}");
+            assert_eq!(open_refusal(refused).code(), ErrorCode::Internal);
+            assert_eq!(w.state.0.lock().unwrap().version, version);
+            assert!(w.host.opened.lock().unwrap().is_empty());
+            if let Some(graph) = graph {
+                assert_eq!(taken(&w, graph), None);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_graph_window_that_could_not_be_built_leaves_nothing_behind() {
+    let w = World::failing_host();
+    let raises = Raises::new(&w.state);
+    let version = w.state.0.lock().unwrap().version;
+    let refused = w
+        .show_graph_by(&raises, "a", asker(true), Ok(None))
+        .unwrap_err();
+    assert_eq!(open_refusal(refused).code(), ErrorCode::Internal);
+    assert_eq!(w.state.0.lock().unwrap().version, version);
+    assert_eq!(w.graphs(), 0);
+}
+
+#[test]
+fn with_no_ui_a_graph_request_is_a_conflict() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+    let (_, graph) = w.graph_out_of_sight();
+    w.host.no_ui.store(true, Ordering::Relaxed);
+    let refused = w
+        .show_graph_by(&raises, "a", asker(true), Ok(None))
+        .unwrap_err();
+    assert_eq!(refused, apply::OpenGraphError::NoUi(NO_UI.to_string()));
+    assert_eq!(open_refusal(refused).code(), ErrorCode::Conflict);
+    assert_eq!(taken(&w, graph), None);
+}
+
+/// The request stands, so the caller still tells the viewer.
+#[test]
+fn a_graph_whose_window_could_not_be_raised_keeps_its_request() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+    let (_, graph) = w.graph_out_of_sight();
+    raises.refuses.store(true, Ordering::Relaxed);
+    let refused = w
+        .show_graph_by(&raises, "a", asker(true), Ok(None))
+        .unwrap_err();
+    let apply::OpenGraphError::NotRaised { shown, .. } = &refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(shown.slot, graph);
+    assert_eq!(taken(&w, graph), Some(graph_request("a")));
+    assert_eq!(open_refusal(refused).code(), ErrorCode::Internal);
+}
+
+/// The deadline of a call that waits for an earlier one's window build is read after that wait.
+#[test]
+fn a_second_graph_request_waits_for_the_first_ones_window_and_uses_it() {
+    let w = World::new();
+    let raises = Raises::new(&w.state);
+    let (building, built) = std::sync::mpsc::channel::<()>();
+    let (came, second_came) = std::sync::mpsc::channel::<()>();
+    let hang_guard = std::time::Duration::from_secs(20);
+    *w.host.during_open.lock().unwrap() = Some(Box::new(move |_: &LayoutState| {
+        building.send(()).unwrap();
+        second_came.recv_timeout(hang_guard).unwrap();
+    }));
+    let (first, second) = std::thread::scope(|s| {
+        let first = s.spawn(|| w.show_graph(&raises, "a", true));
+        built.recv_timeout(hang_guard).unwrap();
+        let second = s.spawn(|| {
+            came.send(()).unwrap();
+            apply::show_reference_graph(
+                &w.state,
+                &w.subs,
+                &w.ev,
+                &NoViewNews,
+                &w.host,
+                &w.labels,
+                &raises,
+                &graph_request("b"),
+                asker(true),
+                || {
+                    assert_eq!(w.graphs(), 1, "read before the first call was done");
+                    Ok(None)
+                },
+                NOW_MS,
+            )
+            .unwrap()
+        });
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    assert!(first.opened && !second.opened);
+    assert_eq!((&first.window, first.slot), (&second.window, second.slot));
+    assert_eq!(w.host.opened.lock().unwrap().len(), 1);
+    assert_eq!(
+        taken_in(&w, &first.window, first.slot),
+        Some(graph_request("b")),
+        "the newer one replaces"
     );
 }

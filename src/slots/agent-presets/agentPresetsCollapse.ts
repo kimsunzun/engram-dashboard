@@ -3,7 +3,7 @@
 //   the `agent_presets` part of a `view_states` read — and a fold head writes `agentPresets.setCollapse` (the LLM's command, through
 //   the library screen invoke), never an optimistic change.
 // Revisions: the notice is one stream; one not above the last applied is dropped, and a `view_states` read is the lower bound.
-//   The notice reaches only windows showing an agent preset slot and the open launch-block windows, so each one re-reads
+//   The notice reaches only windows showing an agent preset slot and the open light windows, so each one re-reads
 //   `view_states` when it mounts.
 // ADR-0428
 

@@ -18,6 +18,7 @@ use crate::layout::{
     LayoutState, MoveFailed, MoveStep, WindowAttrs, WindowBounds, WindowPlace, WindowPlacement,
     MAIN_WINDOW_LABEL,
 };
+use crate::light_window::ClientFrame;
 use crate::pc::windows::popout::POPOUT_DEFAULT_SIZE;
 use crate::state::landing::{
     land, land_popout, resolve_place, saved_bounds, usable_size, Asking, Desk, Display, Fallback,
@@ -468,7 +469,7 @@ pub(crate) fn first_place(
     )
 }
 
-/// Gives the window's page the zoom of `level` (`WindowAttrs::zoom_level`). Every path that brings up a window of the tab model calls it while the window is hidden: main ([`open_static`]), each built pop-out (`popout::build_window`), a prewarmed one taken into use (`popout::place_claimed`). The runtime answers `Ok` also when the engine refused.
+/// Gives the window's page the zoom of `level` (`WindowAttrs::zoom_level`). Every path that brings up a window of the tab model calls it while the window is hidden: main ([`open_static`]), each built pop-out (`popout::build_window`), a prewarmed one taken into use (`popout::place_claimed`). A light window gets the level of the window that asked for it (`pc::windows::light_window`). The runtime answers `Ok` also when the engine refused.
 // ADR-0578
 pub(crate) fn apply_zoom(window: &WebviewWindow, level: i8) {
     if let Err(e) = window.set_zoom(zoom_factor(level)) {
@@ -1086,7 +1087,7 @@ pub(crate) fn monitors(app: &AppHandle) -> Vec<MonitorArea> {
 /// The monitors with their work areas, and the border of our windows. The border is read from any of them at normal size, for its logical size is the same in each; with none (every one maximized or in full screen) it is 0, and the visible window then stands half a border off. Call it holding no lock.
 pub(crate) fn desk(app: &AppHandle) -> Desk {
     let list = app.available_monitors().unwrap_or_else(|e| {
-        tracing::warn!(module = "state", error = %e, "could not read the monitor list — a settings window opens at the default position");
+        tracing::warn!(module = "state", error = %e, "could not read the monitor list — the window opens at its default position");
         Vec::new()
     });
     let primary = app.primary_monitor().ok().flatten();
@@ -1131,6 +1132,22 @@ fn frame_of(window: &Window) -> Option<(f64, f64)> {
             border(outer.width, inner.width),
             border(outer.height, inner.height),
         )
+    })
+}
+
+/// The client frame of window `label` — `None` when it cannot be read or is minimized. Call it holding no lock.
+pub(crate) fn client_frame(app: &AppHandle, label: &str) -> Option<ClientFrame> {
+    let window = app.get_webview_window(label)?;
+    if window.is_minimized().unwrap_or(true) {
+        return None;
+    }
+    let (pos, size) = (window.inner_position().ok()?, window.inner_size().ok()?);
+    Some(ClientFrame {
+        x: pos.x,
+        y: pos.y,
+        w: size.width,
+        h: size.height,
+        scale: window.scale_factor().ok()?,
     })
 }
 

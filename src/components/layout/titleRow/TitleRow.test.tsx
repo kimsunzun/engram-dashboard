@@ -279,6 +279,16 @@ describe('TitleRow — settings button', () => {
     expect(gear().className.split(' ')).toContain('text-[color:var(--caption-fg)]')
     expect([gear().style.color, gear().style.background]).toEqual(['', ''])
   })
+
+  // `contrast.test.ts`: the glyph dimmed for a window that is not in front is under 3:1 on the hover fill.
+  it('a hovered button that fills quietly shows its glyph undimmed: settings, minimize, maximize, hide all', () => {
+    renderRow()
+    const buttons = [gear(), ...(['caption-minimize', 'caption-maximize', 'caption-close'] as const).map(button)]
+    for (const b of buttons) {
+      expect(b.className.split(' '), b.title).toEqual(expect.arrayContaining(['hover:bg-[var(--caption-hover-bg)]', 'hover:text-[color:var(--text)]']))
+    }
+    expect(button('caption-maximize').className.split(' ')).toContain('data-[snap-hover=true]:text-[color:var(--text)]')
+  })
 })
 
 describe('TitleRow — window buttons', () => {
@@ -491,6 +501,46 @@ describe('TitleRow — minimum window size report', () => {
       { width: 580, height: 480 },
       { width: 325, height: 70 },
     ])
+  })
+
+  // ADR-0594: a tab that joins must find a window wide enough for the full row.
+  it('the compact row draws the title and ✕ only, and its minimum is that of the full row, the number of digits counted', async () => {
+    measureMarkerByDigits()
+    const f = fakeFrame()
+    const row = (compact: boolean) => (
+      <TitleRow label="slot-popup-1" number={100} compact={compact} frame={f.source}>
+        <div data-testid="tab-bar" />
+      </TitleRow>
+    )
+    const view = render(row(true))
+    await settle()
+    expect(minReports()).toEqual([{ width: 334, height: 70 }])
+    const tabBar = screen.getByTestId('tab-bar')
+    const drawn = () =>
+      ['tab-settings', 'window-number', 'caption-minimize', 'caption-maximize', 'caption-close'].filter(id => {
+        const el = screen.queryByTestId(id)
+        return el !== null && el.style.visibility !== 'hidden'
+      })
+    expect(drawn()).toEqual(['caption-close'])
+    expect(screen.getByTestId('title-grab-gap').hasAttribute('data-tauri-drag-region')).toBe(true)
+    // ADR-0599: what stands on the row's height (a dialog's overlay, the zoom percentage) reads the published one and is told of a change by a resize.
+    const heights = () => [screen.getByTestId('title-row').style.height, document.documentElement.style.getPropertyValue('--title-row-height')]
+    expect(heights()).toEqual(['32px', '32px'])
+    const close = screen.getByTestId('caption-close')
+    const resized = vi.fn()
+    window.addEventListener('resize', resized)
+
+    view.rerender(row(false))
+    window.removeEventListener('resize', resized)
+    await settle()
+    expect(drawn()).toHaveLength(5)
+    expect(screen.getByTestId('tab-bar')).toBe(tabBar)
+    expect(screen.getByTestId('caption-close')).toBe(close)
+    expect(heights()).toEqual(['40px', '40px'])
+    expect(resized).toHaveBeenCalledTimes(1)
+    expect(minReports()).toEqual([{ width: 334, height: 70 }])
+    view.rerender(row(true))
+    expect(heights()).toEqual(['32px', '32px'])
   })
 
   it('if the number of digits changes it re-measures the marker width and sends (one · two · three digits)', async () => {

@@ -17,12 +17,14 @@ use crate::layout::{
     LayoutState, MoveFailed, MoveStep, SpareClaim, WindowBounds, WindowHost, WindowPlace,
     MAIN_WINDOW_LABEL,
 };
+use crate::light_window::{place_light_window, BlockAnchor};
 use crate::output_router::{DropCause, OutputRouter};
 use crate::pc::spare::pool::Opening;
 use crate::pc::windows::first_paint::NewWindowShow;
 use crate::pc::windows::placement;
 use crate::state::landing::{self, resolve_place, usable_size, Fallback, MonitorArea};
 use crate::webview_env::{Backdrop, WebviewEnv};
+use crate::window_size::WindowSize;
 
 /// The PC's window host — the shell manages the one instance (handed over in the setup of `pc::run`), and every caller takes that one.
 pub(crate) struct TauriWindowHost {
@@ -94,6 +96,21 @@ impl WindowHost for TauriWindowHost {
         let asking = placement::asking(&self.app, over, normal);
         let desk = placement::desk(&self.app);
         landing::place_settings_window(asking, size, &desk).map(landing::port_place)
+    }
+
+    // ADR-0594
+    fn place_beside(
+        &self,
+        asking: &str,
+        beside: bool,
+        size: WindowSize,
+        zoom_level: i8,
+    ) -> Option<WindowPlace> {
+        let frame = placement::client_frame(&self.app, asking);
+        let anchor = frame.filter(|_| beside).map(BlockAnchor::whole);
+        let desk = placement::desk(&self.app);
+        let at = place_light_window(anchor, frame, &desk, size, zoom_level)?;
+        Some(landing::port_place_seen(&desk, (at.x, at.y), (at.w, at.h)))
     }
 
     fn on_a_monitor(&self, normal: WindowBounds) -> bool {
@@ -305,9 +322,9 @@ pub(crate) fn build_spare_window(app: &AppHandle, label: &str) -> Result<Webview
     build_window(app, label, None, false, 0)
 }
 
-pub(crate) const POPOUT_DEFAULT_SIZE: (f64, f64) = (720.0, 500.0);
+pub(crate) const POPOUT_DEFAULT_SIZE: (f64, f64) = WindowSize::Normal.logical();
 
-// A new window at a chosen place (window port `open_at`: docking, the settings window): if `at` straddles a monitor, give the builder the first place and re-apply it exactly after building (position first — reason at the head of [`placement::place`] · [`build_runtime_window`]); otherwise the label's staircase place; absent or unusable size → default. `activate` = built receiving focus (else raise-only show — `first_paint::hold_built`); `opened` = when the window port began opening.
+// A new window at a chosen place (window port `open_at`: docking, the settings window, the reference graph): if `at` straddles a monitor, give the builder the first place and re-apply it exactly after building (position first — reason at the head of [`placement::place`] · [`build_runtime_window`]); otherwise the label's staircase place; absent or unusable size → default. `activate` = built receiving focus (else raise-only show — `first_paint::hold_built`); `opened` = when the window port began opening.
 // TRD S21-slot-docking §3-9 「`open_at` (handed-over label)」 · 「fallback」
 fn open_runtime_window_at(
     app: &AppHandle,
@@ -400,7 +417,7 @@ fn build_window(
 /// (title, size, place, focus, frame — it runs after the finish, so it may override the frame the finish chose), always
 /// hidden. `Err` from `configure` builds nothing.
 // Always built hidden — do not give the builder `visible(true)` (head of `crate::pc::windows::first_paint` — first-frame bleed-through).
-// ADR-0460 decision 2: the one builder of every runtime window (fresh pop-outs, spares, restore `open_hidden`, restored pop-outs, launch-block windows) — a new builder that bypasses it escapes the re-check ([`keep_if_ui`]) and can keep Close windows from reaching `Absent`.
+// ADR-0460 decision 2: the one builder of every runtime window (fresh pop-outs, spares, restore `open_hidden`, restored pop-outs, light windows) — a new builder that bypasses it escapes the re-check ([`keep_if_ui`]) and can keep Close windows from reaching `Absent`.
 // ADR-0283
 pub(crate) fn build_runtime_webview<'a>(
     app: &'a AppHandle,

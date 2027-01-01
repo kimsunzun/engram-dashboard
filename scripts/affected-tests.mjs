@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// scripts/affected-tests.mjs — which local checks does the current change need before a push? (ADR-0544 decision 5)
+// scripts/affected-tests.mjs — which crates does the current change reach, and with which tests? For a wider local run the user asks for;
+//   the normal flow runs only the tests of the change itself and leaves the rest to the full CI run (ADR-0605).
 //
 // Prints them one per line, with `#` lines for the reason; it runs nothing. The change = everything since the merge base with
 //   origin/master, committed or not, untracked files included.

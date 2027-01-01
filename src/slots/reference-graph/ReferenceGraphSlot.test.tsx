@@ -37,27 +37,43 @@ vi.mock('../../api/clientFactory', () => ({
   },
 }))
 
-// ── Fake show channel: the slot's only way to the shell's referenceGraph.show memory. Like the shell, it hands a queued
-//   request only to a registered instance, and the listener is ready only when `listening` resolves. ──
+// ── Fake show channel: the slot's only way to the shell's memory of the graph viewers. Like the shell, it hands a queued
+//   request only to a registered instance, once each, until a report names it as applied; it keeps the view of a registered instance's
+//   last report. The listener is ready only when `listening` resolves. ──
 const channel = vi.hoisted(() => {
   const state = {
     requests: new Map<string, () => void>(),
     registered: new Set<string>(),
     queued: [] as unknown[],
+    pending: null as { show: { id: number; request: unknown }; takenBy: string } | null,
+    requests_made: 0,
+    kept: new Map<string, string>(),
     listening: Promise.resolve() as Promise<void>,
   }
   return {
     state,
     register: vi.fn(async (slot: string, instance: string) => {
       state.registered.add(`${slot}:${instance}`)
+      return state.kept.get(slot) ?? null
     }),
     unregister: vi.fn(async (slot: string, instance: string) => {
       state.registered.delete(`${slot}:${instance}`)
     }),
     touch: vi.fn(async () => {}),
-    take: vi.fn(async (slot: string, instance: string) =>
-      state.registered.has(`${slot}:${instance}`) ? (state.queued.shift() ?? null) : null,
-    ),
+    take: vi.fn(async (slot: string, instance: string) => {
+      if (!state.registered.has(`${slot}:${instance}`)) return null
+      if (state.queued.length > 0) {
+        state.pending = { show: { id: ++state.requests_made, request: state.queued.shift() }, takenBy: '' }
+      }
+      if (state.pending === null || state.pending.takenBy === instance) return null
+      state.pending.takenBy = instance
+      return state.pending.show
+    }),
+    report: vi.fn(async (slot: string, instance: string, view: string, applied: number | null) => {
+      if (!state.registered.has(`${slot}:${instance}`)) return
+      state.kept.set(slot, view)
+      if (state.pending?.show.id === applied) state.pending = null
+    }),
     onRequest: vi.fn((slot: string, cb: () => void) => {
       state.requests.set(slot, cb)
       return { ready: state.listening, off: () => state.requests.delete(slot) }
@@ -70,15 +86,15 @@ vi.mock('./showChannel', async importOriginal => ({
   graphShowChannel: channel,
 }))
 
-// ── Fake shell screen commands: "Go to location" (libraryView.reveal) and the agent link (slot.focusLast) ──
+// ── Fake shell screen commands: "Go to location" (libraryView.reveal) and the agent link (show_agent_place) ──
 const screenCmd = vi.hoisted(() => ({
   run: vi.fn(async (_name: string, _args: unknown): Promise<unknown> => ({})),
-  focusLast: vi.fn(async (_agentId: string): Promise<boolean> => false),
+  agentPlace: vi.fn(async (_agentId: string): Promise<string> => 'none'),
 }))
 vi.mock('../../api/libraryScreenCommand', () => ({
   runLibraryScreenCommand: (name: string, args: unknown) => screenCmd.run(name, args),
-  focusLast: (agentId: string) => screenCmd.focusLast(agentId),
 }))
+vi.mock('../../api/agentPlace', () => ({ showAgentPlace: (agentId: string) => screenCmd.agentPlace(agentId) }))
 
 import { isMenuKey } from '../../lib/contextMenuKey'
 import { MINIMAP_SIZE } from './anchor'
@@ -106,12 +122,14 @@ beforeEach(() => {
   channel.state.requests.clear()
   channel.state.registered.clear()
   channel.state.queued.length = 0
+  channel.state.pending = null
+  channel.state.kept.clear()
   channel.state.listening = Promise.resolve()
-  for (const fn of [channel.register, channel.unregister, channel.touch, channel.onRequest, channel.take]) fn.mockClear()
+  for (const fn of [channel.register, channel.unregister, channel.touch, channel.onRequest, channel.take, channel.report]) fn.mockClear()
   screenCmd.run.mockReset()
   screenCmd.run.mockResolvedValue({})
-  screenCmd.focusLast.mockReset()
-  screenCmd.focusLast.mockResolvedValue(false)
+  screenCmd.agentPlace.mockReset()
+  screenCmd.agentPlace.mockResolvedValue('none')
 })
 
 // ADR-0505: keys on a node are keymap rows — the window listener is installed as in the app; `userRows` = the file's rows.
@@ -428,6 +446,137 @@ describe('ReferenceGraphSlot — referenceGraph.show (fake show channel)', () =>
   })
 })
 
+// ADR-0594: a tab dragged to another window or into a slot mounts the viewer anew; what it showed comes along through the shell.
+describe('ReferenceGraphSlot — a graph that is moved', () => {
+  const P1 = 'lib/p1.preset.yaml'
+  const pressed = (selector: string) => document.querySelector(selector)!.getAttribute('aria-pressed')
+  const searchBox = () => screen.getByRole<HTMLInputElement>('searchbox')
+  const chip = () => document.querySelector('[data-focus-chip]')
+  const mounted = async () => {
+    const view = render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(nodeEl(P1)).not.toBeNull())
+    await waitFor(() => expect(channel.take).toHaveBeenCalledWith('slot-1', channel.register.mock.lastCall![1]))
+    return view
+  }
+  const select = (id: string) => fireEvent.click(nodeEl(id)!)
+  const reported = async (part: object) =>
+    waitFor(() => expect(JSON.parse(channel.state.kept.get('slot-1') ?? '{}')).toMatchObject(part))
+
+  it('the next viewer has the selection, the focus chain, the search, the hidden kinds and Unused of the one before', async () => {
+    graphOnce(sampleReply())
+    const first = await mounted()
+    fireEvent.click(document.querySelector('[data-kind-toggle="Hook"]')!)
+    fireEvent.click(document.querySelector('[data-unused-toggle]')!)
+    fireEvent.change(searchBox(), { target: { value: 'nested' } })
+    fireEvent.doubleClick(nodeEl(P1)!)
+    await waitFor(() => expect(chip()).not.toBeNull())
+    await reported({ focus: P1, selected: P1, query: 'nested', showUnused: false, dimmedKinds: ['Hook'] })
+    // As the shell does for a report from the window the tab left: what comes at the unmount counts for nothing.
+    channel.state.registered.clear()
+    first.unmount()
+
+    await mounted()
+    await waitFor(() => expect(chip()?.textContent).toContain('p1'))
+    expect(nodeEl(P1)!.dataset.selected).toBe('true')
+    expect(searchBox().value).toBe('nested')
+    expect(pressed('[data-kind-toggle="Hook"]')).toBe('false')
+    expect(pressed('[data-kind-toggle="Skill"]')).toBe('true')
+    expect(pressed('[data-unused-toggle]')).toBe('false')
+  })
+
+  it('what changed right before the viewer goes is reported on its way out', async () => {
+    graphOnce(sampleReply())
+    const { unmount } = await mounted()
+    fireEvent.change(searchBox(), { target: { value: 'last' } })
+    unmount()
+    expect(JSON.parse(channel.state.kept.get('slot-1')!)).toMatchObject({ query: 'last' })
+  })
+
+  it('a view that arrives after the first graph is taken too, and one whose nodes are gone keeps the rest', async () => {
+    channel.state.kept.set('slot-1', JSON.stringify({ selected: 'lib/gone.md', focus: 'lib/gone.md', query: 'p', showUnused: true, dimmedKinds: [] }))
+    let register: () => void = () => {}
+    channel.register.mockImplementationOnce(async (slot: string, instance: string) => {
+      await new Promise<void>(resolve => (register = resolve))
+      channel.state.registered.add(`${slot}:${instance}`)
+      return channel.state.kept.get(slot) ?? null
+    })
+    graphOnce(sampleReply())
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(nodeEl(P1)).not.toBeNull())
+    expect(searchBox().value).toBe('')
+    await act(async () => register())
+    expect(searchBox().value).toBe('p')
+    expect(chip()).toBeNull()
+    await reported({ selected: null, focus: null, query: 'p' })
+  })
+
+  it('a view changed before the shell answered is not overwritten, and is reported then', async () => {
+    channel.state.kept.set('slot-1', JSON.stringify({ selected: null, focus: null, query: 'old', showUnused: true, dimmedKinds: [] }))
+    let register: () => void = () => {}
+    channel.register.mockImplementationOnce(async (slot: string, instance: string) => {
+      await new Promise<void>(resolve => (register = resolve))
+      channel.state.registered.add(`${slot}:${instance}`)
+      return 'unused'
+    })
+    graphOnce(sampleReply())
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    fireEvent.change(searchBox(), { target: { value: 'typed' } })
+    await waitFor(() => expect(channel.report).toHaveBeenCalled())
+    await act(async () => register())
+    expect(searchBox().value).toBe('typed')
+    await reported({ query: 'typed' })
+  })
+
+  it('a request taken while the data loads goes on to the next viewer, and wins there over the kept view for its node', async () => {
+    graphOnce(sampleReply())
+    const first = await mounted()
+    fireEvent.click(document.querySelector('[data-kind-toggle="Hook"]')!)
+    select(P1)
+    await reported({ selected: P1, dimmedKinds: ['Hook'] })
+    first.unmount()
+
+    fake.busCommand.mockImplementation(() => new Promise(() => {}))
+    channel.state.queued.push({ target: { node: 'lib/CLAUDE.md', mode: 'select' }, search: null, fit: false })
+    const loading = render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(channel.state.pending?.takenBy).toBe(channel.register.mock.lastCall![1]))
+    await act(async () => {})
+    loading.unmount()
+    expect(channel.state.pending).not.toBeNull()
+
+    graphOnce(sampleReply())
+    const third = await mounted()
+    await waitFor(() => expect(nodeEl('lib/CLAUDE.md')?.dataset.selected).toBe('true'))
+    expect(nodeEl(P1)!.dataset.selected).toBe('false')
+    expect(pressed('[data-kind-toggle="Hook"]')).toBe('false')
+    await waitFor(() => expect(channel.state.pending).toBeNull())
+
+    // Applied once: what is selected after it stays selected in the viewer after that.
+    select(P1)
+    await reported({ selected: P1 })
+    third.unmount()
+    await mounted()
+    await waitFor(() => expect(nodeEl(P1)?.dataset.selected).toBe('true'))
+  })
+
+  it('a request that changes nothing in the view, or is dropped, is reported as done all the same', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    graphOnce(sampleReply())
+    await mounted()
+    channel.state.queued.push({ target: null, search: null, fit: true })
+    await act(async () => channel.state.requests.get('slot-1')!())
+    await waitFor(() => expect(channel.report).toHaveBeenLastCalledWith('slot-1', expect.any(String), expect.any(String), channel.state.requests_made))
+    expect(channel.state.pending).toBeNull()
+
+    channel.state.queued.push({ target: { node: 'lib/never.md', mode: 'select' }, search: null, fit: false })
+    await act(async () => channel.state.requests.get('slot-1')!())
+    const without = sampleReply()
+    without.nodes.push(node('lib/other.md', 'Instruction'))
+    graphOnce(without)
+    await act(async () => fake.emitLibraryChanged())
+    await waitFor(() => expect(channel.state.pending).toBeNull())
+  })
+})
+
 // ADR-0505: a key on a focused node resolves through the keymap's `referenceGraph` rows.
 describe('ReferenceGraphSlot — node keys through the keymap', () => {
   const wrapper = (id: string) => nodeEl(id)!.closest('.react-flow__node') as HTMLElement
@@ -521,6 +670,14 @@ describe('ReferenceGraphSlot — node keys through the keymap', () => {
     stale.remove()
   })
 
+  it('a key the user took off the nodes does nothing: the viewer answers none itself where the keymap runs', async () => {
+    userRows = { rev: 1, file: 'ok', bindings: [{ key: 'enter', area: 'referenceGraph', command: null }] }
+    await renderGraph()
+    fireEvent.keyDown(wrapper('lib/p1.preset.yaml'), { key: 'Enter' })
+    await act(async () => {})
+    expect(nodeEl('lib/p1.preset.yaml')!.dataset.selected).toBe('false')
+  })
+
   it('a user row rebinds: f on a node runs referenceGraph.focusNode', async () => {
     userRows = { rev: 1, file: 'ok', bindings: [{ key: 'f', area: 'referenceGraph', command: 'referenceGraph.focusNode' }] }
     await renderGraph()
@@ -598,22 +755,22 @@ describe('ReferenceGraphSlot — a node\'s "Go to location" (OD6 · Q8)', () => 
     expect(document.activeElement).toBe(document.querySelector('.rg-canvas'))
   })
 
-  it("an agent node shows its open preset slot; with none (and no tree-row command) the note line says so", async () => {
+  it("an agent node shows its open preset window or slot; with none (and no tree-row command) the note line says so", async () => {
     graphOnce(sampleReply())
     inSlot()
     await waitFor(() => expect(nodeEl('agent:alpha')).not.toBeNull())
     fireEvent.contextMenu(wrapper('agent:alpha'))
     fireEvent.click(goTo()!)
-    await waitFor(() => expect(screenCmd.focusLast).toHaveBeenCalledWith('alpha'))
-    expect((await screen.findByRole('status')).textContent).toContain('No preset slot is open for this agent.')
+    await waitFor(() => expect(screenCmd.agentPlace).toHaveBeenCalledWith('alpha'))
+    expect((await screen.findByRole('status')).textContent).toContain('No open place found for this agent.')
     expect(screenCmd.run).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByRole('status')).toBeNull()
 
-    screenCmd.focusLast.mockResolvedValue(true)
+    screenCmd.agentPlace.mockResolvedValue('window')
     fireEvent.contextMenu(wrapper('agent:beta'))
     fireEvent.click(goTo()!)
-    await waitFor(() => expect(screenCmd.focusLast).toHaveBeenCalledWith('beta'))
+    await waitFor(() => expect(screenCmd.agentPlace).toHaveBeenCalledWith('beta'))
     expect(screen.queryByRole('status')).toBeNull()
   })
 

@@ -6,7 +6,7 @@
 
 ## 1. The development flow is the spine
 
-The **definition** of the whole development flow is in `../../CLAUDE.md` 「개발 순서」 and the `/engram-implement` skill (PRD→TRD→review→coding→code review→QA→commit). **It is not rewritten here (SSoT).** This document is a *layer that puts documents on top of* that flow.
+The **definition** of the whole development flow is in `../../CLAUDE.md` 「개발 순서」 and the `/engram-implement` skill (PRD→TRD→review→coding→code review→QA→closing). **It is not rewritten here (SSoT).** This document is a *layer that puts documents on top of* that flow.
 
 ## 2. By stage — output documents · gates · records
 

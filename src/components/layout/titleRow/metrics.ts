@@ -1,4 +1,4 @@
-// TRD S26-window-chrome §7-6: the source of truth for title row size values (page px — the row grows with the window's zoom, ADR-0578). The shell receives them only through the minimum window width report (§7-7).
+// TRD S26-window-chrome §7-6: the source of truth for the size values of the full title row (page px — the row grows with the window's zoom, ADR-0578). The shell receives them only through the minimum window width report (§7-7). The compact row's own = `../../window/compactTitle.ts` (ADR-0599).
 
 import { minPanePx } from '../splitPreview'
 import { TAB_ADD_GAP, TAB_ADD_SIZE, TAB_MIN_ACTIVE_W, TAB_STRIP_INSET } from '../tabStrip/layout'
@@ -11,7 +11,7 @@ export const TAB_BAR_H = 34
 // ADR-0572, ADR-0303
 export const TOP_GAP = 6
 
-/** Height of the title row. */
+/** Height of the full title row. */
 export const TITLE_ROW_H = TOP_GAP + TAB_BAR_H
 
 // Empty draggable area minimum = Chromium `FrameGrabHandle::CalculatePreferredSize` — leaves a grabbable spot even when the tab strip is full; not replaced by the number badge.

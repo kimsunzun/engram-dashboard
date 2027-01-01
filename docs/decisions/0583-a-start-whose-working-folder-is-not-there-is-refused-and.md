@@ -1,6 +1,6 @@
 # ADR-0583: A start whose working folder is not there is refused, and every refused start keeps its reason
 
-- Status: Accepted (2026-12-29, basis: user in conversation 2026-12-29 「작업폴더가 없으면 시작하지 않는게 맞지 않음?」, and yes to showing the reason of a refused start in the same change; the mechanism is Claude's)
+- Status: Accepted (2026-12-29, basis: user in conversation 2026-12-29 「작업폴더가 없으면 시작하지 않는게 맞지 않음?」, and yes to showing the reason of a refused start in the same change; the mechanism is Claude's; that the ⊘ of a chat agent does not come back once it started well, decision 5, was confirmed by the user 2026-12-30)
 - Related: ADR-0353 (the check and the start use one folder) · ADR-0386 (the folder stat of `agent.setWorkspace`) · ADR-0387 (what blocks a launch) · tracking T-374 · Amends ADR-0348 (a missing cwd as a failure after the add) · Amends ADR-0582 (decision 1 and decision 2 for the refusal before it and for a launch from the bus) · Amends ADR-0172 (decision 4 for a changed working folder) · Amends ADR-0202 (a refusal that a later start disproves)
 
 ## Context

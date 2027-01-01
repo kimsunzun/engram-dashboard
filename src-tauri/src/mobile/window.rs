@@ -4,13 +4,15 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use crate::launch_block::{BlockView, BlockWindowHost, OpenBlockWindow, PortFuture};
 use crate::layout::apply::{MoveFailed, MoveStep, WindowPlace, ONE_WINDOW};
 use crate::layout::window_ctl::{
     Activation, Applied, HideOrigin, NoAnswer, OsWindowState, ShowAll, UnloadAll, WindowAction,
     WindowControl,
 };
 use crate::layout::{SpareClaim, WindowBounds, WindowHost, MAIN_WINDOW_LABEL};
+use crate::light_window::{
+    CloseAsk, LedgerStep, LightWindowHost, OpenLightWindow, PortFuture, TitleStep,
+};
 use crate::state::landing::{Landing, MonitorArea};
 use crate::state::restore::RestoreWindows;
 
@@ -129,26 +131,49 @@ impl WindowControl for PhoneWindow {
     }
 }
 
-/// The reasons of a blocked launch have a window of their own on a PC; here the page shows them (`super::invokes::show_launch_blocked`), so a command that asks for the
-/// window is refused.
-pub(super) struct NoBlockWindows;
+/// No small windows of their own either: what a PC shows in one, the page shows (`super::invokes::show_launch_blocked`), and a command that asks for the window is
+/// refused.
+pub(super) struct NoLightWindows;
 
-impl BlockWindowHost for NoBlockWindows {
+impl LightWindowHost for NoLightWindows {
     fn require_ui(&self) -> Result<(), String> {
         Err(ONE_WINDOW.to_owned())
     }
 
-    fn open(&self, _request: &OpenBlockWindow) -> Result<(), String> {
+    fn zoom_level(&self, _window: &str) -> i8 {
+        0
+    }
+
+    fn agent_name(&self, _agent: &str) -> Option<String> {
+        None
+    }
+
+    fn owner_state(&self, _owner: &str) -> Option<OsWindowState> {
+        None
+    }
+
+    fn raise_owner(&self, _owner: &str) -> Result<(), String> {
         Err(ONE_WINDOW.to_owned())
     }
 
-    fn raise<'a>(&'a self, _label: &'a str, _focus: bool) -> PortFuture<'a, bool> {
+    fn open(&self, _request: &OpenLightWindow) -> Result<(), String> {
+        Err(ONE_WINDOW.to_owned())
+    }
+
+    fn raise<'a>(
+        &'a self,
+        _label: &'a str,
+        _focus: bool,
+        _held: LedgerStep,
+    ) -> PortFuture<'a, bool> {
         Box::pin(async { false })
     }
 
-    fn close(&self, _label: &str) {}
+    fn retitle(&self, _label: &str, _named: TitleStep) {}
 
-    fn refresh(&self, _label: &str, _view: &BlockView) {}
+    fn ask_close(&self, _label: &str, _ask: CloseAsk) {}
+
+    fn destroy(&self, _label: &str, _leaves: LedgerStep) {}
 }
 
 pub(super) struct OneWindowRestore;
@@ -215,7 +240,7 @@ mod tests {
         assert_eq!(OneWindow.claim_spare(), None);
         assert!(OneWindow.is_open(MAIN_WINDOW_LABEL));
         assert!(!OneWindow.is_open("slot-popup-1"));
-        assert_eq!(NoBlockWindows.require_ui(), Err(ONE_WINDOW.to_owned()));
+        assert_eq!(NoLightWindows.require_ui(), Err(ONE_WINDOW.to_owned()));
         assert_eq!(
             OneWindowRestore.open_hidden("slot-popup-1", None, false, 0),
             Err(ONE_WINDOW.to_owned())

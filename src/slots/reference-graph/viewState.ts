@@ -42,6 +42,20 @@ export const INITIAL_VIEW: ViewState = {
   preSearchViewport: null,
 }
 
+/** The part of the view that goes on to the next viewer of the same slot: not where the canvas stands, which that viewer fits anew. */
+type KeptView = Pick<ViewState, 'selected' | 'focus' | 'query' | 'showUnused'> & { dimmedKinds: ToggleKind[] }
+
+/** What the shell keeps of `state` for the slot (`report` in showChannel.ts). Only [`fromKept`] of the same app run reads it. */
+export function keptText({ selected, focus, query, showUnused, dimmedKinds }: ViewState): string {
+  return JSON.stringify({ selected, focus, query, showUnused, dimmedKinds: [...dimmedKinds] } satisfies KeptView)
+}
+
+/** The view a new viewer starts from. Nodes the graph no longer has are for `pruneHidden`. */
+export function fromKept(text: string): ViewState {
+  const { dimmedKinds, ...kept } = JSON.parse(text) as KeptView
+  return { ...INITIAL_VIEW, ...kept, dimmedKinds: new Set(dimmedKinds) }
+}
+
 export type ViewAction =
   | { type: 'click'; id: string }
   | { type: 'paneClick' }
@@ -59,6 +73,7 @@ export type ViewAction =
   | { type: 'graphChanged'; selected: string | null; focus: string | null }
   /** The selection or focus went hidden (see `pruneHidden`). */
   | { type: 'prune'; selected: string | null; focus: string | null }
+  | { type: 'restore'; view: ViewState }
 
 export function viewReducer(state: ViewState, action: ViewAction): ViewState {
   switch (action.type) {
@@ -90,6 +105,8 @@ export function viewReducer(state: ViewState, action: ViewAction): ViewState {
       return { ...state, selected: action.selected, focus: action.focus, preSearchViewport: null }
     case 'prune':
       return { ...state, selected: action.selected, focus: action.focus }
+    case 'restore':
+      return action.view
   }
 }
 
@@ -141,7 +158,7 @@ export interface ShowPlan {
 
 /**
  * What a `referenceGraph.show` request does to the view: `null` when its node is not in `g` (the caller holds it for the next
- * graph). The target is revealed first — out of a focus chain it is not in (for `select`; `focus` replaces the chain), and the
+ * graph). A selection or focus that is gone or hidden in `g` is cleared first: a restored view may name one. The target is revealed first — out of a focus chain it is not in (for `select`; `focus` replaces the chain), and the
  * Unused toggle on when it is an unused item hidden by it; dimming (type filters, search) is not hiding and is left alone.
  * `viewport` = the viewport now (kept as the pre-search viewport, as a typed search does).
  */
@@ -153,6 +170,8 @@ export function planShow(g: GraphIndex, state: ViewState, steps: readonly ShowSt
     actions.push(action)
     next = viewReducer(next, action)
   }
+  const pruned = pruneHidden(g, state)
+  if (pruned !== state) act({ type: 'prune', selected: pruned.selected, focus: pruned.focus })
   const visible = (s: ViewState) => {
     const ids = new Set<string>()
     for (const [id, v] of deriveVisuals(g, s).nodes) if (!v.hidden) ids.add(id)

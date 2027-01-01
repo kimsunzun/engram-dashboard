@@ -6,15 +6,14 @@
 
 import { invoke } from '@tauri-apps/api/core'
 
-import type { BlockAnchor } from '../../src-tauri/bindings/BlockAnchor'
 import type { ShowBlockedAnswer } from '../../src-tauri/bindings/ShowBlockedAnswer'
-import { windowZoom } from '../components/layout/dock/windowFrame'
 import { showBlockedLaunch } from '../device/blockedLaunch'
 import { isPhone } from '../device/phone'
 import { useAgentStore } from '../store/agentStore'
-import { BusCommandError } from './agentClient'
+import { invokeRefusal } from './invokeRefusal'
+import { inWindowPx, type BlockAnchor } from './windowAnchor'
 
-export type { BlockAnchor, ShowBlockedAnswer }
+export type { ShowBlockedAnswer }
 
 /**
  * Asks the shell to show `agentId`'s block window (an agent id, not a name) beside `anchor` — the agent tree row's
@@ -23,16 +22,13 @@ export type { BlockAnchor, ShowBlockedAnswer }
  */
 export async function showLaunchBlocked(agentId: string, anchor: BlockAnchor | null): Promise<ShowBlockedAnswer> {
   const { daemon } = useAgentStore.getState()
-  const zoom = windowZoom()
-  const inWindow = anchor && { x: anchor.x * zoom, y: anchor.y * zoom, w: anchor.w * zoom, h: anchor.h * zoom }
   try {
-    const answer = await invoke<ShowBlockedAnswer>('show_launch_blocked', { agentId, anchor: inWindow })
+    const answer = await invoke<ShowBlockedAnswer>('show_launch_blocked', { agentId, anchor: inWindowPx(anchor) })
     // ADR-0554: the agent of a PC the phone has left meanwhile is none of the next one's.
     const samePc = useAgentStore.getState().daemon === daemon
     if (isPhone() && samePc && answer.shown === 'Opened') showBlockedLaunch(agentId, answer.reasons)
     return answer
   } catch (e) {
-    if (e !== null && typeof e === 'object' && 'code' in e) throw new BusCommandError(e as Record<string, unknown>)
-    throw e instanceof Error ? e : new Error(`show_launch_blocked: ${String(e)}`)
+    throw invokeRefusal('show_launch_blocked', e)
   }
 }

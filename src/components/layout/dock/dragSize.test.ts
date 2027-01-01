@@ -84,5 +84,12 @@ describe('grab — where the cursor lands in the new window', () => {
   it('popout with only one tab = the pressed point · if maximized it counts with W1 of the restored window width', () => {
     expect(dragGrab({ ...G, single: true })).toEqual({ x: 150, y: 14 })
     expect(dragGrab({ ...G, single: true, maximized: true })).toEqual({ x: 4 + TAB_STANDARD_W / 2, y: 14 })
+    // A title is as wide there as here.
+    expect(dragGrab({ ...G, single: true, maximized: true, compact: true })).toEqual({ x: 4 + 50, y: 14 })
+  })
+
+  // ADR-0599: 32 px high, the full row 40.
+  it('into a window whose row is compact the point keeps its share of the row\'s height', () => {
+    expect(dragGrab({ ...G, pressed: { x: 150, y: 35 }, toCompact: true })).toEqual({ x: 4 + TAB_STANDARD_W / 2, y: 28 })
   })
 })

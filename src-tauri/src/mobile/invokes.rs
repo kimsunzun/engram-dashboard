@@ -5,22 +5,29 @@
 
 use std::sync::Arc;
 
+use engram_dashboard_command::CommandError;
 use tauri::{AppHandle, State, Window};
+use uuid::Uuid;
 
 use crate::commands::daemon_link::DaemonStatusDto;
 use crate::commands::layout::{RouterSubs, TauriEvents};
+use crate::commands::library_view::TauriViewEvents;
+use crate::commands::reference_graph::{deadline_for, open_refusal, tell_viewer};
 use crate::commands::tab_drop::TauriDropShell;
 use crate::daemon_client::DaemonClient;
 use crate::launch_block::{asked_agent, LaunchBlocks, ShowBlockedAnswer, ShowBlockedRefusal};
 use crate::layout::labels::PopupCounter;
+use crate::layout::reference_graph::{GraphShowRequest, GraphShown};
+use crate::layout::window_ctl::WindowControl;
 use crate::layout::zoom::WindowZoom;
 use crate::layout::{apply, LayoutState, UiMetrics};
 use crate::output_router::OutputRouter;
 use crate::tab_drop::wire::{TabDrop, TabDropReply};
 use crate::tab_drop::{self, DropBook, DropPorts};
+use crate::view_commands::ViewCommandBridge;
 use crate::window_facts::{WindowFrame, WindowRoleReply};
 
-use super::answers::{ask_the_pc, status_of, FRAME, NO_POINTER, ROLE};
+use super::answers::{ask_the_pc, presets_refused, status_of, FRAME, NO_POINTER, ROLE};
 use super::link::PhoneLink;
 use super::starts::{PageShows, Starts};
 use super::window::OneWindow;
@@ -55,6 +62,71 @@ pub(crate) async fn show_launch_blocked(
         .await
         .map(ShowBlockedAnswer::from)
         .map_err(ShowBlockedRefusal::from)
+}
+
+// ── An agent's presets ───────────────────────────────────────────────────────────────────────
+
+/// The PC's `show_agent_presets` without a window of its own: one more preset area, in the first empty one of the visible tab. The PC's `anchor` is not read.
+// ADR-0591
+#[tauri::command]
+pub(crate) async fn show_agent_presets(
+    app: AppHandle,
+    layout: State<'_, LayoutState>,
+    router: State<'_, Arc<OutputRouter>>,
+    client: State<'_, Arc<DaemonClient>>,
+    control: State<'_, Arc<dyn WindowControl>>,
+    agent: Uuid,
+) -> Result<(), CommandError> {
+    apply::open_agent_presets(
+        &layout,
+        &RouterSubs {
+            router: &router,
+            client: &client,
+        },
+        &TauriEvents { app: &app },
+        &TauriViewEvents::new(app.clone()),
+        &OneWindow,
+        control.as_ref(),
+        agent.to_string(),
+        None,
+        u64::try_from(engram_dashboard_base::time::now_epoch_ms()).unwrap_or(0),
+    )
+    .map(|_| ())
+    .map_err(presets_refused)
+}
+
+// ── The reference graph ──────────────────────────────────────────────────────────────────────
+
+/// The PC's `reference_graph_show` without a window of its own, for a person too: the graph slot there is, else a new one in the first empty area of the
+/// visible tab. The PC's `human` is not read.
+// ADR-0591
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reference_graph_show(
+    app: AppHandle,
+    window: Window,
+    layout: State<'_, LayoutState>,
+    router: State<'_, Arc<OutputRouter>>,
+    client: State<'_, Arc<DaemonClient>>,
+    bridge: State<'_, Arc<ViewCommandBridge>>,
+    request_id: Option<String>,
+    request: GraphShowRequest,
+) -> Result<GraphShown, CommandError> {
+    let deadline = deadline_for(&bridge, window.label(), request_id.as_deref())
+        .map_err(|e| CommandError::internal(e.to_string()))?;
+    let shown = apply::show_in_graph_slot(
+        &layout,
+        &RouterSubs {
+            router: &router,
+            client: &client,
+        },
+        &TauriEvents { app: &app },
+        request,
+        deadline,
+    )
+    .map_err(open_refusal)?;
+    tell_viewer(&app, &shown);
+    Ok(shown)
 }
 
 // ── What the page measures ───────────────────────────────────────────────────────────────────

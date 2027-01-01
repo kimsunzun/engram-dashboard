@@ -6,7 +6,7 @@
 
 import { invoke } from '@tauri-apps/api/core'
 
-import { BusCommandError } from './agentClient'
+import { invokeRefusal } from './invokeRefusal'
 
 /** A list column the library sorts by; `null` in a write = the default order (folders first, then name). */
 export type LibrarySortColumn = 'kind' | 'name' | 'location'
@@ -45,20 +45,12 @@ export interface LibraryScreenCommands {
   'libraryView.reveal': { args: { number?: number; path: string; preset?: true }; ok: { number: number } }
   /**
    * `agent` = an agent id — the shell takes no agent name on this path (no daemon resolves it). `ReferenceGraph` = bring the graph
-   * viewer forward (`showInReferenceGraph`), `slot_id` given = exactly that viewer (ADR-0503 d8). Answer `slot_id` = the area shown,
+   * slot forward (`showInReferenceGraph` on a phone), `slot_id` given = exactly that viewer (ADR-0503 d8). Answer `slot_id` = the area shown,
    * null when none was found.
    */
   'slot.focusLast': {
     args: { kind: 'AgentPresets'; agent: string } | { kind: 'ReferenceGraph'; slot_id?: string }
     ok: { found: boolean; slot_id?: string | null }
-  }
-  /**
-   * One more agent preset slot for `agent` (an agent id, as `slot.focusLast`) in the first empty area of main's visible tab — the
-   * agent tree's "Presets…". Refused `CONFLICT` when no area is empty or no UI is open.
-   */
-  'agentPresets.open': {
-    args: { agent: string }
-    ok: { window: string; window_id: string; view_id: string; slot_id: string; pending: boolean; layout: unknown }
   }
   /** Folds (`collapsed` = true) or opens one agent preset area — one set shared by every agent preset slot. */
   'agentPresets.setCollapse': {
@@ -69,7 +61,7 @@ export interface LibraryScreenCommands {
 
 /**
  * Shows the agent preset slot of `agentId` (an agent id, not a name) focused or touched last, in any window — the agent links of
- * the library screens. Resolves whether one was open (`false` = none; nothing changed).
+ * a phone (`commands/agentLinks.ts`). Resolves whether one was open (`false` = none; nothing changed).
  */
 export async function focusLast(agentId: string): Promise<boolean> {
   return (await runLibraryScreenCommand('slot.focusLast', { kind: 'AgentPresets', agent: agentId })).found
@@ -83,7 +75,6 @@ export async function runLibraryScreenCommand<N extends keyof LibraryScreenComma
   try {
     return await invoke<LibraryScreenCommands[N]['ok']>('library_screen_command', { name, args })
   } catch (e) {
-    if (e !== null && typeof e === 'object' && 'code' in e) throw new BusCommandError(e as Record<string, unknown>)
-    throw e instanceof Error ? e : new Error(`library_screen_command ${name}: ${String(e)}`)
+    throw invokeRefusal(`library_screen_command ${name}`, e)
   }
 }

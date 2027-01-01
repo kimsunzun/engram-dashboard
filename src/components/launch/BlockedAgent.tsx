@@ -4,19 +4,15 @@
 //   error when one fails: a slow or absent daemon never leaves only a heading or the reads of an earlier request.
 // ADR-0497
 
-import { useEffect, useLayoutEffect, useState, type RefObject } from 'react'
+import { useEffect, useState, type RefObject } from 'react'
 
 import type { BlockView } from '../../../src-tauri/bindings/BlockView'
 import type { ProblemRow } from '../../api/busTypes'
 import { blockReasonText } from '../../lib/launchText'
 import { useAgentLaunchBlocks, useAgentPresetsView, type DatedQuery } from '../../slots/library/libraryQueries'
-import { useLibraryTriggers } from '../../slots/library/useLibraryTriggers'
 import PresetEditor from '../preset/PresetEditor'
 import { PROBLEM_LIST_MAX_HEIGHT } from '../preset/ProblemList'
-
-// The editor's problem list cuts a line at the window's width, and in this narrow place that hides the reason, which stands last.
-/** Lets the lines of `ProblemList` below it wrap (its `p` / `button` under `data-problem-list`). */
-export const WHOLE_REASONS = '[&_[data-problem-list]_:is(p,button)]:whitespace-normal [&_[data-problem-list]_:is(p,button)]:wrap-anywhere'
+import { useWindowEditor } from '../preset/useWindowEditor'
 
 /** A row `blockReasonText` can read — the daemon's rows are outside data; anything else shows as the unknown-code line. */
 function rowOf(value: unknown): ProblemRow {
@@ -44,15 +40,7 @@ export function BlockedAgent({
   /** `PresetEditorProps.onShownElsewhere` — a phone's dialog lies over what was shown; the PC's window stays open beside it. */
   onShownElsewhere?: () => void
 }) {
-  // The editor's root takes the focus when nothing in the window holds it — the page's root only stands in until the editor shows.
-  //   A layout effect, so it runs before `useLibraryTriggers` registers its focus-entry trigger (a passive effect) — this first
-  //   focus is no person's focus entry and re-reads nothing.
-  useLayoutEffect(() => {
-    const active = document.activeElement
-    if (active === null || active === document.body || active === rootRef.current)
-      rootRef.current?.querySelector<HTMLElement>('[data-agent-target]')?.focus()
-  }, [rootRef])
-  useLibraryTriggers(rootRef)
+  useWindowEditor(rootRef)
   const answered = useAnsweredSince(agentId, since)
   return (
     <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -95,7 +83,7 @@ function useAnsweredSince(agentId: string, since: number): boolean {
 export function ShellReasons({ reasons }: { reasons: BlockView['reasons'] }) {
   if (reasons.length === 0) return null
   return (
-    // The problem list's cap: past it the lines scroll, so the editor below keeps its room in the fixed-size window.
+    // The problem list's cap: past it the lines scroll, so the editor below keeps its room.
     <ul
       data-launch-blocked-reasons=""
       style={{ margin: 0, paddingLeft: 18, flexShrink: 0, maxHeight: PROBLEM_LIST_MAX_HEIGHT, overflowY: 'auto' }}
