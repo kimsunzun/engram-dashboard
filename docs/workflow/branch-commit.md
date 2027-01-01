@@ -30,7 +30,12 @@ An ordinary push runs only the gates and the frontend checks. The full suite run
 
 1. Merge origin/master into the branch if it is not in there. Push.
 2. `node scripts/integrate.mjs start` — starts the full run of the branch and prints its run id. It can wait a little over two minutes for the push run first.
-   - **Do not wait for the run.** Go on with the next ordered work on another branch, or commit here without pushing — a push to this branch cancels the run. `merge` touches no working tree, so call it from wherever you are when the run has passed.
+   - **Do not wait for the run.** Right after `start`, leave this in the background; its end is the report (rc 0 = passed, 1 = failed, 2 = still not known after 30 minutes):
+     ```bash
+     i=0; while node scripts/integrate.mjs status <run id>; rc=$?; [ $rc -eq 2 ] && [ $i -lt 60 ]; do i=$((i+1)); sleep 30; done; echo "rc=$rc"
+     ```
+   - Meanwhile go on with the next ordered work on another branch — in another worktree while qa is using this one. On this branch push nothing that CI looks at: it cancels the run, and `merge` refuses files changed after the tested commit.
+   - **Merge when the run has passed and the task's qa has passed** — the script checks only the run. `merge` touches no working tree, so call it from wherever you are.
 3. `node scripts/integrate.mjs status <run id>` — exit 0 = passed · 1 = failed · 2 = still running, or it cannot tell (an API error is never a verdict).
 4. `node scripts/integrate.mjs merge <branch> --run <run id> --message <file>` — merges and pushes master. With `--dry-run` it stops before master moves. If it was interrupted or cannot tell, run the same command again.
 

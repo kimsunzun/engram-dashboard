@@ -42,7 +42,7 @@ Main finds the row for each changed file. If several rows match, use the bigger 
 
 ## Changed part = local, everything = CI
 
-- qa measures the working tree. For the task's last qa main commits and pushes first and starts the full CI run at the same time; an earlier qa needs no commit or push.
+- qa measures the working tree. For the task's last qa main commits and pushes first and starts the full CI run at the same time; an earlier qa needs no commit or push. Nobody else changes this working tree while qa runs, main included.
 - At start, qa writes the tree it measured as a fingerprint and puts it in the report — the tree id made by adding only the payload's changed-file list onto a copy of the index, plus HEAD (the real index is not touched). Only the list is added, so untracked folders unrelated to the change do not mix in. Write the list to `$QA_TMP/changed.txt` first, one path per line — given as arguments, a list of about a thousand files fails with `Argument list too long`. Make it with `git -c core.quotePath=false diff --no-renames --name-only <baseline>` and `git -c core.quotePath=false ls-files --others --exclude-standard`, minus what is not part of the change. By default git hides the old path of a rename, so a deleted file stays in the tree, and quotes a non-ASCII path (`"\355\225…"`), which matches no file — the command stops on such a line. Paths that exist in neither the working tree nor the index (the old path of a staged rename) are filtered out by `ls-files`:
   ```bash
   ( set -o pipefail; ! grep -n '^"' "$QA_TMP/changed.txt" && cp "$(git rev-parse --git-path index)" "$QA_TMP/fp.idx" &&
@@ -144,12 +144,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 
 | Lane | Paths |
 |---|---|
-| claude | `plugins/builtin-agent-harnesses/plugin.toml` · `plugins/builtin-agent-harnesses/src/claude/**` · `plugins/builtin-agent-harnesses/src/*.rs` · `crates/engram-dashboard-agent/src/backend/mod.rs` · `crates/engram-dashboard-agent/src/mechanisms/working_report.rs` · `crates/engram-dashboard-agent/src/usage/**` · `crates/engram-dashboard-daemon/src/control/**` · `crates/engram-dashboard-messaging/src/**` · `crates/engram-dashboard-daemon/tests/control_send.rs` · `crates/engram-dashboard-daemon/tests/launch_kits_live.rs` · `crates/engram-dashboard-plugin-host/tests/usage_probe_smoke.rs` · `crates/engram-dashboard-platform/src/shell.rs` · `crates/engram-dashboard-asset-library/src/**` · `defaults/**` · `crates/engram-dashboard-daemon/src/lib.rs` |
+| claude | `plugins/builtin-agent-harnesses/plugin.toml` · `plugins/builtin-agent-harnesses/src/claude/**` · `plugins/builtin-agent-harnesses/src/*.rs` · `crates/engram-dashboard-agent/src/backend/mod.rs` · `crates/engram-dashboard-agent/src/mechanisms/working_report.rs` · `crates/engram-dashboard-agent/src/usage/**` · `crates/engram-dashboard-daemon/src/control/**` · `crates/engram-dashboard-daemon/src/messaging_host.rs` · `crates/engram-dashboard-daemon/src/messaging_host/**` · `crates/engram-dashboard-daemon/src/harnesses.rs` · `crates/engram-dashboard-daemon/src/runtime_wiring.rs` · `crates/engram-dashboard-daemon/src/account_gate.rs` · `crates/engram-dashboard-daemon/src/file_hooks.rs` · `crates/engram-dashboard-messaging/src/**` · `crates/engram-dashboard-daemon/tests/control_send.rs` · `crates/engram-dashboard-daemon/tests/launch_kits_live.rs` · `crates/engram-dashboard-plugin-host/tests/usage_probe_smoke.rs` · `crates/engram-dashboard-platform/src/shell.rs` · `crates/engram-dashboard-asset-library/src/**` · `defaults/**` · `crates/engram-dashboard-daemon/src/lib.rs` |
 | codex | `plugins/builtin-agent-harnesses/plugin.toml` · `plugins/builtin-agent-harnesses/src/codex/**` · `plugins/builtin-agent-harnesses/src/*.rs` · `crates/engram-dashboard-agent/src/backend/mod.rs` · `crates/engram-dashboard-agent/src/mechanisms/working_report.rs` · `crates/engram-dashboard-agent/src/usage/**` · `crates/engram-dashboard-plugin-host/tests/usage_probe_smoke.rs` · `crates/engram-dashboard-daemon/tests/launch_kits_live.rs` · `crates/engram-dashboard-platform/src/shell.rs` · `crates/engram-dashboard-asset-library/src/**` · `defaults/**` · `crates/engram-dashboard-daemon/src/lib.rs` |
 
 claude lane — the name on the first line = the CI `--skip` list entries that are not `#[ignore]` (if the list changes, fix it here too):
 
 ```bash
+node scripts/build-plugins.mjs
 cargo test -p engram-dashboard-daemon --test control_send -- --test-threads=4 --exact c2_live_mid_turn_send_parks_and_delivers_after_turn_end control_send_delivery_observation_records_bytes_and_correlated_ids control_send_relays_wrapped_line_to_json_agent control_send_revoked_sender_still_delivers_observation mcp_send_message_tool_happy_and_error
 cargo test -p engram-dashboard-plugin-host --test usage_probe_smoke -- --ignored --test-threads=1 claude_
 cargo test -p engram-dashboard-daemon --test launch_kits_live -- --ignored --test-threads=1 --nocapture claude_
@@ -158,6 +159,7 @@ cargo test -p engram-dashboard-daemon --test launch_kits_live -- --ignored --tes
 codex lane:
 
 ```bash
+node scripts/build-plugins.mjs
 cargo test -p engram-dashboard-plugin-host --test usage_probe_smoke -- --ignored --test-threads=1 codex_
 cargo test -p engram-dashboard-daemon --test launch_kits_live -- --ignored --test-threads=1 --nocapture codex_
 ```
@@ -271,7 +273,7 @@ git -c core.safecrlf=false diff HEAD --binary | git -C "$QA_TMP/wt" apply --allo
 git ls-files -o --exclude-standard -z | xargs -0 -r cp --parents -t "$QA_TMP/wt" && echo COPY_OK )
 ```
 
-- The copy = HEAD with the working tree's changes (tracked-file diff · non-ignored untracked files) laid on it — qa runs before commit. Call with `--root "$QA_TMP/wt"`, and `--file` is a path relative to the copy.
+- The copy = HEAD with the working tree's changes (tracked-file diff · non-ignored untracked files) laid on it. Call with `--root "$QA_TMP/wt"`, and `--file` is a path relative to the copy.
 - `qa-mutate.json` crosses over as committed at HEAD. If this change edited that file, the script rejects — report as the flow says.
 - `--allow-empty` lets an empty diff through when there are no tracked-file changes (only untracked additions · rerun after commit) — without it, it dies with exit code 128.
 - If `COPY_OK` is not printed, stop the mutation check and report — do not measure with a copy missing the change.
@@ -308,9 +310,10 @@ WT="$(cygpath -w "$(git rev-parse --show-toplevel)")" powershell -NoProfile -Com
 
 Use only the exe paths the build printed — do not compute paths in the shell (the split run does not receive shell environment variables, so the output folder may differ).
 
-Debug (default) — client = `scripts/build-client-shell.mjs` (one stdout line = exe path), daemon + CLI = one hand-typed command line (there is no build-only script · the same single call as `scripts/rebuild-run-debug.bat`):
+Debug (default) — client = `scripts/build-client-shell.mjs` (one stdout line = exe path), daemon + CLI = one hand-typed command line (there is no build-only script · the same single call as `scripts/rebuild-run-debug.bat`). The plugin modules come first — they are not in git, and an old one is used without a word:
 
 ```bash
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Command "node scripts/build-plugins.mjs" -WorkDir "<worktree root>" -LogFile "$QA_TMP/plugins.log"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Command "node scripts/build-client-shell.mjs" -WorkDir "<worktree root>" -LogFile "$QA_TMP/client.log"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Command "cargo build -p engram-dashboard-daemon -p engram-dashboard-cli --message-format=json-render-diagnostics" -WorkDir "<worktree root>" -LogFile "$QA_TMP/daemon-build.log"
 CLIENT_EXE="$(grep -B1 '^__EXIT=0' "$QA_TMP/client.log" | head -1 | tr -d '\r')"; echo "$CLIENT_EXE"
