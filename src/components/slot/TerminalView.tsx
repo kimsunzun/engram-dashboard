@@ -149,8 +149,9 @@ export default function TerminalView({
   //   When one side cannot change, neither does; the next event that lifts the obstacle runs the step again. Only a terminal whose program is gone is fitted alone: no console is left to redraw.
   // ★Two exceptions★. The `fit()` at mount: nothing is drawn yet, so no line can be lost, and without facts from an older daemon it is what sizes the terminal. And the size that goes
   //   out before a start (`startAtSlotSize`): there is no console yet, and xterm takes the size with the replay of the new one. The step after that replay then has nothing to say: ★the
-  //   size the program was started at is not sent again★, because a console that is told a size while its shell starts can lose the prompt (ADR-0603). Once the slot was hidden
-  //   it is sent: another slot may have given the program its own meanwhile.
+  //   size the program was started at is not sent again★, because a console that is told a size while its shell starts can lose the prompt (ADR-0603). It is sent when the replay
+  //   shows a console of another size (somebody else started the program or gave it a size, or this one was lost), and once the slot was hidden: no replay tells of a size that
+  //   came meanwhile.
   // Every guard is read when the bytes of before are parsed, not when the step is asked for: until then the slot can be hidden, cut off, or show another program.
   // Only the newest step runs, so a size goes out once, and a step of before a replay never runs in the middle of it: the end of every replay asks for a new one.
   // While the 50 ms timer runs the size has not rested; the timer asks for the step.
@@ -171,10 +172,12 @@ export default function TerminalView({
       const programGone = goneRef.current
       const now = phaseRef.current
       if (now === null || now === 'buffering' || (now === 'detached' && !programGone)) return
+      // After a replay this is the console's size, before the fit takes it away.
+      const { cols, rows } = terminal
       fitAddon.fit()
       if (programGone) return
-      const started = startSizeRef.current
-      if (started !== null && started.cols === terminal.cols && started.rows === terminal.rows) return
+      const has = (size: Size | null) => size !== null && size.cols === terminal.cols && size.rows === terminal.rows
+      if (has(startSizeRef.current) && has({ cols, rows })) return
       startSizeRef.current = null
       // Rejection sink — resize is fire-and-forget (Resize has no request_id): a program that ended just before refuses it, and its slot stays mounted (ADR-0148).
       void agentClient.resizePty(of, terminal.cols, terminal.rows).catch(() => {})
@@ -261,7 +264,7 @@ export default function TerminalView({
       return !handleKeydown(e) && !(e.isComposing && e.shiftKey)
     })
     // ADR-0056: the WebGL renderer is not attached at mount — it moved to the visibility-linked effect (keep-alive hidden tabs keep their Terminal instance, but WebGL seats (browser hard cap 16) go only to visible slots).
-    // ADR-0564: the one exception to `changeSize`. Nothing is drawn yet, so no line can be lost; without facts from an older daemon this is what sizes the terminal its replay is drawn in.
+    // ADR-0564: one of the two exceptions of `changeSize`. Nothing is drawn yet, so no line can be lost; without facts from an older daemon this is what sizes the terminal its replay is drawn in.
     fitAddon?.fit()
     terminalRef.current = term
     fitAddonRef.current = fitAddon

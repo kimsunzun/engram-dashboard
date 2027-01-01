@@ -79,6 +79,8 @@ class FakeTransport implements Transport {
   sizes: unknown[] = []
   /** The next size does not get out. */
   losesSize = false
+  /** The next size is on its way until this settles. */
+  sizeUnderWay: Promise<void> | null = null
   /** The names of both, in the order they went out. */
   order: string[] = []
   readonly connectionBand = null
@@ -95,15 +97,19 @@ class FakeTransport implements Transport {
     this.msgCb = cb
     return () => {}
   }
-  send(payload: unknown): void {
+  send(payload: unknown): void | Promise<void> {
     const command = payload as Record<string, Record<string, unknown>>
     if (command.Resize !== undefined && this.losesSize) {
       this.losesSize = false
       throw new Error('not sent')
     }
     this.order.push(...Object.keys(command))
-    if (command.Resize !== undefined) this.sizes.push([command.Resize.cols, command.Resize.rows])
-    else this.sent.push(command)
+    if (command.Resize === undefined) {
+      this.sent.push(command)
+      return
+    }
+    this.sizes.push([command.Resize.cols, command.Resize.rows])
+    if (this.sizeUnderWay !== null) return this.sizeUnderWay
   }
   ensureReady(): Promise<void> {
     return this._state === 'connected' ? Promise.resolve() : Promise.reject(new Error('daemon down'))
@@ -135,8 +141,8 @@ class FakeTransport implements Transport {
   output(epoch: number, seq: number, text: string): void {
     act(() => this.msgCb!({ kind: 'output', tag: 0, agentId: ID, epoch, seq, bytes: new TextEncoder().encode(text) }))
   }
-  /** The whole output of incarnation `epoch` as the answer to the last replay asked for. */
-  replay(epoch: number, text: string): void {
+  /** The whole output of incarnation `epoch` as the answer to the last replay asked for, drawn on a console of `size` if that is told. */
+  replay(epoch: number, text: string, size: { cols: number; rows: number } | null = null): void {
     this.output(epoch, 0, text)
     act(() =>
       this.msgCb!({
@@ -148,7 +154,7 @@ class FakeTransport implements Transport {
         failed: false,
         continuesConversation: false,
         replayFrom: 0,
-        pty: null,
+        pty: size === null ? null : { ...size, conpty: true },
         ptySizes: [],
       }),
     )
@@ -426,7 +432,7 @@ describe('one that waits for its first start', () => {
 
     t.list({ type: 'Running', epoch: 8 }, slot)
     await act(async () => {})
-    t.replay(8, 'PS C:> ')
+    t.replay(8, 'PS C:> ', slot)
     await drawn()
     // The browser tells every observed box once on its own.
     await resizeSlot(40, 25)
@@ -435,6 +441,29 @@ describe('one that waits for its first start', () => {
     await resizeSlot(60, 25)
     await resizeSlot(40, 25)
     expect(t.sizes).toEqual([[40, 25], [60, 25], [40, 25]])
+  })
+
+  it('the start waits until the size is out', async () => {
+    let out = () => {}
+    t.sizeUnderWay = new Promise(resolve => { out = resolve })
+    t.list({ type: 'Stored' })
+    await mount()
+    await wait(SLOT_SIZE_WAIT_MS)
+    expect(t.order).toEqual(['Resize'])
+    out()
+    await act(async () => {})
+    expect(t.order).toEqual(['Resize', 'StartTerminal'])
+  })
+
+  it('its size is sent after all when the console has another one: somebody else started it', async () => {
+    Object.assign(slot, { cols: 40, rows: 25 })
+    t.list({ type: 'Stored' })
+    await mount()
+    t.list({ type: 'Running', epoch: 8 })
+    await act(async () => {})
+    t.replay(8, 'PS C:> ', { cols: 120, rows: 30 })
+    await drawn()
+    expect(t.sizes).toEqual([[40, 25], [40, 25]])
   })
 
   it('a slot that is shown again tells its size again: another one may have given the program its own', async () => {
