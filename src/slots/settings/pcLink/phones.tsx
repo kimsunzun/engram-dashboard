@@ -11,7 +11,7 @@ import { t } from '../../../i18n'
 import { useBlocked } from './pageBlock'
 import type { PcDialogRequest } from './PcDialogs'
 import { Outside } from './peerUi'
-import { PHONE_REMOVAL, RemovableRows, RemovalNotice, type RemovalLine, type RowRemoval } from './removal'
+import { PHONE_REMOVAL, RemovableRows, RemovalNotice, type RowRemoval } from './removal'
 import { Disconnected, EmptyRow, StateDot, useLostFocus } from './rowParts'
 
 export function PhonesSection({
@@ -29,7 +29,7 @@ export function PhonesSection({
   /** It was switched off for this run only. */
   accessNotSaved: boolean
 }) {
-  const [line, setLine] = useState<RemovalLine | undefined>(undefined)
+  const [notSaved, setNotSaved] = useState(false)
   const blocked = useBlocked()
   const phones = state.phones ?? []
   return (
@@ -44,15 +44,13 @@ export function PhonesSection({
               {t('phones.accessNotSaved')}
             </div>
           )}
-          <div data-testid="phones-line">
-            <RemovalNotice what={PHONE_REMOVAL} line={line} forget={() => setLine(undefined)} />
-          </div>
+          <div data-testid="phones-line">{notSaved && <RemovalNotice what={PHONE_REMOVAL} />}</div>
         </>
       }
     >
       {access}
       {phones.length === 0 && <EmptyRow>{t('phones.none')}</EmptyRow>}
-      <RemovableRows what={PHONE_REMOVAL} entries={phones} page={page} showLine={setLine}>
+      <RemovableRows what={PHONE_REMOVAL} entries={phones} page={page} onNotSaved={setNotSaved}>
         {(phone, removal) => (
           <PhoneRow key={phone.id} phone={phone} onRename={() => openDialog({ kind: 'renamePhone', id: phone.id })} removal={removal} />
         )}

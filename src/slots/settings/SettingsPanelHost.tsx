@@ -6,7 +6,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 
 import { WaitScope, WaitScopeProvider } from '../../components/ui/daemonWait'
-import { register } from './leaveCheck'
+import { leaveWaitsFor, register } from './leaveCheck'
 
 /** A settings control as a leave sees it. */
 export interface LeaveControl {
@@ -31,7 +31,7 @@ export function useLeaveControl(control: LeaveControl): void {
 
 /** One panel: mount a new one (`key`) for another panel, so the leave of the old one ends with it. */
 export function SettingsPanelHost({ slotId, children }: { slotId: string; children: ReactNode }) {
-  const [scope] = useState(() => new WaitScope())
+  const [scope] = useState(() => new WaitScope(leaveWaitsFor))
   const [controls] = useState(() => new Set<LeaveControl>())
   useEffect(
     () =>

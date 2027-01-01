@@ -15,6 +15,7 @@ vi.mock('../../../api/clientFactory', () => ({ agentClient: client }))
 
 import { BusCommandError, CommandDeadlineError } from '../../../api/agentClient'
 import { SHOW_AFTER_MS, WaitScope, WaitScopeProvider } from '../../../components/ui/daemonWait'
+import { raised } from '../../../components/ui/testing/notices'
 import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { t } from '../../../i18n'
 import { usePeerStore } from '../../../store/peerStore'
@@ -274,12 +275,12 @@ describe('waiting for the new PC', () => {
     expect(seam.closed).toBe(1)
   })
 
-  it('a refused redial shows the reason and stays at no response', async () => {
+  it('a refused redial is said there and stays at no response', async () => {
     daemon.answers['peer.redial'] = refusal('NOT_FOUND', 'no trusted PC has the ID')
     await connecting()
     await noResponse()
     await click(screen.getByTestId('pc-add-retry'))
-    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedRedial')} ${t('pcLink.refusalNotListed')}`)
+    expect(screen.getByRole('status').textContent).toBe(t('ui.commandFailed'))
     expect(screen.getByTestId('pc-add-retry')).toBeTruthy()
   })
 
@@ -329,13 +330,13 @@ describe('[Cancel adding] while connecting', () => {
 
   it.each([
     ['removed but not saved', () => ({ id: PC_ID, name: 'office', saved: false, message: 'm' }), 'pcLink.removeNotSaved'],
-    ['CONFLICT (another entry is listed)', refusal('CONFLICT'), 'pcLink.staysListed'],
-    ['NOT_FOUND (removed elsewhere)', refusal('NOT_FOUND'), 'pcLink.alreadyRemoved'],
+    ['CONFLICT (another entry is listed)', refusal('CONFLICT'), 'ui.commandFailed'],
+    ['NOT_FOUND (removed elsewhere)', refusal('NOT_FOUND'), 'ui.commandFailed'],
   ] as const)('%s keeps the dialog with its line and only [Close]', async (_name, answer, key) => {
     daemon.answers['peer.remove'] = answer
     await connecting()
     await click(screen.getByTestId('pc-add-cancel'))
-    expect(screen.getByTestId('pc-add-outcome').textContent).toBe(t(key))
+    expect(screen.getByRole('dialog').textContent).toContain(t(key))
     expect(seam.closed).toBe(0)
     expect(screen.queryByTestId('pc-add-retry')).toBeNull()
     expect(screen.queryByTestId('pc-add-cancel')).toBeNull()
@@ -347,12 +348,12 @@ describe('[Cancel adding] while connecting', () => {
     expect(seam.closed).toBe(1)
   })
 
-  it('any other refusal says the cancel did not happen, with the action and the cause, and offers [Close]', async () => {
+  it('a refused cancel is logged once under its operation, and its words are not shown', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     daemon.answers['peer.remove'] = refusal('INTERNAL', 'could not save the list')
     await connecting()
     await click(screen.getByTestId('pc-add-cancel'))
-    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedAddCancel')} ${t('pcLink.refusalTryAgain')} could not save the list`)
+    expect(screen.getByRole('status').textContent).toBe(t('ui.commandFailed'))
     expect(screen.getByTestId('pc-add-close')).toBeTruthy()
     // ADR-0519: logged once, by the wait that ran it, under the operation's tag.
     expect(warn.mock.calls.filter(call => String(call[0]).includes('refused'))).toEqual([['[addCancel] refused:', JSON.stringify('INTERNAL: could not save the list')]])
@@ -440,11 +441,11 @@ describe("the daemon's refusals", () => {
     },
   )
 
-  it('a refusal shows its text in the dialog and the fields stay editable', async () => {
+  it('a refusal is said in the dialog and the fields stay editable', async () => {
     daemon.answers['peer.add'] = refusal('INVALID_ARGUMENT', 'name: too long')
     await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
     await click(screen.getByTestId('pc-add-submit'))
-    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedAdd')} ${t('pcLink.refusalCheckValue')} name: too long`)
+    expect(screen.getByRole('status').textContent).toBe(t('ui.commandFailed'))
     expect((screen.getByTestId('pc-add-name') as HTMLInputElement).readOnly).toBe(false)
     expect(seam.closed).toBe(0)
   })
@@ -455,7 +456,7 @@ describe("the daemon's refusals", () => {
     }
     await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
     await click(screen.getByTestId('pc-add-submit'))
-    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedAdd')} ${t('pcLink.refusalLinkOff')}`)
+    expect(screen.getByRole('status').textContent).toBe(t('pcLink.refusalLinkOff'))
   })
 
   it('after a refusal the focus is on the ID field and the next press of [Add] sends again', async () => {
@@ -602,11 +603,11 @@ describe('waiting for the daemon (settings-ui rule 6)', () => {
     expect(screen.getByTestId('pc-add-connecting')).toBeTruthy()
   })
 
-  it('no answer to [Add]: the may-or-may-not line, the fields kept and editable, [Add] and [Close] on again — nothing read', async () => {
+  it('no answer to [Add]: the line says so, the fields kept and editable, [Add] and [Close] on again — nothing read', async () => {
     daemon.answers['peer.add'] = noAnswer('peer.add')
     await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
     await click(screen.getByTestId('pc-add-submit'))
-    expect(screen.getByRole('status').textContent).toBe(t('pcLink.noAnswerChange'))
+    expect(screen.getByRole('status').textContent).toBe(t('ui.commandNoAnswer'))
     expect(idField().value).toBe(groupId(PC_ID))
     expect((screen.getByTestId('pc-add-name') as HTMLInputElement).readOnly).toBe(false)
     expect(sent('peer.list')).toEqual([])
@@ -625,12 +626,12 @@ describe('waiting for the daemon (settings-ui rule 6)', () => {
     await advance(SHOW_AFTER_MS)
     expect(screen.getByTestId('pc-add-retry').textContent).toBe(t('pcLink.retrying'))
     await act(async () => redial.resolve(noAnswer('peer.redial')()))
-    expect(screen.getByRole('status').textContent).toBe(t('pcLink.noAnswerChange'))
+    expect(screen.getByRole('status').textContent).toBe(t('ui.commandNoAnswer'))
     expect(isOff(screen.getByTestId('pc-add-retry'))).toBe(false)
     expect(isOff(screen.getByTestId('pc-add-close'))).toBe(false)
   })
 
-  it('no answer to [Cancel adding]: "Cancelling…" meanwhile with [Close] on, then the line with [Cancel adding] and [Close] on again; a repeat that finds it gone says so', async () => {
+  it('no answer to [Cancel adding]: "Cancelling…" meanwhile with [Close] on, then the line with [Cancel adding] and [Close] on again; a repeat that finds it gone is refused', async () => {
     const remove = later<unknown>()
     daemon.answers['peer.remove'] = () => remove.promise
     await connecting()
@@ -639,7 +640,7 @@ describe('waiting for the daemon (settings-ui rule 6)', () => {
     await advance(SHOW_AFTER_MS)
     expect(screen.getByTestId('pc-add-cancel').textContent).toBe(t('pcLink.cancelling'))
     await act(async () => remove.resolve(noAnswer('peer.remove')()))
-    expect(screen.getByRole('status').textContent).toBe(t('pcLink.noAnswerChange'))
+    expect(screen.getByRole('status').textContent).toBe(t('ui.commandNoAnswer'))
     expect(isOff(screen.getByTestId('pc-add-cancel'))).toBe(false)
     expect(isOff(screen.getByTestId('pc-add-close'))).toBe(false)
     daemon.answers['peer.remove'] = refusal('NOT_FOUND')
@@ -648,7 +649,7 @@ describe('waiting for the daemon (settings-ui rule 6)', () => {
       { id: PC_ID, entry: 'e1' },
       { id: PC_ID, entry: 'e1' },
     ])
-    expect(screen.getByTestId('pc-add-outcome').textContent).toBe(t('pcLink.alreadyRemoved'))
+    expect(screen.getByRole('status').textContent).toBe(t('ui.commandFailed'))
   })
 })
 
@@ -731,7 +732,7 @@ describe('the submitted ID (A5)', () => {
     daemon.answers['peer.add'] = noAnswer
     await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
     await click(screen.getByTestId('pc-add-submit'))
-    expect(screen.getByRole('status').textContent).toBe(t('pcLink.noAnswerChange'))
+    expect(screen.getByRole('status').textContent).toBe(t('ui.commandNoAnswer'))
     push(state({ pcs: [pc('offline')] }))
     expect(screen.getByTestId('pc-add-connecting')).toBeTruthy()
     expect(screen.queryByRole('status')).toBeNull()
@@ -789,6 +790,23 @@ describe('the submitted ID (A5)', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     await act(async () => repeat.resolve(Promise.reject(new BusCommandError({ code: 'CONFLICT', message: 'already trusted' }))))
     warn.mockRestore()
+    // The list shows the PC: the repeat's refusal is nobody's failure.
+    expect(raised()).toEqual([])
+  })
+
+  it.each([
+    ['[Add]', 'peer.add', 'pc-add-submit', async () => open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })],
+    ['[Cancel adding]', 'peer.remove', 'pc-add-cancel', async () => connecting()],
+  ])('a refusal of %s that comes after [Close] is said in the popup', async (_name, command, button, start) => {
+    await start()
+    const answer = later<unknown>()
+    daemon.answers[command] = () => answer.promise
+    await click(screen.getByTestId(button))
+    await click(screen.getByTestId('pc-add-close'))
+    expect(seam.closed).toBe(1)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await act(async () => answer.resolve(Promise.reject(new BusCommandError({ code: 'INTERNAL', message: 'x' }))))
+    expect(raised()).toEqual([t('ui.commandFailed')])
   })
 })
 

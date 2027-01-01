@@ -226,11 +226,13 @@ describe('a send that does not land', () => {
   })
 
   it('also when the state held it before the refusal came', async () => {
-    const { sender, answers, push } = control()
+    const { sender, answers, runs, push } = control()
     sender.set({ on: true })
     push({ on: true, url: '' })
     await answers[0].fail(refused())
     expect([sender.shown('on'), sender.problem]).toEqual([true, null])
+    // It has what was asked: no failure to tell anyone.
+    await expect(runs[0]).resolves.toBe('ok')
   })
 
   it('a refused on right after an off landed is a problem, though the state before both still says on', async () => {

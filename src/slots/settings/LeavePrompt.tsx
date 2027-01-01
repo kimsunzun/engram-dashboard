@@ -3,8 +3,8 @@
 // ★It first waits for the runs open in the panels being left★ ("Saving changes…", only [Cancel]). All landed and no typed value left over → the
 //   action runs, nothing is asked.
 // ★It asks only over what did not land★, in Chrome's words for a page with unsent input: "Changes you made may not be saved", [Cancel] with the
-//   focus · [Leave]. [Leave] lets the action run — a refused value goes with its panel. It shows the first failure (panel order, then
-//   admission order) and makes the layout tab holding that panel active.
+//   focus · [Leave]. [Leave] lets the action run — a refused value goes with its panel. It says what came of the first run that did not land (panel order,
+//   then admission order) in one of the app's two sentences — the popup does not (`leaveWaitsFor`) — and makes the layout tab holding that panel active.
 // ★What it shows now is its question★ (`questionKey`, ADR-0547): the question comes in place of the wait, so its first second is held — a press
 //   meant for [Cancel] of the wait must not answer it unread.
 // ★On close the focus returns to the leave control★ — or the text field — that held it when the leave was asked.
@@ -14,7 +14,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 import { Button } from '../../components/ui/Button'
-import type { RunResult } from '../../components/ui/daemonWait'
+import { FAILURE_WORDS } from '../../components/ui/daemonWait'
 import { Dialog } from '../../components/ui/Dialog'
 import { Spinner } from '../../components/ui/Spinner'
 import { useDialogReturn } from '../../components/ui/useDialogReturn'
@@ -22,7 +22,6 @@ import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { tabSlotIds, useViewStore } from '../../store/viewStore'
 import { askedLeave, registrationOf, subscribeLeave, type AskedLeave } from './leaveCheck'
-import { RunLine } from './pcLink/peerUi'
 
 /** Draws the leave `confirmLeave` is asking in this window, if any. `label` = this window's label. */
 export default function LeavePrompt({ label }: { label: string }) {
@@ -34,8 +33,8 @@ export default function LeavePrompt({ label }: { label: string }) {
 
 type Phase =
   | { kind: 'waiting' }
-  /** `failures` = the runs that did not land, kept as data and worded at render ([`RunLine`], ADR-0373). */
-  | { kind: 'ask'; failures: RunResult[] }
+  /** `failures` = how the runs ended that did not land, worded at render (ADR-0373). */
+  | { kind: 'ask'; failures: (keyof typeof FAILURE_WORDS)[] }
 
 /** Makes the layout tab of window `label` holding `slotId` the active one, with every slot of it shown — a settings slot never fills its tab (ADR-0574). */
 function showTabOf(label: string, slotId: string): void {
@@ -73,18 +72,18 @@ function Prompt({ leave, label }: { leave: AskedLeave; label: string }) {
   useEffect(() => {
     if (phase.kind !== 'waiting') return
     let current = true
-    const runs = leave.entries.flatMap(entry => entry.runs.map(run => run.then(result => ({ slotId: entry.slotId, result }))))
+    const runs = leave.entries.flatMap(entry => entry.runs.map(run => run.then(outcome => ({ slotId: entry.slotId, outcome }))))
     // The runs resolve, never reject (`WaitScope`): the leave is decided only after every one has settled.
     void Promise.all(runs).then(settled => {
       if (!current || askedLeave() !== leave) return
-      const failures = settled.filter(run => run.result.outcome !== 'ok')
+      const failures = settled.flatMap(({ slotId, outcome }) => (outcome === 'ok' ? [] : [{ slotId, outcome }]))
       const dirty = leave.entries.find(entry => entry.reg.hasPendingEdits())
       const at = failures[0]?.slotId ?? dirty?.slotId
       if (at === undefined) {
         leave.settle(true)
         return
       }
-      setPhase({ kind: 'ask', failures: failures.map(run => run.result) })
+      setPhase({ kind: 'ask', failures: failures.map(run => run.outcome) })
       showTabOf(label, at)
     })
     return () => {
@@ -130,9 +129,7 @@ function Prompt({ leave, label }: { leave: AskedLeave; label: string }) {
           <p>{t('pcLink.leaveBody')}</p>
           {phase.failures.length > 0 && (
             <div role="alert" data-testid="leave-prompt-error">
-              <p>
-                <RunLine result={phase.failures[0]} />
-              </p>
+              <p>{t(FAILURE_WORDS[phase.failures[0]])}</p>
               {phase.failures.length > 1 && <p>{t('pcLink.andMore', { count: String(phase.failures.length - 1) })}</p>}
             </div>
           )}

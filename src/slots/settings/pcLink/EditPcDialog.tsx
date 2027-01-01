@@ -30,7 +30,7 @@ import { SendButton } from '../../../components/ui/SendButton'
 import { t } from '../../../i18n'
 import { usePeerStore } from '../../../store/peerStore'
 import { pcNameError } from './pcName'
-import { DialogLine, groupId, Outside, peerCall, refusedAt, Sentence, warningAbout, type Notice } from './peerUi'
+import { DialogLine, groupId, Outside, peerCall, refusedAt, Sentence, warningAbout } from './peerUi'
 import { PcState } from './rowParts'
 import { useDialogSubmit } from './useDialogSubmit'
 
@@ -131,10 +131,9 @@ export function EditPcDialog({ id, state, onClose }: { id: string; state: PeerSt
   const refused = refusedAt(save.notice)
   const refusedName = refused?.field === 'name' ? refused.words : null
   const refusedAddress = refused?.field === 'address' ? refused.words : null
-  // ADR-0519: what an address refused after the rename does not say by itself is that the name was saved.
+  // ADR-0519: what the address field does not say by itself is that the name was saved.
   const renamed = save.notice?.kind === 'failed' && save.notice.refusal.tag === 'setAddressAfterRename'
-  const line: Notice | undefined =
-    refusedName === null && refusedAddress === null ? save.notice : renamed ? { kind: 'line', key: 'pcLink.refusedSetAddressAfterRename' } : undefined
+  const line = (refusedName === null && refusedAddress === null) || renamed ? save.notice : undefined
 
   return (
     <Dialog

@@ -32,6 +32,7 @@ import { en } from '../../../i18n/en'
 import { ko } from '../../../i18n/ko'
 import { installLanguageApplier } from '../../../i18n/languageSetting'
 import { __resetDefaultKeybindingsForTest } from '../../../keymap/rows'
+import { forgetNotices, raised } from '../../../components/ui/testing/notices'
 import { pressButton } from '../../../components/ui/testing/pressButton'
 import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
 import LeavePrompt from '../LeavePrompt'
@@ -57,6 +58,7 @@ beforeAll(async () => {
   installLanguageApplier()
 })
 afterEach(() => {
+  forgetNotices()
   cleanup()
   act(() => setLanguage('en'))
 })
@@ -112,7 +114,7 @@ describe('GeneralTab', () => {
     expect(screen.queryByRole('menu')).not.toBeNull()
   })
 
-  it('a leave of the panel waits for the language being written, and says why it was refused in the words of the row', async () => {
+  it('a leave of the panel waits for the language being written, and says that it was refused', async () => {
     act(() => ipc.handler!({ rev: ++rev, items: [{ key: 'ui.language', value: 'en' }] }))
     render(
       <SettingsPanelHost slotId="s1">
@@ -126,15 +128,15 @@ describe('GeneralTab', () => {
     expect(registrationOf('s1')!.inFlight()).toHaveLength(1)
     await act(async () => void confirmLeave(['s1']))
     await act(async () => refuse('disk full'))
-    const line = en.settings.setFailed.replace('{error}', 'disk full')
-    expect(screen.getByTestId('leave-prompt-error').textContent).toBe(line)
-    expect(screen.getByTestId('settings-language').textContent).toContain(line)
+    expect(screen.getByTestId('leave-prompt-error').textContent).toBe(en.ui.commandFailed)
+    // The prompt says it, so the popup does not.
+    expect(raised()).toEqual([])
     expect(registrationOf('s1')!.inFlight()).toEqual([])
     act(() => askedLeave()!.settle(false))
   })
 
   // ADR-0519: logged under the name of this setting.
-  it('a refused write shows why in the row, is logged once and the language in use stays; the line goes once that language is in use', async () => {
+  it('a refused write is said in the popup, is logged once and the language in use stays', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       act(() => ipc.handler!({ rev: ++rev, items: [{ key: 'ui.language', value: 'en' }] }))
@@ -143,11 +145,10 @@ describe('GeneralTab', () => {
         throw 'could not write the settings file: disk full'
       })
       await choose(new Intl.DisplayNames(['ko'], { type: 'language' }).of('ko')!)
-      expect(screen.getByRole('alert').textContent).toBe(en.settings.setFailed.replace('{error}', 'could not write the settings file: disk full'))
+      expect(raised()).toEqual([en.ui.commandFailed])
+      expect(screen.queryByRole('alert')).toBeNull()
       expect(select().textContent).toBe('English')
       expect(warn.mock.calls).toEqual([['[language] refused:', JSON.stringify('could not write the settings file: disk full')]])
-      act(() => ipc.handler!({ rev: ++rev, items: [{ key: 'ui.language', value: 'ko' }] }))
-      expect(screen.queryByRole('alert')).toBeNull()
     } finally {
       warn.mockRestore()
     }
@@ -184,7 +185,7 @@ describe('GeneralTab: the default zoom', () => {
     expect(zoom().textContent).toBe('83%')
   })
 
-  it('a refused change shows why at its own row and keeps the zoom in use', async () => {
+  it('a refused change is said in the popup and keeps the zoom in use', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       at('100')
@@ -193,8 +194,7 @@ describe('GeneralTab: the default zoom', () => {
         throw 'disk full'
       })
       await chooseZoom('144%')
-      expect(screen.getByTestId('settings-default-zoom-error').textContent).toBe(en.settings.setFailed.replace('{error}', 'disk full'))
-      expect(screen.queryByTestId('settings-language-error')).toBeNull()
+      expect(raised()).toEqual([en.ui.commandFailed])
       expect(zoom().textContent).toBe('100%')
     } finally {
       warn.mockRestore()

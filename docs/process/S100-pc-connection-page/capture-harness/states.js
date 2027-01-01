@@ -123,7 +123,8 @@ const emit = (event, payload) => { for (const [eid, l] of listeners) if (l.event
 const unhandled = []
 const push = next => { peer = next; emit('peer-state-updated', peer) }
 // The daemon gone and back, as the shell tells every window; while it is gone the last state pushed is all the page has.
-const connection = up => emit('daemon-connection-state', { state: up ? 'connected' : 'down', band: up ? null : { kind: 'not_connected', refused: false }, cause: null })
+let status = { state: 'connected', band: null, cause: null }
+const connection = up => { status = up ? { state: 'connected', band: null, cause: null } : { state: 'down', band: { kind: 'not_connected', refused: false }, cause: null }; emit('daemon-connection-state', status) }
 const reply = (request_id, outcome) => ({ CommandReply: { reply: { request_id, outcome }, socket_epoch: 1 } })
 function bus({ name, request_id, args }) {
   if (name === 'peer.list') return reply(request_id, { Ok: peer })
@@ -132,6 +133,7 @@ function bus({ name, request_id, args }) {
     return reply(request_id, { Ok: { outcome: 'applied', request: null, message: 'applied', entry: '1' } })
   }
   const refuse = (code, reason) => reply(request_id, { Err: { code, message: 'the daemon says no', args: reason } })
+  if (name === 'peer.setNetwork' && window.__shots.silent) return reply(request_id, { Err: { code: 'TIMEOUT', message: 'no answer in time' } })
   if (name === 'peer.setNetwork') { const f = ['port', 'address_lookup', 'relay'].find(k => k in args); return refuse('INVALID_ARGUMENT', { reason: 'bad_value', field: f }) }
   if (name === 'peer.edit' && args.address) return refuse('INVALID_ARGUMENT', { reason: 'bad_value', field: 'address' })
   if (name === 'peer.edit') return refuse('INVALID_ARGUMENT', { reason: 'name_taken', kind: 'pc' })
@@ -149,7 +151,8 @@ const COMMANDS = {
   get_usage_snapshot: () => { throw 'shots: no usage' },
   'plugin:event|listen': a => { const id = ++n; listeners.set(id, { event: a.event, handler: a.handler }); return id },
   'plugin:event|unlisten': a => void listeners.delete(a.eventId),
-  daemon_connection_state: () => ({ state: 'connected', band: null, cause: null }),
+  daemon_connection_state: () => status,
+  daemon_ensure: () => { if (status.state !== 'connected') throw 'shots: not connected' },
   forward_daemon_command: ({ cmd }) => {
     if (cmd.Command) return bus(cmd.Command.envelope)
     if (cmd.ListAgents) return { AgentList: { request_id: cmd.ListAgents.request_id, agents } }

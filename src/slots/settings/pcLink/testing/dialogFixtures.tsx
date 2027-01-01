@@ -6,6 +6,7 @@ import { useRef, useState, type ReactElement } from 'react'
 import { vi, type Mock } from 'vitest'
 
 import type { PeerState } from '../../../../../crates/engram-dashboard-protocol/bindings/PeerState'
+import { forgetNotices } from '../../../../components/ui/testing/notices'
 import { usePeerStore } from '../../../../store/peerStore'
 import { PcDialogHost, type PcDialogRequest } from '../PcDialogs'
 import { HOLD_MS } from '../peerUi'
@@ -61,6 +62,7 @@ export const daemon = {
   install(peerCommand: PeerCommand) {
     daemon.listed = state()
     daemon.answers = {}
+    forgetNotices()
     usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false, drops: 0, unreached: false })
     peerCommand.mockImplementation(async (name: string, args: Record<string, unknown>) => {
       if (name === 'peer.list') return daemon.listed

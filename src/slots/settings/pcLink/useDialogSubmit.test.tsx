@@ -8,7 +8,9 @@ import { CommandDeadlineError } from '../../../api/agentClient'
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
 import { Dialog } from '../../../components/ui/Dialog'
 import { SendButton } from '../../../components/ui/SendButton'
+import { forgetNotices, raised } from '../../../components/ui/testing/notices'
 import { answerBack } from '../../../device/backLayers'
+import { en } from '../../../i18n/en'
 import { NoticeLine } from './peerUi'
 import { advance, click, isOff } from './testing/dialogFixtures'
 import { useDialogSubmit, type DialogSubmitOptions } from './useDialogSubmit'
@@ -43,6 +45,7 @@ const settle = (how: () => void) => act(async () => how())
 
 beforeEach(() => {
   vi.useFakeTimers()
+  forgetNotices()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   vi.spyOn(console, 'info').mockImplementation(() => {})
 })
@@ -79,13 +82,14 @@ describe('useDialogSubmit', () => {
   })
 
   it.each([
-    ['a refusal', new Error('disk full'), 'disk full'],
-    ['no answer in time', new CommandDeadlineError('x', 1), 'Engram did not answer in time.'],
-  ])('%s keeps it open with its line, the button and Esc on again; a changed field takes the line away', async (_what, error, text) => {
+    ['a refusal', new Error('disk full'), en.ui.commandFailed],
+    ['no answer in time', new CommandDeadlineError('x', 1), en.ui.commandNoAnswer],
+  ])('%s keeps it open with the app\'s sentence and no popup, the button and Esc on again; a changed field takes the line away', async (_what, error, text) => {
     render(<Form />)
     await click(screen.getByTestId('send'))
     await settle(() => answer.reject(error))
-    expect(line()).toContain(text)
+    expect(line()).toBe(text)
+    expect(raised()).toEqual([])
     expect(isOff(screen.getByTestId('send'))).toBe(false)
     expect(onClose).not.toHaveBeenCalled()
     await click(screen.getByTestId('edit'))
@@ -119,7 +123,7 @@ describe('useDialogSubmit', () => {
     await click(screen.getByTestId('send'))
     await settle(() => answer.reject(new Error('disk full')))
     expect(onRefused).toHaveBeenCalledTimes(1)
-    expect(line()).toContain('disk full')
+    expect(line()).toBe(en.ui.commandFailed)
     expect(isOff(screen.getByTestId('send'))).toBe(true)
     await settle(() => done())
     expect(isOff(screen.getByTestId('send'))).toBe(false)
@@ -141,5 +145,18 @@ describe('useDialogSubmit', () => {
     await settle(() => first.resolve())
     expect(screen.queryByTestId('form')).not.toBeNull()
     expect(seen[seen.length - 1]).toBe('second')
+  })
+
+  it.each([
+    ['is said in the popup', false, [en.ui.commandFailed]],
+    ['is nobody\'s failure once the list shows what was sent', true, []],
+  ])('a refusal that comes after the dialog was left %s', async (_what, shown, words) => {
+    const landed = { current: false }
+    const { unmount } = render(<Form landed={landed} />)
+    await click(screen.getByTestId('send'))
+    landed.current = shown
+    unmount()
+    await settle(() => answer.reject(new Error('disk full')))
+    expect(raised()).toEqual(words)
   })
 })

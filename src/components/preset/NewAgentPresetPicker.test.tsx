@@ -21,7 +21,9 @@ import { clearLibraryQueriesForTest } from '../../slots/library/libraryQueries'
 import { askedLeave, confirmLeave, registrationOf } from '../../slots/settings/leaveCheck'
 import LeavePrompt from '../../slots/settings/LeavePrompt'
 import { SettingsPanelHost } from '../../slots/settings/SettingsPanelHost'
+import { en } from '../../i18n/en'
 import { SHOW_AFTER_MS } from '../ui/daemonWait'
+import { raised } from '../ui/testing/notices'
 import { BUILT_IN_DEFAULT } from './agentTarget'
 import NewAgentPresetPicker, { PICKER_RESULT_CAP } from './NewAgentPresetPicker'
 import { SEARCH_DELAY_MS, SEARCH_ROW_HEIGHT, type SearchRow } from './SearchList'
@@ -178,7 +180,7 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     expect(button().textContent).toContain('None')
   })
 
-  it('a leave of the settings panel around it waits for the write, and has the line for one with no answer', async () => {
+  it('a leave of the settings panel around it waits for the write; no answer is said in its row and not in the popup', async () => {
     let lose = (_why: Error) => {}
     setAnswer = () => new Promise((_resolve, reject) => (lose = reject))
     render(
@@ -194,10 +196,12 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     expect(open).toHaveLength(1)
     lose(new OutcomeUnknownError('no answer'))
     await advance()
-    expect(await open[0]).toEqual({ outcome: 'noAnswer', label: 'pcLink.noAnswerSwitch' })
+    expect(await open[0]).toBe('noAnswer')
+    expect(screen.getByTestId('settings-new-agent-preset').textContent).toContain(en.pcLink.noAnswerSwitch)
+    expect(raised()).toEqual([])
   })
 
-  it('a leave during a write that is refused says why in the words of the row', async () => {
+  it('a leave during a write that is refused says so; the row says why', async () => {
     let refuse = (_why: Error) => {}
     setAnswer = () => new Promise((_resolve, reject) => (refuse = reject))
     render(
@@ -213,7 +217,7 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     refuse(new BusCommandError({ code: 'NOT_FOUND', message: 'no such preset', args: { code: 'not-found' } }))
     await advance()
     const line = 'Not changed: the preset is no longer there (moved, renamed or deleted)'
-    expect(screen.getByTestId('leave-prompt-error').textContent).toBe(line)
+    expect(screen.getByTestId('leave-prompt-error').textContent).toBe(en.ui.commandFailed)
     expect(screen.getByTestId('settings-new-agent-preset').textContent).toContain(line)
     act(() => askedLeave()!.settle(false))
   })

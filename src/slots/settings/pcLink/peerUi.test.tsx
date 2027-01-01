@@ -1,8 +1,8 @@
 // peerUi — the PC link's safety pieces measured on their own, apart from the screens that use them (the PC connection tab, its dialogs and the
 // approval popup): the two-step button (`ConfirmButton`), the question drawn from the daemon's fields
 // (`RequestBody`), the answers that name its asking, and which notice a new ID gets — by the operation the daemon's answer names
-// (`id_change`), not by the button pressed or the state (`noticeOf`, `NoticeLine`); and a refusal's line by its tagged operation, code
-// and reason (`peerCall`, `refusalLine` — ADR-0519).
+// (`id_change`), not by the button pressed or the state (`noticeOf`, `NoticeLine`); and what a refusal says by its reason instead of the app's
+// sentence (`reasonWords` — ADR-0607).
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,15 +19,14 @@ import {
   fieldNotSaved,
   HOLD_MS,
   NoticeLine,
-  ProblemText,
+  problemWords,
+  reasonWords,
   RequestBody,
   RequestButtons,
   RequestTitle,
   groupId,
   noticeOf,
   peerCall,
-  refusalLine,
-  RunLine,
   type PeerOp,
 } from './peerUi'
 
@@ -259,182 +258,82 @@ describe('settings that had changed since the request', () => {
   })
 })
 
-describe('a refusal line (ADR-0519)', () => {
-  // ADR-0600 decision 4
-  it.each([
-    ['link_off', { code: 'CONFLICT', args: { reason: 'link_off' } }, `${en.pcLink.refusedRedial} ${en.pcLink.refusalLinkOff}`],
-    ['link_down', { code: 'CONFLICT', args: { reason: 'link_down' } }, `${en.pcLink.refusedRedial} ${en.pcLink.refusalLinkDown}`],
-    ['no such entry', { code: 'NOT_FOUND' }, `${en.pcLink.refusedRedial} ${en.pcLink.refusalNotListed}`],
-    ['asked again', { code: 'CONFLICT', args: { reason: 'reasked', reask: 'asked' } }, en.pcLink.reaskedAsked],
-    ['asked again in a way this build does not know', { code: 'CONFLICT', args: { reason: 'reasked', reask: 'later' } }, `${en.pcLink.refusedRedial} the daemon's words`],
-    ['a refusal without a reason', { code: 'CONFLICT' }, `${en.pcLink.refusedRedial} the daemon's words`],
-  ])('%s: the daemon\'s words follow only where the page\'s do not say it all', (_name, refusal, text) => {
-    render(<NoticeLine notice={{ kind: 'failed', refusal: { ...refusal, detail: "the daemon's words", tag: 'redial' } }} />)
-    expect(screen.getByRole('status').textContent).toBe(text)
-  })
+// ADR-0607 decisions 4 · 6
+describe('what a refusal says', () => {
+  const inDialog = (refusal: { code?: string; args?: Record<string, unknown>; tag?: PeerOp }) => {
+    render(<NoticeLine notice={{ kind: 'failed', refusal: { ...refusal, detail: 'daemon words' } }} />)
+    return screen.getByRole('status').textContent
+  }
 
-  it.each([
-    ['add', 'pcLink.refusedAdd'],
-    ['redial', 'pcLink.refusedRedial'],
-    ['addCancel', 'pcLink.refusedAddCancel'],
-    ['rename', 'pcLink.refusedRename'],
-    ['setAddress', 'pcLink.refusedSetAddress'],
-    ['setAddressAfterRename', 'pcLink.refusedSetAddressAfterRename'],
-    ['remove', 'pcLink.refusedRemove'],
-    ['networkSwitch', 'pcLink.refusedSetting'],
-    ['lanName', 'pcLink.refusedSetting'],
-    ['methods', 'pcLink.refusedSetting'],
-    ['answer', 'pcLink.refusedAnswer'],
-    ['ignore', 'pcLink.refusedIgnore'],
-    ['newKey', 'pcLink.refusedNewKey'],
-  ] as const)('the head of a refused %s says which action did not happen', (op, head) => {
-    expect(refusalLine({ code: 'INTERNAL', detail: 'x', tag: op })).toStrictEqual({ head, action: 'pcLink.refusalTryAgain' })
-  })
-
-  it.each([
-    ['no tag', undefined],
-    ['an unknown tag', 'reboot'],
-    ['an inherited property name', 'toString'],
-  ])('a refusal with %s has the generic head and keeps the code\'s action', (_name, tag) => {
-    expect(refusalLine({ code: 'INTERNAL', detail: 'x', ...(tag === undefined ? {} : { tag }) })).toStrictEqual({
-      head: 'pcLink.refusedOther',
-      action: 'pcLink.refusalTryAgain',
-    })
-  })
-
-  it.each(['CONFLICT', 'NOT_FOUND', 'INVALID_ARGUMENT', 'INTERNAL'])(
-    'an approval used up whose apply failed (%s) replaces the head and has no action',
-    code => {
-      expect(refusalLine({ code, args: { reason: 'applied_failed' }, detail: 'x', tag: 'answer' })).toStrictEqual({
-        head: 'pcLink.refusedAppliedFailed',
-      })
-    },
-  )
-
-  it.each([
-    ['asked', 'pcLink.reaskedAsked'],
-    ['pending', 'pcLink.reaskedPending'],
-    ['not_asked', 'pcLink.reaskedNotAsked'],
-  ] as const)('a re-asked request (%s) replaces the head and has no action', (reask, head) => {
-    expect(refusalLine({ code: 'CONFLICT', args: { reason: 'reasked', reask, request: 'r2' }, detail: 'x', tag: 'answer' })).toStrictEqual({ head })
-  })
-
-  it('an answer to a question that changed replaces the head, has no action and shows no cause', () => {
-    const refusal = { code: 'CONFLICT', args: { reason: 'question_changed' }, detail: 'another asking', tag: 'answer' }
-    expect(refusalLine(refusal)).toStrictEqual({ head: 'pcLink.questionChanged' })
-    render(<NoticeLine notice={{ kind: 'failed', refusal }} />)
-    expect(screen.getByRole('status').textContent).toBe(en.pcLink.questionChanged)
-  })
-
-  it.each([
-    [true, 'switchHeldBack'],
-    [false, 'switchNotConfirmed'],
-  ] as const)('the switch held back names the field; refused %s', (wrong, key) => {
-    const { code, args } = fieldNotSaved('relay', wrong)
-    render(<ProblemText problem={{ fields: ['enabled'], refusal: { code, args: args!, detail: 'x' } }} noAnswer="pcLink.noAnswerSwitch" />)
-    expect(document.body.textContent).toBe(en.pcLink[key].replace('{field}', en.pcLink.methodRelay))
-  })
-
-  // The Name is not under Connection methods, where the other lines send the person.
-  it.each([
-    [true, 'switchNameHeldBack'],
-    [false, 'switchNameNotConfirmed'],
-  ] as const)('the switch held back by the Name names it under This PC; refused %s', (wrong, key) => {
-    const { code, args } = fieldNotSaved('lan_name', wrong)
-    render(<ProblemText problem={{ fields: ['enabled'], refusal: { code, args: args!, detail: 'x' } }} noAnswer="pcLink.noAnswerSwitch" />)
-    expect(document.body.textContent).toBe(en.pcLink[key].replace('{field}', en.pcLink.name))
-    expect(document.body.textContent).toContain(en.pcLink.thisPc)
-  })
-
-  const answer = (code: string | undefined, args?: Record<string, unknown>, tag: PeerOp = 'add') =>
-    refusalLine({ ...(code === undefined ? {} : { code }), ...(args === undefined ? {} : { args }), detail: 'x', tag })
-  it.each([
-    ['CONFLICT, link off', 'CONFLICT', { reason: 'link_off' }, 'pcLink.refusalLinkOff'],
-    ['CONFLICT, link down', 'CONFLICT', { reason: 'link_down' }, 'pcLink.refusalLinkDown'],
-    ['CONFLICT, no reason', 'CONFLICT', undefined, undefined],
-    ['CONFLICT, a reason this build does not know', 'CONFLICT', { reason: 'later' }, undefined],
-    ['CONFLICT, a re-ask outcome this build does not know', 'CONFLICT', { reason: 'reasked', reask: 'later' }, undefined],
-    ['a link reason on a code it does not go with', 'INTERNAL', { reason: 'link_off' }, 'pcLink.refusalTryAgain'],
-    ['a re-ask reason on a code it does not go with', 'INTERNAL', { reason: 'reasked', reask: 'asked' }, 'pcLink.refusalTryAgain'],
-    // ADR-0586 decision 4: the page has a sentence of its own for these (below); this is what a reason without its typed field reads as.
-    ['CONFLICT, blocked', 'CONFLICT', { reason: 'blocked', state: 'list_corrupt' }, undefined],
-    ['CONFLICT, the list not writable', 'CONFLICT', { reason: 'list_not_writable' }, undefined],
-    ['CONFLICT, link busy', 'CONFLICT', { reason: 'link_busy' }, undefined],
-    ['CONFLICT, a name taken', 'CONFLICT', { reason: 'name_taken', kind: 'pc' }, undefined],
-    ['INVALID_ARGUMENT, a bad value', 'INVALID_ARGUMENT', { reason: 'bad_value', field: 'address' }, 'pcLink.refusalCheckValue'],
-    ['INVALID_ARGUMENT, listed already', 'INVALID_ARGUMENT', { reason: 'already_listed', kind: 'phone' }, 'pcLink.refusalCheckValue'],
-    ['NOT_FOUND', 'NOT_FOUND', undefined, 'pcLink.refusalNotListed'],
-    ['INTERNAL', 'INTERNAL', undefined, 'pcLink.refusalTryAgain'],
-    ['any other code', 'PERMISSION_DENIED', undefined, undefined],
-    ['no code', undefined, undefined, undefined],
-  ] as const)('%s: the operation\'s head and its action', (_name, code, args, action) => {
-    expect(answer(code, args)).toStrictEqual(action === undefined ? { head: 'pcLink.refusedAdd' } : { head: 'pcLink.refusedAdd', action })
-  })
-
-  it.each([
-    ['add', true],
-    ['rename', true],
-    ['setAddress', true],
-    ['setAddressAfterRename', true],
-    ['lanName', true],
-    ['methods', true],
-    ['redial', false],
-    ['addCancel', false],
-    ['remove', false],
-    ['networkSwitch', false],
-    ['answer', false],
-    ['ignore', false],
-    ['newKey', false],
-  ] as const)('INVALID_ARGUMENT on %s asks to check the value only when it sends a typed value', (op, input) => {
-    expect(answer('INVALID_ARGUMENT', undefined, op).action).toBe(input ? 'pcLink.refusalCheckValue' : undefined)
-  })
-
-  // ADR-0586 decision 4.
   it.each<[string, string, Record<string, unknown>, PeerOp, string]>([
-    ['blocked', 'CONFLICT', { reason: 'blocked', state: 'list_corrupt' }, 'add', `${en.pcLink.refusedAdd} ${en.peers.stateListCorrupt}`],
-    ['blocked by a list that cannot be read, whatever the cause', 'CONFLICT', { reason: 'blocked', state: 'list_refused' }, 'remove', `${en.pcLink.refusedRemove} ${en.peers.stateListRefused}`],
-    ['link busy', 'CONFLICT', { reason: 'link_busy' }, 'redial', en.pcLink.linkBusy],
+    ['the switch is off', 'CONFLICT', { reason: 'link_off' }, 'redial', en.pcLink.refusalLinkOff],
+    ['an approval used up', 'INTERNAL', { reason: 'applied_failed' }, 'answer', en.pcLink.refusedAppliedFailed],
+    ['an approval used up, whatever its code', 'NOT_FOUND', { reason: 'applied_failed' }, 'answer', en.pcLink.refusedAppliedFailed],
+    ['a question that changed', 'CONFLICT', { reason: 'question_changed' }, 'answer', en.pcLink.questionChanged],
+    ['asked again', 'CONFLICT', { reason: 'reasked', reask: 'asked', request: 'r2' }, 'answer', en.pcLink.reaskedAsked],
+    ['the same change waits already', 'CONFLICT', { reason: 'reasked', reask: 'pending' }, 'answer', en.pcLink.reaskedPending],
+    ['it could not be asked again', 'CONFLICT', { reason: 'reasked', reask: 'not_asked' }, 'answer', en.pcLink.reaskedNotAsked],
+    ['the address after the name was saved, whatever its reason', 'CONFLICT', { reason: 'link_busy' }, 'setAddressAfterRename', en.pcLink.refusedSetAddressAfterRename],
     ['a server address, at a switch', 'INVALID_ARGUMENT', { reason: 'bad_value', field: 'relay' }, 'networkSwitch', en.pcLink.switchHeldBack.replace('{field}', en.pcLink.methodRelay)],
-    ['an address, away from its field', 'INVALID_ARGUMENT', { reason: 'bad_value', field: 'address' }, 'setAddress', `${en.pcLink.refusedSetAddress} ${en.pcLink.badAddress}`],
-    ['a PC name', 'INVALID_ARGUMENT', { reason: 'bad_value', field: 'name' }, 'rename', `${en.pcLink.refusedRename} ${en.pcLink.nameCharacters}`],
-    ['a phone name, by the phones\' rule', 'INVALID_ARGUMENT', { reason: 'bad_value', field: 'name' }, 'phoneRename', `${en.phones.refusedRename} ${en.phones.nameCharacters}`],
+    ['the Name, at a method', 'INVALID_ARGUMENT', { reason: 'bad_value', field: 'lan_name' }, 'methods', en.pcLink.switchNameHeldBack.replace('{field}', en.pcLink.name)],
+    ['an address', 'INVALID_ARGUMENT', { reason: 'bad_value', field: 'address' }, 'setAddress', en.pcLink.badAddress],
+    ['a PC name', 'INVALID_ARGUMENT', { reason: 'bad_value', field: 'name' }, 'rename', en.pcLink.nameCharacters],
+    ['a phone name, by the phones\' rule', 'INVALID_ARGUMENT', { reason: 'bad_value', field: 'name' }, 'phoneRename', en.phones.nameCharacters],
     ['a name another PC has', 'CONFLICT', { reason: 'name_taken', kind: 'pc' }, 'phoneAdd', en.pcLink.nameTaken],
     ['a name a phone has', 'INVALID_ARGUMENT', { reason: 'name_taken', kind: 'phone' }, 'add', en.phones.nameTaken],
     ['a PC listed already', 'INVALID_ARGUMENT', { reason: 'already_listed', kind: 'pc' }, 'add', en.pcLink.alreadyAdded],
     ['a phone listed already', 'CONFLICT', { reason: 'already_listed', kind: 'phone' }, 'phoneAdd', en.phones.alreadyAdded],
     ['this PC\'s own ID', 'INVALID_ARGUMENT', { reason: 'own_id', kind: 'pc' }, 'add', en.pcLink.ownId],
-  ])('%s: the page\'s own sentence and no English detail', (_name, code, args, tag, words) => {
-    render(<NoticeLine notice={{ kind: 'failed', refusal: { code, args, detail: 'daemon words', tag } }} />)
-    expect(screen.getByRole('status').textContent).toBe(words)
+  ])('what a person can correct, or what did happen: %s', (_name, code, args, tag, words) => {
+    expect(inDialog({ code, args, tag })).toBe(words)
+  })
+
+  it.each<[string, { code?: string; args?: Record<string, unknown>; tag?: PeerOp }]>([
+    ['no code, as without a connection', {}],
+    ['a failure of the daemon', { code: 'INTERNAL', tag: 'remove' }],
+    ['an entry that is not there', { code: 'NOT_FOUND', tag: 'remove' }],
+    ['a value refused without a reason', { code: 'INVALID_ARGUMENT', tag: 'methods' }],
+    ['the link is down', { code: 'CONFLICT', args: { reason: 'link_down' }, tag: 'redial' }],
+    ['the link is busy', { code: 'CONFLICT', args: { reason: 'link_busy' }, tag: 'redial' }],
+    ['the list cannot be written', { code: 'CONFLICT', args: { reason: 'list_not_writable' }, tag: 'add' }],
+    ['a block', { code: 'CONFLICT', args: { reason: 'blocked', state: 'list_corrupt' }, tag: 'add' }],
+    ['a reason this build does not know', { code: 'CONFLICT', args: { reason: 'later' } }],
+    ['a field this page does not know', { code: 'INVALID_ARGUMENT', args: { reason: 'bad_value', field: 'later' }, tag: 'add' }],
+    ['a re-ask outcome this build does not know', { code: 'CONFLICT', args: { reason: 'reasked', reask: 'toString' } }],
+    ['a reason on a code it does not go with', { code: 'INTERNAL', args: { reason: 'link_off' } }],
+  ])('anything else is the app\'s sentence, without the daemon\'s words: %s', (_name, refusal) => {
+    expect(reasonWords({ ...refusal, detail: 'daemon words' })).toBeNull()
+    expect(inDialog(refusal)).toBe(en.ui.commandFailed)
+  })
+
+  it('no answer is the other sentence; both follow a language switch', () => {
+    render(<NoticeLine notice={{ kind: 'noAnswer' }} />)
+    expect(screen.getByRole('status').textContent).toBe(en.ui.commandNoAnswer)
+    cleanup()
+    try {
+      act(() => setLanguage('ko'))
+      render(<NoticeLine notice={{ kind: 'noAnswer' }} />)
+      expect(screen.getByRole('status').textContent).toBe(ko.ui.commandNoAnswer)
+      cleanup()
+      expect(inDialog({ code: 'INTERNAL' })).toBe(ko.ui.commandFailed)
+    } finally {
+      act(() => setLanguage('en'))
+    }
   })
 
   it.each([
-    ['a field this page does not know', { reason: 'bad_value', field: 'later' }],
-    ['a block without its state', { reason: 'blocked' }],
-  ])('%s falls back to head, action and detail', (_name, args) => {
-    const code = args.reason === 'blocked' ? 'CONFLICT' : 'INVALID_ARGUMENT'
-    render(<NoticeLine notice={{ kind: 'failed', refusal: { code, args, detail: 'daemon words', tag: 'add' } }} />)
-    expect(screen.getByRole('status').textContent).toMatch(/daemon words$/)
+    ['relay', true, en.pcLink.switchHeldBack.replace('{field}', en.pcLink.methodRelay)],
+    ['relay', false, en.pcLink.switchNotConfirmed.replace('{field}', en.pcLink.methodRelay)],
+    // The Name is not under Connection methods, where the other lines send the person.
+    ['lan_name', true, en.pcLink.switchNameHeldBack.replace('{field}', en.pcLink.name)],
+    ['lan_name', false, en.pcLink.switchNameNotConfirmed.replace('{field}', en.pcLink.name)],
+  ] as const)('the switch held back by %s names it and where it is; refused %s', (field, wrong, words) => {
+    const { code, args } = fieldNotSaved(field, wrong)
+    expect(problemWords({ fields: ['enabled'], refusal: { code, args: args!, detail: 'x' } })).toBe(words)
   })
 
-  // ADR-0519: the answer was recorded, so no line that says otherwise replaces it.
-  it('a leave shows that an approval was used up, not the line for a request no longer waiting', () => {
-    const refusal = { code: 'NOT_FOUND', args: { reason: 'applied_failed' }, detail: 'no trusted PC has the ID', tag: 'answer' }
-    render(<RunLine result={{ outcome: 'failed', refusal, label: 'pcLink.noLongerWaiting' }} />)
-    expect(document.body.textContent).toBe(`${en.pcLink.refusedAppliedFailed} no trusted PC has the ID`)
-  })
-
-  it('the notice shows head, action and the detail as the cause — the cause isolated outside text, no code', () => {
-    render(<NoticeLine notice={{ kind: 'failed', refusal: { code: 'INTERNAL', detail: 'disk full', tag: 'remove' } }} />)
-    const status = screen.getByRole('status')
-    expect(status.textContent).toBe(`${en.pcLink.refusedRemove} ${en.pcLink.refusalTryAgain} disk full`)
-    expect(status.querySelector('bdi[data-outside]')?.textContent).toBe('disk full')
-  })
-
-  it('a refusal with no detail shows no cause', () => {
-    render(<NoticeLine notice={{ kind: 'failed', refusal: { code: 'CONFLICT', detail: '', tag: 'remove' } }} />)
-    expect(screen.getByRole('status').textContent).toBe(en.pcLink.refusedRemove)
-    expect(screen.getByRole('status').querySelector('bdi')).toBeNull()
+  it('a settings control says nothing about no answer', () => {
+    expect(problemWords({ fields: ['enabled'] })).toBeNull()
   })
 })
 

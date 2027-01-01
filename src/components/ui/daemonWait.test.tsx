@@ -1,5 +1,6 @@
 // The shared waiting piece (`docs/conventions/settings-ui-conventions.md` rule 6) on virtual time: the lock, the 1 s label, the outcome
-//   classes, the per-RPC deadline of the real `ProtocolClient` over a fake transport, the scope a leave waits on, and unmount.
+//   classes, the per-RPC deadline of the real `ProtocolClient` over a fake transport, the scope a leave waits on, what the
+//   popup says, and unmount.
 
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { useState } from 'react'
@@ -9,7 +10,11 @@ import { BusCommandError, CommandDeadlineError, OutcomeUnknownError, PEER_COMMAN
 import { ProtocolClient } from '../../api/protocolClient'
 import { SHELL_SENT_OUTCOME_UNKNOWN } from '../../api/tauriTransport'
 import type { InboundMessage, Transport } from '../../api/transport'
-import { refusalOf, useDaemonWait, WaitButton, WaitScope, WaitScopeProvider, type DaemonWait, type Refusal, type WaitResult } from './daemonWait'
+import { setLanguage } from '../../i18n'
+import { en } from '../../i18n/en'
+import { ko } from '../../i18n/ko'
+import { refusalOf, useDaemonWait, WaitButton, WaitScope, WaitScopeProvider, type DaemonWait, type DaemonWaitOptions, type Refusal, type WaitResult } from './daemonWait'
+import { forgetNotices, raised } from './testing/notices'
 
 /** A promise the test settles by hand. */
 function deferred<T = unknown>() {
@@ -93,6 +98,7 @@ function start<T>(wait: () => DaemonWait, action: () => Promise<T>, tag?: string
 
 beforeEach(() => {
   vi.useFakeTimers()
+  forgetNotices()
 })
 afterEach(() => {
   cleanup()
@@ -368,7 +374,7 @@ describe('WaitButton — the label', () => {
     expect(screen.getByTestId('seen').textContent).toBe('ok')
   })
 
-  it('after unmount the outcome is only logged — onOutcome is not called', async () => {
+  it('after unmount onOutcome is not called, and the refusal is logged once', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const answer = deferred()
     const onOutcome = vi.fn()
@@ -489,74 +495,93 @@ describe('WaitScope — what a leave waits on', () => {
     expect(open).toHaveLength(1)
     expect(scope.inFlight()).toHaveLength(1)
     await act(async () => answer.reject(new CommandDeadlineError('peer.add', PEER_COMMAND_DEADLINE_MS)))
-    await expect(open[0]).resolves.toStrictEqual({ outcome: 'noAnswer' })
+    await expect(open[0]).resolves.toBe('noAnswer')
     expect(scope.inFlight()).toHaveLength(0)
   })
 
-  const labels = { noAnswerLabel: 'pcLink.noAnswerChange', notFoundLabel: 'pcLink.ignoreGone' } as const
-  const failureLine = (refusal: Refusal) => `Not done: ${refusal.detail}`
   it.each([
-    [
-      'failed, with a failure line: that line with its refusal',
-      () => Promise.reject(new BusCommandError({ code: 'CONFLICT', message: 'x' })),
-      { ...labels, failureLine },
-      { outcome: 'failed', refusal: { code: 'CONFLICT', detail: 'x' }, failureLine },
-    ],
-    [
-      'NOT_FOUND with both lines: the not-found line',
-      () => Promise.reject(new BusCommandError({ code: 'NOT_FOUND', message: 'gone' })),
-      { ...labels, failureLine },
-      { outcome: 'failed', refusal: { code: 'NOT_FOUND', detail: 'gone' }, label: 'pcLink.ignoreGone' },
-    ],
-    [
-      'no answer, with a failure line: the no-answer line',
-      () => Promise.reject(new CommandDeadlineError('peer.add', PEER_COMMAND_DEADLINE_MS)),
-      { ...labels, failureLine },
-      { outcome: 'noAnswer', label: 'pcLink.noAnswerChange' },
-    ],
-    ['ok', () => Promise.resolve('x'), labels, { outcome: 'ok' }],
-    [
-      'failed: its refusal, no label',
-      () => Promise.reject(new BusCommandError({ code: 'CONFLICT', message: 'x' })),
-      labels,
-      { outcome: 'failed', refusal: { code: 'CONFLICT', detail: 'x' } },
-    ],
-    [
-      'NOT_FOUND with a not-found line: that line as its label',
-      () => Promise.reject(new BusCommandError({ code: 'NOT_FOUND', message: 'gone' })),
-      labels,
-      { outcome: 'failed', refusal: { code: 'NOT_FOUND', detail: 'gone' }, label: 'pcLink.ignoreGone' },
-    ],
-    [
-      'NOT_FOUND without a not-found line: no label',
-      () => Promise.reject(new BusCommandError({ code: 'NOT_FOUND', message: 'gone' })),
-      { noAnswerLabel: 'pcLink.noAnswerChange' },
-      { outcome: 'failed', refusal: { code: 'NOT_FOUND', detail: 'gone' } },
-    ],
-    [
-      'no answer: its no-answer line as its label',
-      () => Promise.reject(new CommandDeadlineError('peer.add', PEER_COMMAND_DEADLINE_MS)),
-      labels,
-      { outcome: 'noAnswer', label: 'pcLink.noAnswerChange' },
-    ],
-    [
-      'no answer without a line: no label',
-      () => Promise.reject(new CommandDeadlineError('peer.add', PEER_COMMAND_DEADLINE_MS)),
-      undefined,
-      { outcome: 'noAnswer' },
-    ],
-  ] as const)('the scope reads a run that ended %s', async (_name, action, given, expected) => {
+    ['ok', () => Promise.resolve('x')],
+    ['failed', () => Promise.reject(new BusCommandError({ code: 'CONFLICT', message: 'x' }))],
+    ['noAnswer', () => Promise.reject(new CommandDeadlineError('peer.add', PEER_COMMAND_DEADLINE_MS))],
+  ])('the scope reads how a run ended: %s', async (expected, action) => {
     const scope = new WaitScope()
     const { result } = renderHook(() => useDaemonWait(), {
       wrapper: ({ children }) => <WaitScopeProvider scope={scope}>{children}</WaitScopeProvider>,
     })
     let open: ReturnType<WaitScope['inFlight']> = []
     act(() => {
-      void result.current.run(action, undefined, given)
+      void result.current.run(action)
       open = scope.inFlight()
     })
     await act(async () => {})
-    await expect(open[0]).resolves.toStrictEqual(expected)
+    await expect(open[0]).resolves.toBe(expected)
+  })
+})
+
+// ADR-0607 decisions 4 · 5 · 6
+describe('what the popup says of a run that did not land', () => {
+  const refusal = () => Promise.reject(new BusCommandError({ code: 'CONFLICT', message: 'the daemon says no' }))
+  const noAnswer = () => Promise.reject(new CommandDeadlineError('peer.add', PEER_COMMAND_DEADLINE_MS))
+  const ran = async (action: () => Promise<unknown>, options?: DaemonWaitOptions, scope = new WaitScope()) => {
+    const { result } = renderHook(() => useDaemonWait(options), {
+      wrapper: ({ children }) => <WaitScopeProvider scope={scope}>{children}</WaitScopeProvider>,
+    })
+    await act(async () => void result.current.run(action))
+  }
+
+  it.each([
+    ['a refusal', refusal, 'commandFailed'],
+    ['no connection', () => Promise.reject(new Error('not connected')), 'commandFailed'],
+    ['no answer', noAnswer, 'commandNoAnswer'],
+  ] as const)('%s, in both languages, without the daemon\'s words; a control that asks for nothing has it', async (_name, action, key) => {
+    await ran(action)
+    expect(raised()).toEqual([en.ui[key]])
+    try {
+      act(() => setLanguage('ko'))
+      expect(raised()).toEqual([ko.ui[key]])
+    } finally {
+      act(() => setLanguage('en'))
+    }
+  })
+
+  it('one that landed: nothing; the same again: once', async () => {
+    await ran(() => Promise.resolve())
+    expect(raised()).toEqual([])
+    await ran(refusal)
+    await ran(refusal)
+    expect(raised()).toEqual([en.ui.commandFailed])
+  })
+
+  it('nothing where the caller says it: here, by a state, or this refusal only', async () => {
+    await ran(refusal, { saidBy: 'here' })
+    await ran(noAnswer, { saidBy: 'state' })
+    const refused = vi.fn(({ refusal: why }: { refusal?: Refusal }) => why?.code === 'CONFLICT')
+    await ran(refusal, { saidBy: refused })
+    expect(raised()).toEqual([])
+    await ran(noAnswer, { saidBy: refused })
+    expect(raised()).toEqual([en.ui.commandNoAnswer])
+    expect(refused.mock.calls).toEqual([[{ there: true, refusal: { code: 'CONFLICT', detail: 'the daemon says no' } }], [{ there: true }]])
+  })
+
+  it('nothing while a leave that waits for the run is asked', async () => {
+    const asked = vi.fn(() => true)
+    const scope = new WaitScope(asked)
+    await ran(refusal, undefined, scope)
+    expect(asked).toHaveBeenCalledTimes(1)
+    expect(raised()).toEqual([])
+  })
+
+  it.each([
+    ['here', [en.ui.commandFailed]],
+    ['state', []],
+  ] as const)('after the control has gone "%s" says %j', async (saidBy, words) => {
+    const { result, unmount } = renderHook(() => useDaemonWait({ saidBy }))
+    const answer = deferred()
+    const p = start(() => result.current, () => answer.promise)
+    unmount()
+    answer.reject(new BusCommandError({ code: 'CONFLICT', message: 'x' }))
+    await p
+    expect(raised()).toEqual(words)
   })
 })
 
@@ -575,10 +600,10 @@ describe('after unmount', () => {
     expect(vi.getTimerCount()).toBe(0)
     expect(scope.inFlight()).toHaveLength(1)
     const open = scope.inFlight()[0]
-    // No answer — the outcome the unmount log would report, were the owner not showing it.
+    // No answer — the outcome the unmount log would report, were the panel not there.
     answer.reject(new CommandDeadlineError('peer.ignore', PEER_COMMAND_DEADLINE_MS))
     await expect(p).resolves.toStrictEqual({ noAnswer: true })
-    await expect(open).resolves.toStrictEqual({ outcome: 'noAnswer' })
+    await expect(open).resolves.toBe('noAnswer')
     expect(scope.inFlight()).toHaveLength(0)
     expect(warn).not.toHaveBeenCalled()
     expect(info).not.toHaveBeenCalled()
@@ -597,7 +622,7 @@ describe('after unmount', () => {
     expect(warn).toHaveBeenCalledWith('[daemonWait] outcome after its control unmounted:', 'noAnswer', expect.any(String))
   })
 
-  it('the label timer clears, the run leaves its scope, and the outcome is only logged', async () => {
+  it('the label timer clears, the run leaves its scope, and a failure is logged and in the popup', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const scope = new WaitScope()
     const { result, unmount } = renderHook(() => useDaemonWait(), {
@@ -614,5 +639,6 @@ describe('after unmount', () => {
     await expect(p).resolves.toStrictEqual({ failed: { kind: 'failed', refusal: { code: 'NOT_FOUND', detail: 'gone' } } })
     expect(warn).toHaveBeenCalledTimes(1)
     expect(warn).toHaveBeenCalledWith('[daemonWait] refused:', JSON.stringify('NOT_FOUND: gone'))
+    expect(raised()).toEqual([en.ui.commandFailed])
   })
 })

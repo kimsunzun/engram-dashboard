@@ -56,7 +56,7 @@ const open = async (s, w, h, layout = 'settings') => {
   await size(w, h)
   logs.length = 0
   await page('Page.navigate', { url: 'http://127.0.0.1:' + PORT + '/?s=' + s + '&layout=' + layout })
-  await until(layout === 'tree' ? "document.querySelector('[data-pc-row]')" : T('pc-methods'), 60000)
+  await until(layout.startsWith('tree') ? "document.querySelector('[data-pc-row]')" : T('pc-methods'), 60000)
   await js('document.fonts.ready.then(() => 1)')
   await wait(500)
 }
@@ -119,8 +119,7 @@ const APP_SHOTS = {
 }
 
 /** The daemon is not reached any more, and the page has taken it in. */
-const gone = async () => { await js('__shots.connection(false)'); await until(OFF('pc-new-key'), 5000); await wait(120) }
-const OFF = id => T(id) + '.getAttribute("aria-disabled") === "true"'
+const gone = async () => { await js('__shots.connection(false)'); await until('![...document.querySelectorAll("[data-online=online]")].length', 5000); await wait(120) }
 
 /** `set` = a state of `PAGES` (`states.js`); the picture as the window opens and, with -full added, of the whole page. */
 const pageShot = (name, set, then = null, w = 970, query = '') => [name, async () => {
@@ -143,6 +142,16 @@ const SHOTS = Object.fromEntries([
   pageShot('page-asking', withEntries('as listed', ASK, 'five nearby')),
   pageShot('page-asking-off', withEntries('switch off', ASK)),
   pageShot('page-unreached', withEntries('all linked', ASK), gone),
+  // A switch pressed five times and a name typed then: one popup.
+  ['popup-unreached', async () => {
+    await open('plain', 970, 750); await js('__shots.push((' + withEntries('all linked') + '))'); await wait(1300); await gone()
+    await js(T('pc-name') + '.scrollIntoView({ block: "center" })')
+    for (let i = 0; i < 5; i++) await click(T('pc-switch'))
+    await type('pc-name', 'study'); await blur(); await until('document.querySelector("[data-passing-notice]")'); await shot('popup-unreached')
+  }],
+  ['popup-no-answer', async () => {
+    await open('plain', 970, 750, 'settings&lang=en'); await js('__shots.silent = true'); await click(T('pc-switch')); await until('document.querySelector("[data-passing-notice]")'); await shot('popup-no-answer')
+  }],
   ['tree-unreached', async () => { await open('tree', 460, 420, 'tree'); await js('__shots.connection(false)'); await wait(1300); await blur(); await shot('tree-unreached') }],
   pageShot('page-block', pageOf('list changed outside')),
   pageShot('page-endpoint', pageOf('endpoint: no known cause'), () => click(T('pc-switch-line') + '.querySelector("button")')),

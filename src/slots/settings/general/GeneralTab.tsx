@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react'
 
 import { settingsClient } from '../../../api/settingsClient'
 import ContextMenu from '../../../components/ui/ContextMenu'
-import { tagged, type Refusal } from '../../../components/ui/daemonWait'
+import { tagged } from '../../../components/ui/daemonWait'
 import { SelectButton } from '../../../components/ui/Field'
 import type { Rect } from '../../../components/ui/floatingPlacement'
 import { useOpenerPress } from '../../../components/ui/openerPress'
@@ -29,9 +29,6 @@ const ZOOMS = ['58', '69', '83', '100', '120', '144', '173', '207', '249', '299'
 function nameOf(lang: string): string {
   return new Intl.DisplayNames([lang], { type: 'language' }).of(lang) ?? lang
 }
-
-/** The line of a setting that was not written — in the row and in the leave prompt. */
-const failureLine = (refusal: Refusal): string => t('settings.setFailed', { error: refusal.detail })
 
 interface ChoiceRowProps {
   settingKey: string
@@ -63,19 +60,16 @@ function ChoiceRow({ settingKey, id, name, description, choices, labelOf }: Choi
       const answer = await tagged(id, () => settingsClient.set(settingKey, value!))
       return { value: settingsClient.get(settingKey) ?? answer.value }
     },
-    failureLine,
   })
   const [list, setList] = useState<Rect | null>(null)
   const opener = useOpenerPress(list !== null)
   const shown = setting.shown('value')
-  const refusal = setting.problem?.refusal
   return (
     <>
       <SettingsRow
         testId={`settings-${id}`}
         name={name}
         description={description}
-        error={refusal && failureLine(refusal)}
         control={ids => (
           <SelectButton
             testId={`settings-${id}-select`}

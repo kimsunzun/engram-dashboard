@@ -25,8 +25,11 @@ export function AddPhoneDialog({ id, state, onClose }: { id: string; state: Peer
 
   // Its row in the list says the rest.
   const listed = state.phones?.some(phone => phone.id === id) === true
+  const landed = useRef(false)
   useEffect(() => {
-    if (listed) onClose()
+    if (!listed) return
+    landed.current = true
+    onClose()
   }, [listed]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const name = nameText.trim()
@@ -35,6 +38,7 @@ export function AddPhoneDialog({ id, state, onClose }: { id: string; state: Peer
     // As for a PC, an empty name is the ID end.
     send: nameError !== null ? null : () => peerCall('phoneAdd', () => runAsHuman('phones.add', { id, name: name === '' ? id.slice(-8) : name })),
     onClose,
+    landed,
   })
   const refused = refusedAt(add.notice)
   const refusedName = refused?.field === 'name' ? refused.words : null

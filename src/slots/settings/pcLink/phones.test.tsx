@@ -17,6 +17,7 @@ import { BusCommandError, CommandDeadlineError } from '../../../api/agentClient'
 import { Modal, MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import { pressButton } from '../../../components/ui/testing/pressButton'
 import { answerBack } from '../../../device/backLayers'
+import { en } from '../../../i18n/en'
 import { SettingsPanelHost } from '../SettingsPanelHost'
 import PcConnectionTab from './PcConnectionTab'
 import { groupId } from './peerUi'
@@ -95,7 +96,7 @@ describe('a phone that asks', () => {
     expect(sent('phone.add')).toEqual([{ id: PHONE, name: '77777777' }])
   })
 
-  it('a refusal shows in the dialog and keeps the name; after no answer the list that has the phone closes it', async () => {
+  it('a refusal is said in the dialog and keeps the name; after no answer the list that has the phone closes it', async () => {
     daemon.answers['phone.add'] = () => {
       throw new BusCommandError({ code: 'CONFLICT', message: 'it is on the list as a PC' })
     }
@@ -104,14 +105,14 @@ describe('a phone that asks', () => {
     await pastGuard()
     type(el('phone-add-name'), 'mine')
     await click(el('phone-add-submit'))
-    expect(within(el('phone-add-overlay')).getByRole('status').textContent).toBe('Couldn’t add the phone. it is on the list as a PC')
+    expect(within(el('phone-add-overlay')).getByRole('status').textContent).toBe(en.ui.commandFailed)
     expect((el('phone-add-name') as HTMLInputElement).value).toBe('mine')
 
     daemon.answers['phone.add'] = () => {
       throw new CommandDeadlineError('phone.add', 10_000)
     }
     await click(el('phone-add-submit'))
-    expect(within(el('phone-add-overlay')).getByRole('status').textContent).toContain('Engram did not answer in time.')
+    expect(within(el('phone-add-overlay')).getByRole('status').textContent).toBe(en.ui.commandNoAnswer)
     push(state({ phones: [phone()] }))
     expect(screen.queryByTestId('phone-add-overlay')).toBeNull()
   })

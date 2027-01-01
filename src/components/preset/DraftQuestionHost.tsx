@@ -21,7 +21,8 @@ export default function DraftQuestionHost() {
 }
 
 function Question({ question }: { question: DraftQuestion }) {
-  const wait = useDaemonWait()
+  // ADR-0607 decision 6: in an open dialog the failure stays in the dialog — `question.failure`, which says what the save came to.
+  const wait = useDaemonWait({ saidBy: 'here' })
   return (
     <ConfirmDialog
       testId="draft-close"

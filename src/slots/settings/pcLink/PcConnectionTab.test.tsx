@@ -5,7 +5,7 @@
 // of PCs asking to connect, the new-ID-key confirm (Cancel by default, Enter cancels), the language switch, the
 // store's rule that a late read does not overwrite a newer broadcast, and each control's lock group while it waits for the daemon (no
 // answer = the fake client rejecting with `CommandDeadlineError`, the client deadline's own error), a PC's Remove from its row — its
-// confirm, the per-row guard and where its outcome shows (the confirm, the Other PCs section line) — and what the store's read() comes to.
+// confirm, the per-row guard and where its outcome shows (the confirm, the popup, the Other PCs section line) — and what the store's read() comes to.
 // The send rules themselves: `../settingSender.test.ts`.
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
@@ -47,6 +47,7 @@ import { ko } from '../../../i18n/ko'
 import { usePeerStore } from '../../../store/peerStore'
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
+import { forgetNotices, raised } from '../../../components/ui/testing/notices'
 import { TabShownContext } from '../../../components/ui/tabShown'
 import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
 import { SettingsPanelHost } from '../SettingsPanelHost'
@@ -177,6 +178,9 @@ const knockOf = (id: string) => document.querySelector(`[data-knock="${id}"]`) a
 const sent = (name: string) => client.peerCommand.mock.calls.filter(([n]) => n === name)
 const noAnswer = (name: string) => new CommandDeadlineError(name, 10_000)
 const notFound = () => new BusCommandError({ code: 'NOT_FOUND', message: 'nothing there' })
+const badValue = (field: string) => new BusCommandError({ code: 'INVALID_ARGUMENT', message: `${field}: no`, args: { reason: 'bad_value', field } })
+/** The app's two sentences, in the popup or in a dialog. */
+const { commandFailed: FAILED, commandNoAnswer: NO_ANSWER } = en.ui
 
 /** `peer.list` answers `s`; each `name` call waits until the returned function settles the latest one. */
 function holdCommand(s: PeerState, name: string) {
@@ -221,6 +225,7 @@ beforeEach(() => {
   client.peerCommand.mockReset()
   dialogs.requests.length = 0
   keys.paused.length = 0
+  forgetNotices()
   usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false, unreached: false })
 })
 afterEach(() => {
@@ -407,13 +412,10 @@ describe('the switch', () => {
     })
 
     // ADR-0548 decision 5: Local network goes on with the switch whatever its own switch shows, so a failed press of it changes nothing.
-    //   Its own line stays only while the state is not what that press asked for.
     it.each([
-      ['on', () => forPhones(fresh()), false],
-      ['off', () => ({ ...forPhones(fresh()), network: { ...fresh().network!, lan: true } }), true],
-    ] as const)('Local network whose switching %s did not land does not hold it', async (_name, of, lineStays) => {
-      const lanLine = () => document.querySelector('[data-method="lan"] [role="alert"]')?.textContent ?? null
-      const printed = `${t('pcLink.refusedSetting')} ${t('pcLink.refusalTryAgain')} not saved`
+      ['on', () => forPhones(fresh())],
+      ['off', () => ({ ...forPhones(fresh()), network: { ...fresh().network!, lan: true } })],
+    ] as const)('Local network whose switching %s did not land does not hold it', async (_name, of) => {
       await mount(of())
       const answer = holdEach(of())
       await click(method('lan'))
@@ -422,11 +424,11 @@ describe('the switch', () => {
       await answer(0, { error: notSaved() })
       expect(enabling()).toEqual([['peer.setNetwork', ONLY_THE_SWITCH]])
       expect(line()).toBeNull()
-      expect(lanLine()).toBe(printed)
+      expect(document.querySelector('[data-method="lan"] [role="alert"]')).toBeNull()
+      expect(raised()).toEqual([FAILED])
       await answer(1, { ok: true })
       push({ ...of(), network: { ...of().network!, enabled: true, lan: true } })
       expect(isOn(method('lan'))).toBe(true)
-      expect(lanLine()).toBe(lineStays ? printed : null)
     })
 
     it('a method whose turning on got no answer: pressed again after the line, the switch goes on without it, though its value is still typed', async () => {
@@ -443,14 +445,14 @@ describe('the switch', () => {
     })
 
     describe.each([
-      ['refused', notSaved, `${en.pcLink.refusedSetting} ${en.pcLink.refusalTryAgain} not saved`],
-      ['not answered', () => noAnswer('peer.setNetwork'), en.pcLink.noAnswerMethods],
+      ['refused', notSaved, FAILED],
+      ['not answered', () => noAnswer('peer.setNetwork'), NO_ANSWER],
     ] as const)('a turning on that was %s', (_name, error, why) => {
       it.each([
         ['relay', 'pc-relay-value', () => t('pcLink.methodRelay'), { relay_on: true }],
         ['direct', 'pc-port-value', () => t('pcLink.port'), { direct: true }],
         ['lookup', 'pc-lookup-value', () => t('pcLink.methodLookup'), { lookup_on: true }],
-      ] as const)('%s: a state that comes with it still off keeps its line, and it holds the switch; one with it on ends both', async (id, field, label, on) => {
+      ] as const)('%s: it goes back off and the popup says so; while the state has it off it holds the switch, one with it on ends that', async (id, field, label, on) => {
         const s = forPhones(fresh())
         await mount(s)
         const answer = holdEach(s)
@@ -458,14 +460,14 @@ describe('the switch', () => {
         await answer(0, { error: error() })
         push(forPhones(fresh()))
         expect(isOn(method(id))).toBe(false)
-        expect(screen.getByTestId(`${field}-error`).textContent).toBe(why)
+        expect(screen.queryByTestId(`${field}-error`)).toBeNull()
+        expect(raised()).toEqual([why])
         await press()
         expect(enabling()).toEqual([])
         expect(isOn(screen.getByTestId('pc-switch'))).toBe(false)
         expect(line()).toBe(t('pcLink.switchNotConfirmed', { field: label() }))
         push({ ...s, network: { ...s.network!, ...on } })
         expect(isOn(method(id))).toBe(true)
-        expect(screen.queryByTestId(`${field}-error`)).toBeNull()
         expect(line()).toBeNull()
       })
     })
@@ -538,9 +540,9 @@ describe('the switch', () => {
     })
 
     it.each([
-      ['refused', refusal, 'pcLink.switchHeldBack'],
-      ['not answered', () => noAnswer('peer.setNetwork'), 'pcLink.switchNotConfirmed'],
-    ] as const)('a value %s keeps it off and its row says so; the line goes once that value landed', async (_name, error, key) => {
+      ['refused', () => badValue('relay'), 'pcLink.switchHeldBack', en.pcLink.badServer, []],
+      ['not answered', () => noAnswer('peer.setNetwork'), 'pcLink.switchNotConfirmed', undefined, [NO_ANSWER]],
+    ] as const)('a value %s keeps it off and its row says so; the line goes once that value landed', async (_name, error, key, atField, popup) => {
       await mount(relayOn())
       type('pc-relay-value', 'nope')
       const answer = holdEach(relayOn())
@@ -549,7 +551,8 @@ describe('the switch', () => {
       expect(sent('peer.setNetwork')).toEqual([['peer.setNetwork', { relay: 'nope' }]])
       expect(isOn(screen.getByTestId('pc-switch'))).toBe(false)
       expect(line()).toBe(t(key, { field: t('pcLink.methodRelay') }))
-      expect(screen.getByTestId('pc-relay-value-error')).toBeTruthy()
+      expect(screen.queryByTestId('pc-relay-value-error')?.textContent).toBe(atField)
+      expect(raised()).toEqual(popup)
       // Being corrected: not wrong any more, not the daemon's yet.
       type('pc-relay-value', 'https://good.relay')
       expect(line()).toBe(t('pcLink.switchNotConfirmed', { field: t('pcLink.methodRelay') }))
@@ -933,15 +936,15 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
   })
 
   describe.each([
-    ['refused', () => new BusCommandError({ code: 'INTERNAL', message: 'not saved' })],
-    ['not answered', () => noAnswer('peer.setNetwork')],
-  ] as const)('a value sent alone and %s', (_name, error) => {
+    ['refused', () => new BusCommandError({ code: 'INTERNAL', message: 'not saved' }), FAILED],
+    ['not answered', () => noAnswer('peer.setNetwork'), NO_ANSWER],
+  ] as const)('a value sent alone and %s', (_name, error, why) => {
     it.each([
       ['pc-relay-value', 'https://b.relay', { relay: 'https://b.relay' }],
       ['pc-port-value', '47200', { port: 47200 }],
       ['pc-lookup-value', 'https://b.lookup', { address_lookup: 'https://b.lookup' }],
       ['pc-name', 'study', { lan_name: 'study' }],
-    ] as const)('%s: its line ends with the state that holds it, not with another', async (testId, text, held) => {
+    ] as const)('%s: the text stays and the popup says it, nothing at the field; it is unsent until a state holds it, not another', async (testId, text, held) => {
       const s = fresh()
       await mount(s)
       const reply = holdCommand(s, 'peer.setNetwork')
@@ -949,10 +952,13 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
       enterIn(testId)
       await reply({ error: error() })
       push(fresh())
-      expect(screen.getByTestId(`${testId}-error`)).toBeTruthy()
-      expect(value(testId)).toBe(text)
-      push({ ...s, network: { ...s.network!, ...held } })
       expect(screen.queryByTestId(`${testId}-error`)).toBeNull()
+      expect(screen.getByTestId(testId).hasAttribute('aria-invalid')).toBe(false)
+      expect(raised()).toEqual([why])
+      expect(value(testId)).toBe(text)
+      expect(registrationOf('s1')!.hasPendingEdits()).toBe(true)
+      push({ ...s, network: { ...s.network!, ...held } })
+      expect(registrationOf('s1')!.hasPendingEdits()).toBe(false)
       expect(value(testId)).toBe(text)
     })
   })
@@ -967,7 +973,7 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
     expect(sent('peer.setNetwork')).toEqual([['peer.setNetwork', { address_lookup: 'default' }]])
   })
 
-  it('a method refused goes back off with why; its value stays with the error under it until it is typed in again', async () => {
+  it('a method refused for its value goes back off; the value stays with what it has to be under it until it is typed in again', async () => {
     const s = fresh()
     await mount(s)
     type('pc-relay-value', 'nope')
@@ -975,18 +981,17 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
     await click(method('relay'))
     expect(isOn(method('relay'))).toBe(true)
     expect(method('relay').getAttribute('aria-busy')).toBe('true')
-    await reply({ error: new BusCommandError({ code: 'INVALID_ARGUMENT', message: 'relay: not a URL' }) })
+    await reply({ error: badValue('relay') })
     expect(isOn(method('relay'))).toBe(false)
     expect(value('pc-relay-value')).toBe('nope')
-    const error = screen.getByTestId('pc-relay-value-error')
-    expect(error.textContent).toBe(`${en.pcLink.refusedSetting} ${en.pcLink.refusalCheckValue} relay: not a URL`)
-    expect(error.querySelector('bdi[data-outside]')?.textContent).toBe('relay: not a URL')
+    expect(screen.getByTestId('pc-relay-value-error').textContent).toBe(en.pcLink.badServer)
+    expect(raised()).toEqual([])
     expect(screen.getByTestId('pc-relay-value').getAttribute('aria-invalid')).toBe('true')
     type('pc-relay-value', 'nope.example')
     expect(screen.queryByTestId('pc-relay-value-error')).toBeNull()
   })
 
-  it('a method without a value refused shows why in its row', async () => {
+  it('a method without a value refused goes back off, its row says nothing and the popup does', async () => {
     const s = forPhones(fresh())
     await mount(s)
     const reply = holdCommand(s, 'peer.setNetwork')
@@ -994,10 +999,11 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
     await reply({ error: new BusCommandError({ code: 'INTERNAL', message: 'not saved' }) })
     expect(isOn(method('lan'))).toBe(false)
     const row = method('lan').closest<HTMLElement>('[data-method]')!
-    expect(within(row).getByRole('alert').textContent).toBe(`${en.pcLink.refusedSetting} ${en.pcLink.refusalTryAgain} not saved`)
+    expect(within(row).queryByRole('alert')).toBeNull()
+    expect(raised()).toEqual([FAILED])
   })
 
-  it('no answer: the state is read again before anything is said — found there it is on, else off with the line', async () => {
+  it('no answer: the state is read again before anything is said — found there it is on, else off and the popup says it', async () => {
     const s = forPhones(fresh())
     await mount(s)
     const landed = { ...s, network: { ...s.network!, lan: true } }
@@ -1005,13 +1011,13 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
     await click(method('lan'))
     await reply({ error: noAnswer('peer.setNetwork') })
     expect(isOn(method('lan'))).toBe(true)
-    expect(screen.queryByText(t('pcLink.noAnswerMethods'))).toBeNull()
+    expect(raised()).toEqual([])
     push(s)
     reply = holdCommand(s, 'peer.setNetwork')
     await click(method('lan'))
     await reply({ error: noAnswer('peer.setNetwork') })
     expect(isOn(method('lan'))).toBe(false)
-    expect(screen.getByText(t('pcLink.noAnswerMethods'))).toBeTruthy()
+    expect(raised()).toEqual([NO_ANSWER])
   })
 
   it('while a method waits only it is busy — nothing on the page turns off, and a newer press goes after the answer', async () => {
@@ -1059,7 +1065,7 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
     const reply = holdCommand(s, 'peer.setNetwork')
     type('pc-relay-value', 'nope')
     enterIn('pc-relay-value')
-    await reply({ error: new BusCommandError({ code: 'INVALID_ARGUMENT', message: 'no' }) })
+    await reply({ error: badValue('relay') })
     const described = screen.getByTestId('pc-relay-value').getAttribute('aria-describedby')!.split(' ')
     expect(described).toEqual([screen.getByTestId('pc-relay-value-help').id, screen.getByTestId('pc-relay-value-error').id])
   })
@@ -1131,7 +1137,7 @@ describe("the panel's registration (ADR-0512 · ADR-0548 decision 4)", () => {
     expect(open).toHaveLength(4)
     expect(open[0]).toBe(first)
     await act(async () => settles.forEach(settle => settle()))
-    for (const run of open) await expect(run).resolves.toStrictEqual({ outcome: 'ok' })
+    for (const run of open) await expect(run).resolves.toBe('ok')
     expect(reg.inFlight()).toHaveLength(0)
   })
 
@@ -1362,12 +1368,11 @@ describe('this PC — the Name applies at once (ADR-0548)', () => {
     type('pc-name', 'bad-name')
     const reply = holdCommand(s, 'peer.setNetwork')
     enter()
-    await reply({ error: new BusCommandError({ code: 'INVALID_ARGUMENT', message: 'lan_name: not allowed' }) })
+    await reply({ error: badValue('lan_name') })
     expect(nameField().value).toBe('bad-name')
     expect(nameField().getAttribute('aria-invalid')).toBe('true')
     const line = nameLine()!
-    expect(line.textContent).toBe(`${en.pcLink.refusedSetting} ${en.pcLink.refusalCheckValue} lan_name: not allowed`)
-    expect(line.querySelector('bdi[data-outside]')?.textContent).toBe('lan_name: not allowed')
+    expect(line.textContent).toBe(en.pcLink.nameCharacters)
     expect(nameField().getAttribute('aria-describedby')).toContain(line.id)
     push(named('other'))
     expect(nameField().value).toBe('bad-name')
@@ -1385,7 +1390,7 @@ describe('this PC — the Name applies at once (ADR-0548)', () => {
     expect(sent('peer.setNetwork')).toHaveLength(2)
   })
 
-  it('no answer keeps the typed text with the no-answer line; a push showing its word ends both', async () => {
+  it('no answer keeps the typed text and the popup says it; a push showing its word ends the draft', async () => {
     const s = named('desk-home')
     await mount(s)
     fireEvent.focus(nameField())
@@ -1394,11 +1399,11 @@ describe('this PC — the Name applies at once (ADR-0548)', () => {
     enter()
     await reply({ error: noAnswer('peer.setNetwork') })
     expect(nameField().value).toBe('study')
-    expect(nameLine()?.textContent).toBe(t('pcLink.noAnswerName'))
+    expect(nameLine()).toBeNull()
+    expect(raised()).toEqual([NO_ANSWER])
     push(named('other'))
     expect(nameField().value).toBe('study')
     push(named('study'))
-    expect(nameLine()).toBeNull()
     push(named('later'))
     expect(nameField().value).toBe('later')
   })
@@ -1856,21 +1861,21 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     expect(sent('peer.ignore')).toHaveLength(2)
   })
 
-  it('[Ignore] with no answer says so; a row already gone (NOT_FOUND) is a plain line that stays when the row goes', async () => {
+  it.each([
+    ['no answer', () => noAnswer('peer.ignore'), NO_ANSWER],
+    ['a PC that asks no more', notFound, FAILED],
+  ])('[Ignore] with %s: the popup says it, its button is on again, and the section goes with the row', async (_name, error, words) => {
     const s = state({ knocks: [knock(PC_ID)] })
     await mount(s)
     const reply = holdCommand(s, 'peer.ignore')
     await click(screen.getByTestId('pc-knock-ignore'))
-    await reply({ error: noAnswer('peer.ignore') })
-    expect(within(screen.getByTestId('pc-knocks')).getByRole('status').textContent).toBe(t('pcLink.noAnswerIgnore'))
+    await reply({ error: error() })
+    expect(within(screen.getByTestId('pc-knocks')).queryByRole('status')).toBeNull()
+    expect(raised()).toEqual([words])
     expect(isOff(screen.getByTestId('pc-knock-ignore'))).toBe(false)
-    const again = holdCommand(s, 'peer.ignore')
-    await click(screen.getByTestId('pc-knock-ignore'))
-    await again({ error: notFound() })
     push(state())
     await advance(HOLD_MS)
-    expect(document.querySelector('[data-knock]')).toBeNull()
-    expect(within(screen.getByTestId('pc-knocks')).getByRole('status').textContent).toBe(t('pcLink.ignoreGone'))
+    expect(screen.queryByTestId('pc-knocks')).toBeNull()
   })
 
   it('a knock row shows the first address heard for its ID nearby and no other, so one announced later adds no line; its [Add] still prefills no address', async () => {
@@ -1889,7 +1894,7 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     expect(lastDialog()).toEqual({ kind: 'add', prefill: { id: NEAR_ID, name: 'study-pc' } })
   })
 
-  it('the master switch waits alone: busy with a spinner after 1 s, then back at the daemon\'s state with the no-answer line', async () => {
+  it('the master switch waits alone: busy with a spinner after 1 s, then back at the daemon\'s state, and the popup says it', async () => {
     const s = { ...forPhones(fresh()), knocks: [knock(PC_ID)] }
     await mount(s)
     const reply = holdCommand(s, 'peer.setNetwork')
@@ -1903,12 +1908,13 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     await advance(1)
     expect(spinner()).not.toBeNull()
     await reply({ error: noAnswer('peer.setNetwork') })
-    expect(screen.getByTestId('pc-switch-row-error').textContent).toBe(t('pcLink.noAnswerSwitch'))
+    expect(screen.queryByTestId('pc-switch-row-error')).toBeNull()
+    expect(raised()).toEqual([NO_ANSWER])
     expect(isOn(screen.getByTestId('pc-switch'))).toBe(false)
     expect(spinner()).toBeNull()
   })
 
-  it('the new-key confirm waits open ("Making a new key…"); with no answer it closes, says so in This PC and does not open again', async () => {
+  it('the new-key confirm waits open ("Making a new key…"); with no answer it stays and says so, and can be pressed again', async () => {
     await mount(state())
     await click(screen.getByTestId('pc-new-key'))
     const reply = holdCommand(state(), 'peer.regenerateKey')
@@ -1922,12 +1928,36 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     await advance(SHOW_AFTER_MS)
     expect(confirm.textContent).toBe(t('pcLink.makingNewKey'))
     await reply({ error: noAnswer('peer.regenerateKey') })
+    expect(within(screen.getByRole('alertdialog')).getByRole('status').textContent).toBe(NO_ANSWER)
+    expect(raised()).toEqual([])
+    const again = holdCommand(state(), 'peer.regenerateKey')
+    await click(confirm)
+    expect(within(screen.getByRole('alertdialog')).queryByRole('status')).toBeNull()
+    await again({ ok: { outcome: 'applied', message: 'm', request: null, id: PC_ID } })
     expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(within(screen.getByTestId('pc-this')).getByRole('status').textContent).toBe(t('pcLink.noAnswerNewKey'))
-    expect(within(screen.getByTestId('pc-new-key-row')).queryByRole('status')).toBeNull()
-    await advance(5000)
-    expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(sent('peer.regenerateKey')).toHaveLength(1)
+    expect(within(screen.getByTestId('pc-new-key-row')).getByRole('status').textContent).toBe(t('peers.regenerated', { id: groupId(PC_ID) }))
+  })
+
+  it('a refused new key is said in the confirm, and not again when it is opened anew; in the popup once the confirm was closed', async () => {
+    await mount(state())
+    await click(screen.getByTestId('pc-new-key'))
+    let reply = holdCommand(state(), 'peer.regenerateKey')
+    await click(screen.getByTestId('pc-new-key-confirm'))
+    await reply({ error: notFound() })
+    expect(within(screen.getByRole('alertdialog')).getByRole('status').textContent).toBe(FAILED)
+    await click(screen.getByTestId('pc-new-key-cancel'))
+    await advance(MODAL_GUARD_MS)
+    await click(screen.getByTestId('pc-new-key'))
+    expect(within(screen.getByRole('alertdialog')).queryByRole('status')).toBeNull()
+    expect(raised()).toEqual([])
+    reply = holdCommand(state(), 'peer.regenerateKey')
+    await click(screen.getByTestId('pc-new-key-confirm'))
+    await click(screen.getByTestId('pc-new-key-cancel'))
+    await reply({ error: notFound() })
+    expect(raised()).toEqual([FAILED])
+    await advance(MODAL_GUARD_MS)
+    await click(screen.getByTestId('pc-new-key'))
+    expect(within(screen.getByRole('alertdialog')).queryByRole('status')).toBeNull()
   })
 
   it('while the new key is made only the confirm\'s Close closes it — Esc, the backdrop and Enter elsewhere do nothing', async () => {
@@ -1954,7 +1984,7 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
   const inFlight = () => registrationOf('s1')?.inFlight() ?? []
   const lateLogs = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.filter(([first]) => String(first).startsWith('[daemonWait]'))
 
-  it('a knock row whose PC a push takes away while its [Ignore] waits: the run stays in the scope, its outcome shows below the rows, nothing logged late', async () => {
+  it('a knock row whose PC a push takes away while its [Ignore] waits: the run stays in the scope, the popup says what it came to, nothing logged late', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     try {
@@ -1966,9 +1996,9 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
       expect(inFlight()).toHaveLength(1)
       const open = inFlight()[0]
       await reply({ error: noAnswer('peer.ignore') })
-      await expect(open).resolves.toStrictEqual({ outcome: 'noAnswer', label: 'pcLink.noAnswerIgnore' })
+      await expect(open).resolves.toBe('noAnswer')
       expect(inFlight()).toHaveLength(0)
-      expect(within(screen.getByTestId('pc-knocks')).getByRole('status').textContent).toBe(t('pcLink.noAnswerIgnore'))
+      expect(raised()).toEqual([NO_ANSWER])
       expect(lateLogs(warn)).toEqual([])
       expect(lateLogs(info)).toEqual([])
     } finally {
@@ -1977,7 +2007,7 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     }
   })
 
-  it('the panel itself unmounted while a row waits: the outcome is logged as late', async () => {
+  it('the panel itself unmounted while a row waits: the outcome is logged as late and in the popup', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const s = state({ knocks: [knock(PC_ID)] })
@@ -1987,35 +2017,21 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
       cleanup()
       await reply({ error: noAnswer('peer.ignore') })
       expect(lateLogs(warn)).toHaveLength(1)
+      expect(raised()).toEqual([NO_ANSWER])
     } finally {
       warn.mockRestore()
     }
   })
 
-  it('NOT_FOUND is a refusal to the wait scope (a leave must not read it as sent) while the row says its plain line', async () => {
-    const s = state({ knocks: [knock(PC_ID)] })
-    await mount(s)
-    const reply = holdCommand(s, 'peer.ignore')
-    await click(screen.getByTestId('pc-knock-ignore'))
-    const open = inFlight()[0]
-    await reply({ error: notFound() })
-    await expect(open).resolves.toStrictEqual({
-      outcome: 'failed',
-      refusal: { code: 'NOT_FOUND', detail: 'nothing there', tag: 'ignore' },
-      label: 'pcLink.ignoreGone',
-    })
-    expect(within(screen.getByTestId('pc-knocks')).getByRole('status').textContent).toBe(t('pcLink.ignoreGone'))
-  })
-
-  // ADR-0519: each control's refusal names its own operation — in the line and in the one console line.
+  // ADR-0519: each control's refusal names its own operation in the one console line; the person gets the app's sentence.
   it.each([
     [
       'the switch',
       'peer.setNetwork',
       new BusCommandError({ code: 'CONFLICT', message: 'the peer link is restarting', args: { reason: 'link_down' } }),
       async () => click(screen.getByTestId('pc-switch')),
-      () => screen.getByTestId('pc-switch-row-error'),
-      `${en.pcLink.refusedSetting} ${en.pcLink.refusalLinkDown}`,
+      () => raised()[0],
+      FAILED,
       '[networkSwitch] refused:',
     ],
     [
@@ -2026,20 +2042,20 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
         await click(screen.getByTestId('pc-new-key'))
         await click(screen.getByTestId('pc-new-key-confirm'))
       },
-      () => within(screen.getByTestId('pc-new-key-row')).getByRole('status'),
-      `${en.pcLink.refusedNewKey} ${en.pcLink.refusalTryAgain} key not saved`,
+      () => within(screen.getByRole('alertdialog')).getByRole('status').textContent,
+      FAILED,
       '[newKey] refused:',
     ],
     [
       'a method',
       'peer.setNetwork',
-      new BusCommandError({ code: 'CONFLICT', message: 'the switch is off', args: { reason: 'link_off' } }),
+      new BusCommandError({ code: 'CONFLICT', message: 'not saved' }),
       async () => click(method('relay')),
-      () => screen.getByTestId('pc-relay-value-error'),
-      `${en.pcLink.refusedSetting} ${en.pcLink.refusalLinkOff}`,
+      () => raised()[0],
+      FAILED,
       '[methods] refused:',
     ],
-  ] as const)('a refusal of %s shows its line and is logged once under its operation', async (_name, command, error, press, status, text, prefix) => {
+  ] as const)('a refusal of %s is said and logged once under its operation', async (_name, command, error, press, status, text, prefix) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const s = state()
@@ -2047,7 +2063,7 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
       const reply = holdCommand(s, command)
       await press()
       await reply({ error })
-      expect(status().textContent).toBe(text)
+      expect(status()).toBe(text)
       expect(warn.mock.calls.filter(([first]) => String(first).includes('refused:'))).toEqual([[prefix, JSON.stringify(`${error.code}: ${error.message.slice(error.code.length + 2)}`)]])
     } finally {
       warn.mockRestore()
@@ -2114,19 +2130,6 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     expect(document.activeElement).toBe(screen.getByTestId('pc-id-copy'))
   })
 
-  it('the line of an [Ignore] that did not work keeps the section without a row, and the focus does not stay there', async () => {
-    const s = state({ knocks: [knock(PC_ID)] })
-    await mount(s)
-    const reply = holdCommand(s, 'peer.ignore')
-    screen.getByTestId('pc-knock-ignore').focus()
-    await click(screen.getByTestId('pc-knock-ignore'))
-    await reply({ error: noAnswer('peer.ignore') })
-    push(state())
-    await advance(HOLD_MS)
-    expect(within(screen.getByTestId('pc-knocks')).getByRole('status').textContent).toBe(t('pcLink.noAnswerIgnore'))
-    expect(document.activeElement).toBe(screen.getByTestId('pc-id-copy'))
-  })
-
   it.each([
     ['the PCs', 'pc', 'phone'],
     ['the phones', 'phone', 'pc'],
@@ -2178,24 +2181,6 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     push({ ...s, knocks: [] })
     await advance(HOLD_MS)
     expect(document.activeElement).toBe(screen.getByTestId('pc-id-copy'))
-  })
-
-  it('a key made after a no-answer takes that line out of This PC', async () => {
-    await mount(state())
-    await click(screen.getByTestId('pc-new-key'))
-    let reply = holdCommand(state(), 'peer.regenerateKey')
-    await click(screen.getByTestId('pc-new-key-confirm'))
-    await reply({ error: noAnswer('peer.regenerateKey') })
-    expect(within(screen.getByTestId('pc-this')).getByRole('status').textContent).toBe(t('pcLink.noAnswerNewKey'))
-    // A while later: this confirm does not follow the one before (ADR-0547).
-    await advance(MODAL_GUARD_MS)
-    await click(screen.getByTestId('pc-new-key'))
-    reply = holdCommand(state(), 'peer.regenerateKey')
-    await click(screen.getByTestId('pc-new-key-confirm'))
-    await reply({ ok: { outcome: 'applied', message: 'm', request: null, id: PC_ID } })
-    // The new-ID-key row sits in This PC; its own line is the only one left there.
-    expect(within(screen.getByTestId('pc-this')).queryByText(t('pcLink.noAnswerNewKey'))).toBeNull()
-    expect(within(screen.getByTestId('pc-new-key-row')).getByRole('status').textContent).toBe(t('peers.regenerated', { id: groupId(PC_ID) }))
   })
 
   it('a new-key confirm cancelled while the key is made still shows the outcome, and its button stays off until then', async () => {
@@ -2408,9 +2393,9 @@ describe('the leave prompt over this panel', () => {
   })
 
   it.each([
-    ['refused', () => new BusCommandError({ code: 'INVALID_ARGUMENT', message: 'relay: not a URL' }), 'relay: not a URL'],
-    ['not answered', () => noAnswer('peer.setNetwork'), en.pcLink.noAnswerMethods],
-  ] as const)('a value %s keeps the view open with the question and the typed text; [Leave] drops it', async (_name, error, text) => {
+    ['refused', () => badValue('relay'), FAILED, en.pcLink.badServer],
+    ['not answered', () => noAnswer('peer.setNetwork'), NO_ANSWER, undefined],
+  ] as const)('a value %s keeps the view open with the question, which says it and not the popup, and the typed text; [Leave] drops it', async (_name, error, text, atField) => {
     await mount(fresh())
     render(<LeavePrompt label="main" />)
     type('pc-relay-value', 'nope')
@@ -2418,13 +2403,26 @@ describe('the leave prompt over this panel', () => {
     const answer = await leave()
     expect(screen.getByTestId('leave-prompt-waiting')).toBeTruthy()
     await reply({ error: error() })
-    expect(screen.getByTestId('leave-prompt-error').textContent).toContain(text)
-    expect(screen.getByTestId('pc-relay-value-error').textContent).toContain(text)
+    expect(screen.getByTestId('leave-prompt-error').textContent).toBe(text)
+    expect(screen.queryByTestId('pc-relay-value-error')?.textContent).toBe(atField)
+    expect(raised()).toEqual([])
     expect(value('pc-relay-value')).toBe('nope')
     expect(answer()).toBeUndefined()
     await advance(MODAL_GUARD_MS)
     await click(screen.getByTestId('leave-prompt-leave'))
     expect(answer()).toBe(true)
+  })
+
+  it('a leave cancelled while it waits: what comes after that is in the popup', async () => {
+    await mount(fresh())
+    render(<LeavePrompt label="main" />)
+    type('pc-relay-value', 'https://b.relay')
+    const reply = holdCommand(fresh(), 'peer.setNetwork')
+    const answer = await leave()
+    await click(screen.getByTestId('leave-prompt-cancel'))
+    expect(answer()).toBe(false)
+    await reply({ error: noAnswer('peer.setNetwork') })
+    expect(raised()).toEqual([NO_ANSWER])
   })
 
   it('a value refused before is asked about without sending it again', async () => {
@@ -2506,7 +2504,7 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
     await removeFromRow()
     await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) })
     const dialog = screen.getByRole('alertdialog')
-    expect(within(dialog).getByRole('status').textContent).toBe(`${t('pcLink.refusedRemove')} the peer link is not running`)
+    expect(within(dialog).getByRole('status').textContent).toBe(FAILED)
     expect(cancelButton().textContent).toBe(t('peers.cancel'))
     expect(isOff(cancelButton())).toBe(false)
     expect(isOff(confirmButton())).toBe(false)
@@ -2520,7 +2518,7 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
     await removeFromRow()
     await reply({ error: noAnswer('peer.remove') })
     const dialog = screen.getByRole('alertdialog')
-    expect(within(dialog).getByRole('status').textContent).toBe(t('pcLink.noAnswerChange'))
+    expect(within(dialog).getByRole('status').textContent).toBe(NO_ANSWER)
     expect(cancelButton().textContent).toBe(t('peers.cancel'))
     expect(isOff(cancelButton())).toBe(false)
     expect(isOff(confirmButton())).toBe(false)
@@ -2536,21 +2534,22 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
     expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 
-  it('no answer after a push took the row: the confirm keeps its [Remove], and a NOT_FOUND then closes it with the section line', async () => {
+  it('no answer after a push took the row: the confirm keeps its [Remove], and a refusal then closes it, said in the popup', async () => {
     const s = state({ pcs: [pc('online')] })
     await mount(s)
     let reply = holdCommand(s, 'peer.remove')
     await removeFromRow()
     push(state())
     await reply({ error: noAnswer('peer.remove') })
-    expect(within(screen.getByRole('alertdialog')).getByRole('status').textContent).toBe(t('pcLink.noAnswerChange'))
+    expect(within(screen.getByRole('alertdialog')).getByRole('status').textContent).toBe(NO_ANSWER)
     expect(isOff(confirmButton())).toBe(false)
     reply = holdCommand(state(), 'peer.remove')
     await click(confirmButton())
     expect(sent('peer.remove')).toHaveLength(2)
     await reply({ error: notFound() })
     expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(line()).toBe(t('pcLink.ignoreGone'))
+    expect(line()).toBe('')
+    expect(raised()).toEqual([FAILED])
   })
 
   it('a push dropping the PC takes away a confirm that has sent nothing in that same commit — nothing is sent, and it does not come back when the ID is listed again', async () => {
@@ -2598,7 +2597,7 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
     expect(sent('peer.remove')).toHaveLength(1)
   })
 
-  it('a refusal after a push dropped the PC closes the confirm and its line goes to the Other PCs section line', async () => {
+  it('a refusal after a push dropped the PC closes the confirm and is said in the popup', async () => {
     const s = state({ pcs: [pc('online')] })
     await mount(s)
     const reply = holdCommand(state(), 'peer.remove')
@@ -2607,11 +2606,12 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
     expect(screen.getByRole('alertdialog')).toBeTruthy()
     await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) })
     expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(line()).toBe(`${t('pcLink.refusedRemove')} the peer link is not running`)
+    expect(line()).toBe('')
+    expect(raised()).toEqual([FAILED])
     expect(sent('peer.remove')).toHaveLength(1)
   })
 
-  it('the PC dropped and listed again while its Remove waits: the confirm closes, a refusal then shows in the section line, nothing more is sent', async () => {
+  it('the PC dropped and listed again while its Remove waits: the confirm closes, a refusal is then in the popup, nothing more is sent', async () => {
     const s = state({ pcs: [pc('online')] })
     await mount(s)
     const reply = holdCommand(s, 'peer.remove')
@@ -2622,21 +2622,23 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
     expect(screen.queryByRole('alertdialog')).toBeNull()
     await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) })
     expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(line()).toBe(`${t('pcLink.refusedRemove')} the peer link is not running`)
+    expect(line()).toBe('')
+    expect(raised()).toEqual([FAILED])
     expect(sent('peer.remove')).toHaveLength(1)
   })
 
-  it('the PC listed again after no answer: the confirm closes with its no-answer line in the section line, and no second send is possible from it', async () => {
+  it('the PC listed again after no answer: the confirm closes, its no answer is said in the popup, and no second send is possible from it', async () => {
     const s = state({ pcs: [pc('online')] })
     await mount(s)
     const reply = holdCommand(state(), 'peer.remove')
     await removeFromRow()
     push(state())
     await reply({ error: noAnswer('peer.remove') })
-    expect(within(screen.getByRole('alertdialog')).getByRole('status').textContent).toBe(t('pcLink.noAnswerChange'))
+    expect(within(screen.getByRole('alertdialog')).getByRole('status').textContent).toBe(NO_ANSWER)
     push(s)
     expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(line()).toBe(t('pcLink.noAnswerChange'))
+    expect(line()).toBe('')
+    expect(raised()).toEqual([NO_ANSWER])
     expect(screen.queryByTestId('pc-remove-confirm')).toBeNull()
     expect(sent('peer.remove')).toHaveLength(1)
   })
@@ -2680,18 +2682,15 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
     expect(document.activeElement).toBe(screen.getByTestId('pc-add'))
   })
 
-  it.each([
-    ['removed but not saved', { ok: { id: PC_ID, name: 'office', saved: false, message: 'm' } }, () => t('pcLink.removeNotSaved')],
-    ['no longer listed (NOT_FOUND)', { error: notFound() }, () => t('pcLink.ignoreGone')],
-  ] as const)('%s closes the confirm and shows in the Other PCs section line', async (_name, answer, text) => {
+  it('removed but not saved closes the confirm and shows in the Other PCs section line', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const s = state({ pcs: [pc('online')] })
     await mount(s)
     const reply = holdCommand(s, 'peer.remove')
     await removeFromRow()
-    await reply(answer)
+    await reply({ ok: { id: PC_ID, name: 'office', saved: false, message: 'm' } })
     expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(line()).toBe(text())
+    expect(line()).toBe(t('pcLink.removeNotSaved'))
     warn.mockRestore()
   })
 
@@ -2725,12 +2724,11 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
 
   it.each([
     // ADR-0600 decision 5: the row has gone.
-    ['removed and saved', { ok: { id: PC_ID, name: 'office', saved: true, message: 'm' } }, (): string => ''],
-    ['removed but not saved', { ok: { id: PC_ID, name: 'office', saved: false, message: 'm' } }, () => t('pcLink.removeNotSaved')],
-    ['no longer listed (NOT_FOUND)', { error: notFound() }, () => t('pcLink.ignoreGone')],
-    ['a refusal', { error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) }, () => `${t('pcLink.refusedRemove')} the peer link is not running`],
-    ['no answer', { error: noAnswer('peer.remove') }, () => t('pcLink.noAnswerChange')],
-  ] as const)('with the confirm closed while it waited, %s shows in the Other PCs section line, below the rows the push took', async (_name, answer, text) => {
+    ['removed and saved', { ok: { id: PC_ID, name: 'office', saved: true, message: 'm' } }, '', []],
+    ['removed but not saved', { ok: { id: PC_ID, name: 'office', saved: false, message: 'm' } }, en.pcLink.removeNotSaved, []],
+    ['a refusal', { error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) }, '', [FAILED]],
+    ['no answer', { error: noAnswer('peer.remove') }, '', [NO_ANSWER]],
+  ] as const)('with the confirm closed while it waited: %s, in the line below the rows the push took or in the popup', async (_name, answer, text, popup) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const s = state({ pcs: [pc('online')] })
     await mount(s)
@@ -2741,7 +2739,8 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
     push(state())
     expect(document.querySelector('[data-pc]')).toBeNull()
     await reply(answer)
-    expect(line()).toBe(text())
+    expect(line()).toBe(text)
+    expect(raised()).toEqual(popup)
     warn.mockRestore()
   })
 
@@ -2764,17 +2763,19 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
   })
 
   it('a new Remove clears the line', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const s = state({ pcs: [pc('online')] })
     await mount(s)
     const reply = holdCommand(s, 'peer.remove')
     await removeFromRow()
     await click(cancelButton())
-    await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'no' }) })
+    await reply({ ok: { id: PC_ID, name: 'office', saved: false, message: 'm' } })
     expect(line()).not.toBe('')
     holdCommand(s, 'peer.remove')
     await advance(MODAL_GUARD_MS)
     await removeFromRow()
     expect(line()).toBe('')
+    warn.mockRestore()
   })
 
   it('a leave waits for a Remove; removed but not saved settles as done, the leave goes on, and it is logged', async () => {
@@ -2794,32 +2795,20 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
     expect(screen.getByTestId('leave-prompt-waiting')).toBeTruthy()
     expect(answer).toBeUndefined()
     await reply({ ok: { id: PC_ID, name: 'office', saved: false, message: 'm' } })
-    await expect(open[0]).resolves.toStrictEqual({ outcome: 'ok' })
+    await expect(open[0]).resolves.toBe('ok')
     expect(answer).toBe(true)
     expect(warn).toHaveBeenCalledWith('[RemoveGuards] peers.remove: removed for this run, not saved:', JSON.stringify(PC_ID))
     warn.mockRestore()
   })
 
-  it('a refused Remove settles in the scope with its message, a NOT_FOUND with the "no longer in the list" line', async () => {
+  it('a refused Remove settles in the scope as failed', async () => {
     const s = state({ pcs: [pc('online')] })
     await mount(s)
-    let reply = holdCommand(s, 'peer.remove')
+    const reply = holdCommand(s, 'peer.remove')
     await removeFromRow()
-    let open = registrationOf('s1')!.inFlight()
-    await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) })
-    await expect(open[0]).resolves.toStrictEqual({
-      outcome: 'failed',
-      refusal: { code: 'CONFLICT', detail: 'the peer link is not running', tag: 'remove' },
-    })
-    reply = holdCommand(s, 'peer.remove')
-    await click(confirmButton())
-    open = registrationOf('s1')!.inFlight()
+    const open = registrationOf('s1')!.inFlight()
     await reply({ error: notFound() })
-    await expect(open[0]).resolves.toStrictEqual({
-      outcome: 'failed',
-      refusal: { code: 'NOT_FOUND', detail: 'nothing there', tag: 'remove' },
-      label: 'pcLink.ignoreGone',
-    })
+    await expect(open[0]).resolves.toBe('failed')
   })
 
   it('a press on the backdrop does nothing — the confirm stays with the focus on Cancel, nothing is sent (settings-ui rule 12)', async () => {

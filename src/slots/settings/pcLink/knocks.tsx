@@ -5,6 +5,7 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
+import { runAsHuman } from '../../../commands/registry'
 import { Button } from '../../../components/ui/Button'
 import { useDaemonWait } from '../../../components/ui/daemonWait'
 import { SendButton } from '../../../components/ui/SendButton'
@@ -12,15 +13,15 @@ import { SettingsGroup, SettingsRow } from '../../../components/ui/SettingsParts
 import { TimeText } from '../../../components/ui/TimeText'
 import { t } from '../../../i18n'
 import { useBlocked } from './pageBlock'
-import { HOLD_MS, NoticeLine, noKeyRepeat, Outside, type Notice, type RunCommand } from './peerUi'
+import { HOLD_MS, noKeyRepeat, Outside, peerCall } from './peerUi'
 import { AnnouncedName, announcedLine, endOf, ID_COPY, sectionOf, useLostFocus } from './rowParts'
 
 export type Knock = PeerState['knocks'][number]
 
 /** What asks: its section, its words and its ignore. */
 const ASKING = {
-  pc: { title: 'pcLink.knocks', testId: 'pc-knocks', op: 'ignore', ignore: 'peers.ignore', noAnswer: 'pcLink.noAnswerIgnore', gone: 'pcLink.ignoreGone' },
-  phone: { title: 'phones.asking', testId: 'phone-knocks', op: 'phoneIgnore', ignore: 'phones.ignore', noAnswer: 'phones.noAnswerIgnore', gone: 'phones.gone' },
+  pc: { title: 'pcLink.knocks', testId: 'pc-knocks', op: 'ignore', ignore: 'peers.ignore' },
+  phone: { title: 'phones.asking', testId: 'phone-knocks', op: 'phoneIgnore', ignore: 'phones.ignore' },
 } as const
 
 /** What the page calls this kind of knock; a daemon built before phones says no kind, and then it is a PC. */
@@ -28,16 +29,13 @@ export type AskingKind = keyof typeof ASKING
 const kindOf = (knock: Knock): AskingKind => (knock.kind === 'phone' ? 'phone' : 'pc')
 
 /**
- * PCs or phones asking to connect — a section for each (ui-rules R31, R35), shown while it lists a row or holds the line of an [Ignore] that did not
- * work; one that did says nothing, and the section goes with its last row (ADR-0600 decision 5). The line that says why no PC can be added is there only
- * while the switch is off.
+ * PCs or phones asking to connect — a section for each (ui-rules R31, R35), shown while it lists a row; an [Ignore] that worked says nothing, and the section
+ * goes with its last row (ADR-0600 decision 5). The line that says why no PC can be added is there only while the switch is off.
  */
 export function KnocksSection({
   kind,
   state,
   page,
-  act,
-  notice,
   shownWhile,
   switchOff = false,
   onAdd,
@@ -45,11 +43,7 @@ export function KnocksSection({
   kind: AskingKind
   state: PeerState
   page: RefObject<HTMLElement | null>
-  /** Runs an [Ignore] and keeps what it came to as `notice`. */
-  act: RunCommand
-  /** Why the last [Ignore] did not work — below the rows, so it stays when its row has gone. */
-  notice: Notice | undefined
-  /** While the panel showing `notice` is mounted — a knock row's run outlives the row ([`DaemonWaitOptions.shownWhile`]). */
+  /** While the panel around it is mounted — a knock row's run outlives the row ([`DaemonWaitOptions.shownWhile`]). */
   shownWhile: () => boolean
   /** For PCs: "Connect with other PCs" is off, so none can be added. */
   switchOff?: boolean
@@ -99,21 +93,13 @@ export function KnocksSection({
           sectionOf(page, ID_COPY))
     next?.focus({ preventScroll: true })
   })
-  if (rows.length === 0 && notice === undefined) return null
-  const why = kind === 'pc' && rows.length > 0 && switchOff && !blocked && <div data-testid="pc-knocks-why">{t('pcLink.knocksOff')}</div>
+  if (rows.length === 0) return null
   return (
     <SettingsGroup
       title={t(words.title)}
       testId={words.testId}
       off={blocked}
-      note={
-        (why || notice) && (
-          <>
-            {why}
-            {notice && <NoticeLine notice={notice} />}
-          </>
-        )
-      }
+      note={kind === 'pc' && switchOff && !blocked && <div data-testid="pc-knocks-why">{t('pcLink.knocksOff')}</div>}
     >
       {rows.map(({ knock: k, gone }, index) => (
         <KnockRow
@@ -124,7 +110,6 @@ export function KnocksSection({
           onFocusLost={() => (lost.current = k.id)}
           // The first only, as in PCs nearby.
           address={state.nearby.find(n => n.id === k.id)?.addresses[0]}
-          act={act}
           shownWhile={shownWhile}
           addOff={switchOff}
           onAdd={() => onAdd(k)}
@@ -137,8 +122,7 @@ export function KnocksSection({
 /**
  * A PC or a phone asking to connect. A PC shows its announced name and an address heard for the same ID on the same network — both
  * unauthenticated, so only with the ID end (ADR-0465 d4); a phone sends no name and gets one when it is added. [Add] and [Ignore] are one lock
- * group; why an ignore did not work shows below the rows (its row may have gone with a push), so the run outlives the row in the panel's
- * wait scope.
+ * group; the row may go with a push before the answer, and the run outlives it in the panel's wait scope.
  */
 function KnockRow({
   knock: k,
@@ -146,7 +130,6 @@ function KnockRow({
   hold,
   onFocusLost,
   address,
-  act,
   shownWhile,
   addOff,
   onAdd,
@@ -159,7 +142,6 @@ function KnockRow({
   /** Called as the row goes with the focus inside it — before the browser drops that focus. */
   onFocusLost: () => void
   address: string | undefined
-  act: RunCommand
   shownWhile: () => boolean
   addOff: boolean
   onAdd: () => void
@@ -200,12 +182,11 @@ function KnockRow({
             onKeyDown={noKeyRepeat}
             onClick={() => {
               let release = () => {}
-              void act(
-                words.op,
-                words.ignore,
-                { id: k.id },
-                { wait, tag: 'ignore', noAnswer: words.noAnswer, notFound: words.gone, admitted: () => (release = hold()) },
-              ).then(() => release())
+              const ignore = () => {
+                release = hold()
+                return peerCall(words.op, () => runAsHuman(words.ignore, { id: k.id }))
+              }
+              void wait.run(ignore, 'ignore').then(() => release())
             }}
           />
           <Button kind="main" testId={`${kind}-knock-add`} disabled={gone || wait.waiting || addOff} onClick={onAdd}>

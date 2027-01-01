@@ -13,6 +13,7 @@ vi.mock('../../../api/clientFactory', () => ({ agentClient: client }))
 
 import { BusCommandError, CommandDeadlineError } from '../../../api/agentClient'
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
+import { raised } from '../../../components/ui/testing/notices'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { t } from '../../../i18n'
@@ -207,14 +208,15 @@ describe('saving', () => {
     expect(sent('peer.edit')).toEqual([])
   })
 
-  it('a refusal shows its text in the dialog, which stays open with the typed value', async () => {
+  it('a refusal is said in the dialog, which stays open with the typed value', async () => {
     daemon.answers['peer.edit'] = () => {
       throw new BusCommandError({ code: 'CONFLICT', message: 'the name "home" is already used' })
     }
     await edit()
     type(screen.getByTestId('pc-edit-name'), 'home')
     await click(screen.getByTestId('pc-edit-save'))
-    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedRename')} the name "home" is already used`)
+    expect(screen.getByRole('status').textContent).toBe(t('ui.commandFailed'))
+    expect(raised()).toEqual([])
     expect(seam.closed).toBe(0)
     expect((screen.getByTestId('pc-edit-name') as HTMLInputElement).value).toBe('home')
   })
@@ -230,7 +232,7 @@ describe('saving', () => {
     await act(async () => {})
     expect(seam.closed).toBe(0)
     await act(async () => answer.resolve(Promise.reject(new BusCommandError({ code: 'CONFLICT', message: 'name used' }))))
-    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedRename')} name used`)
+    expect(screen.getByRole('status').textContent).toBe(t('ui.commandFailed'))
     await click(screen.getByTestId('pc-edit-close'))
     expect(seam.closed).toBe(1)
   })
@@ -282,8 +284,7 @@ describe('saving', () => {
     expect(seam.closed).toBe(1)
   })
 
-  // ADR-0519: the line names the command that was refused — the Save sends two.
-  it('a rename refused with an address pending too says nothing was changed, and the address is not sent', async () => {
+  it('a rename refused with an address pending too: the address is not sent', async () => {
     daemon.answers['peer.edit'] = () => {
       throw new BusCommandError({ code: 'INVALID_ARGUMENT', message: 'name: too long' })
     }
@@ -291,18 +292,18 @@ describe('saving', () => {
     type(screen.getByTestId('pc-edit-name'), 'home')
     type(screen.getByTestId('pc-edit-address'), '10.0.0.9:47120')
     await click(screen.getByTestId('pc-edit-save'))
-    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedRename')} ${t('pcLink.refusalCheckValue')} name: too long`)
+    expect(screen.getByRole('status').textContent).toBe(t('ui.commandFailed'))
     expect(sent('peer.edit')).toEqual([{ id: PC_ID, new_name: 'home' }])
   })
 
-  it('an address refused in a Save with no rename says only the address was not changed', async () => {
+  it('an address refused in a Save with no rename does not say that a name was saved', async () => {
     daemon.answers['peer.edit'] = () => {
       throw new BusCommandError({ code: 'INVALID_ARGUMENT', message: 'address: bad port' })
     }
     await edit(direct({ pcs: [pc('online')] }))
     type(screen.getByTestId('pc-edit-address'), '10.0.0.9:99999')
     await click(screen.getByTestId('pc-edit-save'))
-    expect(screen.getByRole('status').textContent).toBe(`${t('pcLink.refusedSetAddress')} ${t('pcLink.refusalCheckValue')} address: bad port`)
+    expect(screen.getByRole('status').textContent).toBe(t('ui.commandFailed'))
     expect(sent('peer.edit')).toEqual([{ id: PC_ID, address: '10.0.0.9:99999' }])
   })
 
@@ -342,14 +343,14 @@ describe('waiting for the daemon (settings-ui rule 6)', () => {
     expect(seam.closed).toBe(1)
   })
 
-  it('rename lands and the address gets no answer: the may-or-may-not line, the fields as typed, [Save] and [Close] on again — nothing read', async () => {
+  it('rename lands and the address gets no answer: the line says so, the fields as typed, [Save] and [Close] on again — nothing read', async () => {
     daemon.answers['peer.edit'] = args => ('new_name' in args ? {} : noAnswer('peer.edit')())
     await edit(direct({ pcs: [pc('online')] }))
     type(screen.getByTestId('pc-edit-name'), 'home')
     type(screen.getByTestId('pc-edit-address'), '10.0.0.9:47120')
     const reads = sent('peer.list').length
     await click(screen.getByTestId('pc-edit-save'))
-    expect(screen.getByRole('status').textContent).toBe(t('pcLink.noAnswerChange'))
+    expect(screen.getByRole('status').textContent).toBe(t('ui.commandNoAnswer'))
     expect(seam.closed).toBe(0)
     // The rename's own command reads the list after its answer; the dialog reads nothing after no answer.
     expect(sent('peer.list').length).toBe(reads + 1)
@@ -386,9 +387,7 @@ describe('waiting for the daemon (settings-ui rule 6)', () => {
     type(screen.getByTestId('pc-edit-name'), 'home')
     type(screen.getByTestId('pc-edit-address'), '10.0.0.9:99999')
     await click(screen.getByTestId('pc-edit-save'))
-    expect(screen.getByRole('status').textContent).toBe(
-      `${t('pcLink.refusedSetAddressAfterRename')} ${t('pcLink.refusalCheckValue')} address: bad port`,
-    )
+    expect(screen.getByRole('status').textContent).toBe(t('pcLink.refusedSetAddressAfterRename'))
     expect(screen.queryByTestId('pc-edit-read-failed')).toBeNull()
     expect(reads).toBe(2)
     type(screen.getByTestId('pc-edit-address'), '10.0.0.9:47120')

@@ -28,7 +28,7 @@ export interface LaunchNoticeEntry {
 interface LaunchNoticeQueueState {
   /** Received, not shown yet — the window is hidden or no popup host is mounted. */
   pending: readonly LaunchNoticeEntry[]
-  /** Rendered as popups — not yet necessarily displayed: a popup counts as displayed (acknowledged, timer running) only while its window is visible and focused and it is in the column's view. */
+  /** Rendered as popups — not yet necessarily displayed: a popup counts as displayed (acknowledged, timer running) only while its window is visible and focused and it is in the column's view; one past the window's limit is not even drawn (`PassingNotice.tsx`). */
   entries: readonly LaunchNoticeEntry[]
   /** Mounted popup stacks in this window. */
   hosts: number

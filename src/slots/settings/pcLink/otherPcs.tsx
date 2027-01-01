@@ -13,13 +13,13 @@ import { usePeerStore } from '../../../store/peerStore'
 import { useBlocked } from './pageBlock'
 import type { PcDialogRequest } from './PcDialogs'
 import { CopyFailed, notLinking, Outside, warningAbout } from './peerUi'
-import { PC_REMOVAL, RemovableRows, RemovalNotice, type RemovalLine, type RowRemoval } from './removal'
+import { PC_REMOVAL, RemovableRows, RemovalNotice, type RowRemoval } from './removal'
 import { EmptyRow, PcState, StateDot, useLostFocus } from './rowParts'
 
 /**
  * The listed PCs, each row with its ⋮ menu: Edit…, Copy ID, Remove… (ui-rules R34). Remove… opens one confirm from the page
- * (`RemoveConfirm`, ADR-0518 d2); the Remove itself runs on the PC's guard (`RemoveGuards`), so it outlives the confirm and the row. A
- * Remove's outcome the confirm does not show goes to the section's line, below the rows, since the row goes with any removal.
+ * (`RemoveConfirm`, ADR-0518 d2); the Remove itself runs on the PC's guard (`RemoveGuards`), so it outlives the confirm and the row. One that
+ * was for this run only says so below the rows, since the row has gone.
  * On the PC's page (ADR-0586 decision 5, ADR-0592, ADR-0593): while the switch is off the list is grey, but its rows' menus work; why nothing connects stands in a
  * line of its own under the list, and there a failed Copy ID is said for a moment, since the menu it was chosen in has closed.
  */
@@ -38,7 +38,7 @@ export function OtherPcsSection({
   /** On a phone: the title that names the PC the list is read from. Letting another PC in is for the person at that PC (ADR-0553), so nothing adds one. */
   readFrom?: ReactNode
 }) {
-  const [line, setLine] = useState<RemovalLine | undefined>(undefined)
+  const [notSaved, setNotSaved] = useState(false)
   const copied = useCopyResult('pcLink')
   const blocked = useBlocked()
   const unreached = usePeerStore(s => s.unreached)
@@ -61,13 +61,13 @@ export function OtherPcsSection({
         <>
           {here && state.pcs.length > 0 && (copyFailed || why) && <div data-testid="pc-others-why">{copyFailed || why}</div>}
           <div data-testid="pc-others-line">
-            {!here && copyFailed ? copyFailed : <RemovalNotice what={PC_REMOVAL} line={line} forget={() => setLine(undefined)} />}
+            {!here && copyFailed ? copyFailed : notSaved && <RemovalNotice what={PC_REMOVAL} />}
           </div>
         </>
       }
     >
       {state.pcs.length === 0 && <EmptyRow>{t('pcLink.noPcs')}</EmptyRow>}
-      <RemovableRows what={PC_REMOVAL} entries={state.pcs} page={page} showLine={setLine}>
+      <RemovableRows what={PC_REMOVAL} entries={state.pcs} page={page} onNotSaved={setNotSaved}>
         {(pc, removal) => (
           <PcRow
             key={pc.id}

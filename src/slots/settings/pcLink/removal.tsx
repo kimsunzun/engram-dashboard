@@ -3,14 +3,13 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 
-import { BusCommandError } from '../../../api/agentClient'
 import { runAsHuman } from '../../../commands/registry'
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
-import { useDaemonWait, type DaemonWait } from '../../../components/ui/daemonWait'
+import { raiseFailure, useDaemonWait, type DaemonWait, type SaidBy } from '../../../components/ui/daemonWait'
 import { useDialogReturn } from '../../../components/ui/useDialogReturn'
 import { t } from '../../../i18n'
 import { useBlocked } from './pageBlock'
-import { DialogLine, groupId, NoticeLine, Outside, peerCall, Sentence, useForgetNotice, type LineKey, type Notice } from './peerUi'
+import { DialogLine, groupId, noticeOfFailure, Outside, peerCall, Sentence, useForgetNotice, type Notice } from './peerUi'
 import { sectionOf } from './rowParts'
 
 /** What a list holds: its remove command and the words for it. One object per list, for the whole run. */
@@ -23,7 +22,6 @@ export interface Removal {
   body: 'pcLink.removeBody' | 'phones.removeBody'
   /** The confirm shows the whole ID: the name alone does not say which one it is. */
   showsId: boolean
-  gone: LineKey
   notSaved: 'pcLink.removeNotSaved' | 'phones.removeNotSaved'
   /** The attribute of a row that holds its entry's ID, and the `testId` of the row's ⋮. */
   row: string
@@ -39,7 +37,6 @@ export const PC_REMOVAL: Removal = {
   title: 'pcLink.removeTitle',
   body: 'pcLink.removeBody',
   showsId: false,
-  gone: 'pcLink.ignoreGone',
   notSaved: 'pcLink.removeNotSaved',
   row: 'data-pc',
   more: 'pc-more',
@@ -54,7 +51,6 @@ export const PHONE_REMOVAL: Removal = {
   title: 'phones.removeTitle',
   body: 'phones.removeBody',
   showsId: true,
-  gone: 'phones.gone',
   notSaved: 'phones.removeNotSaved',
   row: 'data-phone',
   more: 'phone-more',
@@ -92,13 +88,14 @@ export function RemovableRows<E extends Removable>({
   what,
   entries,
   page,
-  showLine,
+  onNotSaved,
   children,
 }: {
   what: Removal
   entries: readonly E[]
   page: RefObject<HTMLElement | null>
-  showLine: (line: RemovalLine | undefined) => void
+  /** Whether the last Remove was for this run only ([`RemovalNotice`]). */
+  onNotSaved: (is: boolean) => void
   children: (entry: E, removal: RowRemoval) => ReactNode
 }) {
   // The entry whose remove confirm is open, named as its row showed it when Remove… was pressed.
@@ -117,7 +114,7 @@ export function RemovableRows<E extends Removable>({
   const listed = entries.map(entry => entry.id)
   return (
     // The open confirm's entry keeps its guard once no longer listed, so its [Remove] can be pressed again after no answer (`RemoveConfirm`).
-    <RemoveGuards what={what} ids={asking === null ? listed : [...listed, asking.id]} showLine={showLine}>
+    <RemoveGuards what={what} ids={asking === null ? listed : [...listed, asking.id]} onNotSaved={onNotSaved}>
       {removals => (
         <>
           {entries.map(entry => {
@@ -135,7 +132,6 @@ export function RemovableRows<E extends Removable>({
               entry={asking}
               listed={listed.includes(asking.id)}
               removals={removals}
-              showLine={showLine}
               onClose={() => setAsking(null)}
             />
           )}
@@ -145,27 +141,25 @@ export function RemovableRows<E extends Removable>({
   )
 }
 
-/** The line of a list's last Remove; `forget` takes it away for good. */
-export function RemovalNotice({ what, line, forget }: { what: Removal; line: RemovalLine | undefined; forget: () => void }) {
-  useForgetNotice(line?.kind === 'removeNotSaved' ? undefined : line, forget)
-  return line?.kind === 'removeNotSaved' ? <div role="status">{t(what.notSaved)}</div> : <NoticeLine notice={line} />
+/** Under a list whose last Remove was for this run only. */
+export function RemovalNotice({ what }: { what: Removal }) {
+  return <div role="status">{t(what.notSaved)}</div>
 }
 
 /**
  * The confirm of one entry's Remove, opened from its row — one dialog at a time (settings-ui rule 11). While it is open it shows the
- * Remove's outcome: removed (saved or not) or no longer listed closes it, the warnings going to the section's line; a refusal or no
- * answer shows in it with its buttons on again, so [Remove] can be pressed again (settings-ui rule 6 — T-222).
+ * Remove's outcome: removed (saved or not) closes it; a refusal or no answer shows in it with its buttons on again, so [Remove] can be
+ * pressed again (settings-ui rule 6 — T-222).
  * ★Once its entry has left the list it never acts on a listed one again★ — the command names only the ID, so it would remove an entry
  * added again meanwhile. It closes, sending nothing, when its entry is not listed and no Remove it sent may have removed it (none sent, or
  * the last one refused), and whenever the same ID is listed again after leaving; only a Remove waiting or unanswered keeps it open while
- * the entry is not listed (the T-222 retry). The line it shows as it closes goes to the section's line, and it does not come back.
+ * the entry is not listed (the T-222 retry). A failure it shows as it closes by itself is said in the popup then.
  */
 function RemoveConfirm({
   what,
   entry,
   listed,
   removals,
-  showLine,
   onClose,
 }: {
   what: Removal
@@ -173,8 +167,6 @@ function RemoveConfirm({
   /** Its entry is in the list. */
   listed: boolean
   removals: Removals
-  /** Sets the section's line — where this confirm's line goes when it closes on its own. */
-  showLine: (line: RemovalLine) => void
   onClose: () => void
 }) {
   const guard = removals.guardOf(entry.id)
@@ -202,13 +194,12 @@ function RemoveConfirm({
   const [left, setLeft] = useState(false)
   if (!listed && !left) setLeft(true)
   const stale = (!listed && !mayHaveRemoved) || (left && listed)
-  const shown = useRef({ notice, showLine })
-  shown.current = { notice, showLine }
-  // Gone in the very commit that makes it stale; the panel forgets it before paint, and its line moves to the section's.
+  const shown = useRef(notice)
+  shown.current = notice
+  // Gone in the very commit that makes it stale; the panel forgets it before paint.
   useLayoutEffect(() => {
     if (!stale) return
-    const { notice: line, showLine: show } = shown.current
-    if (line !== undefined) show(line)
+    if (shown.current !== undefined) raiseFailure(shown.current.kind === 'noAnswer' ? 'noAnswer' : 'failed')
     close.current()
   }, [stale])
   // Placed before the row could open this confirm, and kept while it is open ([`RemovableRows`]).
@@ -247,14 +238,11 @@ function RemoveConfirm({
   )
 }
 
-/** A section's line — a Remove's outcome ([`RemoveGuards`]). */
-export type RemovalLine = Notice | { kind: 'removeNotSaved' }
-
 /** What a Remove came to, as the remove confirm open for that entry is told. */
 type RemoveOutcome =
-  /** Removed (saved or not) or no longer listed: the confirm closes — a warning shows in the section. */
+  /** Removed (saved or not): the confirm closes — a warning shows in the section. */
   | { close: true }
-  /** Refused, or no answer in time: shown in the confirm, or in the section's line when the confirm closes itself. */
+  /** Refused, or no answer in time. */
   | { notice: Notice; noAnswer: boolean }
 
 /** The panel's Remove guard of one entry. */
@@ -276,28 +264,27 @@ interface Removals {
 /**
  * ★The panel's per-row Remove guards★: one lock group per entry, held here and not in the confirm, so a Remove outlives the confirm that
  * sent it and counts in the panel's wait scope. A guard is placed for every one in `ids` and stays while its Remove waits — also after
- * the push that drops the row (the daemon drops the entry before it saves). ★Where the outcome shows★: in the remove confirm open
- * for it then (`listen`) — a refusal or no answer; removed (saved or not) or no longer listed (`NOT_FOUND`) closes it.
- * `showLine` gets a refusal or no answer while no confirm for that entry is open, and "not saved" / "no longer in the list" always; a send clears
- * it. Removed and saved says nothing: the row has gone (ADR-0600 decision 5). Removed but not saved is not a failure (a leave waiting on it goes
+ * the push that drops the row (the daemon drops the entry before it saves). ★Where the outcome shows★: a refusal or no answer in the remove confirm open
+ * for it then (`listen`), else in the popup; removed (saved or not) closes the confirm. `onNotSaved` tells that it was for this run only; a send takes that
+ * back. Removed and saved says nothing: the row has gone (ADR-0600 decision 5). Removed but not saved is not a failure (a leave waiting on it goes
  * on), so it is also logged — the line goes with the panel such a leave removes (`docs/conventions/failure-reporting-conventions.md` exception).
  */
 function RemoveGuards({
   what,
   ids,
-  showLine,
+  onNotSaved,
   children,
 }: {
   what: Removal
   /** The IDs to place a guard for. */
   ids: string[]
-  showLine: (line: RemovalLine | undefined) => void
+  onNotSaved: (is: boolean) => void
   children: (removals: Removals) => ReactNode
 }) {
   const [waits, setWaits] = useState<ReadonlyMap<string, DaemonWait>>(() => new Map())
   const listeners = useRef(new Map<string, (outcome: RemoveOutcome) => void>())
-  const line = useRef(showLine)
-  line.current = showLine
+  const notSaved = useRef(onNotSaved)
+  notSaved.current = onNotSaved
   const publish = useCallback((id: string, wait: DaemonWait | null) => {
     setWaits(m => {
       const next = new Map(m)
@@ -315,21 +302,13 @@ function RemoveGuards({
   const removals = useMemo<Removals>(() => {
     const send = (id: string, wait: DaemonWait) => {
       let saved = true
-      let notFound = false
       void wait
         .run(
           async () => {
-            line.current(undefined)
-            try {
-              const answer = await peerCall(what.op, () => runAsHuman(what.command, { id }))
-              saved = (answer as { saved?: unknown } | null)?.saved !== false
-            } catch (e) {
-              notFound = e instanceof BusCommandError && e.code === 'NOT_FOUND'
-              throw e
-            }
+            notSaved.current(false)
+            const answer = await peerCall(what.op, () => runAsHuman(what.command, { id }))
+            saved = (answer as { saved?: unknown } | null)?.saved !== false
           },
-          undefined,
-          { noAnswerLabel: 'pcLink.noAnswerChange', notFoundLabel: what.gone },
         )
         .then(result => {
           if ('busy' in result) return
@@ -338,16 +317,9 @@ function RemoveGuards({
             show?.({ close: true })
             if (!saved) {
               console.warn(`[RemoveGuards] ${what.command}: removed for this run, not saved:`, JSON.stringify(id))
-              line.current({ kind: 'removeNotSaved' })
+              notSaved.current(true)
             }
-          } else if (notFound) {
-            show?.({ close: true })
-            line.current({ kind: 'line', key: what.gone })
-          } else {
-            const notice: Notice = 'noAnswer' in result ? { kind: 'line', key: 'pcLink.noAnswerChange' } : result.failed
-            if (show) show({ notice, noAnswer: 'noAnswer' in result })
-            else line.current(notice)
-          }
+          } else show?.({ notice: noticeOfFailure(result), noAnswer: 'noAnswer' in result })
         })
     }
     return {
@@ -363,7 +335,8 @@ function RemoveGuards({
   return (
     <>
       {[...placed].map(id => (
-        <RemoveGuard key={id} id={id} publish={publish} />
+        // ADR-0607 decision 6: in an open dialog the failure stays in the dialog.
+        <RemoveGuard key={id} id={id} publish={publish} saidBy={({ there }) => there && listeners.current.has(id)} />
       ))}
       {children(removals)}
     </>
@@ -371,8 +344,8 @@ function RemoveGuards({
 }
 
 /** One entry's Remove guard — renders nothing; hands its lock group to [`RemoveGuards`] whenever it changes. */
-function RemoveGuard({ id, publish }: { id: string; publish: (id: string, wait: DaemonWait | null) => void }) {
-  const wait = useDaemonWait()
+function RemoveGuard({ id, publish, saidBy }: { id: string; publish: (id: string, wait: DaemonWait | null) => void; saidBy: SaidBy }) {
+  const wait = useDaemonWait({ saidBy })
   // The hook's object is new each render; it is handed on only when what it says changes.
   useLayoutEffect(() => publish(id, wait), [id, publish, wait.waiting, wait.showing, wait.tag, wait.run]) // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => () => publish(id, null), [id, publish])

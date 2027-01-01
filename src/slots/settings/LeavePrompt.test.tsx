@@ -9,10 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // The real client looks for the shell at import and warns on the real clock while it retries: a line too many in the counted ones below.
 vi.mock('../../api/clientFactory', () => ({ agentClient: {} }))
 
-import type { RunResult } from '../../components/ui/daemonWait'
+import type { WaitOutcome } from '../../components/ui/daemonWait'
 import { Modal } from '../../components/ui/Modal'
 import { MODAL_LIVE } from '../../components/ui/modalStack'
-import { setLanguage, t } from '../../i18n'
+import { setLanguage } from '../../i18n'
 import { en } from '../../i18n/en'
 import { ko } from '../../i18n/ko'
 import { useViewStore, type CachedView } from '../../store/viewStore'
@@ -29,7 +29,7 @@ function deferred<T>() {
 }
 
 /** A panel's registration: `pending` = it holds a typed value the daemon does not have. */
-function panel(o: { pending?: boolean; runs?: Promise<RunResult>[] } = {}) {
+function panel(o: { pending?: boolean; runs?: Promise<WaitOutcome>[] } = {}) {
   const state = { pending: o.pending ?? false }
   const reg: Registration = {
     commit: () => {},
@@ -244,14 +244,14 @@ describe('LeavePrompt — a registration that goes', () => {
     ['removed', (unregister: () => void) => unregister()],
     ['replaced', () => mount('s1', panel().reg)],
   ])('%s during "Saving changes…": the prompt closes as Cancel, the action does not run', async (_n, change) => {
-    const run = deferred<RunResult>()
+    const run = deferred<WaitOutcome>()
     const unregister = register('s1', panel({ runs: [run.promise] }).reg)
     const asked = await leave(['s1'])
     expect(screen.getByTestId('leave-prompt-waiting')).toBeTruthy()
     await act(async () => change(unregister))
     expect(asked.result()).toBe(false)
     expect(prompt()).toBeNull()
-    await run.resolve({ outcome: 'ok' })
+    await run.resolve('ok')
     expect(asked.result()).toBe(false)
     unregister()
   })
@@ -259,20 +259,20 @@ describe('LeavePrompt — a registration that goes', () => {
 
 describe('LeavePrompt — a leave waits for sends in flight', () => {
   it('"Saving changes…" with only [Cancel]; all land and nothing is left over → the action runs', async () => {
-    const run = deferred<RunResult>()
+    const run = deferred<WaitOutcome>()
     mount('s1', panel({ runs: [run.promise] }).reg)
     const asked = await leave(['s1'])
     expect(screen.getByTestId('leave-prompt-waiting').textContent).toBe(en.pcLink.savingChanges)
     expect([...prompt()!.querySelectorAll('button')]).toEqual([button('cancel')])
-    await run.resolve({ outcome: 'ok' })
+    await run.resolve('ok')
     expect(asked.result()).toBe(true)
   })
 
   it('all land with a typed value left over → the prompt asks, in place of the wait and so held for its first second', async () => {
-    const run = deferred<RunResult>()
+    const run = deferred<WaitOutcome>()
     mount('s1', panel({ pending: true, runs: [run.promise] }).reg)
     const asked = await leave(['s1'])
-    await run.resolve({ outcome: 'ok' })
+    await run.resolve('ok')
     expect(asked.result()).toBeUndefined()
     expect(screen.queryByTestId('leave-prompt-waiting')).toBeNull()
     expect(isOff(button('leave'))).toBe(true)
@@ -280,12 +280,12 @@ describe('LeavePrompt — a leave waits for sends in flight', () => {
     expect(isOff(button('leave'))).toBe(false)
   })
 
-  it.each([
-    ['refused', { outcome: 'failed', refusal: { code: 'INVALID_ARGUMENT', detail: 'relay: not a URL', tag: 'methods' } } as RunResult, `${en.pcLink.refusedSetting} ${en.pcLink.refusalCheckValue} relay: not a URL`],
-    ['not answered', { outcome: 'noAnswer', label: 'pcLink.noAnswerMethods' } as RunResult, en.pcLink.noAnswerMethods],
+  it.each<[string, WaitOutcome, string]>([
+    ['refused', 'failed', en.ui.commandFailed],
+    ['not answered', 'noAnswer', en.ui.commandNoAnswer],
   ])('a send %s asks with its text; [Cancel] keeps the view open, [Leave] lets the action run — also while the daemon is down', async (_n, result, text) => {
     for (const [name, answer] of [['cancel', false], ['leave', true]] as const) {
-      const run = deferred<RunResult>()
+      const run = deferred<WaitOutcome>()
       const unregister = register('s1', panel({ pending: true, runs: [run.promise] }).reg)
       const asked = await leave(['s1'])
       await run.resolve(result)
@@ -301,16 +301,16 @@ describe('LeavePrompt — a leave waits for sends in flight', () => {
   })
 
   it('[Cancel] while waiting runs nothing', async () => {
-    const run = deferred<RunResult>()
+    const run = deferred<WaitOutcome>()
     mount('s1', panel({ runs: [run.promise] }).reg)
     const asked = await leave(['s1'])
     await click(button('cancel'))
     expect(asked.result()).toBe(false)
-    await run.resolve({ outcome: 'ok' })
+    await run.resolve('ok')
     expect(asked.result()).toBe(false)
   })
 
-  it('asks only after every run settled: the first failure in registration order (label before message) and "and 1 more", its tab active with every slot shown', async () => {
+  it('asks only after every run settled: the first failure in registration order and "and 1 more", its tab active with every slot shown', async () => {
     const switchTab = vi.fn(async () => undefined)
     const collapseSlot = vi.fn(async () => undefined)
     const cached = (id: string) => ({ layout: { type: 'slot', id, content: { type: 'empty' } } }) as unknown as CachedView
@@ -320,16 +320,16 @@ describe('LeavePrompt — a leave waits for sends in flight', () => {
       switchTab,
       collapseSlot,
     })
-    const runA = deferred<RunResult>()
-    const runB = deferred<RunResult>()
+    const runA = deferred<WaitOutcome>()
+    const runB = deferred<WaitOutcome>()
     mount('a', panel({ runs: [runA.promise] }).reg)
     mount('b', panel({ runs: [runB.promise] }).reg)
     const asked = await leave(['b', 'a'])
-    await runB.resolve({ outcome: 'failed', refusal: { detail: 'b refused' } })
+    await runB.resolve('failed')
     expect(screen.getByTestId('leave-prompt-waiting')).toBeTruthy()
-    await runA.resolve({ outcome: 'noAnswer', label: 'pcLink.noAnswerName' })
+    await runA.resolve('noAnswer')
     const error = screen.getByTestId('leave-prompt-error')
-    expect([...error.querySelectorAll('p')].map(p => p.textContent)).toEqual([en.pcLink.noAnswerName, en.pcLink.andMore.replace('{count}', '1')])
+    expect([...error.querySelectorAll('p')].map(p => p.textContent)).toEqual([en.ui.commandNoAnswer, en.pcLink.andMore.replace('{count}', '1')])
     expect(switchTab).toHaveBeenCalledWith('main', 'v2')
     // ADR-0574: another slot may fill that tab before this window knows it.
     expect(collapseSlot).toHaveBeenCalledExactlyOnceWith('v2')
@@ -338,22 +338,22 @@ describe('LeavePrompt — a leave waits for sends in flight', () => {
   })
 
   it('within one panel the first failure is the one admitted first', async () => {
-    const early = deferred<RunResult>()
-    const late = deferred<RunResult>()
+    const early = deferred<WaitOutcome>()
+    const late = deferred<WaitOutcome>()
     mount('s1', panel({ runs: [early.promise, late.promise] }).reg)
     await leave(['s1'])
-    await late.resolve({ outcome: 'failed', refusal: { detail: 'late' } })
-    await early.resolve({ outcome: 'failed', refusal: { detail: 'early' } })
-    expect(screen.getByTestId('leave-prompt-error').querySelector('p')!.textContent).toBe(`${en.pcLink.refusedOther} early`)
+    await late.resolve('failed')
+    await early.resolve('noAnswer')
+    expect(screen.getByTestId('leave-prompt-error').querySelector('p')!.textContent).toBe(en.ui.commandNoAnswer)
   })
 
   it('a prompt showing a failure stays when its panel goes — its text may be the only place the outcome shows — and can no longer leave', async () => {
-    const run = deferred<RunResult>()
+    const run = deferred<WaitOutcome>()
     const unregister = register('s1', panel({ runs: [run.promise] }).reg)
     const asked = await leave(['s1'])
-    await run.resolve({ outcome: 'failed', refusal: { detail: 'refused' } })
+    await run.resolve('failed')
     await act(async () => unregister())
-    expect(screen.getByTestId('leave-prompt-error').textContent).toBe(`${en.pcLink.refusedOther} refused`)
+    expect(screen.getByTestId('leave-prompt-error').textContent).toBe(en.ui.commandFailed)
     await advance(HOLD_MS)
     await click(button('leave'))
     expect(asked.result()).toBeUndefined()
@@ -361,23 +361,12 @@ describe('LeavePrompt — a leave waits for sends in flight', () => {
     expect(asked.result()).toBe(false)
   })
 
-  // ADR-0519 · ADR-0373: the prompt keeps the outcome as data, so a language switch re-words it.
-  it.each([
-    [
-      'a refusal',
-      { outcome: 'failed', refusal: { code: 'INTERNAL', detail: 'disk full', tag: 'remove' } } as RunResult,
-      `${en.pcLink.refusedRemove} ${en.pcLink.refusalTryAgain} disk full`,
-      `${ko.pcLink.refusedRemove} ${ko.pcLink.refusalTryAgain} disk full`,
-    ],
-    [
-      'a failure with its control\'s own line',
-      { outcome: 'failed', refusal: { detail: 'disk full' }, failureLine: refusal => t('settings.setFailed', { error: refusal.detail }) } as RunResult,
-      en.settings.setFailed.replace('{error}', 'disk full'),
-      ko.settings.setFailed.replace('{error}', 'disk full'),
-    ],
-    ['a caller line', { outcome: 'noAnswer', label: 'pcLink.noAnswerChange' } as RunResult, en.pcLink.noAnswerChange, ko.pcLink.noAnswerChange],
+  // ADR-0373: the prompt keeps the outcome as data, so a language switch re-words it.
+  it.each<[string, WaitOutcome, string, string]>([
+    ['a refusal', 'failed', en.ui.commandFailed, ko.ui.commandFailed],
+    ['no answer', 'noAnswer', en.ui.commandNoAnswer, ko.ui.commandNoAnswer],
   ])('a language switch re-words a prompt showing %s', async (_name, result, english, korean) => {
-    const run = deferred<RunResult>()
+    const run = deferred<WaitOutcome>()
     mount('s1', panel({ runs: [run.promise] }).reg)
     await leave(['s1'])
     await run.resolve(result)
@@ -394,20 +383,5 @@ describe('LeavePrompt — a leave waits for sends in flight', () => {
       })
     }
     expect(line()).toBe(english)
-  })
-
-  it.each([
-    ['an approval used up wins over the not-found line', { reason: 'applied_failed' }, `${en.pcLink.refusedAppliedFailed} applying failed`],
-    ['any other not-found refusal shows the not-found line', undefined, en.pcLink.noLongerWaiting],
-  ])('an answer that did not land: %s', async (_name, args, text) => {
-    const run = deferred<RunResult>()
-    mount('s1', panel({ runs: [run.promise] }).reg)
-    await leave(['s1'])
-    await run.resolve({
-      outcome: 'failed',
-      refusal: { code: 'NOT_FOUND', ...(args ? { args } : {}), detail: 'applying failed', tag: 'answer' },
-      label: 'pcLink.noLongerWaiting',
-    })
-    expect(screen.getByTestId('leave-prompt-error').querySelector('p')!.textContent).toBe(text)
   })
 })

@@ -4,7 +4,7 @@
 //   the ScrollArea seam (ADR-0053 — wheel over an item, or an item scrolling itself into view); its scrollbar shows while it
 //   scrolls but takes no pointer either.
 
-import { createContext, useContext, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 
 import { ScrollArea } from './scroll-area'
 
@@ -26,8 +26,8 @@ function publish(): void {
 
 /**
  * The column's one seam: puts `item` in the column (an item of the same id is replaced); the returned function takes it out.
- * The launch-notice popup registers here (`src/components/launch/LaunchNoticePopup.tsx`); the ADR-0452 background-work popup
- * joins the same column through this call after the S52 merge, with its own `order`.
+ * The passing notices (`NoticeStack.tsx`) and the launch notices (`src/components/launch/LaunchNoticePopup.tsx`) register here; the ADR-0452
+ * background-work popup joins the same column through this call after the S52 merge, with its own `order`.
  */
 export function registerColumnItem(item: ColumnItem): () => void {
   items.set(item.id, item)
@@ -54,9 +54,25 @@ export function useColumnViewport(): HTMLElement | null {
   return useContext(ColumnViewport)
 }
 
+/** This window's last element outside the column that held the focus. */
+let focusOutside: HTMLElement | null = null
+
+function trackFocusOutside(e: FocusEvent): void {
+  if (e.target instanceof HTMLElement && e.target.closest(`[${BOTTOM_RIGHT_COLUMN_ATTR}]`) === null) focusOutside = e.target
+}
+
+/** Where an item that closes sends the focus back to; `null` = nothing outside has had it since the column came. */
+export function lastFocusOutsideColumn(): HTMLElement | null {
+  return focusOutside
+}
+
 export function BottomRightColumn() {
   const shown = useSyncExternalStore(subscribe, () => snapshot)
   const [viewport, setViewport] = useState<HTMLElement | null>(null)
+  useEffect(() => {
+    document.addEventListener('focusin', trackFocusOutside, true)
+    return () => document.removeEventListener('focusin', trackFocusOutside, true)
+  }, [])
   return (
     <div
       {...{ [BOTTOM_RIGHT_COLUMN_ATTR]: '' }}

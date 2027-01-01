@@ -1,7 +1,6 @@
 // ADR-0586 decision 1: the state that blocks the whole PC connection page. It is said once, in the line at the top of This PC; what the daemon refuses then
-//   is off, and its refusals `blocked` are not drawn. ★A new state word of the daemon gets its line here★; one that is not here blocks without a button.
-// ADR-0600 decision 1: a daemon that is not reached ([`UNREACHED`], from the peer store) blocks the page the same way and goes before any of its states, but
-//   without a line: the connection band at the top of the window says the cause.
+//   is off, and a dialog takes a refusal `blocked` off its line ([`useForgetBlocked`]). ★A new state word of the daemon gets its line here★; one that is not here blocks without a button.
+// ADR-0607 decision 1: ★a daemon that is not reached is no block★ — the connection band says it for the whole app, and a press then is refused like any other.
 
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 
@@ -13,17 +12,13 @@ import { usePeerStore } from '../../../store/peerStore'
 export type WayOut = 'acceptList' | 'adopt' | 'newKey'
 
 export interface PageBlock {
-  /** The daemon's state word, or [`UNREACHED`]. */
+  /** The daemon's state word. */
   word: string
   /** The daemon tries to get out of it by itself. */
   retrying: boolean
   /** The way out a person has here; `null` = none. */
   way: WayOut | null
 }
-
-/** The block while the daemon is not reached — a word of this page, never the daemon's. */
-export const UNREACHED = 'unreached'
-const UNREACHED_BLOCK: PageBlock = { word: UNREACHED, retrying: false, way: null }
 
 const FREE: ReadonlySet<string> = new Set(['ready', 'no_identity'])
 
@@ -51,10 +46,9 @@ usePeerStore.subscribe(track)
 
 /**
  * The block the page shows now. ★One without a button shows only once it has lasted [`SHOW_AFTER_MS`]★, so that the start of the app does not flash it
- * (Microsoft's advice for the InfoBar). The store has waited as long before it says that the daemon is not reached.
+ * (Microsoft's advice for the InfoBar).
  */
 export function usePageBlock(state: PeerState | null): PageBlock | null {
-  const unreached = usePeerStore(s => s.unreached)
   const word = state?.state
   const retrying = state?.retrying
   const block = useMemo(() => (word === undefined ? null : pageBlock({ state: word, retrying: retrying === true })), [word, retrying])
@@ -68,7 +62,6 @@ export function usePageBlock(state: PeerState | null): PageBlock | null {
     return () => clearTimeout(timer)
   }, [waits, from])
   const shown = !waits || from === null || lasted === from || Date.now() - from >= SHOW_AFTER_MS
-  if (unreached && state !== null) return UNREACHED_BLOCK
   return shown ? block : null
 }
 

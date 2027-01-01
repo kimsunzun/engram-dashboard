@@ -19,8 +19,8 @@
 //   allow).
 // An answer consumes the request once at the daemon — another window's late answer finds nothing.
 // ★What came of an answer outlives its row★: the daemon consumes the request before applying it, so a push can take the row away before the reply.
-//   The popup keeps the answered question up while its answer is on its way. ★Kept until [Close] or Esc, which send nothing★: an answer refused, not
-//   answered in time or answered `NOT_FOUND`, "no longer waiting", whose row has gone — while the row is listed the answers are on again; and a success that
+//   The popup keeps the answered question up while its answer is on its way. ★Kept until [Close] or Esc, which send nothing★: an answer refused or not
+//   answered in time whose row has gone — while the row is listed the answers are on again; and a success that
 //   says something, moved fields or a new ID, which is said nowhere else. Any other success closes the dialog. A row that left and is listed again (the
 //   daemon pushed the request again — after a dropped connection, say) is a new dialog: the answer before is dropped, and its first second is held again.
 // ★A block of the page ends the asking★ (ADR-0586 decision 6): a refusal `blocked` and a request withdrawn for the block close the popup; the request waits
@@ -44,7 +44,7 @@ import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
 import { systemQuestion, useOpenedQuestion } from './openedQuestion'
-import { askingOf, isBlocked, NoticeLine, plainNo, RequestBody, RequestButtons, RequestTitle, useHumanAct, type Done, type Given, type Notice } from './peerUi'
+import { askingOf, isBlocked, NoticeLine, plainNo, RequestBody, RequestButtons, RequestTitle, runHuman, type Done, type Given, type Notice } from './peerUi'
 import { idCopyBeside } from './rowParts'
 
 const NO_REQUESTS: PeerStateRequest[] = []
@@ -162,8 +162,8 @@ function PopupDialog({
 }) {
   // Re-rendered on a language switch, so the question's words follow it.
   useLanguage()
-  const wait = useDaemonWait()
-  const { act } = useHumanAct<never>()
+  // ADR-0607 decision 6: in an open dialog the failure stays in the dialog.
+  const wait = useDaemonWait({ saidBy: 'here' })
   const dialog = useRef<HTMLDivElement>(null)
   const wayBack = useRef<HTMLButtonElement>(null)
   const closing = over && !wait.waiting
@@ -175,11 +175,8 @@ function PopupDialog({
 
   const answer = ({ command, args, tag }: Given) => {
     let token = 0
-    void act(null, 'answer', command, args, {
-      wait,
+    void runHuman(wait, 'answer', command, args, {
       tag,
-      noAnswer: 'pcLink.noAnswerAnswer',
-      notFound: 'pcLink.noLongerWaiting',
       admitted: () => {
         token = onAnswer(request)
       },

@@ -3,15 +3,14 @@
 
 import { useLayoutEffect, useReducer, useRef, useState } from 'react'
 
-import { useDaemonWait, type RunLabels } from '../../components/ui/daemonWait'
+import { useDaemonWait, type DaemonWaitOptions } from '../../components/ui/daemonWait'
 import { SettingSender, type Host, type SettingFields } from './settingSender'
 import { useLeaveControl } from './SettingsPanelHost'
 
 export interface SettingSendOptions<F extends SettingFields>
   extends Pick<Host<F>, 'saved' | 'send' | 'reread'>,
     Partial<Pick<Host<F>, 'typed' | 'word' | 'refuses' | 'off'>>,
-    // The lines a leave shows when a send of this control did not land.
-    Pick<RunLabels, 'noAnswerLabel' | 'failureLine'> {
+    Pick<DaemonWaitOptions, 'saidBy'> {
   /** What `saved` was read from: a new object is a new state of the daemon, also when `saved` is the same. */
   source: unknown
 }
@@ -25,7 +24,7 @@ export interface SettingSend<F extends SettingFields>
 }
 
 export function useSettingSend<F extends SettingFields>(options: SettingSendOptions<F>): SettingSend<F> {
-  const wait = useDaemonWait()
+  const wait = useDaemonWait({ saidBy: options.saidBy })
   const [, render] = useReducer((n: number) => n + 1, 0)
   const { typed = [], word = (_field, value) => value, refuses = () => false, off = false } = options
   const host: Host<F> = {
@@ -34,7 +33,7 @@ export function useSettingSend<F extends SettingFields>(options: SettingSendOpti
     word,
     refuses,
     off,
-    run: action => wait.run(action, undefined, { noAnswerLabel: options.noAnswerLabel, failureLine: options.failureLine }),
+    run: action => wait.run(action),
   }
   const latest = useRef(host)
   latest.current = host

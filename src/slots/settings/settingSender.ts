@@ -6,9 +6,9 @@
 // ★A state that came while a send was out is newer than its answer★: the submitted value is not put over it.
 // ★A send can see that it is no longer wanted★ (`superseded`) and give up before anything goes out ([`NOT_SENT`]) — for one that first waits for
 //   something else.
-// ★A refusal or no answer★: a typed value stays, with the problem beside it; any other value (a switch) goes back to the daemon's state. After no
-//   answer the state is read again first — a value found there has landed and is no problem. A value the daemon's state comes to hold is
-//   not refused any more.
+// ★A refusal or no answer★: a typed value stays; any other value (a switch) goes back to the daemon's state. `problem` keeps what came of it, for a control
+//   that says something about it itself; the rest the run says (`daemonWait.tsx`). After no answer the state is read again first. A value found there, or that
+//   the state came to hold while the send was out, has landed: the run is no failure. A value the daemon's state comes to hold later is not refused any more.
 // ★A control that is off holds nothing of its own★ (`Host.off`): what was typed or refused goes, a send that comes back refused leaves nothing, and a leave
 //   sends nothing — a value out of sight must not go out later.
 // DOM-free: the component's part is `Host`.
@@ -231,8 +231,8 @@ export class SettingSender<F extends SettingFields> {
         failure = null
         this.notSent(patch)
       } else {
-        failure = 'error' in sent ? sent : null
-        this.settled(patch, sent)
+        const landed = this.settled(patch, sent)
+        failure = 'error' in sent && !landed ? sent : null
       }
       this.changed()
     }
@@ -268,7 +268,8 @@ export class SettingSender<F extends SettingFields> {
     }
   }
 
-  private settled(patch: SettingFields, sent: { landed: SettingFields } | { error: unknown }): void {
+  /** Takes what came of a send; whether the daemon has the values, which a rejected send can also have. */
+  private settled(patch: SettingFields, sent: { landed: SettingFields } | { error: unknown }): boolean {
     if ('landed' in sent) {
       const { saved, seen } = this.atSend
       for (const [field, value] of Object.entries(sent.landed)) {
@@ -283,21 +284,22 @@ export class SettingSender<F extends SettingFields> {
     )
     if ('landed' in sent) {
       for (const field of about) this.own.delete(field)
-      return
+      return true
     }
     const { typed, off } = this.host()
     if (off) {
       for (const field of about) this.own.delete(field)
-      return
+      return false
     }
     // The state came to hold it while the send was out. By `known`: after a newer answer the state may still be the one from before it.
-    const held = about.every(field => !typed.includes(field) && this.same(field, patch[field], this.known(field)))
+    const held = about.length > 0 && about.every(field => !typed.includes(field) && this.same(field, patch[field], this.known(field)))
     for (const field of about) {
       if (typed.includes(field)) this.own.set(field, { value: patch[field], state: 'refused' })
       else this.own.delete(field)
     }
-    if (about.length === 0 || held) return
+    if (about.length === 0 || held) return held
     this.asked = patch
     this.problem = isNoAnswer(sent.error) ? { fields: about } : { fields: about, refusal: refusalOf(sent.error) }
+    return false
   }
 }

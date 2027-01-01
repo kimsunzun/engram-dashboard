@@ -8,7 +8,7 @@
 import { useState } from 'react'
 
 import type { RestoreView } from '../../api/restoreClient'
-import { tagged, useDaemonWait, WaitButton, type WaitResult } from '../ui/daemonWait'
+import { FAILURE_WORDS, tagged, useDaemonWait, WaitButton, type WaitResult } from '../ui/daemonWait'
 import { Dialog } from '../ui/Dialog'
 import { TimeText } from '../ui/TimeText'
 import { t } from '../../i18n'
@@ -22,16 +22,17 @@ interface Props {
 
 export default function RestoreModal({ status, onAnswer }: Props) {
   // Both answers are one lock group (settings-ui-conventions rule 6).
-  const wait = useDaemonWait()
-  const [failed, setFailed] = useState(false)
+  // ADR-0607 decision 6: in an open dialog the failure stays in the dialog.
+  const wait = useDaemonWait({ saidBy: 'here' })
+  const [failed, setFailed] = useState<keyof typeof FAILURE_WORDS | null>(null)
 
   const answer = (accept: boolean) => ({
     wait,
     action: () => {
-      setFailed(false)
+      setFailed(null)
       return tagged('restoreAnswer', () => onAnswer(accept))
     },
-    onOutcome: (result: WaitResult<unknown>) => setFailed('failed' in result || 'noAnswer' in result),
+    onOutcome: (result: WaitResult<unknown>) => setFailed('failed' in result ? 'failed' : 'noAnswer' in result ? 'noAnswer' : null),
   })
 
   const { windows, tabs } = status
@@ -79,9 +80,9 @@ export default function RestoreModal({ status, onAnswer }: Props) {
         )}
       </dl>
       <p data-restore-warning="">{warning}</p>
-      {failed && (
+      {failed !== null && (
         <p role="alert" style={{ color: 'var(--status-danger)' }}>
-          {t('restore.answerFailed')}
+          {t(FAILURE_WORDS[failed])}
         </p>
       )}
     </Dialog>

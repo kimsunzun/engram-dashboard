@@ -1,7 +1,7 @@
 // ADR-0586 — a state that blocks the whole PC connection page: what `pageBlock` makes of each state word, and the page over the real peer store, the real
 // `peers.*` commands, the real dialogs and main's popup (only the daemon call and the clipboard are fakes): the one line and its button, when it comes,
 // what is off meanwhile and what stays, what a refusal `blocked` does, what was typed, the dialogs open then, and where the focus goes as the block ends.
-// And the block of a daemon that is not reached (ADR-0600), which has no line.
+// And the page while the daemon is not reached (ADR-0607), which is no block.
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,6 +17,7 @@ vi.mock('../../../api/clientFactory', () => ({ agentClient: client }))
 
 import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
+import { raised } from '../../../components/ui/testing/notices'
 import { en } from '../../../i18n/en'
 import { usePeerStore } from '../../../store/peerStore'
 import { registrationOf } from '../leaveCheck'
@@ -249,7 +250,7 @@ describe('what is off meanwhile', () => {
   })
 })
 
-// ADR-0600 decisions 1, 2
+// ADR-0607 decisions 1 · 2 · 3, ADR-0600 decision 2
 describe('a daemon that is not reached', () => {
   const connection = (up: boolean) => act(() => usePeerStore.getState().connection(up))
   const linked = () =>
@@ -258,27 +259,65 @@ describe('a daemon that is not reached', () => {
       phones: [{ id: PHONE, name: 'pixel', connected: true, last_connected_ms: NOW }],
     })
   const states = () => [...document.querySelectorAll('[data-online]')].map(el => el.textContent)
+  /** Every command is refused at once, as the client does without a connection. */
+  const refuseAll = () => client.peerCommand.mockRejectedValue(new Error('not connected'))
   async function gone() {
+    refuseAll()
     connection(false)
     await advance(SHOW_AFTER_MS)
   }
 
-  it('after a second everything the daemon would answer is off, a new key too, without a line; nothing is connected; [Copy] and Copy ID stay', async () => {
+  it('nothing is off and the page adds no line; after a second nothing is connected', async () => {
     await mount(linked())
     expect(states()).toContain(en.pcLink.stateConnected)
-    connection(false)
-    await advance(SHOW_AFTER_MS - 1)
-    expect(REFUSED.filter(id => isOff(screen.getByTestId(id)))).toEqual([])
-    await advance(1)
-    expect([...REFUSED, 'pc-new-key'].filter(id => !isOff(screen.getByTestId(id)))).toEqual([])
+    await gone()
+    expect([...REFUSED, 'pc-new-key', 'pc-id-copy'].filter(id => isOff(screen.getByTestId(id)))).toEqual([])
     expect([line(), wayOut()]).toEqual([null, null])
     expect(within(screen.getByTestId('settings-pc-connection')).queryAllByRole('alert')).toEqual([])
-    expect([value('pc-name'), value('pc-relay-value')]).toEqual(['desk', 'https://relay.example.com'])
     expect([screen.getByTestId('pc-state'), screen.getByTestId('phone-state')].map(el => el.textContent)).toEqual([en.pcLink.stateDisconnected, en.pcLink.stateDisconnected])
-    expect(isOff(screen.getByTestId('pc-id-copy'))).toBe(false)
     await click(screen.getByTestId('pc-more'))
-    const items = [...document.querySelectorAll<HTMLElement>('[data-pc-menu-item]')]
-    expect(items.filter(el => !el.hasAttribute('data-pc-menu-disabled')).map(el => el.dataset.pcMenuItem)).toEqual(['copy-id'])
+    expect(document.querySelectorAll('[data-pc-menu-item]')).toHaveLength(3)
+    expect(document.querySelectorAll('[data-pc-menu-disabled]')).toHaveLength(0)
+  })
+
+  it('a switch pressed goes back and the popup says it in one sentence, however often it is pressed', async () => {
+    await mount(page())
+    await gone()
+    const relay = () => screen.getByTestId('pc-method-relay').getAttribute('aria-checked')
+    let refuse = () => {}
+    client.peerCommand.mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = () => reject(new Error('not connected')))))
+    await click(screen.getByTestId('pc-method-relay'))
+    expect(relay()).toBe('true')
+    await act(async () => refuse())
+    expect(relay()).toBe('false')
+    for (let i = 0; i < 4; i++) await click(screen.getByTestId('pc-method-relay'))
+    expect(sent('peer.setNetwork')).toHaveLength(5)
+    expect(relay()).toBe('false')
+    expect(raised()).toEqual([en.ui.commandFailed])
+    expect(document.querySelectorAll('.ui-settings-error, .ui-field-error')).toHaveLength(0)
+  })
+
+  it('a name typed and left stays, and the popup says it; nothing goes out later by itself', async () => {
+    await mount(page())
+    await gone()
+    type(screen.getByTestId('pc-name'), 'study')
+    fireEvent.blur(screen.getByTestId('pc-name'))
+    await act(async () => {})
+    expect(value('pc-name')).toBe('study')
+    expect(screen.queryByTestId('pc-name-error')).toBeNull()
+    expect(raised()).toEqual([en.ui.commandFailed])
+    connection(true)
+    push(page())
+    await act(async () => {})
+    expect(sent('peer.setNetwork')).toHaveLength(1)
+    expect(value('pc-name')).toBe('study')
+  })
+
+  it('a refused [Ignore] is said in the popup too', async () => {
+    await mount(page())
+    await gone()
+    await click(screen.getByTestId('pc-knock-ignore'))
+    expect(raised()).toEqual([en.ui.commandFailed])
   })
 
   // ui-rules R56
@@ -303,33 +342,29 @@ describe('a daemon that is not reached', () => {
     expect(said()).toEqual([failure, failure])
   })
 
-  it('it ends as soon as the connection is back', async () => {
+  it('what the PCs are is back with the next state', async () => {
     await mount(linked())
     await gone()
     connection(true)
-    expect([...REFUSED, 'pc-new-key'].filter(id => isOff(screen.getByTestId(id)))).toEqual([])
     push(linked())
     expect(screen.getByTestId('pc-state').textContent).toBe(en.pcLink.stateConnected)
   })
 
-  it('a drop under a second loses no typed value', async () => {
+  it('a typed value that was not sent yet stays', async () => {
     await mount(page())
     type(screen.getByTestId('pc-relay-value'), 'https://other.example.com')
-    connection(false)
-    await advance(SHOW_AFTER_MS - 1)
+    await gone()
+    expect(value('pc-relay-value')).toBe('https://other.example.com')
     connection(true)
-    await advance(SHOW_AFTER_MS)
     expect(value('pc-relay-value')).toBe('https://other.example.com')
   })
 
-  it('it goes before a state of the daemon: that line and its button go too, the focus to [Copy], and they are back with the connection', async () => {
+  it('a state of the daemon that blocks the page keeps its line, its button and the focus on it', async () => {
     await mount(changed())
     wayOut()!.focus()
     await gone()
-    expect(line()).toBeNull()
-    expect(document.activeElement).toBe(screen.getByTestId('pc-id-copy'))
-    connection(true)
     expect(line()).not.toBeNull()
+    expect(document.activeElement).toBe(wayOut())
   })
 
   it('a page without a state keeps its one line of text', async () => {
@@ -346,21 +381,31 @@ describe('a daemon that is not reached', () => {
       await click(document.querySelector<HTMLElement>('[data-pc-menu-item="edit"]')!)
       type(screen.getByTestId('pc-edit-name'), 'kitchen')
     }, 'pc-edit-save'],
+    ['a Remove', async () => {
+      await click(screen.getByTestId('pc-more'))
+      await click(document.querySelector<HTMLElement>('[data-pc-menu-item="remove"]')!)
+    }, 'pc-remove-confirm'],
     ['a new key', () => click(screen.getByTestId('pc-new-key')), 'pc-new-key-confirm'],
     ['a new key asked for at the line of the block', async () => {
       push(page({ state: 'key_unreadable' }))
       await click(wayOut()!)
     }, 'pc-new-key-confirm'],
     ['a phone that asks', () => click(screen.getByTestId('phone-knock-add')), 'phone-add-submit'],
-  ] as const)('an open dialog stays, says that the daemon cannot be reached and sends nothing: %s', async (_name, open, main) => {
+    ['another PC', async () => {
+      await click(screen.getByTestId('pc-add'))
+      type(screen.getByTestId('pc-add-id'), '9'.repeat(64))
+    }, 'pc-add-submit'],
+  ] as const)('a dialog opens and works, and says itself that it failed: %s', async (_name, open, main) => {
     await mount(linked())
-    await open()
     await gone()
-    expect(screen.getByTestId('dialog-blocked').textContent).toBe(en.connection.head)
-    expect(isOff(screen.getByTestId(main))).toBe(true)
-    connection(true)
+    await open()
+    await advance(SHOW_AFTER_MS)
     expect(screen.queryByTestId('dialog-blocked')).toBeNull()
     expect(isOff(screen.getByTestId(main))).toBe(false)
+    await click(screen.getByTestId(main))
+    const dialog = screen.queryByRole('dialog') ?? screen.getByRole('alertdialog')
+    expect(within(dialog).getAllByRole('status').map(el => el.textContent)).toContain(en.ui.commandFailed)
+    expect(raised()).toEqual([])
   })
 
   it('the Edit dialog says no way in use, and no last time', async () => {
@@ -374,7 +419,7 @@ describe('a daemon that is not reached', () => {
     expect(screen.queryByTestId('pc-edit-address-in-use')).toBeNull()
   })
 
-  it('Add PC, waiting for the new PC: it does not say that this one did not answer, and adding cannot be cancelled', async () => {
+  it('Add PC, waiting for the new PC: it does not say that this one did not answer', async () => {
     const id = '9'.repeat(64)
     daemon.answers['peer.add'] = () => ({ outcome: 'applied', request: null, message: 'm', entry: 'e1' })
     await mount(page())
@@ -383,37 +428,54 @@ describe('a daemon that is not reached', () => {
     await click(screen.getByTestId('pc-add-submit'))
     expect(screen.getByTestId('pc-add-connecting')).toBeTruthy()
     await gone()
-    expect(screen.getByTestId('dialog-blocked').textContent).toBe(en.connection.head)
-    expect(isOff(screen.getByTestId('pc-add-cancel'))).toBe(true)
+    expect(screen.queryByTestId('dialog-blocked')).toBeNull()
     await advance(CONNECT_WAIT_MS)
     expect(screen.queryByTestId('pc-add-no-response')).toBeNull()
     connection(true)
     await advance(CONNECT_WAIT_MS)
     expect(screen.getByTestId('pc-add-no-response')).toBeTruthy()
   })
+
+  it('[Cancel adding] then is refused in the dialog', async () => {
+    daemon.answers['peer.add'] = () => ({ outcome: 'applied', request: null, message: 'm', entry: 'e1' })
+    await mount(page())
+    await click(screen.getByTestId('pc-add'))
+    type(screen.getByTestId('pc-add-id'), '9'.repeat(64))
+    await click(screen.getByTestId('pc-add-submit'))
+    await gone()
+    await click(screen.getByTestId('pc-add-cancel'))
+    expect(within(screen.getByRole('dialog')).getByRole('status').textContent).toBe(en.ui.commandFailed)
+    expect(raised()).toEqual([])
+  })
+
+  it('Add PC does not say why no PC can link: what was known of it is old', async () => {
+    await mount(page({ endpoint: 'error', endpoint_error: 'bind failed' }))
+    await click(screen.getByTestId('pc-add'))
+    expect(screen.getByTestId('pc-add-not-linking')).toBeTruthy()
+    await gone()
+    expect(screen.queryByTestId('pc-add-not-linking')).toBeNull()
+  })
 })
 
 describe('a refusal `blocked`', () => {
-  it('with no block on the page it is drawn at its control, in words; the line takes it away for good, and the saved value is back', async () => {
+  it('with no block on the page the popup says it, and nothing at the control; as the line comes the saved value is back', async () => {
     daemon.answers['peer.setNetwork'] = blockedBy('key_transient')
     await mount(page())
     type(screen.getByTestId('pc-relay-value'), 'https://other.example.com')
     fireEvent.blur(screen.getByTestId('pc-relay-value'))
     await act(async () => {})
-    expect(screen.getByTestId('pc-relay-value-error').textContent).toBe(`${en.pcLink.refusedSetting} ${en.peers.stateKeyTransient}`)
+    expect(screen.queryByTestId('pc-relay-value-error')).toBeNull()
+    expect(raised()).toEqual([en.ui.commandFailed])
+    expect(value('pc-relay-value')).toBe('https://other.example.com')
     push(page({ state: 'key_transient', retrying: true }))
-    expect(screen.queryByTestId('pc-relay-value-error')).not.toBeNull()
     await advance(SHOW_AFTER_MS)
-    expect(screen.queryByTestId('pc-relay-value-error')).toBeNull()
     expect(value('pc-relay-value')).toBe('https://relay.example.com')
-    push(page())
-    expect(screen.queryByTestId('pc-relay-value-error')).toBeNull()
   })
 
   it.each([
     ['a switch', 'peer.setNetwork', 'pc-method-direct'],
     ['[Ignore]', 'peer.ignore', 'pc-knock-ignore'],
-  ])('one that comes while the line stands draws nothing: %s', async (_name, command, button) => {
+  ])('one that comes while the line stands draws nothing at its control: %s', async (_name, command, button) => {
     await mount(page())
     const answer = later<never>()
     const refusal = new BusCommandError({ code: 'CONFLICT', message: 'no', args: { reason: 'blocked', state: 'list_changed_outside' } })
@@ -424,6 +486,7 @@ describe('a refusal `blocked`', () => {
     push(page())
     expect(document.querySelectorAll('.ui-settings-error, .ui-field-error')).toHaveLength(0)
     expect(document.body.textContent).not.toContain(en.peers.stateListChangedOutside)
+    expect(raised()).toEqual([en.ui.commandFailed])
   })
 })
 
@@ -536,7 +599,7 @@ describe('refusals in the page\'s own words (ADR-0586 decision 4)', () => {
     ['pc-relay-value', 'relay', 'ftp://x', en.pcLink.badServer],
     ['pc-lookup-value', 'address_lookup', 'ftp://x', en.pcLink.badServer],
     ['pc-port-value', 'port', '99999', en.pcLink.badPort],
-  ])('%s: what the value has to be stands under it, its help line above; the text and the width stay', async (testId, field, text, words) => {
+  ])('%s: what the value has to be stands under it, its help line above, and no popup; the text and the width stay', async (testId, field, text, words) => {
     daemon.answers['peer.setNetwork'] = bad(field)
     await mount(page())
     const width = () => screen.getByTestId(testId).closest<HTMLElement>('.ui-settings-field-input')!.style.flex
@@ -548,6 +611,7 @@ describe('refusals in the page\'s own words (ADR-0586 decision 4)', () => {
     const help = screen.getByTestId(`${testId}-help`)
     const input = screen.getByTestId(testId)
     expect(alert.textContent).toBe(words)
+    expect(raised()).toEqual([])
     expect([value(testId), input.getAttribute('aria-invalid'), width()]).toEqual([text, 'true', before])
     expect(input.getAttribute('aria-describedby')!.split(' ')).toEqual([help.id, alert.id])
     expect([help, alert].map(el => (input.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING ? 'above' : 'under'))).toEqual(['above', 'under'])
@@ -556,11 +620,13 @@ describe('refusals in the page\'s own words (ADR-0586 decision 4)', () => {
     expect(input.getAttribute('aria-describedby')).toBe(help.id)
   })
 
-  it('a save that failed keeps the daemon\'s detail: its cause lies outside Engram', async () => {
+  it('a save that failed is the app\'s sentence, without the daemon\'s words', async () => {
     daemon.answers['peer.setNetwork'] = refuses('CONFLICT', { reason: 'list_not_writable' }, 'peers.json is read-only')
     await mount(page())
     await click(screen.getByTestId('pc-method-direct'))
-    expect(screen.getByRole('alert').textContent).toBe(`${en.pcLink.listNotWritable} peers.json is read-only`)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(raised()).toEqual([en.ui.commandFailed])
+    expect(document.body.textContent).not.toContain('peers.json')
   })
 
   it.each([

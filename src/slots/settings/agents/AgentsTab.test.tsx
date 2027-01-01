@@ -35,7 +35,9 @@ vi.mock('../../../api/clientFactory', () => ({
 }))
 
 import { settingsClient } from '../../../api/settingsClient'
+import { forgetNotices, raised } from '../../../components/ui/testing/notices'
 import { t } from '../../../i18n'
+import { en } from '../../../i18n/en'
 import { useAgentStore } from '../../../store/agentStore'
 import { askedLeave, confirmLeave, registrationOf } from '../leaveCheck'
 import LeavePrompt from '../LeavePrompt'
@@ -62,6 +64,7 @@ beforeAll(async () => {
 })
 
 afterEach(() => {
+  forgetNotices()
   cleanup()
 })
 
@@ -160,15 +163,15 @@ describe('AgentsTab', () => {
     expect([registrationOf('s1')!.inFlight().length, off()]).toEqual([1, true])
     await act(async () => void confirmLeave(['s1']))
     await act(async () => refuse('disk full'))
-    const line = t('settings.resetFailed', { error: 'disk full' })
-    expect(screen.getByTestId('leave-prompt-error').textContent).toBe(line)
-    expect(screen.getByTestId('settings-reset').textContent).toContain(line)
+    expect(screen.getByTestId('leave-prompt-error').textContent).toBe(en.ui.commandFailed)
+    // The prompt says it, so the popup does not.
+    expect(raised()).toEqual([])
     act(() => askedLeave()!.settle(false))
     expect([registrationOf('s1')!.inFlight().length, off()]).toEqual([0, false])
   })
 
   // ADR-0519: logged under the name of this action.
-  it('a refused reset shows the reason in its row, is logged once and leaves the button usable; the line goes once none is hidden', async () => {
+  it('a refused reset is said in the popup, is logged once and leaves the button usable', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       push('detach-default')
@@ -177,22 +180,16 @@ describe('AgentsTab', () => {
         throw 'could not write the settings file: disk full'
       })
       fireEvent.click(button())
-      const alert = await screen.findByRole('alert')
-      expect(alert.textContent).toBe(t('settings.resetFailed', { error: 'could not write the settings file: disk full' }))
+      await waitFor(() => expect(raised()).toEqual([en.ui.commandFailed]))
+      expect(screen.queryByRole('alert')).toBeNull()
       expect(off()).toBe(false)
       expect(warn.mock.calls).toEqual([['[resetHidden] refused:', JSON.stringify('could not write the settings file: disk full')]])
-      push('detach-default,mount-remove')
-      expect(screen.queryByRole('alert')).not.toBeNull()
-      push('')
-      expect(screen.queryByRole('alert')).toBeNull()
-      push('detach-default')
-      expect(screen.queryByRole('alert')).toBeNull()
     } finally {
       warn.mockRestore()
     }
   })
 
-  it('none hidden any more by the time the refusal comes: no line', async () => {
+  it('none hidden any more by the time the refusal comes: nothing failed', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       push('detach-default')
@@ -203,7 +200,7 @@ describe('AgentsTab', () => {
       push('')
       await act(async () => refuse('disk full'))
       expect(warn).toHaveBeenCalledTimes(1)
-      expect(screen.queryByRole('alert')).toBeNull()
+      expect(raised()).toEqual([])
     } finally {
       warn.mockRestore()
     }

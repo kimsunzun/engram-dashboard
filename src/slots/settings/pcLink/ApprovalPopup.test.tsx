@@ -3,7 +3,7 @@
 // with "{n} more waiting", the modal's 1 s hold on every button and Esc once per question (the focus on the box, nothing the window does holds it again),
 // Esc = deny, the question from the daemon's fields and the asking its answer names, one put off left out, Tab from the plain no, a backdrop press answers nothing, the buttons per kind ("Start with a new ID" behind its confirm),
 // topmost over the new-ID-key confirm, shortcuts paused, focus given back, no window raise, and the answers on the waiting piece — each
-// reply settling only its own answer, no answer said also once the row has gone, `NOT_FOUND` said as "no longer waiting" (T-206); a success that says something,
+// reply settling only its own answer, no answer and a refusal said also once the row has gone (T-206); a success that says something,
 // a block that ends the asking, and the question the person opened from the page (ADR-0586).
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
@@ -50,9 +50,11 @@ import { Modal } from '../../../components/ui/Modal'
 import { MODAL_LIVE, useModalLayer } from '../../../components/ui/modalStack'
 import { setLanguage, t } from '../../../i18n'
 import { en } from '../../../i18n/en'
+import { ko } from '../../../i18n/ko'
 import { usePeerStore } from '../../../store/peerStore'
 import { useOpenedQuestion } from './openedQuestion'
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
+import { forgetNotices, raised } from '../../../components/ui/testing/notices'
 import ApprovalPopup from './ApprovalPopup'
 import PcConnectionTab from './PcConnectionTab'
 import { groupId, HOLD_MS } from './peerUi'
@@ -144,6 +146,7 @@ beforeEach(() => {
   client.peerCommand.mockReset()
   client.peerCommand.mockImplementation(async () => ({}))
   keys.paused.length = 0
+  forgetNotices()
   usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false })
   useOpenedQuestion.setState({ opened: false })
 })
@@ -413,7 +416,7 @@ describe('answers', () => {
     await click(inPopup().getByTestId('peers-deny'))
     push([])
     await act(async () => refuse(new Error('INTERNAL: could not save the decision')))
-    expect(inPopup().getByRole('status').textContent).toContain('could not save the decision')
+    expect(inPopup().getByRole('status').textContent).toBe(t('ui.commandFailed'))
     expect(answers()).toEqual([t('pcLink.close')])
     const close = inPopup().getByTestId('approval-popup-close')
     const sentBefore = answerCalls().length
@@ -476,7 +479,7 @@ describe('answers', () => {
     await click(inPopup().getByTestId('peers-accept'))
     expect(answers()).toEqual([t('peers.notNow'), t('peers.acceptList')])
     push([question({ put_off: 'later', presentation: 2 })])
-    expect(inPopup().getByRole('status').textContent).toContain('not saved')
+    expect(inPopup().getByRole('status').textContent).toBe(t('ui.commandFailed'))
     expect(answers()).toEqual([t('pcLink.close')])
     fireEvent.keyDown(box(), { key: 'Escape' })
     await act(async () => {})
@@ -491,7 +494,7 @@ describe('answers', () => {
     expect(popup()).toBeNull()
   })
 
-  it('a failed answer says why and keeps the question', async () => {
+  it('a failed answer is said there and keeps the question', async () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     await pastHold()
@@ -500,12 +503,13 @@ describe('answers', () => {
       return {}
     })
     await click(inPopup().getByTestId('peers-deny'))
-    expect(inPopup().getByRole('status').textContent).toBe(`${t('pcLink.refusedAnswer')} NOT_FOUND`)
+    expect(inPopup().getByRole('status').textContent).toBe(t('ui.commandFailed'))
+    expect(raised()).toEqual([])
     expect(popup()).not.toBeNull()
   })
 })
 
-// ADR-0519: what a refused answer says — from the daemon's code and reason, worded at render.
+// What a refused answer says — by the daemon's reason, worded at render.
 describe('a refused answer', () => {
   async function refusedWith(error: unknown) {
     render(<ApprovalPopup />)
@@ -525,7 +529,7 @@ describe('a refused answer', () => {
     'an approval used up whose apply failed (%s) says it was recorded and not applied — no other line, no action',
     async code => {
       const status = await refusedWith(appliedFailed(code))
-      expect(status.textContent).toBe(`${t('pcLink.refusedAppliedFailed')} the request was approved and is used up, but applying it failed: x`)
+      expect(status.textContent).toBe(t('pcLink.refusedAppliedFailed'))
     },
   )
 
@@ -538,15 +542,14 @@ describe('a refused answer', () => {
     expect(status.textContent).toBe(t(key))
   })
 
-  it('a language switch re-words the kept refusal; the cause stays as the daemon wrote it', async () => {
+  it('a language switch re-words the kept refusal', async () => {
     const status = await refusedWith(new BusCommandError({ code: 'INTERNAL', message: 'could not save the decision' }))
-    expect(status.textContent).toBe(`${t('pcLink.refusedAnswer')} ${t('pcLink.refusalTryAgain')} could not save the decision`)
+    expect(status.textContent).toBe(en.ui.commandFailed)
     try {
       act(() => {
         setLanguage('ko')
       })
-      expect(inPopup().getByRole('status').textContent).toBe(`${t('pcLink.refusedAnswer')} ${t('pcLink.refusalTryAgain')} could not save the decision`)
-      expect(t('pcLink.refusedAnswer')).not.toBe(en.pcLink.refusedAnswer)
+      expect(inPopup().getByRole('status').textContent).toBe(ko.ui.commandFailed)
     } finally {
       act(() => {
         setLanguage('en')
@@ -599,10 +602,10 @@ describe('waiting for the daemon (T-206 — each answer by its token)', () => {
     const reply = holdCommand('peer.deny')
     await click(inPopup().getByTestId('peers-deny'))
     await reply({ error: noAnswer() })
-    expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noAnswerAnswer'))
+    expect(inPopup().getByRole('status').textContent).toBe(t('ui.commandNoAnswer'))
     for (const id of ['peers-approve', 'peers-deny']) expect(isOff(inPopup().getByTestId(id))).toBe(false)
     pushOnly([])
-    expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noAnswerAnswer'))
+    expect(inPopup().getByRole('status').textContent).toBe(t('ui.commandNoAnswer'))
     expect(answers()).toEqual([t('pcLink.close')])
     await click(inPopup().getByTestId('approval-popup-close'))
     expect(popup()).toBeNull()
@@ -629,7 +632,7 @@ describe('waiting for the daemon (T-206 — each answer by its token)', () => {
     await reply({ error: noAnswer() })
     pushOnly([system('acceptList', { request: 'r2', popup: true, heading: 'the next one' })])
     expect(screen.getAllByRole('alertdialog')).toHaveLength(1)
-    expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noAnswerAnswer'))
+    expect(inPopup().getByRole('status').textContent).toBe(t('ui.commandNoAnswer'))
     expect(answers()).toEqual([t('pcLink.close')])
     await click(inPopup().getByTestId('approval-popup-close'))
     expect(inPopup().getByRole('heading').textContent).toBe('the next one')
@@ -644,7 +647,7 @@ describe('waiting for the daemon (T-206 — each answer by its token)', () => {
     await click(inPopup().getByTestId('peers-approve'))
     act(() => usePeerStore.getState().dropRequests())
     await reply({ error: new OutcomeUnknownError('connection lost') })
-    expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noAnswerAnswer'))
+    expect(inPopup().getByRole('status').textContent).toBe(t('ui.commandNoAnswer'))
     expect(answers()).toEqual([t('pcLink.close')])
     pushOnly([request('add', { popup: true })])
     expect(inPopup().queryByRole('status')).toBeNull()
@@ -661,16 +664,16 @@ describe('waiting for the daemon (T-206 — each answer by its token)', () => {
     await reply({ error: noAnswer() })
     pushOnly([system('acceptList', { request: 'r2', put_off: 'run', heading: 'asked anew' })])
     expect(inPopup().getByRole('heading').textContent).toBe('question acceptList')
-    expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noAnswerAnswer'))
+    expect(inPopup().getByRole('status').textContent).toBe(t('ui.commandNoAnswer'))
     await click(inPopup().getByTestId('approval-popup-close'))
     expect(popup()).toBeNull()
   })
 
-  it.each<[string, { ok: unknown } | { error: unknown }]>([
-    ['a success', { ok: {} }],
-    ['a refusal for the block', { error: new BusCommandError({ code: 'CONFLICT', message: 'no', args: { reason: 'blocked', state: 'list_changed_outside' } }) }],
-    ['no answer', { error: new CommandDeadlineError('peer.deny', 10_000) }],
-  ])('a dialog closed over its answer and opened again: the late reply (%s) changes nothing in it', async (_name, late) => {
+  it.each<[string, { ok: unknown } | { error: unknown }, string[]]>([
+    ['a success', { ok: {} }, []],
+    ['a refusal for the block', { error: new BusCommandError({ code: 'CONFLICT', message: 'no', args: { reason: 'blocked', state: 'list_changed_outside' } }) }, [en.ui.commandFailed]],
+    ['no answer', { error: new CommandDeadlineError('peer.deny', 10_000) }, [en.ui.commandNoAnswer]],
+  ])('a dialog closed over its answer and opened again: the late reply (%s) changes nothing in it, a failure is in the popup', async (_name, late, words) => {
     render(<ApprovalPopup />)
     push([system('acceptList', { put_off: null })])
     act(() => useOpenedQuestion.getState().open())
@@ -682,6 +685,7 @@ describe('waiting for the daemon (T-206 — each answer by its token)', () => {
     await reply(late)
     expect(popup()).not.toBeNull()
     expect(inPopup().queryByRole('status')).toBeNull()
+    expect(raised()).toEqual(words)
   })
 
   it('an opened question that started over is not closed by the reply to the answer before', async () => {
@@ -696,7 +700,7 @@ describe('waiting for the daemon (T-206 — each answer by its token)', () => {
     expect(popup()).not.toBeNull()
   })
 
-  it('after no answer Esc still denies; a repeat to a question already answered says it is no longer waiting, and that stays when the row goes', async () => {
+  it('after no answer Esc still denies; a repeat to a question already answered is refused, and that stays when the row goes', async () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     await pastHold()
@@ -711,9 +715,9 @@ describe('waiting for the daemon (T-206 — each answer by its token)', () => {
       ['peer.deny', { request: 'r1' }],
     ])
     await repeat({ error: notFound() })
-    expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noLongerWaiting'))
+    expect(inPopup().getByRole('status').textContent).toBe(t('ui.commandFailed'))
     pushOnly([])
-    expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noLongerWaiting'))
+    expect(inPopup().getByRole('status').textContent).toBe(t('ui.commandFailed'))
     await click(inPopup().getByTestId('approval-popup-close'))
     expect(popup()).toBeNull()
     expect(answerCalls()).toHaveLength(2)
@@ -727,10 +731,10 @@ describe('waiting for the daemon (T-206 — each answer by its token)', () => {
     await click(inPopup().getByTestId('peers-deny'))
     await reply({ error: new Error('INTERNAL: could not save the decision') })
     // Still listed: the refusal with the answers on again.
-    expect(inPopup().getByRole('status').textContent).toContain('could not save the decision')
+    expect(inPopup().getByRole('status').textContent).toBe(t('ui.commandFailed'))
     expect(isOff(inPopup().getByTestId('peers-deny'))).toBe(false)
     pushOnly([])
-    expect(inPopup().getByRole('status').textContent).toContain('could not save the decision')
+    expect(inPopup().getByRole('status').textContent).toBe(t('ui.commandFailed'))
     expect(inPopup().queryByTestId('peers-approve')).toBeNull()
     await click(inPopup().getByTestId('approval-popup-close'))
     expect(popup()).toBeNull()
@@ -874,7 +878,7 @@ describe('a block ends the asking (ADR-0586 decision 6)', () => {
     await pastHold()
     answersWith([request('add', { popup: true })], () => Promise.reject(new BusCommandError({ code: 'INTERNAL', message: 'disk full' })))
     await click(inPopup().getByTestId('peers-approve'))
-    expect(inPopup().getByRole('status').textContent).toContain('disk full')
+    expect(inPopup().getByRole('status').textContent).toBe(t('ui.commandFailed'))
     push([request('add', { waits_for_ready: true })])
     expect(popup()).toBeNull()
   })
@@ -970,7 +974,7 @@ describe('the question the person opened (ADR-0586 decision 2)', () => {
     answersWith([], () => Promise.reject(new BusCommandError({ code: 'INTERNAL', message: 'not saved', args: { reason: 'applied_failed' } })))
     await click(inPopup().getByTestId('peers-accept'))
     push([system('acceptList', { request: 'r2', put_off: 'run' })])
-    expect(inPopup().getByRole('status').textContent).toBe(`${en.pcLink.refusedAppliedFailed} not saved`)
+    expect(inPopup().getByRole('status').textContent).toBe(en.pcLink.refusedAppliedFailed)
     await click(inPopup().getByTestId('approval-popup-close'))
     expect(popup()).toBeNull()
   })

@@ -48,7 +48,7 @@ export default function ConnectionNotice({ actions = false }: { actions?: boolea
   const view = shownBand(status.state, status.band, status.error, { link, pcSilent })
   // `shownBand` builds the object in a fixed field order, so equal views give equal keys. The same band about another PC is a new one.
   const key = JSON.stringify([view, link?.pc?.id])
-  const { wait, refused, press } = useBandPress(key)
+  const { wait, press } = useBandPress()
   const reconnecting = view?.kind === 'reconnecting'
   const [lasts, setLasts] = useState(false)
   useEffect(() => {
@@ -91,11 +91,6 @@ export default function ConnectionNotice({ actions = false }: { actions?: boolea
       {view.id != null && (
         <div data-testid="band-phone-id" style={{ fontFamily: 'var(--font-mono, monospace)' }}>
           {groupId(view.id)}
-        </div>
-      )}
-      {refused !== null && (
-        <div role="status" style={{ color: 'var(--status-danger)' }}>
-          {t('phone.problem', { error: refused })}
         </div>
       )}
     </NoticeBand>

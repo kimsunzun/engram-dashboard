@@ -30,4 +30,7 @@ ADR-0600 greyed the PC connection page while the daemon is not reached. No produ
 ## Consequences / invariants
 - The other states that block the PC connection page (ADR-0586 decision 1) keep their line and their grey.
 - The LLM gets the refusal with its code as before; the popup is for the person only.
+- The page's list of typed reasons holds only those it words (ADR-0586, the invariant on a new reason): `link_down`, `link_busy` and `list_not_writable` read as a command that failed.
+- To remove or ignore what is no longer there is no failure: what the person asked for holds, so nothing is said.
+- Words that only the shell or the daemon has in English never reach the popup; a value the phone's shell would refuse is checked on the page first.
 - `docs/conventions/failure-reporting-conventions.md` rule a changes with this.

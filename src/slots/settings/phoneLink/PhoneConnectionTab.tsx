@@ -26,11 +26,12 @@ import { usePeerStore } from '../../../store/peerStore'
 import { usePhoneLinkStore } from '../../../store/phoneLinkStore'
 import { OtherPcsSection } from '../pcLink/otherPcs'
 import { PcDialogHost, type PcDialogRequest } from '../pcLink/PcDialogs'
-import { CopyButton, CopyFailed, groupId, NoticeLine, Outside, peerCall, ProblemText, Sentence, type Notice } from '../pcLink/peerUi'
+import { AT_CONTROL, badValue, CopyButton, CopyFailed, groupId, NoticeLine, noticeOfFailure, Outside, peerCall, Sentence, type Notice } from '../pcLink/peerUi'
 import { sectionOf, StateDot, useLostFocus } from '../pcLink/rowParts'
 import { BusySwitch, serverField } from '../pcLink/settingControls'
 import type { SettingValue } from '../settingSender'
 import { useSettingSend } from '../useSettingSend'
+import { isServerUrl } from './linkValues'
 import { useSaysNoPc } from './NoPcAdded'
 
 export default function PhoneConnectionTab() {
@@ -60,7 +61,7 @@ function PcSection({ link, page }: { link: PhoneLinkState; page: RefObject<HTMLE
   const [asking, setAsking] = useState(false)
   const { pc } = link
   const view = usePcView(link)
-  const { wait, refused, press } = useBandPress(JSON.stringify(view))
+  const { wait, press } = useBandPress()
   const askNow = view === null ? null : askNowAction(view)
   useSaysNoPc(pc === null)
   useDialogReturn(asking && pc !== null)
@@ -85,18 +86,7 @@ function PcSection({ link, page }: { link: PhoneLinkState; page: RefObject<HTMLE
           testId="phone-pc-row"
           name={<Outside>{pc.name}</Outside>}
           description={<PcState view={view} />}
-          error={
-            (link.id_changed || refused !== null) && (
-              <>
-                {link.id_changed && <Sentence text={t('phone.idChanged', { pc: '{pc}' })} values={{ pc: pc.name }} />}
-                {refused !== null && (
-                  <div role="status">
-                    <Sentence text={t('phone.problem', { error: '{error}' })} values={{ error: refused }} />
-                  </div>
-                )}
-              </>
-            )
-          }
+          error={link.id_changed && <Sentence text={t('phone.idChanged', { pc: '{pc}' })} values={{ pc: pc.name }} />}
           control={
             <>
               {askNow !== null && (
@@ -165,18 +155,20 @@ function PcState({ view }: { view: BandView | null }) {
 }
 
 function RemovePc({ pc, page, onClose }: { pc: PhoneLinkPc; page: RefObject<HTMLElement | null>; onClose: () => void }) {
-  const wait = useDaemonWait()
+  // ADR-0607 decision 6: in an open dialog the failure stays in the dialog.
+  const wait = useDaemonWait({ saidBy: 'here' })
   const [notice, setNotice] = useState<Notice | undefined>(undefined)
   const remove = async () => {
     const result = await wait.run(() => {
       setNotice(undefined)
       return peerCall('remove', () => runAsHuman('phoneLink.removePc'))
     })
+    if ('busy' in result) return
     if ('ok' in result) {
       onClose()
       // Its row is gone, and with it the ⋮ that had the focus.
       requestAnimationFrame(() => sectionOf(page, 'phone-pc-add')?.focus({ preventScroll: true }))
-    } else if ('failed' in result) setNotice(result.failed)
+    } else setNotice(noticeOfFailure(result))
   }
   return (
     <ConfirmDialog
@@ -225,18 +217,25 @@ function ThisPhoneSection({ link, page }: { link: PhoneLinkState; page: RefObjec
 
 /** A new ID, also the way out when the key cannot be read. */
 function NewIdRow({ page }: { page: RefObject<HTMLElement | null> }) {
-  const wait = useDaemonWait()
   const [asking, setAsking] = useState(false)
+  const open = useRef(false)
+  open.current = asking
+  // ADR-0607 decision 6: in an open dialog the failure stays in the dialog.
+  const wait = useDaemonWait({ saidBy: ({ there }) => there && open.current })
   const [notice, setNotice] = useState<Notice | undefined>(undefined)
   useDialogReturn(asking, { fallback: () => sectionOf(page, 'phone-new-id') })
+  const close = () => {
+    setAsking(false)
+    setNotice(undefined)
+  }
   const make = async () => {
     const result = await wait.run(() => {
       setNotice(undefined)
       return peerCall('newKey', () => runAsHuman('phoneLink.newId'))
     })
     if ('busy' in result) return
-    setAsking(false)
-    if ('failed' in result) setNotice(result.failed)
+    if ('ok' in result) close()
+    else if (open.current) setNotice(noticeOfFailure(result))
   }
   return (
     <>
@@ -248,16 +247,15 @@ function NewIdRow({ page }: { page: RefObject<HTMLElement | null> }) {
             {t('pcLink.newKeyButton')}
           </Button>
         }
-      >
-        {notice && <NoticeLine notice={notice} />}
-      </SettingsRow>
+      />
       {asking && (
         <ConfirmDialog
           testId="phone-new-id"
           title={t('pcLink.newKeyTitle')}
           body={t('phone.newIdBody')}
           confirmLabel={t('pcLink.newKeyConfirm')}
-          onAnswer={answer => (answer === 'confirm' ? void make() : setAsking(false))}
+          notice={notice && <NoticeLine notice={notice} />}
+          onAnswer={answer => (answer === 'confirm' ? void make() : close())}
           waiting={{ wait, busyLabel: t('pcLink.makingNewKey') }}
         />
       )}
@@ -279,10 +277,13 @@ function MethodsSection({ methods }: { methods: PhoneLinkMethods }) {
     typed: TYPED,
     word,
     send: async (patch: Partial<Methods>) => {
-      await peerCall('methods', () => runAsHuman('phoneLink.setMethods', patch))
+      await peerCall('methods', async () => {
+        if (patch.relay !== undefined && patch.relay !== 'default' && !isServerUrl(patch.relay)) throw badValue('relay')
+        return runAsHuman('phoneLink.setMethods', patch)
+      })
     },
-    noAnswerLabel: 'pcLink.noAnswerMethods',
-  } as const
+    saidBy: AT_CONTROL,
+  }
   const lan = useSettingSend<Methods>(options)
   const relay = useSettingSend<Methods>(options)
   return (
@@ -290,7 +291,6 @@ function MethodsSection({ methods }: { methods: PhoneLinkMethods }) {
       <SettingsRow
         name={t('pcLink.methodLan')}
         description={t('phone.descLan')}
-        error={lan.problem !== null && <ProblemText problem={lan.problem} noAnswer="pcLink.noAnswerMethods" />}
         control={ids => (
           <BusySwitch
             control={lan}
@@ -305,10 +305,6 @@ function MethodsSection({ methods }: { methods: PhoneLinkMethods }) {
       <SettingsRow
         name={t('pcLink.methodRelay')}
         description={t('phone.descRelay')}
-        // A problem of the address is under its field.
-        error={
-          relay.problem !== null && !relay.problem.fields.includes('relay') && <ProblemText problem={relay.problem} noAnswer="pcLink.noAnswerMethods" />
-        }
         control={ids => (
           <BusySwitch
             control={relay}

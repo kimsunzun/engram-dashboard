@@ -1,8 +1,8 @@
 // The phone's PC: adding it, or changing its name and address. ★How a phone comes to be let in is not here★: it is asked for by connecting, the band shows
 //   how that stands, and the PC decides (ADR-0552).
 // ★Another ID is another PC★, so it cannot be changed here: that is Remove and Add.
-// The shell checks every value (`read_pc` in `mobile/link/mod.rs`); only what a person gets wrong most is said here first, in the page's words. A refusal has
-//   changed nothing: it shows in the dialog, the fields stay, and the way out still says Cancel.
+// The shell checks every value (`read_pc` in `mobile/link/mod.rs`); what a person gets wrong is said here first, at its field (`linkValues.ts`). Any other
+//   refusal is the app's sentence (ADR-0607). It has changed nothing: the fields stay, and the way out still says Cancel.
 // It waits like a daemon's (`useDialogSubmit.ts`), though a change is only a file to write: it waits for the old link's end.
 
 import { useEffect, useRef, useState } from 'react'
@@ -16,8 +16,9 @@ import { SendButton } from '../../../components/ui/SendButton'
 import { t } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
 import { parsePeerId } from '../pcLink/AddPcDialog'
-import { groupId, NoticeLine, Outside, peerCall, Sentence } from '../pcLink/peerUi'
+import { badValue, groupId, NoticeLine, Outside, peerCall, refusedAt, Sentence } from '../pcLink/peerUi'
 import { useDialogSubmit } from '../pcLink/useDialogSubmit'
+import { isSocketAddress } from './linkValues'
 
 /** `MAX_PC_NAME_CHARS` in `mobile/link/mod.rs`. */
 export const MAX_NAME_CHARS = 64
@@ -51,10 +52,16 @@ export function PhonePcDialog({ pc, ownId, onClose }: { pc: PhoneLinkPc | null; 
         : () => {
             // An empty name is the ID end, as on the PC.
             const args = { id, name: name === '' ? id.slice(-8) : name, address: addressText }
-            return peerCall(pc === null ? 'add' : 'phonePcEdit', () => runAsHuman('phoneLink.setPc', args))
+            return peerCall(pc === null ? 'add' : 'phonePcEdit', async () => {
+              const address = addressText.trim()
+              if (address !== '' && !isSocketAddress(address)) throw badValue('address')
+              return runAsHuman('phoneLink.setPc', args)
+            })
           },
     onClose,
   })
+  const refused = refusedAt(save.notice)
+  const refusedAddress = refused?.field === 'address' ? refused.words : null
 
   const typed = (set: (text: string) => void) => (e: { target: { value: string } }) => {
     set(e.target.value)
@@ -114,14 +121,15 @@ export function PhonePcDialog({ pc, ownId, onClose }: { pc: PhoneLinkPc | null; 
       <TextField
         testId="phone-pc-address"
         label={t('pcLink.addressOptional')}
-        help={t('phone.addressHelp')}
+        help={refusedAddress === null && t('phone.addressHelp')}
+        error={refusedAddress}
         placeholder="192.168.0.7:47120"
         readOnly={save.waiting}
         value={addressText}
         onChange={typed(setAddressText)}
       />
       {pc === null && <p>{t('phone.methodsNote')}</p>}
-      <NoticeLine notice={save.notice} />
+      <NoticeLine notice={refusedAddress === null ? save.notice : undefined} />
     </Dialog>
   )
 }

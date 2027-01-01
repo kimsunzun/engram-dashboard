@@ -37,7 +37,9 @@ import { PHONE_ID, phoneState } from '../../slots/settings/phoneLink/testing/pho
 import { usePhoneLinkStore } from '../../store/phoneLinkStore'
 import type { PhoneLinkState } from '../../../src-tauri/bindings/PhoneLinkState'
 import { SHOW_AFTER_MS } from '../ui/daemonWait'
+import { forgetNotices, raised } from '../ui/testing/notices'
 import { setLanguage } from '../../i18n'
+import { en } from '../../i18n/en'
 import { useLanguage } from '../../i18n/react'
 import { ko } from '../../i18n/ko'
 
@@ -70,6 +72,7 @@ function deferred<T>() {
 const buttonNames = () => screen.getAllByRole('button').map(b => b.getAttribute('aria-label') ?? b.textContent)
 
 beforeEach(() => {
+  forgetNotices()
   control.start.mockReset()
   control.start.mockImplementation(async () => undefined)
 })
@@ -179,7 +182,7 @@ describe('ConnectionNotice — 「reconnect」 (main window)', () => {
     vi.useRealTimers()
   })
 
-  it('the button comes back after a rejected start', async () => {
+  it('the button comes back after a rejected start, which the band stays for: no popup', async () => {
     const run = deferred<unknown>()
     control.start.mockImplementation(() => run.promise)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -194,6 +197,7 @@ describe('ConnectionNotice — 「reconnect」 (main window)', () => {
     })
     expect(screen.getByRole('button', { name: 'Reconnect' }).getAttribute('aria-disabled')).toBeNull()
     expect(warn).toHaveBeenCalledWith('[reconnect] refused:', JSON.stringify('no daemon'))
+    expect(raised()).toEqual([])
     warn.mockRestore()
   })
 })
@@ -380,7 +384,7 @@ describe('ConnectionNotice — on a phone', () => {
     expect(control.start).not.toHaveBeenCalled()
   })
 
-  it('waiting shows the whole ID to look for; [Cancel] takes the PC off, and a change that could not be saved says so there', async () => {
+  it('waiting shows the whole ID to look for; [Cancel] takes the PC off, and a change that could not be saved is said in the popup', async () => {
     phone()
     render(<ConnectionNotice actions />)
     emit('down', NOT_ADDED)
@@ -389,10 +393,9 @@ describe('ConnectionNotice — on a phone', () => {
     commands.removePc.mockRejectedValueOnce('disk full')
     await press('Cancel')
     expect(warn).toHaveBeenCalledWith('[cancel] refused:', JSON.stringify('disk full'))
-    expect(screen.getByRole('status').textContent).toBe('A problem on this phone: disk full')
+    expect(raised()).toEqual([en.ui.commandFailed])
     await press('Cancel')
     expect(commands.removePc).toHaveBeenCalledTimes(2)
-    expect(screen.queryByRole('status')).toBeNull()
     vi.restoreAllMocks()
   })
 

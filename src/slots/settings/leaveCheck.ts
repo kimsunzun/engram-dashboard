@@ -11,25 +11,23 @@
 //   removes a panel without asking, and a value it did not send goes with it.
 // ★The prompt is `LeavePrompt`★ (one per window, mounted by `WindowLayout`), which draws the leave being asked here and ends it.
 
-import type { RunResult } from '../../components/ui/daemonWait'
+import type { WaitOutcome } from '../../components/ui/daemonWait'
 import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
-
-export type { RunResult } from '../../components/ui/daemonWait'
 
 export interface Registration {
   /** Sends what is typed and not sent yet. */
   commit(): void
   /** A typed value the daemon does not have — refused, not answered, or one the screen does not send. The leave would drop it. */
   hasPendingEdits(): boolean
-  /** The results of every waiting-piece run open in the panel now. */
-  inFlight(): Promise<RunResult>[]
+  /** The outcomes of every waiting-piece run open in the panel now. */
+  inFlight(): Promise<WaitOutcome>[]
 }
 
 /** A slot a leave asks about: its registration as the leave read it, and the runs open in it then, in admission order. */
 export interface LeaveEntry {
   slotId: string
   reg: Registration
-  runs: Promise<RunResult>[]
+  runs: Promise<WaitOutcome>[]
 }
 
 /** The leave being asked now. */
@@ -84,6 +82,12 @@ export function subscribeLeave(listener: () => void): () => void {
 /** The leave being asked now — `null` when none. */
 export function askedLeave(): AskedLeave | null {
   return asked
+}
+
+/** Whether the leave being asked now waits for `run` — the prompt says what came of it. */
+// ADR-0607 decision 6
+export function leaveWaitsFor(run: Promise<WaitOutcome>): boolean {
+  return asked?.entries.some(entry => entry.runs.includes(run)) ?? false
 }
 
 /**

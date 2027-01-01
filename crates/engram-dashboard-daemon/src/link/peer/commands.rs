@@ -1179,7 +1179,7 @@ fn invalid(why: Invalid) -> CommandError {
 /// - `question_changed` — an answer named another asking than the one listed now ([`NoRequest::Changed`]);
 /// - `applied_failed` — an approved request used up whose apply failed, on whatever code this gives.
 ///
-/// Any other refusal carries no reason. A new word goes here and in the app's list together.
+/// Any other refusal carries no reason. A new word goes here, and in the app's list (`REASON_CODES`, `peerUi.tsx`) when a person can do something about it.
 // ADR-0519, ADR-0586 decision 4
 fn refused(e: PeerError) -> CommandError {
     match e {

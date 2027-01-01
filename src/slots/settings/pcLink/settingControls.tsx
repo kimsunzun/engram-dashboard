@@ -9,7 +9,7 @@ import { Switch } from '../../../components/ui/Switch'
 import { t } from '../../../i18n'
 import type { SettingFields } from '../settingSender'
 import type { SettingSend } from '../useSettingSend'
-import { ProblemText, refusedValue } from './peerUi'
+import { problemWords, refusedValue } from './peerUi'
 
 /** Where a switch stands once its value is known: nothing beside it moves then. */
 export function SwitchPlace() {
@@ -45,14 +45,10 @@ export function BusySwitch<F extends SettingFields>({
   )
 }
 
-/** What is wrong with the typed value of `field`, until it is typed in again: what it has to be, else why it was not set. */
-export function valueProblem<F extends SettingFields>(
-  control: SettingSend<F>,
-  field: keyof F & string,
-  noAnswer: 'pcLink.noAnswerName' | 'pcLink.noAnswerMethods',
-): ReactNode {
+/** What a person has to correct after the last send of `field`, until it is typed in again; `null` = nothing here. */
+export function valueProblem<F extends SettingFields>(control: SettingSend<F>, field: keyof F & string): string | null {
   const problem = control.problem?.fields.includes(field) ? control.problem : null
-  return refusedValue(problem, field) ?? (problem && <ProblemText problem={problem} noAnswer={noAnswer} />)
+  return refusedValue(problem, field) ?? problemWords(problem)
 }
 
 /** A typed setting: Enter or leaving it sends it (ADR-0548). What is wrong with it is said by its caller ([`valueProblem`]). */
@@ -94,7 +90,7 @@ export function serverField<F extends SettingFields>(control: SettingSend<F>, fi
   return {
     label: t('pcLink.serverAddress'),
     help: t('pcLink.serverHelp'),
-    error: valueProblem(control, field, 'pcLink.noAnswerMethods'),
+    error: valueProblem(control, field),
     testId,
     input: props => <SentField {...props} control={control} field={field} testId={testId} placeholder={t('pcLink.helperDefault')} />,
   }

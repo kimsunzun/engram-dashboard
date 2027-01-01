@@ -8,10 +8,10 @@
 // ★[Add] is the trust-changing step★ and works on the first press (ADR-0547); what protects it is the whole ID in the field, written in groups
 //   of four once it is one. A new press of an opener is a new dialog (`PcDialogHost`).
 // ★Every send waits on the dialog's one lock group★ (`useDaemonWait`, settings-ui rule 6): [Add] "Adding…", [Try again] "Retrying…",
-//   [Cancel adding] "Cancelling…", each with its own deadline; [Close] stays on while one waits (what landed stays; the outcome is then only
-//   logged). ★No answer in time infers nothing★: the dialog keeps its fields and says the change may or may not have been made, and the
-//   button that waited and [Close] are on again — a repeat is safe (an add that landed is refused as already trusted, a cancel that
-//   landed as already removed, a redial is harmless).
+//   [Cancel adding] "Cancelling…", each with its own deadline; [Close] stays on while one waits (what landed stays; a failure is then said in the
+//   popup, unless the dialog closed because the list shows the PC). ★No answer in time infers nothing★: the dialog keeps its fields and says the change may
+//   have been made, and the button that waited and [Close] are on again — a repeat is safe (an add that landed is refused as already trusted, a cancel that
+//   landed as not found, a redial is harmless).
 // ★After [Add] the dialog waits for the new PC★ — the fields give way to what it waits for (ui-rules R28) — and closes when the pushed state shows that PC `online` or
 //   `refused` (the row then says connected, or requested and waiting for the other PC). The wait starts when the `peers.add` answer
 //   arrives, bounded by [`CONNECT_WAIT_MS`]; past it the dialog says no response: [Close] keeps the PC listed, [Try again] asks for a
@@ -24,11 +24,13 @@
 // ★With the peer link not up★ (every method off, endpoint error; the switch, if it goes off while the dialog is open) the dialog says why, as the page
 //   does ([`NotLinkingText`]), and [Add] adds without waiting and closes; if the link goes down while it waits, the dialog says so and offers only [Close] — a redial would be refused;
 //   when it is up again with the PC still listed, the wait starts again.
+// ★While the daemon is not reached★ nothing here can tell whether the new PC answers or why none can link: the wait pauses and no reason is said. Its buttons
+//   stay on (ADR-0607).
 // ★[Cancel adding] is a button of its own, left of [Close]★, which stays where it is with the same meaning: the token can arrive in the
 //   middle of a press aimed at [Close], and one spot that turned from Close into Cancel would remove the PC. ★It removes only the entry this
 //   dialog added★: `peers.remove` with the `entry` token `peers.add` answered. The
-//   daemon checks the token under its store lock before it revokes anything: no row → "already removed", a row from another add (or
-//   from before a daemon restart) → "stays in the list"; removed but not saved → the restart warning. Each of those stays with [Close].
+//   daemon checks the token under its store lock before it revokes anything: no row, or a row from another add (or from before a daemon
+//   restart), is refused. That, and the restart warning of one removed but not saved, stays with [Close].
 //   The button that dismisses the form says "Cancel" while nothing was sent, else "Close": it does not take back an [Add] that may have landed.
 // ★While it adds, waits, retries or cancels, Esc does nothing★ — a stray key must not remove the PC it just added, nor leave the dialog
 //   without the outcome; otherwise it closes it like [Close]. A press on the backdrop never closes it (`Modal`).
@@ -37,7 +39,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
-import { BusCommandError } from '../../../api/agentClient'
 import { runAsHuman } from '../../../commands/registry'
 import { Button } from '../../../components/ui/Button'
 import { useDaemonWait } from '../../../components/ui/daemonWait'
@@ -50,7 +51,7 @@ import { useLanguage } from '../../../i18n/react'
 import { usePeerStore } from '../../../store/peerStore'
 import { useBlocked } from './pageBlock'
 import { pcNameError } from './pcName'
-import { DialogLine, groupId, NotLinkingText, pcsMayLink, peerCall, refusedAt, Sentence, useForgetNotice, type Notice } from './peerUi'
+import { DialogLine, groupId, noticeOfFailure, NotLinkingText, pcsMayLink, peerCall, refusedAt, Sentence, useForgetNotice, type Notice } from './peerUi'
 
 /**
  * How long the add dialog waits for the new PC, from the `peers.add` answer: the daemon's connect deadline (`CONNECT_TIMEOUT`, 20 s, in
@@ -82,12 +83,10 @@ type Phase =
   /** The cancel's outcome (or a refusal) is shown with [Close]. */
   | 'ended'
 
-type Outcome = 'removeNotSaved' | 'alreadyRemoved' | 'staysListed' | 'noEntry'
+type Outcome = 'removeNotSaved' | 'noEntry'
 const OUTCOME_KEY = {
   noEntry: 'pcLink.noEntry',
   removeNotSaved: 'pcLink.removeNotSaved',
-  alreadyRemoved: 'pcLink.alreadyRemoved',
-  staysListed: 'pcLink.staysListed',
 } as const satisfies Record<Outcome, StringKey>
 
 /**
@@ -112,8 +111,6 @@ function idShown(text: string): string {
   const id = parsePeerId(text)
   return id === null ? text : groupId(id)
 }
-
-const NO_ANSWER: Notice = { kind: 'line', key: 'pcLink.noAnswerChange' }
 
 /** `id` is a phone's, as far as this PC knows: one on its list, or one that asked to connect this run. */
 function isPhoneId(state: PeerState, id: string): boolean {
@@ -166,12 +163,20 @@ export function AddPcDialog({
   const [outcome, setOutcome] = useState<Outcome | null>(null)
   const blocked = useBlocked()
   useForgetNotice(refusal, () => setRefusal(undefined))
-  const wait = useDaemonWait()
+  /** The daemon's state shows what the run that is out was for: its refusal — of a repeated [Add], of a redial — is nobody's failure then. */
+  const landed = useRef(false)
+  // ADR-0607 decision 6: in an open dialog the failure stays in the dialog.
+  const wait = useDaemonWait({ saidBy: ({ there }) => there || landed.current })
   const mounted = useRef(false)
+  const closeLanded = () => {
+    landed.current = true
+    onClose()
+  }
   // The state as of now, for the answer of a command started from an older render.
   const latest = useRef(state)
   latest.current = state
   const broadcasts = usePeerStore(s => s.broadcasts)
+  const unreached = usePeerStore(s => s.unreached)
 
   const modalBox = useRef<HTMLDivElement>(null)
   const idField = useRef<HTMLTextAreaElement>(null)
@@ -231,12 +236,13 @@ export function AddPcDialog({
 
   // The wait: from the answer of `peers.add` (or `peers.redial`, or the push that took the added path) to CONNECT_WAIT_MS later.
   const connecting = phase === 'connecting'
-  // While the page is blocked nothing here can tell whether that PC answers: the wait starts over after it.
+  // While the page is blocked or the daemon not reached nothing here can tell whether that PC answers: the wait starts over after it.
+  const paused = blocked || unreached
   useEffect(() => {
-    if (!connecting || blocked) return
+    if (!connecting || paused) return
     const timer = setTimeout(() => setPhase(p => (p === 'connecting' ? 'noResponse' : p)), CONNECT_WAIT_MS)
     return () => clearTimeout(timer)
-  }, [connecting, round, blocked])
+  }, [connecting, round, paused])
 
   const startWait = (pc: { id: string; entry: string | null }) => {
     take(pc)
@@ -249,7 +255,7 @@ export function AddPcDialog({
     const pc = added === null ? undefined : state.pcs.find(p => p.id === added.id)
     // Also after "no response": a PC that connects late closes it, as its row then says connected.
     if ((phase === 'connecting' || phase === 'noResponse' || phase === 'retrying') && (pc?.online === 'online' || pc?.online === 'refused')) {
-      onClose()
+      closeLanded()
       return
     }
     if ((phase === 'connecting' || phase === 'noResponse') && !up) {
@@ -267,9 +273,10 @@ export function AddPcDialog({
     if (id === null || parsed !== id || (phase !== 'form' && phase !== 'adding')) return
     if (!state.pcs.some(pc => pc.id === id)) return
     if (!pcsMayLink(latest.current)) {
-      onClose()
+      closeLanded()
     } else {
       // An earlier no-answer line is answered by the push.
+      landed.current = true
       setRefusal(undefined)
       startWait({ id, entry: null })
     }
@@ -290,7 +297,6 @@ export function AddPcDialog({
         return peerCall('add', () => runAsHuman('peers.add', { id, name, ...(address !== '' ? { address } : {}) }))
       },
       'add',
-      { noAnswerLabel: 'pcLink.noAnswerChange' },
     )
     if ('busy' in result || !mounted.current) return
     // A push took the added path meanwhile: only the first add's own token is taken up (head).
@@ -302,7 +308,7 @@ export function AddPcDialog({
     }
     if ('noAnswer' in result) {
       unanswered.current = id
-      setRefusal(NO_ANSWER)
+      setRefusal(noticeOfFailure(result))
       setPhase('form')
       return
     }
@@ -338,12 +344,12 @@ export function AddPcDialog({
     if (pc === null) return
     const result = await wait.run(
       async () => {
+        landed.current = false
         setRefusal(undefined)
         setPhase('retrying')
         return peerCall('redial', () => runAsHuman('peers.redial', { id: pc.id }))
       },
       'retry',
-      { noAnswerLabel: 'pcLink.noAnswerChange' },
     )
     if ('busy' in result || !mounted.current) return
     if ('ok' in result) {
@@ -351,7 +357,7 @@ export function AddPcDialog({
       setPhase('connecting')
       return
     }
-    setRefusal('noAnswer' in result ? NO_ANSWER : result.failed)
+    setRefusal(noticeOfFailure(result))
     setPhase('noResponse')
   }
 
@@ -359,36 +365,27 @@ export function AddPcDialog({
     const pc = addedNow.current
     if (pc === null || pc.entry === null) return
     const entry = pc.entry
-    const refused = { code: null as string | null }
     const result = await wait.run(
       async () => {
+        landed.current = false
         setRefusal(undefined)
         setPhase('cancelling')
-        try {
-          return await peerCall('addCancel', () => runAsHuman('peers.remove', { id: pc.id, entry }))
-        } catch (e) {
-          refused.code = e instanceof BusCommandError ? e.code : null
-          throw e
-        }
+        return peerCall('addCancel', () => runAsHuman('peers.remove', { id: pc.id, entry }))
       },
       'cancel',
-      { noAnswerLabel: 'pcLink.noAnswerChange' },
     )
     if ('busy' in result || !mounted.current) return
-    if ('noAnswer' in result) {
-      // [Cancel adding] and [Close] on again, nothing inferred (head).
-      setRefusal(NO_ANSWER)
-      return
-    }
     if ('ok' in result) {
       if ((result.ok as { saved?: unknown } | null)?.saved !== false) {
         onClose()
         return
       }
       setOutcome('removeNotSaved')
-    } else if (refused.code === 'NOT_FOUND') setOutcome('alreadyRemoved')
-    else if (refused.code === 'CONFLICT') setOutcome('staysListed')
-    else setRefusal(result.failed)
+    } else {
+      setRefusal(noticeOfFailure(result))
+      // [Cancel adding] and [Close] on again, nothing inferred (head).
+      if ('noAnswer' in result) return
+    }
     setPhase('ended')
   }
 
@@ -400,8 +397,8 @@ export function AddPcDialog({
       {label}
     </Button>
   )
-  // Not the reason while the page is blocked.
-  const whyNot = !blocked && (
+  // Not the reason while the page is blocked, and not known while the daemon is not reached.
+  const whyNot = !paused && (
     <div role="alert" data-testid="pc-add-not-linking">
       <NotLinkingText state={state} />
     </div>

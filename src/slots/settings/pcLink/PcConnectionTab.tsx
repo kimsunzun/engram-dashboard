@@ -1,5 +1,5 @@
 // ADR-0463 · ADR-0506 · ADR-0548: the PC connection tab of the settings slot, on the shared settings parts (ui-rules R26) — in the order of R31:
-//   the switch "Connect with other PCs", PCs and phones asking to connect (each only while something waits, or it holds a line), This PC
+//   the switch "Connect with other PCs", PCs and phones asking to connect (each only while something waits), This PC
 //   (what blocks the page, Name, ID, the new-ID-key action), Other PCs, PCs nearby, Phones and Connection methods.
 // ★No room is kept for a text that does not show★ (ADR-0606, ui-rules R56): a place gives the one text that holds now, and its row grows with it.
 // ★While "Connect with other PCs" is off★ (ADR-0586 decision 5) Other PCs and PCs nearby are off, with one line each that says so, and the connection
@@ -12,8 +12,9 @@
 //   arrives only while the shell subscribes (`daemon_client::peer_watch`).
 // ADR-0586: ★a state that blocks the whole page is said once★ (`pageBlock.ts`), in the line at the top of This PC with the button that ends it. While that
 //   line shows, everything the daemon refuses is off with its values readable (`PageBlockContext` tells the sections and the dialogs), a setting shows the
-//   saved value again, and a refusal `blocked` is not drawn. Without it every refusal is drawn at its control. While the daemon is not reached all of it holds
-//   but the line: the window's connection band says the cause (ADR-0600).
+//   saved value again. ★A daemon that is not reached greys nothing★: the window's connection band says it, and a press then fails like any other (ADR-0607).
+// ADR-0607: ★what a control says about a send that did not land is only what a person can correct there★ (`AT_CONTROL`, `peerUi.tsx`). The shared popup says
+//   the rest.
 // ★No question is answered here★ (ADR-0586 decision 2): the line's button opens Engram's own question in the approval popup's dialog
 //   (`ApprovalPopup.tsx`), which each window has once. An agent's request is asked by main's alone.
 // ★Every button works on the first press★ (ADR-0547): no control of the page is held; what keeps a stray press from saying yes is in `peerUi.tsx`.
@@ -48,31 +49,30 @@ import type { CardKey, Method } from './cardFields'
 import { KnocksSection } from './knocks'
 import { OtherPcsSection } from './otherPcs'
 import { systemQuestion, useOpenedQuestion } from './openedQuestion'
-import { PageBlockContext, UNREACHED, useBlocked, usePageBlock, type PageBlock, type WayOut } from './pageBlock'
+import { PageBlockContext, useBlocked, usePageBlock, type PageBlock, type WayOut } from './pageBlock'
 import { PcDialogHost, type PcDialogRequest } from './PcDialogs'
 import { pcNameError } from './pcName'
 import {
+  AT_CONTROL,
   CopyButton,
   DialogLine,
   endpointCause,
   endpointWords,
   fieldNotSaved,
   groupId,
-  HeldBackText,
+  heldBackWords,
   HOLD_MS,
   NO_REGENERATE,
   NoticeLine,
   notSavedField,
   Outside,
   peerCall,
-  ProblemText,
+  problemWords,
   refusedMethodValue,
   refusedName,
+  runHuman,
   Sentence,
   StateWord,
-  useHumanAct,
-  type ActOn,
-  type Done,
   type HoldingField,
   type Notice,
   type PeerOp,
@@ -81,10 +81,6 @@ import { PhonesSection } from './phones'
 import { PC_REMOVAL } from './removal'
 import { AnnouncedName, announcedLine, EmptyRow, ID_COPY, sectionOf, STATE_LINE, useLostFocus } from './rowParts'
 import { BusySwitch, SentField, serverField, SwitchPlace, valueProblem } from './settingControls'
-
-/** Where a notice shows — next to what was acted on. */
-type Scope = 'my' | 'key' | 'knocks' | 'phoneKnocks'
-type Act = (scope: Scope | null, op: PeerOp, id: string, args: Record<string, unknown> | undefined, on: ActOn) => Promise<Done | null>
 
 /** The daemon's network settings as the page shows them — a default value (n0's servers, the build's port, the computer name) as an empty field. */
 type Network = Record<CardKey | 'enabled' | 'lan_name', SettingValue>
@@ -237,6 +233,7 @@ function useNetworkControls(state: PeerState | null, off: boolean) {
     word,
     reread: rereadNetwork,
     off,
+    saidBy: AT_CONTROL,
   }
   const call = async (op: PeerOp, patch: Partial<Network>): Promise<void> => {
     await peerCall(op, () => runAsHuman('peers.setNetwork', patch))
@@ -270,14 +267,12 @@ function useNetworkControls(state: PeerState | null, off: boolean) {
   const method = {
     ...base,
     send: (patch: Partial<Network>, superseded: () => boolean) => callAfterTurnOn('methods', patch, superseded),
-    noAnswerLabel: 'pcLink.noAnswerMethods',
-  } as const
+  }
   // Before the methods: a leave sends the typed values in the order of these hooks, the Name first.
   const name = useSettingSend<Network>({
     ...base,
     refuses: (field, value) => field === 'lan_name' && typeof value === 'string' && pcNameError(value.trim()) !== null,
     send: (patch, superseded) => callAfterTurnOn('lanName', patch, superseded),
-    noAnswerLabel: 'pcLink.noAnswerName',
   })
   const methods: Methods = {
     lan: useSettingSend<Network>({ ...method, send: sendLan }),
@@ -319,7 +314,6 @@ function useNetworkControls(state: PeerState | null, off: boolean) {
       patch.enabled === true
         ? turnOn('pcs', 'networkSwitch', superseded, () => call('networkSwitch', turningOn({ methods, name })))
         : call('networkSwitch', patch),
-    noAnswerLabel: 'pcLink.noAnswerSwitch',
   })
   // ADR-0552: a switch of its own, on the same endpoint and methods. The daemon takes nothing but on or off with it.
   const setAccess = async (enabled: boolean): Promise<void> => {
@@ -338,7 +332,7 @@ function useNetworkControls(state: PeerState | null, off: boolean) {
       return now.readFailed || now.state === null ? null : accessOf(now.state)
     },
     off,
-    noAnswerLabel: 'pcLink.noAnswerSwitch',
+    saidBy: AT_CONTROL,
   })
   return { methods, name, master, phones, accessNotSaved, accepted }
 }
@@ -352,11 +346,10 @@ export default function PcConnectionTab() {
   const block = usePageBlock(state)
   const blocked = block !== null
   const noId = state === null ? undefined : NO_ID.get(state.state)
-  const { notices, setNotice, act } = useHumanAct<Scope>(block)
   const [askingKey, setAskingKey] = useState<AskedFrom | null>(null)
   const [dialog, setDialog] = useState<PcDialogRequest | null>(null)
   const controls = useNetworkControls(state, blocked)
-  // A row's send outlives the row (a push can remove it first): its outcome is shown here while this panel is mounted.
+  // A row's send outlives the row (a push can remove it first): a leave waits for it while this panel is mounted.
   const mounted = useRef(false)
   useEffect(() => {
     mounted.current = true
@@ -394,8 +387,6 @@ export default function PcConnectionTab() {
                 kind="pc"
                 state={state}
                 page={page}
-                act={(...run) => act('knocks', ...run)}
-                notice={notices.knocks}
                 shownWhile={panelMounted}
                 switchOff={switchOff}
                 // The name is only its editable label, and no address goes with it (ADR-0465 d4).
@@ -405,13 +396,11 @@ export default function PcConnectionTab() {
                 kind="phone"
                 state={state}
                 page={page}
-                act={(...run) => act('phoneKnocks', ...run)}
-                notice={notices.phoneKnocks}
                 shownWhile={panelMounted}
                 onAdd={knock => setDialog({ kind: 'addPhone', id: knock.id })}
               />
-              <SettingsGroup title={t('pcLink.thisPc')} testId="pc-this" note={notices.my && <NoticeLine notice={notices.my} />}>
-                {block !== null && block.word !== UNREACHED && (
+              <SettingsGroup title={t('pcLink.thisPc')} testId="pc-this">
+                {block !== null && (
                   <StateLine block={block} state={state} onNewKey={() => setAskingKey('line')} onFocusLost={() => (lineLost.current = true)} />
                 )}
                 <NameRow control={controls.name} known={state.network !== null} effective={state.name} />
@@ -430,15 +419,7 @@ export default function PcConnectionTab() {
                   }
                   control={<CopyButton testId={ID_COPY} text={state.id} />}
                 />
-                <NewKeyRow
-                  page={page}
-                  act={act}
-                  notice={notices.key}
-                  setNotice={setNotice}
-                  block={block}
-                  asking={askingKey}
-                  setAsking={setAskingKey}
-                />
+                <NewKeyRow page={page} block={block} asking={askingKey} setAsking={setAskingKey} />
               </SettingsGroup>
               <OtherPcsSection state={state} page={page} openDialog={setDialog} switchOff={switchOff} />
               <NearbySection state={state} page={page} switchOff={switchOff} openDialog={setDialog} />
@@ -626,14 +607,7 @@ function LinkSwitch<F extends Record<string, SettingValue>>({
           )}
         </>
       }
-      error={
-        problem !== null &&
-        (heldNow !== null ? (
-          <HeldBackText field={heldNow} refused={refused(heldNow)} />
-        ) : (
-          <ProblemText problem={problem} noAnswer="pcLink.noAnswerSwitch" />
-        ))
-      }
+      error={problem !== null && (heldNow !== null ? heldBackWords(heldNow, refused(heldNow)) : problemWords(problem))}
       control={ids =>
         !known ? (
           <SwitchPlace />
@@ -713,7 +687,7 @@ function NameRow({ control, known, effective }: { control: NetworkControls['name
           aria-labelledby={ids.nameId}
           aria-describedby={ids.descriptionId}
           placeholder={effective ?? ''}
-          error={error !== null ? t(error) : (refusedName(control.problem, 'lan_name', typed) ?? valueProblem(control, 'lan_name', 'pcLink.noAnswerName'))}
+          error={error !== null ? t(error) : (refusedName(control.problem, 'lan_name', typed) ?? valueProblem(control, 'lan_name'))}
         />
       )}
     />
@@ -838,9 +812,7 @@ function MethodRow({
       name={name}
       description={description}
       // A problem of the value is under its field.
-      error={
-        error ?? (problem !== null && (value === undefined || !problem.fields.includes(value)) && <ProblemText problem={problem} noAnswer="pcLink.noAnswerMethods" />)
-      }
+      error={error ?? (problem !== null && (value === undefined || !problem.fields.includes(value)) && problemWords(problem))}
       control={ids =>
         !known ? (
           <SwitchPlace />
@@ -891,7 +863,7 @@ function MethodsSection({ network, controls, switchOff }: { network: PeerStateNe
         control={methods.lan}
         name={t('pcLink.methodLan')}
         description={t('pcLink.descLan')}
-        error={lanHeld ? nameHolds && <HeldBackText field="lan_name" refused={isRefused({ methods, name }, 'lan_name')} /> : undefined}
+        error={lanHeld ? nameHolds && heldBackWords('lan_name', isRefused({ methods, name }, 'lan_name')) : undefined}
       />
       <MethodRow
         {...row('relay')}
@@ -909,7 +881,7 @@ function MethodsSection({ network, controls, switchOff }: { network: PeerStateNe
         field={{
           label: t('pcLink.port'),
           help: t('pcLink.portHelp', { port: String(network?.port ?? network?.listen_port ?? '') }),
-          error: valueProblem(methods.direct, 'port', 'pcLink.noAnswerMethods'),
+          error: valueProblem(methods.direct, 'port'),
           width: 120,
           testId: 'pc-port-value',
           input: props => (
@@ -944,52 +916,54 @@ function MethodsSection({ network, controls, switchOff }: { network: PeerStateNe
 type AskedFrom = 'row' | 'line'
 
 /**
- * The new-ID-key action. ★Its wait lives here, not in the confirm★, so the outcome shows when the confirm was cancelled meanwhile. The
- * confirm stays open while the key is made and closes on the outcome. A new key per call (not a repeat that does nothing), so after no
- * answer the confirm is not opened again by itself: the line goes to This PC, whose ID row the next push corrects.
+ * The new-ID-key action. ★Its wait lives here, not in the confirm★, so the new ID shows in the row also when the confirm was cancelled meanwhile. The
+ * confirm stays open while the key is made and closes when it was; a refusal or no answer stays in it, and is in the popup once it was closed.
  */
 function NewKeyRow({
   page,
-  act,
-  notice,
-  setNotice,
   block,
   asking,
   setAsking,
 }: {
   page: RefObject<HTMLElement | null>
-  act: Act
-  notice: Notice | undefined
-  setNotice: (scope: Scope, notice: Notice | undefined | ((shown: Notice | undefined) => Notice | undefined)) => void
   block: PageBlock | null
   /** Its confirm is open, and what opened it. */
   asking: AskedFrom | null
   setAsking: (from: AskedFrom | null) => void
 }) {
-  const wait = useDaemonWait()
+  const open = useRef(false)
+  open.current = asking !== null
+  // ADR-0607 decision 6: in an open dialog the failure stays in the dialog.
+  const wait = useDaemonWait({ saidBy: ({ there }) => there && open.current })
+  const [made, setMade] = useState<Notice | undefined>(undefined)
+  const [failure, setFailure] = useState<Notice | undefined>(undefined)
   // No new key can be made in this state: the row stays, off.
   const off = block !== null && NO_REGENERATE.has(block.word)
   const from = useRef<AskedFrom>('row')
   if (asking !== null) from.current = asking
   // The line's button goes with the block.
   useDialogReturn(asking !== null, { fallback: () => (from.current === 'line' ? sectionOf(page, ID_COPY) : null) ?? sectionOf(page, NEW_KEY) })
-  const close = () => setAsking(null)
-  // Asked because the key cannot be read, and that is over: a new one would replace a good key. A daemon that is not reached says neither.
-  const settled = asking === 'line' && !wait.waiting && block?.way !== 'newKey' && block?.word !== UNREACHED
+  const close = () => {
+    setAsking(null)
+    setFailure(undefined)
+  }
+  // Asked because the key cannot be read, and that is over: a new one would replace a good key.
+  const settled = asking === 'line' && !wait.waiting && block?.way !== 'newKey'
   useLayoutEffect(() => {
-    if (settled) setAsking(null)
-  }, [settled, setAsking])
+    if (settled) close()
+  }, [settled]) // eslint-disable-line react-hooks/exhaustive-deps
   const make = async () => {
-    const done = await act(null, 'newKey', 'peers.regenerateKey', undefined, {
-      wait,
-      noAnswer: 'pcLink.noAnswerNewKey',
-      admitted: () => setNotice('key', undefined),
+    const done = await runHuman(wait, 'newKey', 'peers.regenerateKey', undefined, {
+      admitted: () => {
+        setMade(undefined)
+        setFailure(undefined)
+      },
     })
     if (done === null) return
-    close()
-    setNotice(done.outcome === 'noAnswer' ? 'my' : 'key', done.notice)
-    // A key made now settles what an earlier no-answer said in This PC; any other line there stays.
-    if (done.outcome === 'ok') setNotice('my', shown => (shown?.kind === 'line' && shown.key === 'pcLink.noAnswerNewKey' ? undefined : shown))
+    if (done.outcome === 'ok') {
+      close()
+      setMade(done.notice)
+    } else if (open.current) setFailure(done.notice)
   }
   return (
     <>
@@ -1004,7 +978,7 @@ function NewKeyRow({
           </Button>
         }
       >
-        {notice && <NoticeLine notice={notice} />}
+        {made && <NoticeLine notice={made} />}
       </SettingsRow>
       {asking !== null && (
         <ConfirmDialog
@@ -1013,7 +987,8 @@ function NewKeyRow({
           body={t('pcLink.newKeyBody')}
           confirmLabel={t('pcLink.newKeyConfirm')}
           actingOff={off}
-          notice={off && <DialogLine notice={undefined} />}
+          // Not `DialogLine` for the failure: in a block that a new key ends it would say the block.
+          notice={off ? <DialogLine notice={undefined} /> : failure && <NoticeLine notice={failure} />}
           onAnswer={answer => (answer === 'confirm' ? void make() : close())}
           waiting={{ wait, busyLabel: t('pcLink.makingNewKey') }}
         />

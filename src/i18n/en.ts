@@ -368,8 +368,6 @@ export const en = {
       'This session is not being saved. Choosing "Start new session" keeps the saved session, and you will be asked again the next time the app starts.',
     accepting: 'Restoring…', // The pressed answer's button once it has waited a second (settings-ui-conventions rule 6).
     rejecting: 'Starting…',
-    // Error kinds are not told apart — the shell's error string is not a contract that carries the kind.
-    answerFailed: 'Could not apply your choice. Try again in a moment.',
     stateFileUnreadable:
       'Could not read the session file (state.json), so the app started a new session. This session is not being saved; the file is read again the next time the app starts.',
     // ADR-0291: a file written by a newer build is neither copied aside nor overwritten — it is a guard, so this run does not save (`saves:false`).
@@ -520,8 +518,6 @@ export const en = {
     resetHiddenLine: 'Brings back every confirmation hidden with “Do not ask me again”',
     reset: 'Reset',
     noneHidden: 'None hidden',
-    resetFailed: 'Could not reset: {error}',
-    setFailed: 'Could not change the setting: {error}',
   },
   // ADR-0463 · ADR-0506: the PC connection tab of the settings slot. Names, IDs and other text from the daemon or another PC are placed
   //   into these as values only.
@@ -624,7 +620,6 @@ export const en = {
     removeTitle: 'Remove “{name}”?',
     removeBody: 'It will no longer connect to this PC. To connect again, add it again.',
     removeNotSaved: 'Could not save the removal. The PC may be listed again after the daemon restarts.',
-    staysListed: 'The PC stays in the list.',
     alreadyRemoved: 'The PC was already removed.',
     noEntry: 'The PC was added, but this dialog cannot cancel it. Remove it from the list if you did not mean to add it.',
     // ADR-0548 decision 4: the in-page leave prompt (`slots/settings/LeavePrompt.tsx`) — Chrome's words for a page with unsent input.
@@ -650,48 +645,24 @@ export const en = {
     adopting: 'Switching to the old ID…',
     accepting: 'Accepting…',
     startingFresh: 'Making a new ID…',
-    // When Engram did not answer a control in time — the second sentence says what may have happened.
-    noAnswerMethods: 'Engram did not answer in time. The changes may have been saved.',
+    // When Engram did not answer in time, on the screens whose commands do not go through `components/ui/daemonWait.tsx` yet, and at the preset for
+    //   new agents; every other one says `ui.commandNoAnswer`.
     noAnswerChange: 'Engram did not answer in time. The change may or may not have been made — check the list.',
     noAnswerName: 'Engram did not answer in time. The name may have been changed.',
     noAnswerSwitch: 'Engram did not answer in time. The setting may have been changed.',
-    noAnswerIgnore: 'Engram did not answer in time. The PC may have been ignored.',
-    noAnswerAnswer: 'Engram did not answer in time. Your answer may have been recorded.',
-    noAnswerNewKey: 'Engram did not answer in time. A new ID may have been made — check This PC.',
-    // When Engram found nothing left to act on (`NOT_FOUND`) — not a failure.
-    noLongerWaiting: 'This request is no longer waiting.',
-    ignoreGone: 'That PC is no longer in the list.',
-    // ADR-0519: a refused command's line — the head says which action did not happen (by operation), the action what to do (by the
-    //   daemon's code and reason); the daemon's detail follows as the cause (`refusalLine` in `pcLink/peerUi.tsx`).
-    refusedAdd: 'Couldn’t add the PC.',
-    refusedRedial: 'Couldn’t try again.',
-    refusedAddCancel: 'Couldn’t cancel adding the PC.',
-    refusedRename: 'Couldn’t rename the PC. Nothing was changed.',
-    refusedSetAddress: 'Couldn’t change the address.',
+    // What a refused command says instead of `ui.commandFailed`: what a person can do about it, or what did happen (`reasonWords` in `pcLink/peerUi.tsx`).
     refusedSetAddressAfterRename: 'The name was saved, but the address couldn’t be changed.',
-    refusedRemove: 'Couldn’t remove the PC.',
-    refusedSetting: 'Couldn’t change the setting.',
-    refusedAnswer: 'Couldn’t send your answer.',
-    refusedIgnore: 'Couldn’t ignore the PC.',
-    refusedNewKey: 'Couldn’t make a new ID key.',
-    refusedOther: 'Couldn’t finish that.',
     refusedAppliedFailed: 'Your approval was recorded, but the change couldn’t be applied.',
     reaskedAsked: 'Nothing was changed — this request would now do something else, so it was asked again.',
     reaskedPending: 'Nothing was changed — the same change is already waiting as another request.',
     reaskedNotAsked: 'Nothing was changed — this request would now do something else, and it couldn’t be asked again.',
     questionChanged: 'The question changed before your answer arrived, so nothing was done. Read it again.',
     refusalLinkOff: 'Turn on “Connect with other PCs”, or a connection method if it is on, then try again.',
-    refusalLinkDown: 'PC connection isn’t running right now.',
-    refusalCheckValue: 'Check the value and try again.',
-    refusalNotListed: 'It’s no longer in the list.',
-    refusalTryAgain: 'Try again.',
     // ADR-0586 decision 4: refusals whose reason the daemon types, in the page's own words.
     badServer: 'Enter a server address such as https://relay.example.com or http://192.168.0.10:3340, or leave it empty to use the public server.',
     badPort: 'Enter a port number from 1 to 65535.',
     badAddress: 'Enter an IP address and port, for example 203.0.113.5:47120.',
     nameTaken: 'Another PC in the list has this name.',
-    listNotWritable: 'The list of PCs couldn’t be saved. Try again.',
-    linkBusy: 'The connection is restarting. Try again in a few seconds.',
     endpointBadServer: 'The {field} address can’t be used. Correct it under Connection methods.',
     endpointPortInUse: 'Another program is using port {port}. Choose another one, or close that program.',
     endpointFailed: 'The connection could not be started.',
@@ -1369,13 +1340,16 @@ export const en = {
   },
   launchNotice: {
     title: 'Launch notice - {agent}', // The launch-notice popup's title (PRD SD46 · ADR-0491 d7); {agent} = the tree's name.
-    close: 'Close',
   },
   // The shared UI parts' own words (`components/ui/`).
   ui: {
     moreActions: 'More actions', // The ⋮ button at the end of a list row.
     moreActionsFor: 'More actions for “{name}”', // The same button, naming its row.
     clearSearch: 'Clear search',
+    close: 'Close',
+    // ADR-0607 decision 4: the two sentences of every command that did not land, shown by `daemonWait.tsx`. A screen writes none of its own.
+    commandFailed: 'Couldn’t finish that.',
+    commandNoAnswer: 'Engram did not answer in time. The change may have been made.',
   },
   // The bands only a phone shows.
   phone: {
@@ -1413,7 +1387,6 @@ export const en = {
     otherPcs: 'Other PCs of {pc}',
     otherPcsLater: 'Shown once this phone is connected.',
     ownId: 'That ID belongs to this phone.',
-    refusedEdit: 'Couldn’t change the PC.',
     onlyOnPc: 'This can only be done on the PC.',
     // The page's own commands on a phone (`commands/phoneLinkCommands.ts`).
     statusCmd: 'Phone connection status',
@@ -1446,11 +1419,6 @@ export const en = {
     removeBody: 'It is disconnected and can no longer use this PC.',
     removeNotSaved: 'Could not save the removal. The phone may be listed again after the daemon restarts.',
     gone: 'That phone is no longer in the list.',
-    noAnswerIgnore: 'Engram did not answer in time. The phone may have been ignored.',
-    refusedAdd: 'Couldn’t add the phone.',
-    refusedRename: 'Couldn’t rename the phone.',
-    refusedRemove: 'Couldn’t remove the phone.',
-    refusedIgnore: 'Couldn’t ignore the phone.',
     // Under the ID field of [Add PC].
     notPc: 'That ID belongs to a phone. Phones have their own section on this page.',
   },

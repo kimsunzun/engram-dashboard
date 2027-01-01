@@ -53,7 +53,7 @@ function label(preset: string | null): string {
   return escapeControls(lastPart(preset).replace(/\.ya?ml$/i, ''))
 }
 
-/** The line of a write that was refused — in the row and in the leave prompt. `failureText` reads a rejection, so the refusal is made one again. */
+/** The line of a write that was refused. `failureText` reads a rejection, so the refusal is made one again. */
 function failureLine({ code, detail, args }: Refusal): string {
   return t('presetEditorC.pickerSetFailed', { why: failureText(code === undefined ? detail : new BusCommandError({ code, message: detail, args })) })
 }
@@ -129,8 +129,8 @@ function Picker() {
       }
     },
     reread: () => read(true),
-    noAnswerLabel: 'pcLink.noAnswerSwitch',
-    failureLine,
+    // ADR-0607 decision 6: the row says it, with what is wrong with the preset chosen.
+    saidBy: 'here',
   })
 
   useEffect(() => {

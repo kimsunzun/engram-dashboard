@@ -6,15 +6,15 @@
 //   deadline waits as long as they do.
 // ★No answer is not a failure★: an outcome-unknown rejection (`OutcomeUnknownError` — a deadline, a connection lost after the send, the
 //   shell's sent-without-reply or reply timeout, a reply with no outcome) or the daemon's `TIMEOUT` / `OUTCOME_UNKNOWN` ends the action as `noAnswer` (the
-//   command may have been applied); any other rejection is `failed`, carried as a neutral [`Refusal`]. The caller shows its own line for
-//   either and turns its controls back on.
+//   command may have been applied); any other rejection is `failed`, carried as a neutral [`Refusal`]. The controls are on again either way.
+// ADR-0607 decisions 4 · 5: ★a run that did not land is said here★, in one of two sentences ([`FAILURE_WORDS`]) in the window's shared popup
+//   (`noticeQueue.ts`) — a control needs no handling and no words of its own. A caller that says it itself names who does ([`SaidBy`]); a leave of the
+//   settings that waits for the run says it in its own dialog ([`WaitScope`]). ★Every run is a person's press★: a command of an LLM never comes here.
 // ADR-0519: ★a refusal is logged once, here★ — when it comes, by every run (`[<tag>] refused: …`, the tag the rejection carries); the
 //   unmount log adds only what was not logged (a late success or no answer).
-// ★After unmount nothing is shown★: the label timer clears and the run leaves its `WaitScope`; the outcome, when it comes, is only logged —
-//   an accepted exception to `docs/conventions/failure-reporting-conventions.md` rule a, recorded there. `WaitButton` likewise never hands an
-//   outcome to `onOutcome` once it has unmounted. The one opt-in exception is [`DaemonWaitOptions.shownWhile`]: a control whose outcome
-//   is shown by something above it (a list row the push can remove) keeps its run in the scope, and the outcome is logged only if that
-//   too is gone.
+// ★After unmount★ the label timer clears and the run leaves its `WaitScope`; one that did not land is still said in the popup — a dialog closed while it
+//   waited says nothing any more. Success and no answer are logged then too. `WaitButton` never hands an outcome to `onOutcome` once it has unmounted.
+//   With [`DaemonWaitOptions.shownWhile`] the run of a control that can go before its panel (a list row the push removes) stays in the scope.
 
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
@@ -22,6 +22,7 @@ import { BusCommandError } from '../../api/agentClient'
 import type { PlainKey } from '../../i18n'
 import { isNoAnswer } from '../../lib/refusalCode'
 import { Button, type ButtonProps } from './Button'
+import { raiseNotice } from './noticeQueue'
 import { Spinner } from './Spinner'
 
 /** How long a run waits before its button shows the caller's "<Verb>ing…" label with a spinner — under it nothing changes but the lock. */
@@ -44,23 +45,13 @@ export type WaitResult<T> = { ok: T } | { failed: WaitFailure } | { noAnswer: tr
 /** How an admitted run ended. */
 export type WaitOutcome = 'ok' | 'failed' | 'noAnswer'
 
-/**
- * What an admitted run settles with in its [`WaitScope`] — what a leave waiting on [`WaitScope.inFlight`] reads and shows, worded at
- * render. `refusal` = a failure's [`Refusal`]; `label` = the key of the caller's line for the outcome ([`RunLabels`]) — its no-answer
- * line on `noAnswer`, its not-found line on a `NOT_FOUND` failure, none on any other failure; `failureLine` = the caller's on a failure
- * without a `label`.
- */
-export type RunResult = { outcome: WaitOutcome; refusal?: Refusal; label?: PlainKey; failureLine?: FailureLine }
+/** The app's two sentences for a run that did not land. */
+// ADR-0607 decision 4
+export const FAILURE_WORDS = { failed: 'ui.commandFailed', noAnswer: 'ui.commandNoAnswer' } as const satisfies Record<Exclude<WaitOutcome, 'ok'>, PlainKey>
 
-/** Words a refusal in the current language — called at each render, so a language switch re-words it (ADR-0373). */
-export type FailureLine = (refusal: Refusal) => string
-
-/** The caller's lines a run settles with in its scope — keys and a function, never finished text (ADR-0373). */
-export interface RunLabels {
-  noAnswerLabel?: PlainKey
-  notFoundLabel?: PlainKey
-  /** The line the control itself shows for a failure; without it the reader words the refusal by its `tag`. */
-  failureLine?: FailureLine
+/** Says in the window's popup that what a person did failed or got no answer. */
+export function raiseFailure(outcome: keyof typeof FAILURE_WORDS): void {
+  raiseNotice('error', FAILURE_WORDS[outcome])
 }
 
 function messageOf(e: unknown): string {
@@ -101,34 +92,28 @@ function logRefusal(refusal: Refusal): void {
   console.warn(`[${refusal.tag ?? 'daemonWait'}] refused:`, JSON.stringify(text))
 }
 
-/** What a settled run reads as in its scope — the label set by outcome. */
-function runResult(result: Exclude<WaitResult<unknown>, { busy: true }>, labels: RunLabels | undefined): RunResult {
-  if ('ok' in result) return { outcome: 'ok' }
-  if ('noAnswer' in result) return labels?.noAnswerLabel === undefined ? { outcome: 'noAnswer' } : { outcome: 'noAnswer', label: labels.noAnswerLabel }
-  const refusal = result.failed.refusal
-  if (refusal.code === 'NOT_FOUND' && labels?.notFoundLabel !== undefined) return { outcome: 'failed', refusal, label: labels.notFoundLabel }
-  return labels?.failureLine === undefined ? { outcome: 'failed', refusal } : { outcome: 'failed', refusal, failureLine: labels.failureLine }
-}
-
 /**
  * The runs open under one panel, across all its lock groups — what a leave waits for. A run joins in the `run()` call that admits it, before
  * its action's first await, and leaves at its outcome, or when the component holding its hook unmounts (a dialog closed while it waits).
  */
 export class WaitScope {
-  private readonly runs = new Set<Promise<RunResult>>()
+  private readonly runs = new Set<Promise<WaitOutcome>>()
 
-  /** The results of the runs open now, in admission order — a snapshot; a run admitted later is not in it. */
-  inFlight(): Promise<RunResult>[] {
+  /** `asked` = whether a leave is being asked that waits for `run`: its dialog says what came of it, so the popup does not. */
+  constructor(readonly asked: (run: Promise<WaitOutcome>) => boolean = () => false) {}
+
+  /** The outcomes of the runs open now, in admission order — a snapshot; a run admitted later is not in it. */
+  inFlight(): Promise<WaitOutcome>[] {
     return [...this.runs]
   }
 
   /** For `useDaemonWait` only. */
-  join(run: Promise<RunResult>): void {
+  join(run: Promise<WaitOutcome>): void {
     this.runs.add(run)
   }
 
   /** For `useDaemonWait` only. */
-  leave(run: Promise<RunResult>): void {
+  leave(run: Promise<WaitOutcome>): void {
     this.runs.delete(run)
   }
 }
@@ -144,9 +129,9 @@ export function WaitScopeProvider({ scope, children }: { scope: WaitScope; child
 export interface DaemonWait {
   /**
    * Runs `action` unless the group already waits (`{ busy }`, `action` not called). `tag` names the control that started it, so only that
-   * control shows its waiting label ([`WaitLabel`]); `labels` are the lines the run settles with in its scope ([`RunResult`]).
+   * control shows its waiting label ([`WaitLabel`]).
    */
-  run<T>(action: () => Promise<T>, tag?: string, labels?: RunLabels): Promise<WaitResult<T>>
+  run<T>(action: () => Promise<T>, tag?: string): Promise<WaitResult<T>>
   /** From the admitting call to the outcome — the group's controls are off. */
   waiting: boolean
   /** Once the run has waited [`SHOW_AFTER_MS`] without an outcome. */
@@ -155,11 +140,11 @@ export interface DaemonWait {
   tag: string | null
 }
 
-type OpenRun = { timer: ReturnType<typeof setTimeout>; outcome: Promise<RunResult>; scope: WaitScope | null }
+type OpenRun = { timer: ReturnType<typeof setTimeout>; outcome: Promise<WaitOutcome>; scope: WaitScope | null }
 
 /**
- * Per settled result: its cause, and whether the hook already accounted for it (its component was gone at the outcome: logged, or shown by
- * the owner of [`DaemonWaitOptions.shownWhile`]) — so `WaitButton` logs an outcome it cannot deliver exactly when the hook did not, in
+ * Per settled result: its cause, and whether the hook already accounted for it (its component was gone at the outcome: logged, or its panel still there
+ * by [`DaemonWaitOptions.shownWhile`]) — so `WaitButton` logs an outcome it cannot deliver exactly when the hook did not, in
  * either unmount order, with the same cause.
  */
 const settled = new WeakMap<object, { cause: unknown; logged: boolean }>()
@@ -172,11 +157,20 @@ function logLate(where: string, result: WaitResult<unknown>, error?: unknown): v
   }
 }
 
+/**
+ * Who says that a run did not land, instead of the popup — with the reason in a comment where it is given.
+ * `here` = the control or its dialog, while it is there. `state` = a lasting state on the screen, whether the control is there or not. A function = the
+ * caller for this failure: `refusal` is absent after no answer, `there` = the control is mounted.
+ */
+// ADR-0607 decision 6
+export type SaidBy = 'here' | 'state' | ((failure: { refusal?: Refusal; there: boolean }) => boolean)
+
 export interface DaemonWaitOptions {
+  /** Absent = the popup says it. */
+  saidBy?: SaidBy
   /**
-   * The outcome is shown by the caller's own owner (a list showing a row's outcome), mounted while this returns true. While it does, a run
-   * outlives this control's unmount: it stays in its `WaitScope` until its outcome and is not logged as late. Without it (the default —
-   * a dialog closed during its wait) the run leaves the scope at unmount.
+   * The panel this control stands in is there. While it is, a run outlives this control's unmount: it stays in its `WaitScope` until its outcome and is
+   * not logged as late. Without it (the default — a dialog closed during its wait) the run leaves the scope at unmount.
    */
   shownWhile?: () => boolean
   /** The runs send no value of the panel they stand in (a new try to connect), so a leave does not wait for them: they join no [`WaitScope`]. */
@@ -188,6 +182,8 @@ export function useDaemonWait(options: DaemonWaitOptions = {}): DaemonWait {
   const scope = options.holdsNoLeave ? null : panelScope
   const shownWhile = useRef(options.shownWhile)
   shownWhile.current = options.shownWhile
+  const saidBy = useRef(options.saidBy)
+  saidBy.current = options.saidBy
   const [shown, setShown] = useState<{ tag: string | null; showing: boolean } | null>(null)
   // The admission check reads this ref, not state, so a second press before the re-render is refused too.
   const open = useRef<OpenRun | null>(null)
@@ -206,10 +202,10 @@ export function useDaemonWait(options: DaemonWaitOptions = {}): DaemonWait {
   }, [])
 
   const run = useCallback(
-    async <T,>(action: () => Promise<T>, tag?: string, labels?: RunLabels): Promise<WaitResult<T>> => {
+    async <T,>(action: () => Promise<T>, tag?: string): Promise<WaitResult<T>> => {
       if (open.current !== null) return { busy: true }
-      let settle: (o: RunResult) => void = () => {}
-      const outcome = new Promise<RunResult>(r => {
+      let settle: (o: WaitOutcome) => void = () => {}
+      const outcome = new Promise<WaitOutcome>(r => {
         settle = r
       })
       const me: OpenRun = {
@@ -238,7 +234,14 @@ export function useDaemonWait(options: DaemonWaitOptions = {}): DaemonWait {
       clearTimeout(me.timer)
       open.current = null
       me.scope?.leave(outcome)
-      settle(runResult(result, labels))
+      const came: WaitOutcome = 'ok' in result ? 'ok' : 'noAnswer' in result ? 'noAnswer' : 'failed'
+      if (came !== 'ok') {
+        const by = saidBy.current
+        const there = mounted.current
+        const said = typeof by === 'function' ? by({ there, ...('failed' in result && { refusal: result.failed.refusal }) }) : by === 'state' || (by === 'here' && there)
+        if (!said && !me.scope?.asked(outcome)) raiseFailure(came)
+      }
+      settle(came)
       const shownAbove = !mounted.current && (shownWhile.current?.() ?? false)
       settled.set(result, { cause: error, logged: !mounted.current })
       if (mounted.current) setShown(null)

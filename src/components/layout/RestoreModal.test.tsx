@@ -28,6 +28,7 @@ import { __resetRegistryForTest, register } from '../../commands/registry'
 import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../../keymap/rows'
 import { setLanguage, t } from '../../i18n'
 import { SHOW_AFTER_MS } from '../ui/daemonWait'
+import { forgetNotices, raised } from '../ui/testing/notices'
 import { MODAL_GUARD_MS } from '../ui/Modal'
 import { useModalLayer } from '../ui/modalStack'
 import type { AnswerReply } from '../../../src-tauri/bindings/AnswerReply'
@@ -67,6 +68,7 @@ let shortcut: Mock<() => void>
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
+  forgetNotices()
   __resetRegistryForTest()
   shortcut = vi.fn<() => void>()
   register({ id: 'tab.next', title: () => 'next', run: shortcut })
@@ -416,7 +418,7 @@ describe('RestoreModal — answer and closing', () => {
     await settle()
   })
 
-  it('on failure it shows an error line, pulls again, and revives the buttons while open', async () => {
+  it('on failure it shows the sentence of a failure, and no popup, pulls again, and revives the buttons while open', async () => {
     const { f } = mount(view('awaiting'))
     await settle()
     pastGuard()
@@ -427,7 +429,8 @@ describe('RestoreModal — answer and closing', () => {
     fireEvent.click(acceptBtn())
     await settle()
     expect(dialog()).not.toBeNull()
-    expect(screen.getByRole('alert').textContent).toBe(t('restore.answerFailed'))
+    expect(screen.getByRole('alert').textContent).toBe(t('ui.commandFailed'))
+    expect(raised()).toEqual([])
     expect([isOff(acceptBtn()), isOff(rejectBtn())]).toEqual([false, false])
     expect(f.calls.slice(-2)).toEqual(['invoke:restore_answer', 'invoke:restore_status'])
     // Do not show the error string as is.

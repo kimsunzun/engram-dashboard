@@ -3,10 +3,10 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { RunResult } from '../../components/ui/daemonWait'
+import type { WaitOutcome } from '../../components/ui/daemonWait'
 import { askedLeave, confirmLeave, register, registrationOf, type Registration } from './leaveCheck'
 
-function registration(o: { pending?: boolean; runs?: Promise<RunResult>[]; commit?: () => void } = {}): Registration {
+function registration(o: { pending?: boolean; runs?: Promise<WaitOutcome>[]; commit?: () => void } = {}): Registration {
   return {
     commit: o.commit ?? (() => {}),
     hasPendingEdits: () => o.pending ?? false,
@@ -72,7 +72,7 @@ describe('confirmLeave', () => {
   })
 
   it('a run in flight asks even with nothing pending, and the leave keeps the runs read at the call', () => {
-    const run = new Promise<RunResult>(() => {})
+    const run = new Promise<WaitOutcome>(() => {})
     unregisters.push(register('s1', registration({ runs: [run] })))
     void confirmLeave(['s1'])
     expect(askedLeave()!.entries[0].runs).toEqual([run])
@@ -80,7 +80,7 @@ describe('confirmLeave', () => {
 
   // ADR-0548 decision 4: a key leaves without a blur.
   it('sends what is typed in the slots being left first, and waits for that send; a slot that stays sends nothing', () => {
-    const runs: Promise<RunResult>[] = []
+    const runs: Promise<WaitOutcome>[] = []
     const stays = vi.fn()
     unregisters.push(register('s1', registration({ runs, commit: () => runs.push(new Promise(() => {})) })))
     unregisters.push(register('other', registration({ commit: stays })))
@@ -100,21 +100,21 @@ describe('confirmLeave', () => {
   // T-283: a key closes the slot before anything blurs the field whose edit is sent on blur.
   describe('a text field with the focus', () => {
     /** Slot `slotId`'s frame holding a focused field whose blur admits `run`. */
-    function focusedField(slotId: string, run: Promise<RunResult>) {
+    function focusedField(slotId: string, run: Promise<WaitOutcome>) {
       const frame = document.createElement('div')
       frame.className = 'engram-slot-frame'
       frame.dataset.slotId = slotId
       const field = document.createElement('input')
       frame.append(field)
       document.body.append(frame)
-      const runs: Promise<RunResult>[] = []
+      const runs: Promise<WaitOutcome>[] = []
       field.addEventListener('blur', () => runs.push(run))
       field.focus()
       expect(document.activeElement).toBe(field)
       return { field, runs }
     }
     afterEach(() => document.body.replaceChildren())
-    const run = new Promise<RunResult>(() => {})
+    const run = new Promise<WaitOutcome>(() => {})
 
     it('inside a panel being left is blurred before the runs are read, and kept for the focus return', () => {
       const { field, runs } = focusedField('s1', run)

@@ -14,9 +14,11 @@
 // ★Text from outside is data★: PC names, agent names, IDs, the daemon's lines and errors are React text nodes only (no HTML), each in a
 //   `<bdi>` so a right-to-left or control character cannot reorder the sentence around it.
 // ★Notices are kept as data and translated at render★ (ADR-0373) — a language switch re-words them.
-// ADR-0519: ★every peer command is called through [`peerCall`]★, which tags its rejection with the operation ([`PeerOp`]). ADR-0586 decision 4: a
-//   refusal whose reason the daemon types has the page's own sentence ([`ownWords`]); any other reads as that operation's head, an action chosen
-//   by code and reason, and the daemon's detail as the cause ([`refusalLine`]), unless the page's words say all of it (ADR-0600 decision 4). One about a value stands at its field ([`refusedAt`]).
+// ADR-0519: ★every peer command is called through [`peerCall`]★, which tags its rejection with the operation ([`PeerOp`]), for its log line.
+// ADR-0607 decisions 4 · 6: ★this page words only what a person can do something about, or what did happen★ ([`reasonWords`], by the reason the daemon
+//   types — ADR-0586 decision 4), where it stands: a value at its field ([`refusedAt`], [`refusedValue`]), a switch held back in its row, the rest in the
+//   dialog. Every other refusal, and no answer, is one of the app's two sentences: in an open dialog its line, else the shared popup (`daemonWait.tsx`).
+//   The daemon's own English is only logged.
 // ADR-0394
 
 import { useContext, useEffect, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
@@ -27,7 +29,7 @@ import type { PeerStateRequest } from '../../../../crates/engram-dashboard-proto
 import { BusCommandError } from '../../../api/agentClient'
 import { runAsHuman } from '../../../commands/registry'
 import { Button, type ButtonProps } from '../../../components/ui/Button'
-import { tagged, type DaemonWait, type Refusal, type RunResult } from '../../../components/ui/daemonWait'
+import { FAILURE_WORDS, tagged, type DaemonWait, type Refusal, type SaidBy, type WaitResult } from '../../../components/ui/daemonWait'
 import { DisclosureButton } from '../../../components/ui/DisclosureButton'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import { PressHoldContext } from '../../../components/ui/pressHold'
@@ -35,12 +37,12 @@ import { SendButton } from '../../../components/ui/SendButton'
 import { useCopyResult } from '../../../components/ui/useCopyResult'
 import { getLanguage, t } from '../../../i18n'
 import { applyParticles } from '../../../i18n/koParticle'
-import type { PlainKey, StringKey } from '../../../i18n'
+import type { StringKey } from '../../../i18n'
 import { lookup, onlineKey } from '../../../lib/peerWords'
 import { usePeerStore } from '../../../store/peerStore'
 import type { SettingProblem } from '../settingSender'
 import { cardFieldLabel, isCardKey, settingLabel, type CardKey } from './cardFields'
-import { PageBlockContext, UNREACHED, useForgetBlocked, type PageBlock } from './pageBlock'
+import { PageBlockContext, useForgetBlocked } from './pageBlock'
 import { pcNameError } from './pcName'
 
 /** A setting that can keep the switch from going on: one under Connection methods, or this PC's Name (ADR-0548 decision 3). */
@@ -51,8 +53,8 @@ export const HOLD_MS = MODAL_GUARD_MS
 /** How long an armed two-step button waits for its second click. */
 export const CONFIRM_MS = 4000
 
-/** Blocks in which no new key can be made: the daemon refuses it, or is not reached. */
-export const NO_REGENERATE = new Set(['key_transient', 'adopt_or_fresh', 'unavailable', 'not_started', UNREACHED])
+/** Blocks in which no new key can be made: the daemon refuses it. */
+export const NO_REGENERATE = new Set(['key_transient', 'adopt_or_fresh', 'unavailable', 'not_started'])
 
 /** Other PCs can link now: the endpoint runs, and not for phones alone (ADR-0552). */
 export function pcsMayLink(state: PeerState): boolean {
@@ -146,16 +148,13 @@ export type Notice =
   /** A new ID from a fresh start (`id_change: fresh`) — the identity saved under the other machine stays, so no old ID is to be removed. */
   | { kind: 'fresh'; id: string }
   | { kind: 'failed'; refusal: Refusal }
-  /** One of this app's own lines, by its key (a no-answer line, a plain "already gone"). */
-  | { kind: 'line'; key: LineKey }
+  /** No answer in time: it may have been done. */
+  | { kind: 'noAnswer' }
 
-/** The lines a notice carries by key — each without placeholders. */
-export type LineKey =
-  | Extract<StringKey, `pcLink.noAnswer${string}` | `phones.noAnswer${string}`>
-  | 'pcLink.noLongerWaiting'
-  | 'pcLink.ignoreGone'
-  | 'pcLink.refusedSetAddressAfterRename'
-  | 'phones.gone'
+/** What a run that did not land says in a dialog. */
+export function noticeOfFailure(result: Exclude<WaitResult<unknown>, { ok: unknown } | { busy: true }>): Notice {
+  return 'noAnswer' in result ? { kind: 'noAnswer' } : result.failed
+}
 
 /** A refusal for the block of the page ([`PageBlock`]). */
 export function isBlocked(notice: Notice | undefined): boolean {
@@ -182,13 +181,13 @@ export function NoticeLine({ notice }: { notice: Notice | undefined }) {
       body = <Sentence text={t('peers.startedFresh', { id: '{id}' })} values={{ id: groupId(notice.id) }} />
       break
     case 'failed':
-      body = <RefusalText refusal={notice.refusal} />
+      body = reasonWords(notice.refusal) ?? t(FAILURE_WORDS.failed)
       break
-    case 'line':
-      body = t(notice.key)
+    case 'noAnswer':
+      body = t(FAILURE_WORDS.noAnswer)
       break
   }
-  const failed = notice.kind === 'failed' || (notice.kind === 'line' && (notice.key.includes('.noAnswer') || notice.key.includes('.refused')))
+  const failed = notice.kind === 'failed' || notice.kind === 'noAnswer'
   return (
     <div role="status" style={{ color: failed ? 'var(--status-danger)' : 'var(--text-muted)' }}>
       {body}
@@ -202,14 +201,14 @@ export function DialogLine({ notice }: { notice: Notice | undefined }) {
   if (block === null) return <NoticeLine notice={notice} />
   return (
     <div role="alert" data-testid="dialog-blocked" style={{ color: 'var(--status-danger)' }}>
-      {block.word === UNREACHED ? t('connection.head') : <StateWord word={block.word} retrying={block.retrying} />}
+      <StateWord word={block.word} retrying={block.retrying} />
     </div>
   )
 }
 
 // ── refusals: data, worded at render (ADR-0519) ──────────────────────────────
 
-/** Which action a peer command call is — the head of its refusal line. One daemon command serves several (`peers.setNetwork`). */
+/** Which action a peer command call is. One daemon command serves several (`peers.setNetwork`). */
 export type PeerOp =
   | 'add'
   | 'redial'
@@ -233,45 +232,17 @@ export type PeerOp =
   /** On a phone: the name or address of the PC it uses. */
   | 'phonePcEdit'
 
-const OP_HEAD = {
-  add: 'pcLink.refusedAdd',
-  redial: 'pcLink.refusedRedial',
-  addCancel: 'pcLink.refusedAddCancel',
-  rename: 'pcLink.refusedRename',
-  setAddress: 'pcLink.refusedSetAddress',
-  setAddressAfterRename: 'pcLink.refusedSetAddressAfterRename',
-  remove: 'pcLink.refusedRemove',
-  networkSwitch: 'pcLink.refusedSetting',
-  lanName: 'pcLink.refusedSetting',
-  methods: 'pcLink.refusedSetting',
-  answer: 'pcLink.refusedAnswer',
-  ignore: 'pcLink.refusedIgnore',
-  newKey: 'pcLink.refusedNewKey',
-  phoneAccess: 'pcLink.refusedSetting',
-  phoneAdd: 'phones.refusedAdd',
-  phoneRename: 'phones.refusedRename',
-  phoneRemove: 'phones.refusedRemove',
-  phoneIgnore: 'phones.refusedIgnore',
-  phonePcEdit: 'phone.refusedEdit',
-} as const satisfies Record<PeerOp, PlainKey>
-
-/** The operations that send a value the person typed — an `INVALID_ARGUMENT` refusal of one asks to check it. */
-const INPUT_OPS: ReadonlySet<string> = new Set<PeerOp>(['add', 'rename', 'setAddress', 'setAddressAfterRename', 'lanName', 'methods', 'phoneAdd', 'phoneRename'])
-
 /**
- * The daemon's refusal reasons (`args.reason`) and the codes each goes with (`null` = any) — the vocabulary on `refused()` in the daemon's
- * peer commands; a new word goes there and here together. A word not here, or on a code it does not go with, reads as no reason.
+ * The daemon's refusal reasons (`args.reason`) this page does something about, and the codes each goes with (`null` = any) — of the vocabulary on
+ * `refused()` in the daemon's peer commands. Any other word, or one on a code it does not go with, reads as no reason.
  */
 // ADR-0586 decision 4: `blocked` carries `state`; `bad_value` `field`; `name_taken` · `already_listed` · `own_id` `kind` (pc | phone).
 type RefusalReason =
   | 'link_off'
-  | 'link_down'
-  | 'link_busy'
   | 'reasked'
   | 'applied_failed'
   | 'question_changed'
   | 'blocked'
-  | 'list_not_writable'
   | 'bad_value'
   | 'name_taken'
   | 'already_listed'
@@ -279,25 +250,22 @@ type RefusalReason =
 
 const REASON_CODES: Record<RefusalReason, readonly string[] | null> = {
   link_off: ['CONFLICT'],
-  link_down: ['CONFLICT'],
-  link_busy: ['CONFLICT'],
   reasked: ['CONFLICT'],
   applied_failed: null,
   question_changed: ['CONFLICT'],
   blocked: ['CONFLICT'],
-  list_not_writable: ['CONFLICT'],
   bad_value: ['INVALID_ARGUMENT'],
   name_taken: ['CONFLICT', 'INVALID_ARGUMENT'],
   already_listed: ['CONFLICT', 'INVALID_ARGUMENT'],
   own_id: ['INVALID_ARGUMENT'],
 }
 
-/** The heads of a `reasked` refusal by its `reask` outcome. */
-const REASK_HEAD = {
+/** What a `reasked` refusal says, by its `reask` outcome. */
+const REASKED = {
   asked: 'pcLink.reaskedAsked',
   pending: 'pcLink.reaskedPending',
   not_asked: 'pcLink.reaskedNotAsked',
-} as const satisfies Record<string, PlainKey>
+} as const satisfies Record<string, StringKey>
 
 /** This page's own reason, never the daemon's: the switch waits for a value that is not the daemon's (ADR-0548 decision 3). */
 const FIELD_NOT_SAVED = 'field_not_saved'
@@ -314,10 +282,15 @@ export function notSavedField(refusal: Refusal | undefined): HoldingField | null
 }
 
 /** Why the switch does not go on, and what to do about it. */
-export function HeldBackText({ field, refused }: { field: HoldingField; refused: boolean }) {
+export function heldBackWords(field: HoldingField, refused: boolean): string {
   // Its row is under This PC, not under Connection methods.
-  if (field === 'lan_name') return <>{t(refused ? 'pcLink.switchNameHeldBack' : 'pcLink.switchNameNotConfirmed', { field: t('pcLink.name') })}</>
-  return <>{t(refused ? 'pcLink.switchHeldBack' : 'pcLink.switchNotConfirmed', { field: cardFieldLabel(field) })}</>
+  if (field === 'lan_name') return t(refused ? 'pcLink.switchNameHeldBack' : 'pcLink.switchNameNotConfirmed', { field: t('pcLink.name') })
+  return t(refused ? 'pcLink.switchHeldBack' : 'pcLink.switchNotConfirmed', { field: cardFieldLabel(field) })
+}
+
+/** What a screen of a phone rejects with for a value its shell would refuse without naming the field. */
+export function badValue(field: 'relay' | 'address'): BusCommandError {
+  return new BusCommandError({ code: 'INVALID_ARGUMENT', message: `the value of ${field} cannot be read`, args: { reason: 'bad_value', field } })
 }
 
 function reasonOf(refusal: Refusal): RefusalReason | undefined {
@@ -330,8 +303,8 @@ function reasonOf(refusal: Refusal): RefusalReason | undefined {
 
 /** The operations of a phone's entry, whose name goes by the phones' rule. */
 const PHONE_OPS: ReadonlySet<string> = new Set<PeerOp>(['phoneAdd', 'phoneRename'])
-/** The switches that let others link: a value they are refused for stands elsewhere on the page. */
-const SWITCH_OPS: ReadonlySet<string> = new Set<PeerOp>(['networkSwitch', 'phoneAccess'])
+/** The settings of the page: a value one of them is refused for can stand in another row. */
+const SETTING_OPS: ReadonlySet<string> = new Set<PeerOp>(['networkSwitch', 'phoneAccess', 'methods', 'lanName'])
 
 /** What a value of `field` has to be; `null` = a field this page does not know. */
 function valueWords(field: unknown, tag: string | undefined): string | null {
@@ -394,123 +367,46 @@ export function refusedName(problem: SettingProblem | null, field: string, text:
   return words === null ? null : t(pcNameError(text) ?? 'pcLink.nameCharacters')
 }
 
-/** The page's own sentence for a refusal whose reason the daemon typed; `null` = it has none. */
-// ADR-0586 decision 4: no English detail, but for a save that failed: its cause lies outside Engram.
-function ownWords(refusal: Refusal): ReactNode {
+/**
+ * What a refusal says instead of the app's sentence for a failure: what the person can correct, or what did happen all the same. `null` = it is neither.
+ */
+// ADR-0607 decision 6
+export function reasonWords(refusal: Refusal): string | null {
   const { tag, args } = refusal
-  const reason = reasonOf(refusal)
-  switch (reason) {
-    case 'blocked':
-      return typeof args?.state === 'string' ? (
-        <>
-          {t(headOf(refusal))} <StateWord word={args.state} />
-        </>
-      ) : null
-    case 'link_busy':
-      return t('pcLink.linkBusy')
-    case 'list_not_writable':
-      return (
-        <>
-          {t('pcLink.listNotWritable')}
-          <Detail refusal={refusal} />
-        </>
-      )
+  const held = notSavedField(refusal)
+  if (held !== null) return heldBackWords(held, args?.refused === true)
+  if (tag === ('setAddressAfterRename' satisfies PeerOp)) return t('pcLink.refusedSetAddressAfterRename')
+  switch (reasonOf(refusal)) {
+    case 'link_off':
+      return t('pcLink.refusalLinkOff')
+    case 'applied_failed':
+      return t('pcLink.refusedAppliedFailed')
+    case 'question_changed':
+      return t('pcLink.questionChanged')
+    case 'reasked': {
+      const key = typeof args?.reask === 'string' ? lookup(REASKED, args.reask) : undefined
+      return key === undefined ? null : t(key)
+    }
   }
   const value = valueRefusal(refusal)
   if (value === null) return null
-  if (reason !== 'bad_value') return value.words
-  if (tag !== undefined && SWITCH_OPS.has(tag) && (value.field === 'lan_name' || isCardKey(value.field))) return <HeldBackText field={value.field} refused />
-  return `${t(headOf(refusal))} ${value.words}`
+  // ADR-0548 decision 3: the row may be another one than the value's, so it names it. At the field itself [`refusedValue`] goes first.
+  if (tag !== undefined && SETTING_OPS.has(tag) && (value.field === 'lan_name' || isCardKey(value.field))) return heldBackWords(value.field, true)
+  return value.words
 }
 
-/** The daemon's detail as the cause — outside text, English in every language. */
-function Detail({ refusal: { detail } }: { refusal: Refusal }) {
-  return detail === '' ? null : (
-    <>
-      {' '}
-      <Outside>{detail}</Outside>
-    </>
-  )
+/** [`reasonWords`] for a settings control's last send. */
+export function problemWords(problem: SettingProblem | null): string | null {
+  return problem?.refusal === undefined ? null : reasonWords(problem.refusal)
 }
 
-function headOf({ tag }: Refusal): PlainKey {
-  return (tag === undefined ? undefined : lookup(OP_HEAD, tag)) ?? 'pcLink.refusedOther'
-}
+/** For a settings control, which draws [`problemWords`] in its row or at its field: those refusals have no popup. */
+// ADR-0607 decision 6
+export const AT_CONTROL: SaidBy = ({ refusal, there }) => there && refusal !== undefined && reasonWords(refusal) !== null
 
 /** The answer named an asking that is not the one listed now — nothing was done. */
 export function questionChanged(notice: Notice): boolean {
   return notice.kind === 'failed' && reasonOf(notice.refusal) === 'question_changed'
-}
-
-/** An approved request used up whose apply failed — the answer was recorded, so no line that says otherwise replaces it. */
-function appliedFailed(refusal: Refusal): boolean {
-  return reasonOf(refusal) === 'applied_failed'
-}
-
-/**
- * A refusal's line as keys: `head` = which action did not happen (by the tagged operation; an untagged or unknown one has the generic
- * head), `action` = what to do, when the code and reason tell it. Some reasons replace the head and have no action.
- */
-export function refusalLine(refusal: Refusal): { head: PlainKey; action?: PlainKey } {
-  const reason = reasonOf(refusal)
-  if (reason === 'applied_failed') return { head: 'pcLink.refusedAppliedFailed' }
-  if (reason === 'question_changed') return { head: 'pcLink.questionChanged' }
-  if (reason === 'reasked') {
-    const reask = refusal.args?.reask
-    const head = typeof reask === 'string' ? lookup(REASK_HEAD, reask) : undefined
-    if (head !== undefined) return { head }
-  }
-  const head = headOf(refusal)
-  let action: PlainKey | undefined
-  switch (refusal.code) {
-    case 'CONFLICT':
-      action = reason === 'link_off' ? 'pcLink.refusalLinkOff' : reason === 'link_down' ? 'pcLink.refusalLinkDown' : undefined
-      break
-    case 'INVALID_ARGUMENT':
-      action = refusal.tag !== undefined && INPUT_OPS.has(refusal.tag) ? 'pcLink.refusalCheckValue' : undefined
-      break
-    case 'NOT_FOUND':
-      action = 'pcLink.refusalNotListed'
-      break
-    case 'INTERNAL':
-      action = 'pcLink.refusalTryAgain'
-      break
-  }
-  return action === undefined ? { head } : { head, action }
-}
-
-/**
- * The lines that say all the daemon's detail does that a person can act on: no English after them. Not the one of an approval used up: there the detail has
- * the cause of the failure.
- */
-// ADR-0600 decision 4
-const SAYS_ALL: ReadonlySet<PlainKey> = new Set<PlainKey>([
-  'pcLink.questionChanged',
-  ...Object.values(REASK_HEAD),
-  'pcLink.refusalLinkOff',
-  'pcLink.refusalLinkDown',
-  'pcLink.refusalNotListed',
-])
-
-/** A refusal's line: the page's own sentence, else its head, its action, then the daemon's detail unless one of them [`SAYS_ALL`]. */
-function RefusalText({ refusal }: { refusal: Refusal }) {
-  const field = notSavedField(refusal)
-  if (field !== null) return <HeldBackText field={field} refused={refusal.args?.refused === true} />
-  const own = ownWords(refusal)
-  if (own !== null) return <>{own}</>
-  const { head, action } = refusalLine(refusal)
-  return (
-    <>
-      {t(head)}
-      {action !== undefined && ` ${t(action)}`}
-      {!SAYS_ALL.has(action ?? head) && <Detail refusal={refusal} />}
-    </>
-  )
-}
-
-/** Why a settings control's last send did not land (`../settingSender.ts`): the refusal, else the control's no-answer line. */
-export function ProblemText({ problem, noAnswer }: { problem: SettingProblem; noAnswer: LineKey }) {
-  return problem.refusal === undefined ? <>{t(noAnswer)}</> : <RefusalText refusal={problem.refusal} />
 }
 
 /** What keeps the endpoint from running although a switch is on; `unknown` = the page has no words for the cause, the daemon's text says it. */
@@ -576,15 +472,6 @@ export function NotLinkingText({ state }: { state: PeerState }) {
         </>
       )
   }
-}
-
-/** A settled run's line, as a leave that waited for it shows it: the caller's line when set, else the refusal's. */
-export function RunLine({ result }: { result: RunResult }) {
-  const { refusal, label, failureLine } = result
-  if (refusal !== undefined && failureLine !== undefined) return <>{failureLine(refusal)}</>
-  // ADR-0519: an approval used up wins over the caller's not-found line.
-  if (refusal !== undefined && (label === undefined || appliedFailed(refusal))) return <RefusalText refusal={refusal} />
-  return label === undefined ? null : <>{t(label)}</>
 }
 
 /** Calls one peer command as operation `op`: its rejection carries `tag` = `op` ([`tagged`]). */
@@ -681,73 +568,30 @@ export function CopyFailed() {
   )
 }
 
-/**
- * What a slot command came to. `noAnswer` = no answer in time — the command may have been applied; `notFound` = the daemon found
- * nothing to act on (`NOT_FOUND`) and the caller gave that its own line.
- */
-export type Done = {
-  outcome: 'ok' | 'failed' | 'noAnswer' | 'notFound'
-  notice: Notice
-  /** The daemon's answer, with `ok`. */
-  answer?: unknown
-}
-
-/** How a command waits for the daemon (`components/ui/daemonWait.tsx`): its lock group and the caller's lines. */
-export type ActOn = {
-  wait: DaemonWait
-  /** The control that started it — only that one shows its "<Verb>ing…" label ([`WaitLabel`]). */
-  tag?: string
-  /** The line shown when no answer came in time — also the run's label in its wait scope (`RunResult`). */
-  noAnswer: LineKey
-  /** The line shown when the daemon answers `NOT_FOUND` (also the run's label there); without it that answer is a failure. */
-  notFound?: LineKey
-  /** Called once the group admits the command, before it is sent — never for a press while the group waits. */
-  admitted?: () => void
-  /** Called inside the run when the command succeeded, before the run settles in its wait scope. */
-  ok?: () => void
-}
-
-/** Runs one human-only command as operation `op` on a lock group — `null` when the group already waits (nothing sent). */
-export type RunCommand = (op: PeerOp, id: string, args: Record<string, unknown>, on: ActOn) => Promise<Done | null>
+/** What a command came to. */
+export type Done = { outcome: 'ok' | 'failed' | 'noAnswer'; notice: Notice }
 
 /**
- * The actions of a screen: `act(scope, op, id, args, on)` runs one human-only command as operation `op` ([`peerCall`]) through
- * `runAsHuman` on the lock group of `on` and keeps what it came to, when that says something, as the notice of `scope` (`null` = the caller shows it). It never
- * throws — a failure is a `failed` outcome; `null` when the group already waits (nothing sent, no notice touched). `block` = what the page's own line says
- * now: a refusal for it is no notice.
+ * Runs one human-only command as operation `op` ([`peerCall`]) through `runAsHuman` on the lock group `wait`, for a dialog that says what it came to.
+ * `tag` = the button that started it; `admitted` is called before it is sent. Never throws; `null` when the group already waits (nothing sent).
  */
-export function useHumanAct<S extends string>(block: PageBlock | null = null) {
-  const [notices, setNotices] = useState<Partial<Record<S, Notice>>>({})
-  /** Sets the notice of `scope`, or derives it from the one shown now. */
-  const setNotice = (scope: S, notice: Notice | undefined | ((shown: Notice | undefined) => Notice | undefined)) =>
-    setNotices(n => ({ ...n, [scope]: typeof notice === 'function' ? notice(n[scope]) : notice }))
-  useForgetBlocked(block, Object.values<Notice | undefined>(notices).some(isBlocked), () =>
-    setNotices(n => Object.fromEntries(Object.entries<Notice | undefined>(n).filter(([, notice]) => !isBlocked(notice))) as Partial<Record<S, Notice>>),
-  )
-  const act = async (scope: S | null, op: PeerOp, id: string, args: Record<string, unknown> | undefined, on: ActOn): Promise<Done | null> => {
-    const send = async (): Promise<Done> => {
-      on.admitted?.()
-      if (scope) setNotice(scope, undefined)
-      const answer = await peerCall(op, () => runAsHuman(id, args))
-      on.ok?.()
-      return { outcome: 'ok', notice: noticeOf(id, answer), answer }
-    }
-    let done: Done
-    const result = await on.wait.run(send, on.tag, { noAnswerLabel: on.noAnswer, notFoundLabel: on.notFound })
-    if ('busy' in result) return null
-    if ('ok' in result) done = result.ok
-    else if ('noAnswer' in result) done = { outcome: 'noAnswer', notice: { kind: 'line', key: on.noAnswer } }
-    // A `NOT_FOUND` is still a refusal to the waiting piece (a leave waiting on it must not read it as sent); only its line is the
-    //   caller's — ADR-0519: not when an approval was used up.
-    else if (on.notFound !== undefined && result.failed.refusal.code === 'NOT_FOUND' && !appliedFailed(result.failed.refusal)) {
-      done = { outcome: 'notFound', notice: { kind: 'line', key: on.notFound } }
-    } else done = { outcome: 'failed', notice: result.failed }
-    // The new question is on its way by push too; the read brings it when this window missed that.
-    if (questionChanged(done.notice)) void usePeerStore.getState().read()
-    if (scope && done.notice.kind !== 'done') setNotice(scope, done.notice)
-    return done
-  }
-  return { notices, setNotice, act }
+export async function runHuman(
+  wait: DaemonWait,
+  op: PeerOp,
+  command: string,
+  args: Record<string, unknown> | undefined,
+  { tag, admitted }: { tag?: string; admitted: () => void },
+): Promise<Done | null> {
+  const result = await wait.run(() => {
+    admitted()
+    return peerCall(op, () => runAsHuman(command, args))
+  }, tag)
+  if ('busy' in result) return null
+  if ('ok' in result) return { outcome: 'ok', notice: noticeOf(command, result.ok) }
+  const notice = noticeOfFailure(result)
+  // The new question is on its way by push too; the read brings it when this window missed that.
+  if (questionChanged(notice)) void usePeerStore.getState().read()
+  return { outcome: 'noAnswer' in result ? 'noAnswer' : 'failed', notice }
 }
 
 /** What a request asks now: another one after the same request was put off or asked again. */

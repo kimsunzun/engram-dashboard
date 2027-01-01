@@ -1,8 +1,8 @@
 // The PC connection tab of a phone (ADR-0552 · ADR-0553) — over the real stores and the real `phoneLink.*` commands, with the shell's invokes and the daemon
 // call as fakes. Measures: adding a PC from the page, the PC's row with its state and ⋮, this phone's ID and a new one, the methods sent as a whole, a change
-// the shell refused shown where it was made, and the other PCs read from the PC without a way to add one.
+// the shell refused said in its dialog or in the popup, a wrong value at its field, and the other PCs read from the PC without a way to add one.
 
-import { act, cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { PhoneLinkState } from '../../../../src-tauri/bindings/PhoneLinkState'
@@ -38,8 +38,10 @@ vi.mock('../../../api/clientFactory', () => ({ agentClient: client, getDaemonCon
 import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { en } from '../../../i18n/en'
 import { registerPhoneLinkCommands } from '../../../commands/phoneLinkCommands'
+import { run } from '../../../commands/registry'
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
+import { forgetNotices, raised } from '../../../components/ui/testing/notices'
 import { pressButton } from '../../../components/ui/testing/pressButton'
 import { answerBack } from '../../../device/backLayers'
 import { usePeerStore } from '../../../store/peerStore'
@@ -89,6 +91,7 @@ const connection = (s: string, band: unknown = null) =>
 
 beforeEach(() => {
   vi.useFakeTimers()
+  forgetNotices()
   let version = 1
   shell.invoke.mockReset().mockImplementation(async (name: string, args: Record<string, never>) => {
     const now = usePhoneLinkStore.getState().link!
@@ -169,17 +172,25 @@ describe('the PC', () => {
     expect(document.activeElement).toBe(el('held'))
   })
 
-  it('a refusal of the shell shows in the dialog, and what was typed stays', async () => {
+  it('an address that is none is said at its field and never sent; a refusal of the shell shows in the dialog; what was typed stays', async () => {
     await mount({ pc: null })
     await click(el('phone-pc-add'))
     await advance(MODAL_GUARD_MS)
     type(el('phone-pc-id'), PC_ID)
     type(el('phone-pc-address'), 'nowhere')
-    refuse('the address is not ip:port')
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     await click(el('phone-pc-save'))
-    expect(within(el('phone-pc-overlay')).getByRole('status').textContent).toBe('Couldn’t add the PC. the address is not ip:port')
+    expect(el('phone-pc-address-error').textContent).toBe(en.pcLink.badAddress)
+    expect(within(el('phone-pc-overlay')).queryByRole('status')).toBeNull()
+    expect(calls('phone_link_set_pc')).toEqual([])
     expect((el('phone-pc-address') as HTMLInputElement).value).toBe('nowhere')
+    type(el('phone-pc-address'), '192.168.0.7:47120')
+    expect(screen.queryByTestId('phone-pc-address-error')).toBeNull()
+    refuse('disk full')
+    await click(el('phone-pc-save'))
+    expect(within(el('phone-pc-overlay')).getByRole('status').textContent).toBe(en.ui.commandFailed)
+    expect((el('phone-pc-address') as HTMLInputElement).value).toBe('192.168.0.7:47120')
+    expect(raised()).toEqual([])
     vi.restoreAllMocks()
   })
 
@@ -236,16 +247,15 @@ describe('the PC', () => {
     expect(screen.queryByTestId('phone-pc-ask')?.textContent ?? null).toBe(button)
   })
 
-  it('[Ask again] in its row asks the PC again; a change that could not be saved is told in the row', async () => {
+  it('[Ask again] in its row asks the PC again; a change that could not be saved is said in the popup', async () => {
     await mount()
     connection('down', { kind: 'not_added', removed: true })
     refuse('disk full')
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     await click(el('phone-pc-ask'))
-    expect(within(el('phone-pc-row')).getByRole('status').textContent).toBe('A problem on this phone: disk full')
+    expect(raised()).toEqual([en.ui.commandFailed])
     await click(el('phone-pc-ask'))
     expect(calls('phone_link_ask_again')).toHaveLength(2)
-    expect(within(el('phone-pc-row')).queryByRole('status')).toBeNull()
     expect(control.start).not.toHaveBeenCalled()
     vi.restoreAllMocks()
   })
@@ -346,7 +356,8 @@ describe('the PC', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     expect(el('phone-pc-remove-confirm').hasAttribute('data-danger')).toBe(true)
     await click(el('phone-pc-remove-confirm'))
-    expect(screen.getByRole('alertdialog').textContent).toContain('Couldn’t remove the PC. disk full')
+    expect(screen.getByRole('alertdialog').textContent).toContain(en.ui.commandFailed)
+    expect(raised()).toEqual([])
     await click(el('phone-pc-remove-confirm'))
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(el('phone-pc').textContent).toContain('No PC added yet.')
@@ -395,6 +406,25 @@ describe('this phone', () => {
     expect(el('phone-new-id-confirm').hasAttribute('data-danger')).toBe(false)
     await click(el('phone-new-id-confirm'))
     expect(calls('phone_link_new_id')).toHaveLength(1)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('a new ID that could not be made: the question stays and says so, the popup once it was closed meanwhile', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await mount()
+    await click(el('phone-new-id'))
+    await advance(MODAL_GUARD_MS)
+    refuse('disk full')
+    await click(el('phone-new-id-confirm'))
+    expect(within(screen.getByRole('alertdialog')).getByRole('status').textContent).toBe(en.ui.commandFailed)
+    expect(raised()).toEqual([])
+    let refused = (_: string) => {}
+    shell.invoke.mockImplementationOnce(() => new Promise((_, reject) => (refused = reject)))
+    await click(el('phone-new-id-confirm'))
+    await click(el('phone-new-id-cancel'))
+    await act(async () => refused('disk full'))
+    expect(raised()).toEqual([en.ui.commandFailed])
+    vi.restoreAllMocks()
   })
 })
 
@@ -422,13 +452,35 @@ describe('the methods', () => {
     ])
   })
 
-  it('a refused one goes back, with the reason in its row', async () => {
+  it('an address no server can have is said at its field and never sent; the text stays', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await mount()
+    type(el('phone-relay-value'), 'relay')
+    fireEvent.blur(el('phone-relay-value'))
+    await act(async () => {})
+    expect(el('phone-relay-value-error').textContent).toBe(en.pcLink.badServer)
+    expect((el('phone-relay-value') as HTMLInputElement).value).toBe('relay')
+    expect(calls('phone_link_set_methods')).toEqual([])
+    expect(raised()).toEqual([])
+    vi.restoreAllMocks()
+  })
+
+  // ADR-0607: the popup is for a person's press.
+  it('one an LLM runs is refused to it alone: no popup', async () => {
+    await mount()
+    refuse('could not be written')
+    await expect(Promise.resolve().then(() => run('phoneLink.setMethods', { lan: false }))).rejects.toBe('could not be written')
+    expect(raised()).toEqual([])
+  })
+
+  it('a refused one goes back, and the popup says it', async () => {
     await mount()
     refuse('could not be written')
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     await click(el('phone-method-lan'))
     expect(el('phone-method-lan').getAttribute('aria-checked')).toBe('true')
-    expect(el('phone-methods').textContent).toContain('Couldn’t change the setting. could not be written')
+    expect(raised()).toEqual([en.ui.commandFailed])
+    expect(el('phone-methods').querySelector('.ui-settings-error')).toBeNull()
     vi.restoreAllMocks()
   })
 })

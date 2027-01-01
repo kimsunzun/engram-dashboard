@@ -87,7 +87,7 @@ export function modalOpen(): boolean {
 }
 
 /** Whether a modal is open in this window — everything outside the modals is then under one: inert, but for the live title row. */
-// ADR-0503 d3: a launch-notice popup under an open modal does not count as displayed (`LaunchNoticePopup.tsx`).
+// ADR-0503 d3: a notice under an open modal does not count as displayed (`PassingNotice.tsx`).
 export function useModalOpen(): boolean {
   return useSyncExternalStore(subscribeModals, modalOpen)
 }

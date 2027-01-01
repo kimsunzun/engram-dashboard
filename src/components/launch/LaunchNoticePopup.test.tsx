@@ -19,9 +19,12 @@ import { launchNoticeText } from '../../lib/launchText'
 import { useAgentStore } from '../../store/agentStore'
 import { BottomRightColumn } from '../ui/BottomRightColumn'
 import { useModalLayer } from '../ui/modalStack'
-import { LAUNCH_NOTICE_HIDE_MS } from './LaunchNoticePopup'
+import { NOTICE_HIDE_MS, NOTICES_AT_ONCE } from '../ui/PassingNotice'
+import './LaunchNoticePopup'
 import { answerBack } from '../../device/backLayers'
 import { topmostOpenPopup } from '../../keymap/openPopups'
+
+const LAUNCH_NOTICE_HIDE_MS = NOTICE_HIDE_MS.warning
 
 const ROW = { code: 'missing-item-skipped', args: { item: 'team/a.md', via: [] }, line: null, text: 'Notice: a skipped' }
 const ROW2 = { code: 'some-future-code', args: {}, line: null, text: 'Notice: from a newer daemon' }
@@ -416,6 +419,20 @@ describe('LaunchNoticePopup — content and acknowledgement', () => {
     expect(useLaunchNoticeQueue.getState().hosts).toBe(1)
     view.unmount()
     expect(useLaunchNoticeQueue.getState().hosts).toBe(0)
+  })
+})
+
+describe('LaunchNoticePopup — three at most (ADR-0607 decision 7)', () => {
+  it('a further one is neither shown nor acknowledged before one of them has gone', () => {
+    mount()
+    for (const id of ['a1', 'a2', 'a3', 'a4']) show(id, [ROW], `token-${id}`)
+    const acknowledged = () => busCommand.mock.calls.map(([, args]) => (args as { target: string }).target)
+    expect(popups()).toHaveLength(NOTICES_AT_ONCE)
+    expect(popupOf('a4')).toBeNull()
+    expect(acknowledged()).toEqual(['a1', 'a2', 'a3'])
+    fireEvent.click(closeOf('a2'))
+    expect(popupOf('a4')).not.toBeNull()
+    expect(acknowledged()).toEqual(['a1', 'a2', 'a3', 'a4'])
   })
 })
 
