@@ -1,60 +1,74 @@
-# Handoff: S100 is in master; one more bundle from the user's feedback, then what is left of the network checks
+# S102 is built, reviewed and tested; the user looks at the QA page, then it is merged into master
 
-## Know first
-- The user talks item by item and wants no fix started in between: 「너 스스로해야될때는 괜찮은데 나하고 대면할때는 하던건 다 끝나고 해야지.」 While talking: collect. When the talk is over: one bundle, code → review → QA once. This bundle is agreed (「일단 이정도 묶음 기준으로 작업하면되나?」, answered yes): **the next session may start it at once.**
-- Do not overdo it (「너무 오버해서 하지 않으면」). The last session read one sentence of the user too widely and changed a layout nobody asked for.
-- 「모르는거 있으면 물어보고.」: a doubt about the still-page rule is asked, not decided.
-- Company PC: never turn the PC link on. QA windows come up on the user's desktop: say so in one line before a GUI run.
-- The user explains well when things are said plainly: short, with what one presses and sees.
+## What to know first
+- **Nothing is left to build.** The user's order (their words are the last line of "Decisions / User"): this handoff first, then they look at the QA page, then the merge. Merge only on their yes.
+- **Do not read the code or the documents again to get into the topic.** For the merge this file is enough. For a change asked for on the page: `docs/process/S102-light-windows/trd.md`, its head and the decision concerned (D17 the graph that docks, D18 the title row), then only the function to change. The last main session burnt a third of its context by printing whole files.
+- The user's answers come as text pasted from the page (「테스트 결과: …」): `node ~/.claude/skills/engram-qa/scripts/result-list.mjs answer <file>`. Items to look at: 4 (how the graph docks) and 8 (height, icon and × of the title row); 1, 2, 3, 5, 6 and 7 are confirmed.
+- **The user works over Remote Desktop.** A LogonUI process belongs to the physical console's session and does not mean that the desktop is locked; compare session ids (`.claude/skill-bindings/qa-verify.md`, about line 163). Main got this wrong once and told the user that the PC was locked.
+- Speak plainly, answer the question asked, look up `docs/conventions/ui-rules.md` before offering a choice.
+- The repository is public: made-up names, no accounts, no home paths.
 
 ## One-line status · next first action
-S100 (PC connection page, settings window) is merged into master (dc60b6e12). The feedback on its result page is decided. Next: `docs/process/S100-pc-connection-page/feedback-round.md`, "To do" 1 – 7, as one bundle: a coder on the unfinished commit 89bfe4bb5 (or back to 855f9bbc6), then review (light is enough: page only), QA with GUI, the result page, CI, merge into master (the user left the S100 merge to us, 「머지는 알아서하고」; tell them when it is done).
+- Status: branch pushed, all reviews passed, full CI passed, QA without a failure, merge dry run clean.
+- **Next: ask whether the QA page is fine, then merge:** `node scripts/integrate.mjs merge v0.5.0/feat/light-windows --run 53013206312 --message docs/process/S102-light-windows/merge-message.txt`. If master moved outside the paths CI ignores, merge origin/master in, push, `node scripts/integrate.mjs start`, wait, then merge with the new run id. After the merge `merge-message.txt` may go.
+- After it, not ordered yet: T-391, one shared tooltip for the app; its sizes stand in D16 (`tooltip` at most 320 wide, `card` 360).
 
-## After the bundle
-S100 came out of the user's network test with two PCs at home (a new ID key locked everything). The user says that test is mostly done (2026-12-30 「일단 집에서 네트워크 테스트는 어느정도 됐음」). Told them what is still worth a look by hand, in this order: (1) with a new build on both PCs (app and daemon together: PROTOCOL_VERSION 18, peer catalog version 7) a new ID key with the link on, and a removed PC showing under PCs nearby again; (2) two PCs on different networks: they connect over the relay and come back after a change of network; (3) a real phone. The other `home` rows of `docs/unverified-tests.md` are details; which of them the user has already seen is not known: ask before crossing any off.
-
-## Repo state (measured 2026-12-31 01:04)
-- I:/Engram/apps/engram-dashboard on v0.5.0/fix/pc-connection-feedback, cut from master dc60b6e12; 10 commits ahead of origin/master, 0 behind; pushed (this handoff's commit comes on top).
-- Commits: 59038ff3e Edit… while off (review pending) · 913103e8a T-393 · 8246e561c, 855f9bbc6 ADR-0592 · 89bfe4bb5 **unfinished, 게이트 미통과** · 4b6913fe4 the work list.
-- Untracked: .claude/explain/ (captures of 12-29, a PC name on some; do not commit).
-- I:/Engram (another repository, master): local commits of mine on skills/engram-implement/feedback.md and insights/decisions.md, not pushed.
-- Other sessions: wt2 = S102 light windows (waits for S100's placement code, which is in master now; the user told them), wt3 = S90, wt-factory = decision pages. The user's own app runs from wt2: never stop it.
+## Repo state (measured 20270101-034132; the handoff commit follows)
+- I:/Engram/apps/engram-dashboard-wt2, branch v0.5.0/feat/light-windows at b8b8dfdf8; against its origin 0 ahead, 0 behind; against origin/master (aaffc1f6e) 40 ahead, 0 behind. Tracked changes: 0. Untracked: 167 entries, old, of several sessions, and bindings/ (since October); leave them out of commits.
+- QA page: I:/Engram/apps/engram-dashboard-qa/S102-light-windows/test-result.html (its own repository, committed).
+- Two feedback commits of this session (skills engram-handoff and engram-explain) are local in I:/Engram, not pushed: that repository was behind its origin and held changes of other sessions.
+- Numbers used last here: ADR-0599, T-401, R60, C82.
 
 ## Verification state
-- S100 as merged: full CI green (run 52689784552 at 2d852ed4b); QA with GUI at b09c88bf3 PARTIAL, nothing failed (a window coming to the front was not measurable in a locked session). After merging S101 the app was not started again.
-- 59038ff3e: 1634 tests of the settings, i18n and shared UI folders, tsc. Not reviewed, not seen in the app.
-- 89bfe4bb5: tsc only.
-- With the PC link on: nothing, ever (rows `home …` in docs/unverified-tests.md).
-- Re-run: `npx tsc --noEmit` · `npx vitest run src/slots/settings src/i18n src/components/ui` · heights: copy `docs/process/S100-pc-connection-page/capture-harness` to a scratch folder, `node shoot.mjs heights`.
+- Full CI 53013206312 passed on 936fac660; after it only documents changed. Re-run = `node scripts/integrate.mjs start`.
+- QA of 2027-01-01 on 936fac660: nothing failed; coming to the front by the menu passed, mutations caught 2 of 2. QA of the docking graph on a0f6f8d02: all passed.
+- Reviews: design (Claude and Codex, D17 Claude alone), units 1, 3 and 4 deep (both), unit 2 light, title row Claude alone (단독 family 리뷰 — cross-family 교차검증 없음, 사용자 설정); all PASS after fixes.
+- **Not verified:** whether the graph's title flashes dimmed when it opens; tearing a tab off with a real mouse; moving and resizing by the edges; the taskbar; two monitors with different scaling; another program keeping the foreground; a real phone. Rows are in docs/unverified-tests.md.
+- Known and left: T-394 (a stalled tree and "Go to location"), T-395 (wrong `mode` answers INTERNAL), T-401 (dimming after a reload; hovered + and tab × in an unfocused window), T-392 (the phone keeps its slots); a graph popped out by the slot menu is 720 x 500; its selection is gone after an app restart.
 
-## Failed approaches
-- One coder for a large unit and its fix rounds: it died at about 910k tokens ("Prompt is too long"). New coder per round once a worker is past 500k.
-- `git diff --name-only` through the REPL's shell mixes "LF will be replaced" warnings into the list; use `-c core.safecrlf=false` and `2>/dev/null` before making a snapshot from it.
-
-## Decisions
-User decided:
-- (묻지 않음) 꺼진 상태에서 [편집…]을 막을지 · 상황: 결과 페이지에 [편집…]만 꺼진 것으로 나옴, 조사하니 목록을 남기는 제품은 편집과 제거를 둘 다 열어 둠 · 선택지 다른 제품처럼 열어 둠 ★ / 지금처럼 끔 · 고른 것 「어쨋든 관행 따라해봐 이건」 · 추천과 같음 · 근거(Claude): 이름과 주소는 저장된 정보라 연결과 상관없음
-- (지적) 「내가 얘기한건 텍스트가 길어지면 그냥 밑으로 내려야지 레이아웃을 왜 변경하냐고」 → 연결하려는 기기를 한 줄로 모으고 근처 PC를 고정 상자에 넣은 것을 전처럼 목록으로 되돌리기로 함
-- 글자가 바뀌어도 스크롤은 그대로라는 룰을 앱 전체에 적용할지 · 상황: 지금은 설정 화면에만 있는 룰, 기존 화면은 뒤지지 않고 새로 만들거나 고칠 때부터 적용, 채팅과 터미널은 제외 · 선택지 앱 전체 ★ / 설정 화면만 · 고른 것 「그거 기준으로 앱 전체 적용하면 될듯. 구글 룰 잘 따르면 될것같아.」 · 추천과 같음 · 근거: 「텍스트가 2줄된다고 스크롤이 바뀌는건 이상한거 아냐?」 · 조건: 「모르는거 있으면 물어보고.」
-- 목록 파일이 밖에서 바뀌면 뜨는 Windows 알림 창을 없앨지 · 상황: Microsoft 지침으로는 급하지 않은 일에 닫아야 하는 창은 맞지 않음, 앱을 켜면 앱에서 다시 물음 · 선택지 없앰 ★ / 그대로 · 고른 것 「그래 그냥 놔두자.」 · 추천과 갈림 · 근거: 「이미 만들었는데 구지 뺄 필요는 없으니깐.」
-- (묻지 않음) 시작 중 문구의 자리 · 상황: 이름 바로 옆은 VS Code와 JetBrains, 오른쪽 끝은 Zed와 Syncthing · 선택지 이름 바로 옆 ★ / 오른쪽 끝 · 고른 것 「사실 이름에 붙는게 좋아보이긴하마.」 · 추천과 같음 · 근거: 「각각 구분할수있으면 좋으니」 · 조건: 「실시간으로 뜨는 문구도 있을거아냐 나중에 정리하자」
-- (묻지 않음) 사용자와 얘기하는 동안 나온 수정을 언제 시작할지 · 상황: 결과 페이지를 항목별로 얘기하는 도중에 Claude가 지적 하나를 듣고 코더를 띄움 · 선택지 없음 · 고른 것 「너 스스로해야될때는 괜찮은데 나하고 대면할때는 하던건 다 끝나고 해야지.」 · 추천과 — · 근거: 「너 QA 까지하면 한프로세스를 최대한 무겁게 하는게 좋잖아.」
-- (묻지 않음) S100의 master 머지를 언제 할지 · 상황: CI 전체 검사 통과, 결과 페이지 피드백은 아직 받기 전, 다른 세션이 이 브랜치의 창 위치 코드를 기다림 · 선택지 지금 머지 / 피드백 뒤에 머지 ★ · 고른 것 「머지는 알아서하고」 · 추천과 미상
-- (묻지 않음) 다른 PC의 에이전트를 이 PC에서 보는 기능(T-385)의 범위 · 상황: 지금 두 PC는 메일과 에이전트 목록만 주고받음, 큰 주제라 PRD가 필요함 · 선택지 없음 · 고른 것 「네트워크 화면전송은 입력까지 되야되긴함.」 · 추천과 — · 근거: 「우리 여러 에이전트 모니터링 및 컨트롤 되게 하는걸로 했잖아.」 · 조건: 「큰 주제면 나중에 나랑 작업하면 될듯.」
-- 설정 창의 크기 · 상황: 720 × 500으로 메인 창과 떨어져 열렸음, 크기별 그림을 봄 · 선택지 970 × 750 ★ / 900 × 700 / 1100 × 850 · 고른 것 「970 × 750 가 좋아보이고」 · 추천과 같음 · 근거(Claude): 설정 내용이 더 넓어지지 않는 폭
-- 설정 창을 닫았다 다시 열 때의 자리 · 상황: 제품마다 갈림, 메인 창을 자주 옮김 · 선택지 다시 가운데 ★ / 옮겨 둔 자리 · 고른 것 「ㅇㅇ 다시 가운데로 열고」 · 추천과 같음 · 근거(Claude): 옮겨 둔 자리를 기억하면 메인 창과 동떨어진 곳에 뜸
-- 선택한 칸의 테두리 색 · 상황: 파란색을 싫어해 Claude가 회색으로 바꿔 둠, 다른 제품은 색 있는 선이 가장 많고 회색 계열은 Blender뿐 · 선택지 회색 ★ / 색 있는 선 / 나머지 칸을 어둡게 · 고른 것 「회색으로하고」 · 추천과 같음 · 근거(Claude): 어둡게 하면 지켜보는 에이전트의 글자가 읽기 어려움
-Claude decided, shown to the user, defaults stand (T-390): a window snapped to half the screen counts as the size a person gave it · "Not this run" keeps silencing its kind after a yes · the accept question with three PCs scrolls · [Add PC] grey without a reason on an empty list.
-Open: none.
-Item 5 (copy button) was not commented on: a plain bug fix.
-
-## Stop conditions
-Turning the PC link on · stopping the user's own app · a doubt about how far the still-page rule goes.
-
-## Reference paths
-- docs/process/S100-pc-connection-page/feedback-round.md (the work) · trd.md (Implemented) · test-result.html · capture-harness/
-- docs/decisions/0586, 0592 · docs/conventions/ui-rules.md R31, R55 – R58 · docs/tracking.md T-385, T-390, T-393
-- docs/research/still-pages-and-active-pane-2026-12-30.md part 1 (web.dev, Angular Material)
+## Failed approaches (do not)
+- A light graph window that cannot dock: built, then replaced on the user's word.
+- Storing the graph's request before its window exists: the slot does not exist yet (D17 "Order for a new window").
+- mutate.mjs in wt2 stops at old marker records under .claude/handoff: use a detached copy without the untracked files.
+- CDP cannot tear a tab off a window or move a window.
 
 ## Resume command
-`git fetch && git switch v0.5.0/fix/pc-connection-feedback && git status -sb | head -3 && git log --oneline -7`
+- `git -C I:/Engram/apps/engram-dashboard-wt2 fetch -q; git -C I:/Engram/apps/engram-dashboard-wt2 status -sb | head -1; git -C I:/Engram/apps/engram-dashboard-wt2 log --oneline --first-parent HEAD..origin/master; cd I:/Engram/apps/engram-dashboard-wt2 && node scripts/integrate.mjs status 53013206312`
+
+## Decisions
+User:
+- (묻지 않음) 그래프 창을 도킹되게 할지 · 상황: 2026-12-30에 고른 도킹 안 되는 작은 창으로 다 만들어 QA까지 통과한 뒤, 시안에 도킹이 안 된다고 적지 않았음 · 선택지 도킹되는 일반 창 ★ / 지금의 작은 창 · 고른 것 「탭이 끌어지고 도킹이 되면 될듯.」 · 추천과 같음 · 근거: 「참조그래프는 메인 기능이잖아」 · 조건: 「구지 탭 지저분하게 없어도 될것같아서.」
+- (묻지 않음) 프리셋 창에 탭을 둘지 · 상황: 그래프를 도킹되게 바꾸면서 같이 나온 이야기 · 선택지 없음 · 고른 것 「에이전트에서 프리셋 팝업은 탭이 있는게 이상함.」 · 추천과 — · 근거: 「애초에 그냥 잠깐 보는거니깐」
+- (묻지 않음) 창과 툴팁의 크기를 정하는 방법 · 상황: 창마다 크기를 따로 정하고 있었음 · 선택지 없음 · 고른 것 「기본은 잡혀있는게 좋겠다는 생각.」, 「툴팁 띄울때 해당 enum? 값 같은걸로 넣으면 통일되잖아.」 · 추천과 — · 근거: 「매번 크기를 선택하는게 번거로워 보여서」
+- 크기 표(320 · 360 · 400 · 420x520 · 720x500 · 970x750)를 확정할지 · 상황: 실제 창이 아직 없어 그림으로만 봄, 숫자는 표 한 곳에 있어 바꾸기 쉬움 · 선택지 확정하고 나중에 고침 ★ / 실제 예시로 보고 정함 · 고른 것 「그냥 이대로 픽스하고 나중에 보고 이상하면 수정하던가」 · 추천과 같음 · 근거(Claude): 곧 진짜 창이 나옴
+- (묻지 않음) 제목 줄 모양 · 상황: 기능은 다 됐고 회색 띠에 글자만 있던 모양 · 선택지 크롬 방식 ★ / 윈도우 11 방식 / VS Code 방식 · 고른 것 「어쨋든 공용룰로 하면 될것같아.」 · 추천과 같음 · 근거: 「뭔가 좀 이뻐야 되지 않을까?」 · 조건: 「기능은 그대로 가져가고」
+- 제목 줄의 높이 · 상황: Claude가 탭 줄과 같은 40을 제안함 · 선택지 40 ★ / 더 얇게 · 고른 것 「뭔가 뚱뚱해서 맘에 안들었는데 어쨋든 공용룰로 처리하면 될듯.」 → 32 · 추천과 갈림
+- 제목 줄의 색 띠를 없앨지 · 상황: Claude가 띠 없는 모양으로 코딩을 시작한 직후 · 선택지 띠 없음 ★ / 띠 있음 · 고른 것 「위에 바에 색칠? 되어있고 확실히 구분되는게 난 괜찮다고 생각되는데」 · 추천과 갈림
+- (지적) 「야 기존에 만들어둔룰 있잖아. 지금 골라야되?」 → 시안 고르기를 거두고 UI 규칙 R30(크롬 모양 하나)대로 정함
+- (지적) 「결국 테스트하는 목적이 없는거 아냐? 속빈강정?」, 「기대결과 실제결과? 뭔가 중복되는거 아냐?」 → 결과 페이지를 테스트한 이유 · 순서 · 결과 한 줄 · 봐 주실 것으로 바꿈
+- (지적) 「다음세션도 그럴가능성이 크다는거잖아.」 → 설계 문서 맨 위에 읽을 것과 다시 읽지 말 것을 적음, 핸드오프 스킬 피드백으로 올림
+- 작은 창에서 확대 단축키가 되게 할지 · 상황: 프리셋과 실행 막힘 창에서는 안 되고 뜰 때 부른 창의 비율을 따름 · 선택지 그대로 ★ / 되게 함 · 고른 것 「구지 건들필요는 없을듯.」 · 추천과 같음 · 근거(Claude): 그 창들에는 앱 단축키를 넣지 않음
+- (묻지 않음) S101 결과 페이지 14번(손가락 화면의 이유 표시) · 상황: 이름과 이유가 함께 잘려 보임, 폰 화면은 아직 다듬기 전 · 선택지 없음 · 고른 것 「아 폰화면 다듬을때 하는거니깐 그냥 넘길게.」 · 추천과 —
+- (묻지 않음) 핸드오프와 머지의 순서 · 상황: 제목 줄 작업이 리뷰 중 · 선택지 없음 · 고른 것 「핸드오프 한다음에 QA 확인하고 머지하면 될듯」 · 추천과 —
+
+Claude (told to the user, not objected to):
+- D10, D11, D14: an agent's request uses the graph touched last and changes nothing else that is open; × of a preset window waits for a change on its way, a second press closes at once; "Go to location" asks the calling window, main, then the others.
+- D17: the graph keeps selection, search and filters when it is docked (the shell keeps them per slot, memory only); a tab dropped on the title joins only within the title (ADR-0303 d6).
+- D18: the icon, the round × and the hover fill on the graph's title; with a second tab the usual 40 px row returns and the content moves by 8 px. ui-rules R60: a window of its own has a coloured band, what is drawn inside a window has none.
+- The confirm dialogs stay 400 wide although the research proposed 480.
+
+Open, none urgent, as before S102:
+1. T-389 (1): claude's window title switched off = letters wait until the agent used an Engram tool once. Keep, or write at once.
+2. Helper programs of the QA (csc.exe): drop window measuring that CDP cannot do ★, or keep one tool with source and hash; `qa-verify.md` still tells workers to build them. The user reworks the QA skill in skill-factory.
+3. T-289, T-349, T-367 with T-374 (3) and (4): waiting by the user's word.
+
+## Left on this PC
+- As before: do not delete anything under I:/engram-qa or I:/demo, nor Claude's session records, until the user says so. E:/demo-trust (empty) was left to the user.
+- mutate-* record folders of the QA runs in the user's Temp folder.
+
+## Stop conditions
+- The merge into master needs the user's yes, after they have looked at the QA page.
+- An answer 「문제 있음」 on the page = fix on this branch, then review, QA of that part, a new full CI run.
+
+## Reference paths
+- docs/process/S102-light-windows/trd.md (head, D17, D18) · merge-message.txt there · docs/decisions/0591, 0594, 0599 · docs/conventions/ui-rules.md R60

@@ -19,6 +19,7 @@ import { displayOsPath } from '../../lib/osPath'
 import { isNoAnswer, reasonCode } from '../../lib/refusalCode'
 import { refreshAgentPresets } from '../../slots/library/libraryQueries'
 import { Button } from '../ui/Button'
+import { useCloseHold } from '../window/lightWindow'
 import { TextField } from '../ui/Field'
 import { FIELD_ROW_BUTTONS, FIELD_ROW_FAILURE } from './EditorSection'
 import { mayTakeRequestedFocus } from './lateFocus'
@@ -120,11 +121,12 @@ export default function WorkspaceField({ agentId, cwd, lock, focusRequested, onF
     busyRef.current = now
     setBusy(now)
   }
+  const hold = useCloseHold()
   const apply = (next: string) => {
     if (busyRef.current || locked) return
     setBusyNow(true)
     setFailure(null)
-    agentClient
+    const applied = agentClient
       .busCommand('agent.setWorkspace', { target: agentId, cwd: next })
       .then(
         () => {
@@ -135,11 +137,16 @@ export default function WorkspaceField({ agentId, cwd, lock, focusRequested, onF
             setTypedNow(null)
           }
           void refreshAgentPresets(agentId)
+          return true
         },
-        (e: unknown) =>
-          setFailure({ text: refusalText(e), ofText: refusesFolder(e) && typedRef.current?.trim() === next }),
+        (e: unknown) => {
+          setFailure({ text: refusalText(e), ofText: refusesFolder(e) && typedRef.current?.trim() === next })
+          return false
+        },
       )
       .finally(() => setBusyNow(false))
+    // ADR-0591: a light window waits for the change, and stays open to say why it failed.
+    hold(applied)
   }
   const browse = () => {
     if (busyRef.current || locked) return

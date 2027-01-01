@@ -1,11 +1,11 @@
 //! The app's OS windows — whether the UI exists, building, placing, showing and hiding them, and the Tauri side of the window ports.
 // ADR-0551
 
-// The launch-block window — its host and its placing (`crate::launch_block`).
-pub(crate) mod block_window;
 // The one finish of every window the PC builds — webview environment, then caption styling.
 pub(crate) mod caption_style;
 pub(crate) mod first_paint;
+// The small windows with one content (`crate::light_window`).
+pub(crate) mod light_window;
 pub mod placement;
 pub mod popout;
 pub(crate) mod ui_host;

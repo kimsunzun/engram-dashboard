@@ -6,10 +6,10 @@ import type { CSSProperties, Ref } from 'react'
 
 import { MARKER_MIN_W, MARKER_PAD } from './metrics'
 
-/** `ref` = the badge element — the title row measures its width and includes it in the minimum window width (§7-7). */
-export default function NumberMarker({ n, ref }: { n: number; ref?: Ref<HTMLSpanElement> }) {
+/** `ref` = the badge element — the title row measures its width and includes it in the minimum window width (§7-7). `unseen` = only that: it takes no place in the row and is not drawn. */
+export default function NumberMarker({ n, unseen = false, ref }: { n: number; unseen?: boolean; ref?: Ref<HTMLSpanElement> }) {
   return (
-    <span ref={ref} data-testid="window-number" aria-hidden style={MARKER}>
+    <span ref={ref} data-testid="window-number" aria-hidden style={unseen ? UNSEEN_MARKER : MARKER}>
       {String(n)}
     </span>
   )
@@ -32,3 +32,5 @@ const MARKER: CSSProperties = {
   color: 'var(--chrome-number-fg)',
   pointerEvents: 'none',
 }
+
+const UNSEEN_MARKER: CSSProperties = { ...MARKER, position: 'absolute', visibility: 'hidden' }

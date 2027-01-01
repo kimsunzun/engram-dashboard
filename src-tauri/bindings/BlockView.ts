@@ -5,7 +5,7 @@
  */
 export type BlockView = { 
 /**
- * Rises with every change of this window's view (taken under the ledger lock) — the page keeps the highest it has seen,
+ * Rises with every change of a view (taken under the views lock) — the page keeps the highest it has seen,
  * so a late read or two pushes sent in reverse order never show an older list.
  */
 revision: number, agent_id: string, agent_name: string, 

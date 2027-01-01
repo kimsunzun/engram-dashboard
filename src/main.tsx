@@ -1,7 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
-import LaunchBlockedPage, { LAUNCH_BLOCKED_ROUTE } from "./pages/LaunchBlockedPage";
+import LightWindowPage, { LIGHT_WINDOW_ROUTE } from "./pages/LightWindowPage";
 import { RootErrorBoundary } from "./components/ui/RootErrorBoundary";
 import "./index.css";
 import { useThemeStore } from "./store/themeStore";
@@ -50,15 +50,15 @@ if (import.meta.env.DEV) {
   };
 }
 
-// A launch-block window renders only its own page, which boots just what its agent editor reads through — none of the tab windows'
-// boot in `App` (`pages/LaunchBlockedPage.tsx`).
-const isLaunchBlocked = window.location.hash.startsWith(LAUNCH_BLOCKED_ROUTE);
+// A light window renders only its own page, which boots just what its content reads through — none of the tab windows' boot in `App`
+// (`pages/LightWindowPage.tsx`).
+const isLightWindow = window.location.hash.startsWith(LIGHT_WINDOW_ROUTE);
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    {isLaunchBlocked ? (
+    {isLightWindow ? (
       <RootErrorBoundary>
-        <LaunchBlockedPage />
+        <LightWindowPage />
       </RootErrorBoundary>
     ) : (
       <App />

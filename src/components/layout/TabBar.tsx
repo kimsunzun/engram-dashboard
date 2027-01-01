@@ -22,7 +22,7 @@ import {
   type RefObject,
 } from 'react'
 
-import { Minimize2, Plus, X } from 'lucide-react'
+import { Minimize2, Plus, X, type LucideIcon } from 'lucide-react'
 import type { KeybindingsClient } from '../../api/keybindingsClient'
 import type { ViewMeta } from '../../api/layoutTypes'
 import { reportClickFailure } from '../../commands/dispatch'
@@ -33,6 +33,16 @@ import { useKeyLabels, usePlaceChain, withKey, type PlaceTarget } from '../../ke
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import { IconButton } from '../ui/Button'
 import type { ContextMenuPlace } from '../ui/ContextMenu'
+import {
+  COMPACT_BAR_H,
+  COMPACT_INSET,
+  COMPACT_TITLE_BOX,
+  COMPACT_TITLE_HOVER,
+  COMPACT_TITLE_PAD,
+  COMPACT_TITLE_TEXT,
+  COMPACT_TOP_GAP,
+} from '../window/compactTitle'
+import { CompactTitleIcon } from '../window/CompactTitleRow'
 import { shownTab, stripHeld } from './dock/dragOverride'
 import { useLocalDrag } from './dock/localDrag'
 import { windowFrame } from './dock/windowFrame'
@@ -77,6 +87,9 @@ interface TabBarProps {
   unsaved?: ReadonlySet<string>
   /** The keybindings whose keys the tooltips show — a test plugs in a fake here (ADR-0012); production uses the window's client. */
   keybindings?: KeybindingsClient
+  /** The one tab is drawn as the window's title, this icon before it: as wide as its name, no tab shape, no buttons, no rename on a double click. It stays the drag source and the drop zone; right of it is the window's draggable area. `null` (default) = tabs. */
+  // ADR-0594, ADR-0599
+  compactIcon?: LucideIcon | null
 }
 
 /** One head to draw — `x` = CSS px from the left of the tab bar row. */
@@ -105,7 +118,9 @@ export default function TabBar({
   titleRow,
   keybindings,
   unsaved,
+  compactIcon = null,
 }: TabBarProps) {
+  const compact = compactIcon !== null
   // R12: the close and new-tab tooltips show the key that runs their command in the tab bar (`tabbar → global`), live.
   const barRef = useRef<HTMLDivElement>(null)
   const labels = useKeyLabels(keybindings)
@@ -162,7 +177,9 @@ export default function TabBar({
   const maximized = useSyncExternalStore(windowFrame.subscribe, () => windowFrame.current()?.maximized ?? false)
   const rowRef = useRef<HTMLDivElement>(null)
   const addRef = useRef<HTMLButtonElement>(null)
-  const available = useStripAvailable(rowRef, addRef)
+  const available = useStripAvailable(rowRef, addRef, compact)
+  const [titleEl, setTitleEl] = useState<HTMLElement | null>(null)
+  const titleWidth = useTitleWidth(titleEl, tabs[0]?.name, available)
   const ids = useMemo(() => tabs.map(tab => tab.id), [tabs])
   // If the tab being edited leaves the model (closed · moved to another window), the edit also ends — a leftover `editingId` blocks matching the head DOM order.
   useEffect(() => {
@@ -193,6 +210,7 @@ export default function TabBar({
     canvas,
     pullFrame,
     titleRow,
+    compact,
   })
   const { snapshot } = source
   const model = { tabs: ids, active }
@@ -213,6 +231,7 @@ export default function TabBar({
     dragged: draggedAt >= 0 ? draggedAt : undefined,
     widthCap: WIDTH_CAP,
     activeExpanded: metaById.get(motion?.view ?? shown ?? '')?.expanded,
+    titleWidth: compact ? titleWidth : null,
   })
   useLayoutEffect(() => {
     source.drawn.current = { order, bounds, available }
@@ -335,10 +354,10 @@ export default function TabBar({
       style={{
         display: 'flex',
         alignItems: 'stretch',
-        height: TAB_BAR_H,
+        height: compact ? COMPACT_BAR_H : TAB_BAR_H,
         boxSizing: 'border-box',
         // Padding, not a part of the row — the row's left stays the left of the first head (`measure.ts`), and the clip below leaves the left flare.
-        paddingLeft: TAB_STRIP_INSET,
+        paddingLeft: compact ? COMPACT_INSET : TAB_STRIP_INSET,
         // In the title row only the tab bar shrinks — when the row narrows, the measured width (`useStripAvailable`) shrinks and tabs shrink first (TRD S26-window-chrome §7-1).
         flex: '1 1 0px',
         minWidth: 0,
@@ -348,8 +367,8 @@ export default function TabBar({
         //   Light · e-ink = the bar is one step darker than the content · dark = the bar is lighter so the active tab is the darkest (Zed Ayu Dark style — ADR-0298 decision 1).
         //   ☞ A layout with the active tab darker than the bar was reverted for light · e-ink (the active tab read as a hole); for dark ADR-0298 reversed it (with a #000 bar the active tab was invisible). Mixing in `--text` to lift the bar became a gray band at odds with the tree panel and was reverted.
         background: 'var(--tab-bar-bg)',
-        // 1px line under the bar — broken only where the active surface · flare covers it. Only in e-ink does the line separate bar and content; in dark · light the surface brightness does, so it is transparent (its space remains so the row height is unchanged — removing the border grows the row by 1px, and the active surface's `bottom: -1` must be fixed together).
-        borderBottom: '1px solid var(--tab-bar-edge)',
+        // 1px line under the bar — broken only where the active surface · flare covers it. Only in e-ink does the line separate bar and content; in dark · light the surface brightness does, so it is transparent (its space remains so the row height is unchanged — removing the border grows the row by 1px, and the active surface's `bottom: -1` must be fixed together). Under a title the title row draws it.
+        borderBottom: compact ? undefined : '1px solid var(--tab-bar-edge)',
         fontFamily: 'var(--font-ui)',
         fontSize: '12px',
         userSelect: 'none',
@@ -410,7 +429,7 @@ export default function TabBar({
               onDragEnd={e => source.onDragEnd(e, id)}
               // Anywhere on the head (including a narrow active head whose name field width is 0) — over the close button only when it is a click that button does not close.
               onDoubleClick={e => {
-                if (editing) return
+                if (editing || compact) return
                 if (e.target instanceof Element && e.target.closest('button') !== null && activatedBy.current !== id) return
                 beginEdit(tab)
               }}
@@ -426,14 +445,17 @@ export default function TabBar({
                 transition: head.transition,
                 zIndex: editing ? 2 : id === topId ? 1 : undefined,
                 boxSizing: 'border-box',
-                cursor: 'pointer',
+                cursor: compact ? 'default' : 'pointer',
                 color: fg,
               }}
             >
-              {maximized && <span aria-hidden data-testid="tab-press-above" style={PRESS_ABOVE} />}
+              {maximized && <span aria-hidden data-testid="tab-press-above" style={compact ? PRESS_ABOVE_TITLE : PRESS_ABOVE} />}
               {/* The surface · flare · separator only draw (`pointer-events: none`) — the head box (press · grab decision) is unchanged, and a press on a flare sticking out over a neighbor belongs to the neighbor.
                   ★Do not bring back the accent underline★ — the 2px blue line stood out most in the frame and was the main culprit of the "high contrast" (compared with Orca). */}
-              {isActive ? (
+              {compact ? (
+                // The sign that the title can be dragged.
+                motion === null && id === hovered && <span aria-hidden data-testid="tab-hover" style={COMPACT_TITLE_HOVER} />
+              ) : isActive ? (
                 <>
                   <span aria-hidden data-testid="tab-surface" style={ACTIVE_SURFACE} />
                   <span aria-hidden data-testid="tab-flare-left" style={FLARE_LEFT} />
@@ -450,7 +472,7 @@ export default function TabBar({
                   <span style={SEPARATOR_LINE} />
                 </span>
               )}
-              {id === trailingId && (
+              {id === trailingId && !compact && (
                 <span
                   aria-hidden
                   data-testid="tab-separator-trailing"
@@ -459,7 +481,8 @@ export default function TabBar({
                   <span style={SEPARATOR_LINE} />
                 </span>
               )}
-              <div style={HEAD_CONTENT}>
+              <div style={compact ? TITLE_CONTENT : HEAD_CONTENT}>
+                {compactIcon !== null && <CompactTitleIcon icon={compactIcon} />}
                 {editing ? (
                   <input
                     data-testid="tab-rename-input"
@@ -490,7 +513,8 @@ export default function TabBar({
                 ) : (
                   <span
                     data-testid="tab-name"
-                    style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}
+                    ref={compact ? setTitleEl : undefined}
+                    style={compact ? { ...TITLE_NAME, maxWidth: titleRoom(available) } : NAME}
                   >
                     {tab.name}
                   </span>
@@ -526,7 +550,7 @@ export default function TabBar({
                   </IconButton>
                 )}
                 {/* Like Chrome, an inactive head narrower than the active minimum width hides the close button (`layout.ts` `TAB_MIN_ACTIVE_W`). */}
-                {(isActive || head.w >= TAB_MIN_ACTIVE_W) && (
+                {!compact && (isActive || head.w >= TAB_MIN_ACTIVE_W) && (
                   <button
                     type="button"
                     aria-label={t('tab.close', { name: tab.name })}
@@ -552,20 +576,22 @@ export default function TabBar({
             </div>
           )
         })}
-        <button
-          ref={addRef}
-          type="button"
-          aria-label={t('tab.create')}
-          title={withKey(t('tab.create'), labels('tab.create', chain, windowTarget))}
-          data-testid="tab-add"
-          onClick={onCreate}
-          className="group/add"
-          style={{ ...ADD_STYLE, transform: `translateX(${end}px)`, transition: slide }}
-        >
-          <span aria-hidden data-testid="tab-add-circle" className={ADD_HOVER} style={ADD_CIRCLE}>
-            <Plus size={ADD_ICON} strokeWidth={2} />
-          </span>
-        </button>
+        {!compact && (
+          <button
+            ref={addRef}
+            type="button"
+            aria-label={t('tab.create')}
+            title={withKey(t('tab.create'), labels('tab.create', chain, windowTarget))}
+            data-testid="tab-add"
+            onClick={onCreate}
+            className="group/add"
+            style={{ ...ADD_STYLE, transform: `translateX(${end}px)`, transition: slide }}
+          >
+            <span aria-hidden data-testid="tab-add-circle" className={ADD_HOVER} style={ADD_CIRCLE}>
+              <Plus size={ADD_ICON} strokeWidth={2} />
+            </span>
+          </button>
+        )}
         {marker !== null && (
           <span
             aria-hidden
@@ -652,13 +678,9 @@ function placeAt(ids: readonly string[], view: string, index: number): string[] 
 
 // While the window is maximized the bar above a head belongs to that head, so a press at the top edge of the screen reaches the tab — Chrome does not extend the drag handle above tabs there (Chromium `TabStrip::CanExtendDragHandle`). In normal state it is a window draggable area (`metrics.ts` `TOP_GAP`).
 // ADR-0303
-const PRESS_ABOVE: CSSProperties = {
-  position: 'absolute',
-  top: -TOP_GAP,
-  height: TOP_GAP,
-  left: 0,
-  right: 0,
-}
+const pressAbove = (gap: number): CSSProperties => ({ position: 'absolute', top: -gap, height: gap, left: 0, right: 0 })
+const PRESS_ABOVE = pressAbove(TOP_GAP)
+const PRESS_ABOVE_TITLE = pressAbove(COMPACT_TOP_GAP)
 
 // Active tab shape = exactly Chrome (PRD R27 · ADR-0295 decision 1 · Chromium `tab_style.cc` `GetTopCornerRadius` · `GetBottomCornerRadius`) — top corner radius and bottom outer flare radius differ.
 const CORNER_RADIUS = 10
@@ -679,6 +701,15 @@ const HEAD_CONTENT: CSSProperties = {
   padding: `0 ${TAB_HEAD_PAD_RIGHT}px 0 ${TAB_HEAD_PAD_LEFT}px`,
   whiteSpace: 'nowrap',
 }
+
+// ADR-0599: over the hover fill, which stands before it.
+const TITLE_CONTENT: CSSProperties = { ...COMPACT_TITLE_BOX, position: 'absolute', top: 0, left: 0, right: 0, overflow: 'hidden' }
+
+const NAME: CSSProperties = { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }
+// ADR-0594: a title is as wide as its text, whatever its head's width: the head takes its width from it (`useTitleWidth`), so it must not follow the head.
+const TITLE_NAME: CSSProperties = { ...COMPACT_TITLE_TEXT, flex: '0 0 auto' }
+/** The widest a title may be before it is cut with an ellipsis: a tab's limit, and the row's. */
+const titleRoom = (available: number | null): number => Math.max(0, Math.min(TAB_STANDARD_W, available ?? Infinity) - COMPACT_TITLE_PAD)
 
 // `bottom: -1` = also covers the border (1px) under the bar so it joins the content without a break.
 const ACTIVE_SURFACE: CSSProperties = {
@@ -782,6 +813,7 @@ const separatorStyle = (shown: boolean, fadesIn: boolean): CSSProperties => ({
 function useStripAvailable(
   row: RefObject<HTMLElement | null>,
   add: RefObject<HTMLElement | null>,
+  compact: boolean,
 ): number | null {
   const [available, setAvailable] = useState<number | null>(null)
   useLayoutEffect(() => {
@@ -796,8 +828,27 @@ function useStripAvailable(
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [row, add])
+    // `compact`: `+` comes or goes with it, and no size of the row tells that.
+  }, [row, add, compact])
   return available
+}
+
+/** Width the head needs for the title `el`, its icon and padding included, re-measured whenever that size changes; `null` = none is drawn or it has no layout (jsdom). */
+function useTitleWidth(el: HTMLElement | null, name: string | undefined, available: number | null): number | null {
+  const [width, setWidth] = useState<number | null>(null)
+  useLayoutEffect(() => {
+    if (el === null) return
+    const measure = () => {
+      const w = el.getBoundingClientRect().width
+      setWidth(w > 0 ? w + COMPACT_TITLE_PAD : null)
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [el, name, available])
+  return width
 }
 
 /**

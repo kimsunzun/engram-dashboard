@@ -48,7 +48,7 @@ vi.mock('../../api/clientFactory', () => {
 // refreshProfiles is the safety net that re-applies the authoritative list after rename/activate/cancel succeed (against a lost broadcast).
 const refreshProfilesMock = vi.hoisted(() => vi.fn(async () => undefined))
 vi.mock('../../store/eventBus', () => ({ refreshProfiles: refreshProfilesMock }))
-// The shell invokes the row menu and the block-window request reach: `library_screen_command` (agentPresets.open) and `show_launch_blocked`.
+// The shell invokes the row menu and a refused launch reach: `show_agent_presets` and `show_launch_blocked`.
 const invokeMock = vi.hoisted(() => vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => null))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (cmd: string, args?: unknown) => invokeMock(cmd, args) }))
 // CP3 — the graph entry every screen calls; its own steps are measured in referenceGraphCommands.test.ts.
@@ -1916,13 +1916,18 @@ describe('row menu — Presets… · Show in reference graph · Duplicate (PRD O
     expect(menuLabels()).toContain('Presets…')
   })
 
-  it('Presets… → agentPresets.open {agent} through the library screen command', async () => {
-    useAgentStore.setState({ profiles: [profile('p1', 'C:/r')] })
+  it("Presets… → show_agent_presets with the row's rectangle, so the window opens beside it (ADR-0591)", async () => {
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const top = this.dataset.agentRow === 'p2' ? 62 : 34
+      return { left: 12, top, width: 220, height: 28, x: 12, y: top, right: 232, bottom: top + 28, toJSON: () => ({}) } as DOMRect
+    })
+    useAgentStore.setState({ profiles: [profile('p1', 'C:/r'), profile('p2', 'C:/s')] })
     render(<AgentList />)
-    fireEvent.contextMenu(rowOf('p1'))
+    fireEvent.contextMenu(rowOf('p2'))
     fireEvent.click(screen.getByText('Presets…'))
     await flush()
-    expect(invokeMock).toHaveBeenCalledWith('library_screen_command', { name: 'agentPresets.open', args: { agent: 'p1' } })
+    rect.mockRestore()
+    expect(invokeMock).toHaveBeenCalledWith('show_agent_presets', { agent: 'p2', anchor: { x: 12, y: 62, w: 220, h: 28 } })
   })
 
   it('Presets… refused → the mark at the row, the reason in its tooltip (failure-reporting rule a)', async () => {

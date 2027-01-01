@@ -13,7 +13,7 @@
 //!   to the later arrival).
 //! - **The Reference Graph keeps one entry for its kind** — a graph touch replaces the other graph slots' entries and is refused
 //!   when another graph slot holds a later time, so when the graph touched last closes the choice falls back to window order,
-//!   never to the graph touched before it — `referenceGraph.show` routes as it did with its own last-touched value (ADR-0493).
+//!   never to the graph touched before it (ADR-0493).
 //! - **Content generations** are kept for every slot of every view (`ViewManager::content_generations`) and pruned on every model
 //!   change by the slots that still exist — a slot that moves between views (seam docking, a tab moved whole) keeps its generation.
 //! - **Choosing** filters the live slots by kind, key and an excluded slot and takes the most recent; when none of them was ever
@@ -211,7 +211,8 @@ impl ViewManager {
     }
 
     /// The slot of `kind` touched last, if one was touched since it got its content.
-    pub fn last_touched(&self, kind: FocusKind) -> Option<Uuid> {
+    #[cfg(test)]
+    pub(super) fn last_touched(&self, kind: FocusKind) -> Option<Uuid> {
         self.recency_order(&Wanted::kind(kind), None)
             .into_iter()
             .next()
@@ -325,6 +326,19 @@ impl ViewManager {
         self.recency
             .touched
             .retain(|slot, t| live.get(slot) == Some(&t.identity));
+    }
+
+    /// Hands the touch of the Reference Graph in slot `from`, its time and arrival kept, to slot `to`, which holds that graph from now on.
+    pub(super) fn carry_graph_touch(&mut self, from: Uuid, to: Uuid) {
+        let touched = &mut self.recency.touched;
+        if touched
+            .get(&from)
+            .is_some_and(|held| held.identity == Identity::ReferenceGraph)
+        {
+            if let Some(held) = touched.remove(&from) {
+                touched.insert(to, held);
+            }
+        }
     }
 
     /// Drops the content generations of slots no view holds — called on every model change. Every view counts, the pop-out's

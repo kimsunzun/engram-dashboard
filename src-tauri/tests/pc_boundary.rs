@@ -26,7 +26,7 @@ const LIB_NAME: &str = "engram_dashboard_lib";
 const LIB: &str = "lib.rs";
 
 /// The top-level modules `layout` may import, each with its reason. It holds the window, tab and slot model that the rest of the shell builds on, so a new entry must know nothing of the rest either.
-const LAYOUT_IMPORTS: [(&str, &str); 3] = [
+const LAYOUT_IMPORTS: [(&str, &str); 4] = [
     (
         "library_path",
         "the library screens' state holds library paths",
@@ -36,6 +36,10 @@ const LAYOUT_IMPORTS: [(&str, &str); 3] = [
         "automatic tab names use its words, in the model's language",
     ),
     ("ui_theme", "a window's own theme is part of the model"),
+    (
+        "window_size",
+        "the first size of a settings window stands in the one table of window sizes",
+    ),
 ];
 
 type Sources = BTreeMap<String, String>;

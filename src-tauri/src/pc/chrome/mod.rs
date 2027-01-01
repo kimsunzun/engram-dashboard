@@ -162,6 +162,12 @@ pub(crate) fn lift_min(app: &AppHandle, label: &str) {
     }
 }
 
+/// The smallest inner size, logical px, of a window outside the ledger (a light window), whose page reports none. Call it on the built window.
+pub(crate) fn set_min_size(window: &Window, width: u32, height: u32) -> Result<(), String> {
+    use book::MinWindow;
+    window.apply_min_size(book::MinSize::new(width, height)?)
+}
+
 pub(crate) fn forget(app: &AppHandle, label: &str) {
     if let Some(state) = app.try_state::<ChromeState>() {
         sync::lock(&state.0).forget(label);

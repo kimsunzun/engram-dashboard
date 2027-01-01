@@ -4,7 +4,7 @@
 //!
 //! ★0 Tauri dependencies★: all are free functions with `AppHandle` · `State<..>` taken out of the arguments — because standalone calls ·
 //! tests must work without a window (TRD S20 §7 「shell apply service」). It reaches the outside world (frontend notices · OS windows · daemon round trips ·
-//! subscription tables) only through the 5 ports of `ports.rs` — and the paths that bring a window forward ([`open_settings`] and the unique-slot writes of `show.rs`) through the window state port (`window_ctl::WindowControl`), the latter also through `library_view::ViewStateEvents`; both are called outside the lock. The `#[tauri::command]` wrapper is `commands/layout.rs`.
+//! subscription tables) only through the 5 ports of `ports.rs` — and the paths that bring a window forward ([`open_settings`] and the writes of `show.rs` that bring a slot forward) through the window state port (`window_ctl::WindowControl`), the latter also through `library_view::ViewStateEvents`; both are called outside the lock. The `#[tauri::command]` wrapper is `commands/layout.rs`.
 //!
 //! ## ★Lock discipline★
 //! Write functions take the ViewManager lock **briefly to mutate + copy the needed data (snapshots · tab lists)** and notify **after
@@ -70,8 +70,9 @@ pub use queries::{
 };
 pub use settings_screen::{open_settings, OpenSettingsError, SettingsOpened};
 pub use show::{
-    focus_last, open_agent_presets, open_reference_graph, open_unique, reveal_in_library,
-    OpenGraphError, ShowSlotError, SlotShown, NO_EMPTY_SLOT_REASON,
+    focus_last, open_agent_presets, open_unique, reveal_in_library, show_in_graph_slot,
+    show_reference_graph, GraphAsker, OpenGraphError, ShowSlotError, SlotShown,
+    NO_EMPTY_SLOT_REASON,
 };
 pub use slot_move::{move_slot_to_window, move_slot_to_window_at, SlotMove};
 pub use slots::{

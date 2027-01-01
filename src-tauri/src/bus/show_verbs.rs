@@ -3,6 +3,7 @@ use std::sync::Arc;
 use engram_dashboard_command::{CommandError, CommandFuture, CommandHandler, ErrorCode};
 
 use super::args::{agent_arg, optional_text, text, uuid_arg_from, LAYOUT_IDS};
+use super::handlers::without_nulls;
 use super::layout_rows::layout_of;
 use super::library_verbs::{library_number, library_state_row, view_error};
 use super::pick::{Assignee, Choice, SlotPick};
@@ -11,14 +12,16 @@ use super::slot_verbs::{slot_content, SlotContentWrite};
 use super::{
     AgentPresetsOpenArgs, AgentPresetsOpenOk, AgentPresetsShowBlockedArgs,
     AgentPresetsShowBlockedOk, BlockedOutcome, FocusKind, LibraryViewOpenArgs, LibraryViewOpenOk,
-    LibraryViewRevealArgs, LibraryViewRevealOk, ShellPorts, SlotContentKind, SlotFocusLastArgs,
-    SlotFocusLastOk, SlotOpenUniqueArgs, SlotOpenUniqueOk,
+    LibraryViewRevealArgs, LibraryViewRevealOk, PresetsShown, ShellPorts, SlotContentKind,
+    SlotFocusLastArgs, SlotFocusLastOk, SlotOpenUniqueArgs, SlotOpenUniqueOk,
 };
+use crate::agent_presets_window;
 use crate::launch_block::{BlockedShown, ShowBlockedRefusal, ShowRefusal};
 use crate::layout::apply::{self, ShowSlotError, SlotShown, TargetError};
 use crate::layout::find_focus::Wanted;
 use crate::layout::library_view;
 use crate::layout::{LayoutState, SlotContent};
+use crate::light_window::{Asker, LightShown};
 
 /// The handler of `agentPresets.showBlocked` — async (daemon reads), so not [`blocking_handler`]; the body runs inside the
 /// future, as in [`SpawnInto`].
@@ -39,7 +42,7 @@ impl CommandHandler for ShowBlocked {
 }
 
 // ADR-0302 decision 5: an LLM's show request never takes the foreground (`focus` false); no anchor — the bus has no row rectangle,
-//   so the window opens at its default place.
+//   so the window opens over the middle of main.
 async fn verb_show_blocked(
     ports: &ShellPorts,
     args: AgentPresetsShowBlockedArgs,
@@ -47,7 +50,7 @@ async fn verb_show_blocked(
     let agent = agent_arg("agent", &args.agent)?;
     let shown = ports
         .launch_blocks
-        .show(&agent.to_string(), None, false)
+        .show(&agent.to_string(), &Asker::default())
         .await
         .map_err(show_blocked_error)?;
     Ok(AgentPresetsShowBlockedOk {
@@ -58,6 +61,63 @@ async fn verb_show_blocked(
             BlockedShown::NoWindow => BlockedOutcome::NoWindow,
         },
         reasons: serde_json::Value::Array(shown.reasons),
+    })
+}
+
+/// The handler of `agentPresets.open`: without an area the agent's preset window — async, as [`ShowBlocked`] — else `in_area`
+/// ([`verb_agent_presets_open`]).
+// ADR-0591
+pub(super) struct OpenPresets {
+    pub(super) ports: Arc<ShellPorts>,
+    pub(super) in_area: Arc<dyn CommandHandler>,
+}
+
+impl CommandHandler for OpenPresets {
+    fn call(&self, args: serde_json::Value) -> CommandFuture {
+        let ports = Arc::clone(&self.ports);
+        let in_area = Arc::clone(&self.in_area);
+        Box::pin(async move {
+            let asked: AgentPresetsOpenArgs = serde_json::from_value(args.clone())
+                .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+            // Any of them, so that half an area (`window` alone) is refused there and opens no window.
+            let area = [
+                &asked.view_id,
+                &asked.slot_id,
+                &asked.slot_of,
+                &asked.at,
+                &asked.window,
+            ];
+            if area.iter().any(|field| field.is_some()) {
+                return in_area.call(args).await;
+            }
+            let ok = verb_open_presets_window(&ports, &asked.agent).await?;
+            serde_json::to_value(ok)
+                .map(without_nulls)
+                .map_err(|e| CommandError::internal(e.to_string()))
+        })
+    }
+}
+
+// ADR-0302 decision 5: no foreground for an LLM; no anchor, so the window opens over the middle of main.
+async fn verb_open_presets_window(
+    ports: &ShellPorts,
+    agent: &str,
+) -> Result<AgentPresetsOpenOk, CommandError> {
+    let agent = agent_arg("agent", text("agent", agent)?)?;
+    let show =
+        agent_presets_window::show(&ports.light_windows, &ports.state, agent, &Asker::default())
+            .await?;
+    Ok(AgentPresetsOpenOk {
+        shown: match show.shown {
+            LightShown::Opened => PresetsShown::Opened,
+            LightShown::Reused => PresetsShown::Reused,
+        },
+        window: show.window,
+        window_id: None,
+        view_id: None,
+        slot_id: None,
+        pending: None,
+        layout: None,
     })
 }
 
@@ -322,6 +382,7 @@ pub(super) fn verb_library_reveal(
     })
 }
 
+/// `agentPresets.open` with an area.
 pub(super) fn verb_agent_presets_open(
     ports: &ShellPorts,
     args: AgentPresetsOpenArgs,
@@ -348,11 +409,12 @@ pub(super) fn verb_agent_presets_open(
     )
     .map_err(|e| show_error(&ports.state, e, pick.as_ref().map(|p| &p.said)))?;
     Ok(AgentPresetsOpenOk {
+        shown: PresetsShown::Opened,
         window: shown.window.window,
-        window_id: shown.window.window_id,
-        view_id: shown.view.to_string(),
-        slot_id: shown.slot.to_string(),
-        pending: shown.pending,
-        layout: layout_of(shown.rows),
+        window_id: Some(shown.window.window_id),
+        view_id: Some(shown.view.to_string()),
+        slot_id: Some(shown.slot.to_string()),
+        pending: Some(shown.pending),
+        layout: Some(layout_of(shown.rows)),
     })
 }

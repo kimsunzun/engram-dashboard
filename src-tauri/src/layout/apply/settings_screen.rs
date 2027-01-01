@@ -5,15 +5,13 @@ use engram_dashboard_base::sync;
 use uuid::Uuid;
 
 use super::notices::{notify, tabs_payload};
-use super::ports::{LabelSource, LayoutEvents, SubscriptionSync, WindowHost, WindowTabsPayload};
-use super::windows::{
-    new_window_label, settle_new_window, withdraw_new_window, FirstZoom, NewWindow,
-};
+use super::ports::{LabelSource, LayoutEvents, SubscriptionSync, WindowHost};
+use super::windows::{open_window_with, FirstOpen, FirstZoom, NewWindow, Opened, Written};
 use crate::layout::manager::{ViewId, ViewManager, WindowBounds, WindowLabel, MAIN_WINDOW_LABEL};
 use crate::layout::rows::{self, LayoutRow};
 use crate::layout::target;
 use crate::layout::tree;
-use crate::layout::types::{SettingsTabId, SlotContent, ViewSnapshot};
+use crate::layout::types::{SettingsTabId, SlotContent};
 use crate::layout::window_ctl::{WindowAction, WindowControl};
 use crate::layout::LayoutState;
 
@@ -57,7 +55,7 @@ pub enum OpenSettingsError {
 ///   settings slot (`None` = [`SettingsTabId::DEFAULT`]); a host that opens no window gets that tab in main instead.
 /// - Two calls at once: the second waits for the first's window and shows that. If another command made a settings slot while
 ///   this one was building its window, the insert lock finds it: that slot is shown and the new window goes back
-///   (`withdraw_new_window`).
+///   ([`open_window_with`]).
 /// - `from` = the window that asked (`None` = main; the caller takes it from the webview that called, never from the page's
 ///   arguments): a new settings window opens over it ([`WindowHost::place_over`]). A reused one comes forward where it is; only a
 ///   settings window whose place is on no monitor any more is placed as a new one ([`place_if_stranded`]).
@@ -95,8 +93,8 @@ pub fn open_settings(
     };
     if let Some(shown) = in_a_window {
         notify(events, shown.layout, shown.tabs);
-        place_if_stranded(state, host, control, over, &shown.opened.window.window);
-        return bring_settings_forward(control, shown.opened);
+        place_if_stranded(state, host, control, over, &shown.answer.window.window);
+        return bring_settings_forward(control, shown.answer);
     }
     open_settings_popout(state, subs, events, host, labels, control, over, tab)
 }
@@ -143,11 +141,10 @@ fn place_if_stranded(
     host.record_placement(label);
 }
 
-// A settings slot shown under the lock and the notices to send once it is released.
-struct ShownSettings {
-    opened: SettingsOpened,
-    layout: Option<ViewSnapshot>,
-    tabs: Option<WindowTabsPayload>,
+impl From<String> for OpenSettingsError {
+    fn from(why: String) -> Self {
+        OpenSettingsError::NotApplied(why)
+    }
 }
 
 fn settings_not_applied(e: impl Display) -> OpenSettingsError {
@@ -188,7 +185,7 @@ fn show_settings(
     subs: &dyn SubscriptionSync,
     (label, view, slot): (WindowLabel, ViewId, Uuid),
     tab: Option<SettingsTabId>,
-) -> Result<ShownSettings, OpenSettingsError> {
+) -> Result<Written<SettingsOpened>, OpenSettingsError> {
     let not_applied = settings_not_applied;
     if let Some(tab) = tab {
         let content = SlotContent::Settings {
@@ -207,8 +204,8 @@ fn show_settings(
     subs.resync(mgr);
     let window = NewWindow::in_model(mgr, &label)
         .ok_or_else(|| OpenSettingsError::NotApplied(format!("window not found: {label}")))?;
-    Ok(ShownSettings {
-        opened: SettingsOpened {
+    Ok(Written {
+        answer: SettingsOpened {
             window,
             view,
             slot,
@@ -228,7 +225,7 @@ fn fill_settings(
     label: &str,
     view: ViewId,
     tab: Option<SettingsTabId>,
-) -> Result<ShownSettings, OpenSettingsError> {
+) -> Result<Written<SettingsOpened>, OpenSettingsError> {
     let not_applied = settings_not_applied;
     let slot = tree::first_slot_id(&mgr.snapshot(view).map_err(not_applied)?.layout);
     let content = SlotContent::Settings {
@@ -239,8 +236,8 @@ fn fill_settings(
     subs.resync(mgr);
     let window = NewWindow::in_model(mgr, label)
         .ok_or_else(|| OpenSettingsError::NotApplied(format!("window not found: {label}")))?;
-    Ok(ShownSettings {
-        opened: SettingsOpened {
+    Ok(Written {
+        answer: SettingsOpened {
             window,
             view,
             slot,
@@ -269,8 +266,7 @@ fn bring_settings_forward(
     }
 }
 
-// The new pop-out path of [`open_settings`] — the same order as `create_window` (open the OS window, then insert under the lock;
-// a refused insert gives the window back).
+// The new pop-out path of [`open_settings`].
 #[allow(clippy::too_many_arguments)]
 fn open_settings_popout(
     state: &LayoutState,
@@ -295,40 +291,30 @@ fn open_settings_popout(
     };
     if let Some(shown) = shown_meanwhile {
         notify(events, shown.layout, shown.tabs);
-        return bring_settings_forward(control, shown.opened);
+        return bring_settings_forward(control, shown.answer);
     }
-    let (label, claim) = new_window_label(host, labels).map_err(OpenSettingsError::NotApplied)?;
     // ADR-0587: the size does not grow with the default zoom; where the page's minimum does not fit it, the first report of that widens the window (`crate::pc::chrome`).
-    let opened = match host.place_over(Some(over), normal, size) {
-        Some(at) => host.open_at(&label, &at, true, zoom.level),
-        None => host.open(&label, zoom.level),
+    let open = FirstOpen {
+        place: || host.place_over(Some(over), normal, size),
+        activate: true,
+        zoom,
     };
-    opened.map_err(OpenSettingsError::NotApplied)?;
-    let inserted = settings_lock(state).and_then(|mut mgr| {
-        if let Some(place) = settings_slot(&mgr) {
-            return show_settings(&mut mgr, subs, place, tab).map(|shown| (shown, None));
-        }
-        let view = mgr.create_window(&label).map_err(settings_not_applied)?;
-        let rezoom = zoom.enter(&mut mgr, &label);
-        fill_settings(&mut mgr, subs, &label, view, tab).map(|shown| (shown, Some(rezoom)))
-    });
-    // `None` = another call's settings slot is shown and the new window is not needed.
-    match inserted {
-        Err(e) => {
-            withdraw_new_window(host, &label, claim.as_ref());
-            tracing::warn!(label = %label, "open_settings: could not put the opened window into the model; reaping it — {e}");
-            Err(e)
-        }
-        Ok((shown, None)) => {
-            withdraw_new_window(host, &label, claim.as_ref());
-            notify(events, shown.layout, shown.tabs);
-            bring_settings_forward(control, shown.opened)
-        }
-        Ok((shown, Some(rezoom))) => {
-            notify(events, shown.layout, shown.tabs);
-            settle_new_window(host, &label, claim.as_ref(), rezoom);
-            tracing::info!(label = %label, "settings slot opened in a new window (open_settings)");
-            Ok(shown.opened)
-        }
+    let opened = open_window_with(
+        state,
+        events,
+        host,
+        labels,
+        "open_settings",
+        open,
+        |mgr| {
+            settings_slot(mgr)
+                .map(|place| show_settings(mgr, subs, place, tab))
+                .transpose()
+        },
+        |mgr, label, view| fill_settings(mgr, subs, label, view, tab),
+    )?;
+    match opened {
+        Opened::New(opened) => Ok(opened),
+        Opened::Elsewhere(opened) => bring_settings_forward(control, opened),
     }
 }

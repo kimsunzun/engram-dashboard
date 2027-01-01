@@ -1372,7 +1372,7 @@ impl Driver {
         peer.reconnect_unless_live(stale);
     }
 
-    /// [`LinkClient::replace_link`]. The layout is not told: tabs do not belong to a daemon.
+    /// [`LinkClient::replace_link`]. The tabs stay: they do not belong to a daemon. What the layout keeps of the old daemon's graph goes with `daemon_replaced`.
     fn replace(&mut self, closes: u64, what: LinkChange, change: Box<dyn FnOnce() + Send>) {
         self.close();
         match what {

@@ -2,8 +2,8 @@
 import type { AgentPresetsCollapse } from "./AgentPresetsCollapse";
 
 /**
- * `agent-presets:collapse` — the agent preset headers, sent to the windows showing an agent preset slot and to every launch-block
- * window (its agent's editor holds the same heads — `commands::library_view`).
+ * `agent-presets:collapse` — the agent preset headers, sent to the windows showing an agent preset slot and to every light window
+ * (one can show an agent's editor, which has the same heads — `commands::library_view`).
  */
 export type AgentPresetsNotice = { 
 /**

@@ -1,0 +1,12 @@
+Merge v0.5.0/feat/light-windows (S102): presets open in a light window, the reference graph in a window that docks
+
+- "Presets…" opens a small window beside the agent's row: thin title row, close button, one per agent; the launch-blocked window uses the same frame (ADR-0591)
+- "Show in reference graph" opens an ordinary window whose row shows only title and × while the graph is alone; its title docks it into other windows, and selection, search and filters come along; a graph that is open anywhere comes forward (ADR-0594)
+- The small windows share one thin title row: icon, title, round ×, in the colour of the tab row (ADR-0599)
+- Closing a preset window waits for edits on their way and stays open when one failed
+- Agents open, list and close these windows (agentPresets.open, window.list, window.close, referenceGraph.show)
+- Window sizes are picked by name: Narrow 420 x 520, Normal 720 x 500, Large 970 x 750
+- UI rule R60: a moment's look = a light window; a main feature kept beside others = a window that docks
+- A phone keeps its slots (T-392). Open: T-391 (one shared tooltip), T-394, T-395, T-401
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>

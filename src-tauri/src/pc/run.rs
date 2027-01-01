@@ -139,6 +139,7 @@ pub(crate) fn run() {
     )));
     // The OS title version last applied per window — must exist before any tab notice arrives (titles arriving while it is absent are passed over unapplied). (TRD S26-window-chrome §4-4)
     builder = builder.manage(crate::pc::chrome::ChromeState::default());
+    builder = builder.manage(crate::agent_place::RowAsks::default());
     // ADR-0443 · ADR-0460: whether the UI exists, its build entry and Close windows — managed before any window; setup hands it the build inputs.
     let ui_host = std::sync::Arc::new(crate::pc::windows::ui_host::UiHost::default());
     let setup_ui_host = ui_host.clone();
@@ -226,10 +227,10 @@ pub(crate) fn run() {
                             app.handle().clone(),
                         ),
                     ),
-                    block_windows: std::sync::Arc::new(
-                        crate::pc::windows::block_window::TauriBlockWindows {
-                            app: app.handle().clone(),
-                        },
+                    light_windows: std::sync::Arc::new(
+                        crate::pc::windows::light_window::TauriLightWindows::new(
+                            app.handle().clone(),
+                        ),
                     ),
                     held_quit: crate::pc::app_exit::held_quit(app.handle()),
                 },
@@ -315,8 +316,12 @@ pub(crate) fn run() {
                             window.app_handle(),
                             crate::pc::windows::ui_windows::AskedBy::Person,
                         );
+                    } else if crate::light_window::is_light_label(label) {
+                        // ADR-0591: Alt+F4 waits for the edits its page sent, as × does.
+                        api.prevent_close();
+                        crate::pc::windows::light_window::request_close(window.app_handle(), label);
                     } else if crate::layout::labels::is_popup_label(label) {
-                        // A popout removes the model first on a close request and puts a tombstone on the label, blocking a confirm that would attach to a closing window. ★Premise: a popout's close request is never reverted★ — cancelling happens only in the main branch above, the frontend has no close-request listener, and the runtime closes the window as soon as this callback returns (tauri-runtime-wry 2.11.3 `on_close_requested` → `on_window_close`). If a listener or close cancel appears, the removed window survives; then change to "closing mark + release if blocked". Check (every `/engram-qa`, repo root): `rg -i "close.?requested" src/` → 0 lines · `rg "prevent[_]close" src-tauri/src/` → 1 line (the main branch above). (TRD S21-slot-docking 5.8th edition §1-2)
+                        // A popout removes the model first on a close request and puts a tombstone on the label, blocking a confirm that would attach to a closing window. ★Premise: a popout's close request is never reverted★ — cancelling happens only in the main and light-window branches above, the frontend has no close-request listener, and the runtime closes the window as soon as this callback returns (tauri-runtime-wry 2.11.3 `on_close_requested` → `on_window_close`). If a listener or close cancel appears, the removed window survives; then change to "closing mark + release if blocked". Check (every `/engram-qa`, repo root): `rg -i "close.?requested" src/` → 0 lines · `rg "prevent[_]close" src-tauri/src/` → 2 lines (the main and light-window branches above). (TRD S21-slot-docking 5.8th edition §1-2)
                         let app = window.app_handle();
                         // If one is missing (extreme init failure), skip — same as the `Destroyed` branch below.
                         if let (Some(state), Some(router), Some(client)) = (
@@ -330,7 +335,7 @@ pub(crate) fn run() {
                         }
                     }
                 }
-                // ★Popup window Destroyed cleanup (lifetime/leak critical)★: runs when a popup is actually destroyed (normal close, program destroy or Close windows). Main is destroyed only by Close windows (its X only hides it, above); it has no model part, so only the lines before the pop-out branch and the three lines after it (launch-block, preset-draft view and spare cleanup) run for it. A forced process kill takes all state with it, so this path is not taken (accepted). ADR-0046 · ADR-0460.
+                // ★Popup window Destroyed cleanup (lifetime/leak critical)★: runs when a popup is actually destroyed (normal close, program destroy or Close windows). Main is destroyed only by Close windows (its X only hides it, above); it has no model part, so only the lines before the pop-out branch and the three lines after it (light window, preset-draft view and spare cleanup) run for it. A forced process kill takes all state with it, so this path is not taken (accepted). ADR-0046 · ADR-0460.
                 tauri::WindowEvent::Destroyed => {
                     let label = window.label().to_string();
                     crate::pc::windows::ui_windows::note_shown(window.app_handle(), &label, false);
@@ -363,8 +368,8 @@ pub(crate) fn run() {
                             });
                         }
                     }
-                    // A gone block window leaves its agent's ledger entry, so the next show opens a new one (`crate::launch_block`).
-                    crate::pc::windows::block_window::on_window_destroyed(
+                    // A gone light window leaves its ledger entry, so the next show opens a new one (`crate::light_window`).
+                    crate::pc::windows::light_window::on_window_destroyed(
                         window.app_handle(),
                         &label,
                     );
@@ -434,10 +439,20 @@ pub(crate) fn run() {
             crate::pc::commands::local_os::os_pick_folder,
             crate::pc::commands::local_os::os_open_path,
             crate::pc::commands::local_os::os_reveal,
-            // The launch-block window: the human show request (the same service as the bus `agentPresets.showBlocked`), its page's read and close.
+            // The launch-block window: the human show request (the same service as the bus `agentPresets.showBlocked`), its page's read.
             crate::pc::commands::launch_block::show_launch_blocked,
             crate::pc::commands::launch_block::launch_blocked_view,
-            crate::pc::commands::launch_block::close_launch_blocked,
+            // The preset window: the agent tree's "Presets…" (the same function as the bus `agentPresets.open` without an area).
+            crate::pc::commands::agent_presets::show_agent_presets,
+            // The reference graph: a request to one viewer.
+            crate::pc::commands::reference_graph::reference_graph_show,
+            // An agent's "Go to location", and a tab window's answer about its tree.
+            crate::pc::commands::agent_place::show_agent_place,
+            crate::pc::commands::agent_place::agent_row_shown,
+            // Every light window's page: what it is, and its close (ADR-0591).
+            crate::pc::commands::light_window::light_window_view,
+            crate::pc::commands::light_window::close_light_window,
+            crate::pc::commands::light_window::settle_light_window_close,
             // The quit held for unwritten drafts — its read and its [Cancel] (it goes on by itself once answered; no invoke quits).
             crate::pc::commands::quit_drafts::draft_quit_held,
             crate::pc::commands::quit_drafts::draft_quit_cancel,
@@ -528,10 +543,10 @@ mod tests {
         }
     }
 
-    /// A destroyed block window leaves its agent's ledger entry — the `Destroyed` arm hands every label to the launch-block cleanup
+    /// A destroyed light window leaves its ledger entry — the `Destroyed` arm hands every label to the light windows' cleanup
     /// (which ignores other labels), outside the pop-out condition. Read from this file's production part.
     #[test]
-    fn the_destroyed_arm_hands_every_label_to_the_block_window_cleanup() {
+    fn the_destroyed_arm_hands_every_label_to_the_light_window_cleanup() {
         // A Windows checkout can have CRLF line ends, and the search below spans a line break.
         let source = include_str!("run.rs").replace("\r\n", "\n");
         let production = &source[..source.find("#[cfg(test)]").expect("the test module")];
@@ -544,8 +559,8 @@ mod tests {
                     .find("tauri::WindowEvent::Moved")
                     .expect("the next arm")];
         let cleanup = arm
-            .find("crate::pc::windows::block_window::on_window_destroyed(")
-            .expect("the block window cleanup is called");
+            .find("crate::pc::windows::light_window::on_window_destroyed(")
+            .expect("the light window cleanup is called");
         let popup_gate = arm
             .find("if crate::layout::labels::is_popup_label(")
             .expect("the pop-out gate");
@@ -635,7 +650,7 @@ mod tests {
                 );
             }
         }
-        assert!(!allowed("read_text", "launch-blocked-1", &Origin::Local));
+        assert!(!allowed("read_text", "light-1", &Origin::Local));
         // A capability without `platforms` holds on a phone too, whose build this test does not see.
         let file: serde_json::Value =
             serde_json::from_str(include_str!("../../capabilities/clipboard.json")).expect("json");

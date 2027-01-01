@@ -5,7 +5,9 @@ import type { Insets } from '../../../../src-tauri/bindings/Insets'
 import { DOCK_CONSTANTS } from '../../../../src-tauri/bindings/DockConstants'
 import type { PointCss } from '../../../../src-tauri/bindings/PointCss'
 import type { SizeCss } from '../../../../src-tauri/bindings/SizeCss'
+import { COMPACT_ROW_H } from '../../window/compactTitle'
 import { tabStripLayout } from '../tabStrip/layout'
+import { TITLE_ROW_H } from '../titleRow/metrics'
 
 const { MAXIMIZED_INSET_DIP } = DOCK_CONSTANTS
 
@@ -21,7 +23,7 @@ export interface SourceWindow {
   /** Work area of that window's monitor (`screen.availWidth` · `availHeight` — the limit of the outer size). */
   work: SizeCss
   /**
-   * Chrome of the new window = viewport − tab canvas — the source's own, since the title row is as high maximized as it is in normal state.
+   * Chrome of the new window = viewport − tab canvas — the source's own, since the title row is as high maximized as it is in normal state. A tab whose new window gets the compact row (ADR-0599) finds 8 px less chrome there than counted here.
    */
   chrome: SizeCss
   /** A single-tab popout — that window is moved without a new window (Q34). */
@@ -65,7 +67,7 @@ export function dragSizes(s: SourceWindow): DragSizes {
 
 /** Input of `dragGrab` — coordinates are source viewport CSS px. */
 export interface GrabInput {
-  /** Pressed point — the new window's tab bar stands at the same height as the source's. */
+  /** Pressed point — the new window's tab bar stands at the same height as the source's, unless `toCompact`. */
   pressed: PointCss
   /** Horizontal range of the dragged head at press time. */
   head: { x0: number; x1: number }
@@ -77,18 +79,24 @@ export interface GrabInput {
   headRoom: number | null
   single: boolean
   maximized: boolean
+  /** The dragged head is the window's title, as wide as its text (`TabBar` `compact`). Default `false`. */
+  // ADR-0594
+  compact?: boolean
+  /** Dragged out of a full row into a window whose row is compact, which is lower: the point keeps its share of the height. Default `false`. */
+  // ADR-0599
+  toCompact?: boolean
 }
 
 /**
- * The point where the cursor will be in the new window viewport (`DropTo.new_window.grab` · Chrome `GetTabOffsetForDetachedWindow`) = (tab bar left + r × W1, pressed y) — r = the width ratio of the pressed point inside the head, W1 = the single-tab head width in the new window's tab bar. A non-maximized single-tab popout is the pressed point as is (already the first tab, W1 = current head width — the shell `Reuse` moves the window by the drag amount · Q34).
+ * The point where the cursor will be in the new window viewport (`DropTo.new_window.grab` · Chrome `GetTabOffsetForDetachedWindow`) = (tab bar left + r × W1, pressed y; into a lower row `toCompact` scales that y) — r = the width ratio of the pressed point inside the head, W1 = the single-tab head width in the new window's tab bar (a title is as wide there as here). A non-maximized single-tab popout is the pressed point as is (already the first tab, W1 = current head width — the shell `Reuse` moves the window by the drag amount · Q34).
  */
-// The new window's tab bar left · vertical position is taken as the source tab bar's — the new window is a popout, so with main as source that chrome may differ ([untested]; if off the new window comes up shifted from the cursor by that amount).
+// The new window's tab bar left is taken as the source tab bar's (a compact row's stands 7 px further left, and its title may be narrower than W1), and so is its vertical position unless `toCompact` — the new window is a popout, so with main as source that chrome may differ ([untested]; if off the new window comes up shifted from the cursor by that amount).
 export function dragGrab(g: GrabInput): PointCss {
   if (g.single && !g.maximized) return { x: g.pressed.x, y: g.pressed.y }
   const width = g.head.x1 - g.head.x0
   const r = width > 0 ? (g.pressed.x - g.head.x0) / width : 0
-  const w1 = tabStripLayout(g.headRoom, 1, 0).widths[0]
-  return { x: g.stripLeft + r * w1, y: g.pressed.y }
+  const w1 = g.compact ? width : tabStripLayout(g.headRoom, 1, 0).widths[0]
+  return { x: g.stripLeft + r * w1, y: g.toCompact ? (g.pressed.y * COMPACT_ROW_H) / TITLE_ROW_H : g.pressed.y }
 }
 
 /** Shell `f64::max` — returns the non-NaN side (`Math.max` gives NaN). */
