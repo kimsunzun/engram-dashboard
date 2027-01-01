@@ -20,7 +20,7 @@ import { t } from '../i18n'
 import { AREA } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
 import { receiveLaunchNotices, receiveLaunchRefusal } from '../lib/launchFeedback'
-import { badArgument, isUuid, quoteArg, requireText } from './args'
+import { badArgument, isUuid, pageId, quoteArg, requireText } from './args'
 import { closedIfNotFound, isAlreadyClosed, tabCloseRefusal } from './closeRefusal'
 import { matchDeclaredSpelling, optionalModeArg } from './enumArg'
 import { CommandFailure, register, type CommandArgs, type CommandArgSchema, type RunContext } from './registry'
@@ -125,8 +125,10 @@ register({
   quietKeyFailures: isAlreadyClosed,
   // ADR-0512: a person's close resolves the tab before the prompt and closes that tab after it, whichever is active by then.
   leaves: async args => {
-    const view = args?.view
-    if (typeof view === 'string') return { slots: tabSlotIds(view), args: { ...args, view } }
+    if (typeof args?.view === 'string') {
+      const view = pageId(args.view)
+      return { slots: tabSlotIds(view), args: { ...args, view } }
+    }
     const window = resolveWindow('tab.close', args)
     const tabs = await listTabsOf('tab.close', window).catch(e => {
       // This pop-out went with the tab a press before closed.
@@ -346,7 +348,7 @@ register({
     if (args?.if_empty === true) return null
     const target = resolveWindow('window.close', args)
     const { windows } = useViewStore.getState()
-    const label = windows[target] !== undefined ? target : Object.keys(windows).find(l => windows[l].windowId === target)
+    const label = windows[target] !== undefined ? target : Object.keys(windows).find(l => pageId(windows[l].windowId) === pageId(target))
     if (label === undefined || label === MAIN_WINDOW_LABEL) return null
     const win = windows[label]
     return { slots: win.tabs.flatMap(tab => tabSlotIds(tab.id)), args: { ...args, window: win.windowId } }
@@ -414,22 +416,21 @@ register({
   // ADR-0512: a person's switch of a settings slot to anything that does not show the same panel removes that panel — the settings tab
   //   list's choice; choosing the shown tab again removes nothing.
   leaves: args => {
-    const viewId = args?.viewId
-    const slotId = args?.slotId
-    if (typeof viewId !== 'string' || typeof slotId !== 'string') return null
-    const layout = useViewStore.getState().layouts[viewId]?.layout
+    if (typeof args?.viewId !== 'string' || typeof args.slotId !== 'string') return null
+    const slotId = pageId(args.slotId)
+    const layout = useViewStore.getState().layouts[pageId(args.viewId)]?.layout
     const current = layout === undefined ? null : findSlotContent(layout, slotId)
     if (current?.type !== 'settings') return null
-    const next = args?.content as { type?: unknown; tab?: unknown } | undefined
+    const next = args.content as { type?: unknown; tab?: unknown } | undefined
     const same = next?.type === 'settings' && typeof next.tab === 'string' && shownSettingsTab(next.tab)?.id === shownSettingsTab(current.tab)?.id
     return same ? null : { slots: [slotId], args: { ...args } }
   },
   run: args => {
-    const viewId = args?.viewId
-    const slotId = args?.slotId
     const raw = args?.content
-    if (typeof viewId !== 'string') throw badArgument('[layout.setSlotContent] viewId required')
-    if (typeof slotId !== 'string') throw badArgument('[layout.setSlotContent] slotId required')
+    if (typeof args?.viewId !== 'string') throw badArgument('[layout.setSlotContent] viewId required')
+    if (typeof args.slotId !== 'string') throw badArgument('[layout.setSlotContent] slotId required')
+    const viewId = pageId(args.viewId)
+    const slotId = pageId(args.slotId)
     // The tag folds to the spelling declared in `SLOT_CONTENT_TYPES`, whatever letter case the caller used (ADR-0060/0063) — the CLI and this surface must agree.
     const type = matchDeclaredSpelling((raw as { type?: unknown } | undefined)?.type, SLOT_CONTENT_TYPES)
     if (!type) {

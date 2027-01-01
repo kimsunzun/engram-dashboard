@@ -244,26 +244,36 @@ function GraphView({ slotId }: { slotId: string }) {
   /** The nodes the view is a fit of; null when it is none, or the user has panned or zoomed since. */
   const fittedIds = (): ReadonlySet<string> | null => (untouched() ? fitRef.current : null)
 
+  /**
+   * Fits `ids` of what `state` draws and says in `ViewState.fitted` whether that was the whole graph. ★Every new fit goes through here★, after the
+   * actions that lead to `state`; `fitIds` alone only does the last one again, in another size or over other columns.
+   */
+  const fitIn = (state: ViewState, ids: Iterable<string>, animate: boolean) => {
+    const g = graphRef.current
+    if (g === null) return
+    const fit = new Set(ids)
+    fitIds(fit, animate)
+    dispatch({ type: 'fitted', value: fit.size === visibleIds(g, state).size })
+  }
+
   const fitVisible = (state: ViewState, animate: boolean) => {
     const g = graphRef.current
-    if (g !== null) fitIds(visibleIds(g, state), animate)
+    if (g !== null) fitIn(state, visibleIds(g, state), animate)
   }
 
   /** A fit with nothing more specific: the search matches while a search has any, else everything visible. */
   const fitDefault = (state: ViewState, animate: boolean) => {
     const g = graphRef.current
-    if (g !== null) fitIds(fitTargetIds(g, state.query, visibleIds(g, state)), animate)
+    if (g !== null) fitIn(state, fitTargetIds(g, state.query, visibleIds(g, state)), animate)
   }
 
   /** The first fit of a view this viewer did not make itself. Its focus may name a node that has gone since: then the whole graph is fitted. */
   const fitFirst = (state: ViewState) => {
     const g = graphRef.current
     if (g === null) return
-    fitDefault(state, false)
     const pruned = pruneHidden(g, state)
-    if (state.focus === null || pruned.focus !== null) return
-    dispatch({ type: 'prune', selected: pruned.selected, focus: null })
-    dispatch({ type: 'fitted', value: true })
+    if (pruned !== state) dispatch({ type: 'prune', selected: pruned.selected, focus: pruned.focus })
+    fitDefault(pruned, false)
   }
 
   /** Routes move with the nodes, so every edge stays on its handles and lands on its new route with them. */
@@ -342,28 +352,31 @@ function GraphView({ slotId }: { slotId: string }) {
     const newPositions = newLayout.positions
     const focus = state.focus === null ? null : survivor(state.focus, prev, next, oldPositions)
     const selected = state.selected !== null && next.nodes.has(state.selected) ? state.selected : null
+    const after = { ...state, focus, selected }
+    const matches = matchingIds(prev, state.query)
+    const fit = fittedIds()
+    const framesMatches = state.query.trim() !== '' && fit !== null && [...fit].every(id => matches.has(id))
     const move = planViewport({
       focus,
       query: state.query,
-      // A view nobody has seen yet is none to keep, nor is one of a focus that went: then no node of the graph before is left (`survivor`).
-      fitted: state.fitted || pendingFitRef.current || (state.focus !== null && focus === null),
+      // None to keep either: a view nobody has seen yet, one of a focus that went (then no node of the graph before is left, `survivor`), and one of
+      //   search matches, when they are gone.
+      fitted: state.fitted || pendingFitRef.current || (state.focus !== null && focus === null) || framesMatches,
       selected: state.selected,
       oldGraph: prev,
       newGraph: next,
       oldPositions,
       newPositions,
       oldVisible: visibleIds(prev, state),
-      newVisible: visibleIds(next, { ...state, focus, selected }),
+      newVisible: visibleIds(next, after),
       viewport,
       size: drawnSize(),
     })
     dispatch({ type: 'graphChanged', selected, focus })
-    // `graphChanged` leaves `fitted` as it was, which is false for the two other reasons of the plan above.
-    if (move?.kind === 'fit' && focus === null && state.query.trim() === '') dispatch({ type: 'fitted', value: true })
     graphRef.current = next
     setGraph(next)
     placeNodes(newLayout)
-    if (move?.kind === 'fit') fitIds(move.ids, true)
+    if (move?.kind === 'fit') fitIn(after, move.ids, true)
     else if (move?.kind === 'viewport') goToViewport(move.viewport)
   }
 
@@ -618,7 +631,7 @@ function GraphView({ slotId }: { slotId: string }) {
     if (g === null || query.trim() === '') return
     const shown = visibleIds(g, next)
     const ids = [...matchingIds(g, query)].filter(id => shown.has(id))
-    if (ids.length > 0) fitIds(ids, true)
+    if (ids.length > 0) fitIn(next, ids, true)
   }
 
   const onFocus = (id: string) => {
@@ -628,14 +641,10 @@ function GraphView({ slotId }: { slotId: string }) {
 
   const onExitFocus = () => {
     dispatch({ type: 'exitFocus' })
-    dispatch({ type: 'fitted', value: true })
     fitVisible({ ...viewRef.current, focus: null }, true)
   }
 
-  const onFit = () => {
-    dispatch({ type: 'fitted', value: true })
-    fitVisible(viewRef.current, true)
-  }
+  const onFit = () => fitVisible(viewRef.current, true)
 
   /**
    * A `referenceGraph.show` request (`planShow`: reveal the target, then search · select or focus · fit, the viewport move
@@ -661,7 +670,7 @@ function GraphView({ slotId }: { slotId: string }) {
     heldShowRef.current = null
     views.applied(show.id)
     for (const action of plan.actions) dispatch(action)
-    if (plan.move?.kind === 'fit') fitIds(plan.move.ids, true)
+    if (plan.move?.kind === 'fit') fitIn(plan.next, plan.move.ids, true)
     else if (plan.move?.kind === 'viewport') goToViewport(plan.move.viewport)
     // What the request revealed belongs to a fit that is still due.
     else if (pendingFitRef.current) fitDefault(plan.next, false)

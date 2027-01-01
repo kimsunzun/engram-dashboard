@@ -14,7 +14,7 @@ import { AREA } from '../keymap/areas'
 import { isMacPlatform } from '../keymap/platform'
 import { registerDefaultKeybindings, type DefaultRowInput } from '../keymap/rows'
 import { AGENT_ROW_COMMAND } from './agentLinks'
-import { isUuid, quoteArg } from './args'
+import { isUuid, pageId, quoteArg } from './args'
 import { CommandFailure, register, type KeyContext } from './registry'
 
 /** Selects the row it was found for and scrolls to it, moving the keyboard focus to it when `focus`. */
@@ -74,7 +74,7 @@ register({
         `[${AGENT_ROW_COMMAND}] agent takes the agent id (a UUID) in an in-window call — a name resolves only over the daemon bus; got ${quoteArg(args?.agent)}`,
       )
     }
-    const select = findAgentRow(agent)
+    const select = findAgentRow(pageId(agent))
     // ADR-0302: only a person's call moves the keyboard focus — an LLM's never takes it from what the person is typing in.
     select?.(context?.human === true)
     return { selected: select !== null }
@@ -129,7 +129,7 @@ register({
         `[${AGENT_TREE_COMMANDS.rename}] a person is naming an agent in the tree; call again once that is done, or rename with agent.rename {target, name}`,
       )
     }
-    return [...trees].some(tree => tree.current.rename(agent, byPerson))
+    return [...trees].some(tree => tree.current.rename(agent === undefined ? undefined : pageId(agent), byPerson))
   },
 })
 

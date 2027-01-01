@@ -454,6 +454,18 @@ describe('layout.setSlotContent variant shape validation', () => {
     expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's3', { type: 'usage' })
   })
 
+  it('usage variant — ids in capitals are the same slot: missing show fields are filled from it', () => {
+    const [view, slot] = ['0f8fad5b-d9cb-469f-a165-70867728950e', '7c9e6679-7425-40de-944b-e07fc1f90ae7']
+    const layout: LayoutNode = { type: 'slot', id: slot, content: { type: 'usage', show_claude: false, show_codex: false } }
+    useViewStore.setState({ layouts: { [view]: { layout } as never } })
+    try {
+      run('layout.setSlotContent', { viewId: view.toUpperCase(), slotId: slot.toUpperCase(), content: { type: 'usage', show_codex: true } })
+      expect(setSlotContentSpy.mock.calls).toEqual([[view, slot, { type: 'usage', show_claude: false, show_codex: true }]])
+    } finally {
+      useViewStore.setState({ layouts: {} })
+    }
+  })
+
   // Must give the same result as the bus `layout.setSlotContent` (merge inside the shell lock) — so the two LLM paths do not diverge (TRD §3 #20).
   it('usage variant — missing show fields of a slot that is already usage are filled with the current value · given fields as is', () => {
     const layout: LayoutNode = {
@@ -976,6 +988,27 @@ describe('the in-page leave seam (person)', () => {
       ['main', 'close', false, 'user'],
       [POPUP_ID, 'close', true, 'user'],
     ])
+  })
+
+  it.each([
+    ['tab.close', (view: string) => ({ view })],
+    ['layout.setSlotContent', (view: string, slot: string) => ({ viewId: view, slotId: slot, content: { type: 'empty' } })],
+    ['window.close', () => ({ window: POPUP_ID.toUpperCase() })],
+  ])('%s with ids in capitals asks about the same slots', async (id, args) => {
+    const [view, slot] = ['0f8fad5b-d9cb-469f-a165-70867728950e', '7c9e6679-7425-40de-944b-e07fc1f90ae7']
+    useViewStore.setState({
+      windows: { [POPUP]: { windowId: POPUP_ID, number: 2, tabs: tabsOf([view]), active: view, version: 1 } },
+      layouts: { [view]: cached(slot, { type: 'settings', tab: 'pc_connection' }) },
+    })
+    const unregisterPanel = registerPanel(slot, dirty)
+    try {
+      const result = runAsHuman(id, args(view.toUpperCase(), slot.toUpperCase())) as Promise<unknown>
+      await vi.waitFor(() => expect(askedLeave()?.entries.map(entry => entry.slotId)).toEqual([slot]))
+      askedLeave()!.settle(false)
+      await expect(result).resolves.toBeUndefined()
+    } finally {
+      unregisterPanel()
+    }
   })
 
   it('layout.setSlotContent: a settings slot switched to another panel asks; the same shown panel again does not; an agent never asks', async () => {

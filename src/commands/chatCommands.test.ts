@@ -46,6 +46,13 @@ describe('chat.toolGroup.setExpanded', () => {
     expect(bySlot().s1.open).toEqual({ 'tool:call_1': true, 'item:7': false }) // A collapse is also recorded as the chosen value.
   })
 
+  it('a slot id in capitals is the same slot', () => {
+    const id = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    useToolGroupStore.getState().bind(id, 'a1')
+    run(ID, { slotId: id.toUpperCase(), groupKey: 'tool:call_1', expanded: true })
+    expect(bySlot()[id].open).toEqual({ 'tool:call_1': true })
+  })
+
   it('a bag mixed with extra fields (viewId etc.) passes as is', () => {
     run(ID, { viewId: 'v1', slotId: 's1', groupKey: 'tool:call_1', expanded: true })
     expect(bySlot().s1.open).toEqual({ 'tool:call_1': true })

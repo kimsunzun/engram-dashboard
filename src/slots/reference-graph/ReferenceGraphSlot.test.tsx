@@ -10,7 +10,7 @@ import '../../commands/referenceGraphCommands'
 import '../../keymap/coreBindings'
 import { setLanguage, t } from '../../i18n'
 import { giveLabelsABox } from './testing/edgeLabelBox'
-import { node, sampleReply } from './testing/graphFixtures'
+import { edge, node, sampleReply } from './testing/graphFixtures'
 
 // ── Fake agentClient: the slot's only way to the daemon ──
 const fake = vi.hoisted(() => {
@@ -86,6 +86,13 @@ vi.mock('./showChannel', async importOriginal => ({
   ...(await importOriginal<typeof import('./showChannel')>()),
   graphShowChannel: channel,
 }))
+
+/** The view state after the last action, `fitted` with it: nothing on the page shows it. */
+const state = vi.hoisted(() => ({ last: null as { fitted: boolean } | null }))
+vi.mock('./viewState', async importOriginal => {
+  const real = await importOriginal<typeof import('./viewState')>()
+  return { ...real, viewReducer: (...given: Parameters<typeof real.viewReducer>) => (state.last = real.viewReducer(...given)) }
+})
 
 // ── Fake shell screen commands: "Go to location" (libraryView.reveal) and the agent link (show_agent_place) ──
 const screenCmd = vi.hoisted(() => ({
@@ -1159,6 +1166,16 @@ describe('ReferenceGraphSlot — the view when only the widths of the columns ch
     await waitFor(() => expect(nodeEl('agent:new')).not.toBeNull())
     await settled()
   }
+  /** An update with a new node in the chain of `lib/<name>`. */
+  const addNodeIn = async (name: string) => {
+    await update({ ...sampleReply(), nodes: [...sampleReply().nodes, node('lib/user.preset.yaml', 'Preset')], edges: [...sampleReply().edges, edge('lib/user.preset.yaml', `lib/${name}`)] })
+    await waitFor(() => expect(nodeEl('lib/user.preset.yaml')).not.toBeNull())
+    await settled()
+  }
+  const dropNode = async (id: string) => {
+    await update({ ...sampleReply(), nodes: sampleReply().nodes.filter(n => n.id !== id) })
+    await waitFor(() => expect(nodeEl(id)).toBeNull())
+  }
   /** Enough new nodes that the whole graph needs another fit. */
   const addColumnOfNodes = async () => {
     const more = Array.from({ length: 12 }, (_, i) => node(`agent:more${i}`, 'Agent'))
@@ -1553,6 +1570,76 @@ describe('ReferenceGraphSlot — the view when only the widths of the columns ch
     render(<ReferenceGraphSlot slotId="slot-1" />)
     await waitFor(() => expect(nodeEl(first)).not.toBeNull())
   }
+
+  const keep = (view: object) =>
+    channel.state.kept.set('slot-1', JSON.stringify({ selected: null, focus: null, query: '', showUnused: true, dimmedKinds: [], ...view }))
+  const focusOn = async (id: string) => {
+    fireEvent.doubleClick(nodeEl(id)!)
+    await settled()
+  }
+  const selectHook = () => ask({ target: { node: 'lib/hooks/h1', mode: 'select' }, search: null, fit: false })
+
+  // T-406
+  it.each(['a viewer mounted anew', 'an update'])('a request ends focus mode while the fit to the chain is still due, from %s: the whole graph is fitted, and an update with other nodes fits it anew', async from => {
+    if (from === 'an update') {
+      await open()
+      await focusOn('lib/old.md')
+      await hide()
+      await addNodeIn('old.md')
+    } else {
+      keep({ focus: 'lib/old.md' })
+      await openHidden(sampleReply(), 'lib/old.md')
+    }
+    await selectHook()
+    await waitFor(() => expect(document.querySelector('[data-focus-chip]')).toBeNull())
+    await unhide()
+    await settled()
+    await addColumnOfNodes()
+    const was = view()
+    await pressFit()
+    expectAt(view(), was)
+  })
+
+  const ALL = true
+  const PART = false
+  const CHIP = '[data-focus-chip]'
+  const FITTED: [by: string, what: boolean, act: () => Promise<unknown>][] = [
+    ['the first graph', ALL, () => open()],
+    ['the first graph, a kept search', PART, async () => (keep({ query: 'nested' }), open())],
+    ['the first graph, a kept search without a match', ALL, async () => (keep({ query: 'zzz' }), open())],
+    ['the first graph, a kept focus', PART, async () => (keep({ focus: 'lib/p1.preset.yaml' }), open())],
+    ['the first graph, a kept focus whose node is gone', ALL, async () => (keep({ focus: 'lib/gone.md' }), open())],
+    ['Fit', ALL, async () => (await open(), zoomByWheel(), pressFit())],
+    ['Fit in focus mode', PART, async () => (await open(), await focusOn('lib/p1.preset.yaml'), pressFit())],
+    ['Fit during a search', ALL, async () => (await open(), search('nested'), await settled(), pressFit())],
+    ['focus mode', PART, async () => (await open(), focusOn('lib/p1.preset.yaml'))],
+    ['× on the focus chip', ALL, async () => (await open(), await focusOn('lib/p1.preset.yaml'), fireEvent.click(document.querySelector(CHIP)!))],
+    ['a typed search', PART, async () => (await open(), search('nested'))],
+    ['a search cleared, no view held', ALL, async () => (await open(), search('nested'), await settled(), await addNode(), search(''))],
+    ['a search cleared in focus mode, no view held', PART, async () => (await open(), await focusOn('lib/old.md'), search('old'), await settled(), await addNodeIn('old.md'), search(''))],
+    ['an update', ALL, async () => (await open(), addNode())],
+    ['an update in focus mode', PART, async () => (await open(), await focusOn('lib/old.md'), addNodeIn('old.md'))],
+    ['an update during a search', PART, async () => (await open(), search('nested'), await settled(), addNode())],
+    ['an update that leaves no match', ALL, async () => (await open(), search('old'), await settled(), dropNode('lib/old.md'))],
+    ['an update that leaves no node, in focus mode', ALL, async () => (await open(), await focusOn('lib/old.md'), update({ ...sampleReply(), nodes: [node('lib/a.md', 'Instruction')], edges: [] }))],
+    ['a request to fit', ALL, async () => (await open(), zoomByWheel(), ask({ target: null, search: null, fit: true }))],
+    ['a request to fit in focus mode', PART, async () => (await open(), ask({ target: { node: 'lib/old.md', mode: 'focus' }, search: null, fit: true }))],
+    ['a request to search', PART, async () => (await open(), ask({ target: null, search: 'nested', fit: false }))],
+    ['a request that clears a search, no view held', ALL, async () => (await open(), search('nested'), await settled(), await addNode(), ask({ target: null, search: '', fit: false }))],
+    ['a request that ends focus mode, a fit still due', ALL, async () => (keep({ focus: 'lib/old.md' }), await openHidden(sampleReply(), 'lib/old.md'), selectHook())],
+    ['the same during a search', PART, async () => (keep({ focus: 'lib/old.md', query: 'h1' }), await openHidden(sampleReply(), 'lib/old.md'), selectHook())],
+  ]
+  it.each(FITTED)('what was fitted by %s is the whole graph: %j', async (_by, whole, act) => {
+    await act()
+    await unhide()
+    await settled()
+    const said = state.last!.fitted
+    const was = view()
+    const chain = document.querySelector(CHIP) !== null
+    await pressFit()
+    const same = (['x', 'y', 'zoom'] as const).every(k => Math.abs(view()[k] - was[k]) < 1e-3)
+    expect({ said, seen: same && !chain }).toEqual({ said: whole, seen: whole })
+  })
 
   it('a graph nobody has seen yet is fitted after an update that came while nothing else asked for a fit', async () => {
     await openHidden()

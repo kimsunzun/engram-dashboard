@@ -125,6 +125,12 @@ describe('agentTree.select (CP5)', () => {
     expect(asked).toBe(false)
   })
 
+  it('an id in capitals is the same agent', () => {
+    const id = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    offer(agentId => agentId === id)
+    expect(run(AGENT_ROW_COMMAND, { agent: id.toUpperCase() })).toEqual({ selected: true })
+  })
+
   it('an id with surrounding spaces is trimmed', () => {
     const asked: string[] = []
     offer(agentId => {
@@ -201,6 +207,13 @@ describe('the keys of the tree', () => {
     expect(second.handlers.rename.mock.calls).toEqual([[undefined, true]])
     second.withdraw()
     expect(runAsHuman(AGENT_TREE_COMMANDS.rename)).toBe(false)
+  })
+
+  it('an id in capitals is the same agent', () => {
+    const id = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    const one = tree()
+    run(AGENT_TREE_COMMANDS.rename, { agent: id.toUpperCase() })
+    expect(one.handlers.rename.mock.calls).toEqual([[id, false]])
   })
 
   it('agent null = not given: the focused row', () => {

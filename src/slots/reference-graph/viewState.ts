@@ -24,8 +24,9 @@ export interface ViewState {
   dimmedKinds: ReadonlySet<ToggleKind>
   showUnused: boolean
   /**
-   * The whole graph was fitted to the view and the user has not panned or zoomed since — an update with other nodes or edges fits again. ★Never true in
-   * focus mode★: a fit there is the chain's (an update fits that by the focus alone), and the focus can end with the canvas still on it.
+   * The whole graph was fitted to the view and the user has not panned or zoomed since — an update with other nodes or edges fits again. Not
+   * true of a fit of search matches. ★Never true in focus mode★: a fit there is the chain's (an update fits that by the focus alone), and the focus can end
+   * with the canvas still on it.
    */
   fitted: boolean
   /**
@@ -75,7 +76,7 @@ export type ViewAction =
   | { type: 'search'; query: string; now: PreSearchView | null }
   | { type: 'toggleKind'; kind: ToggleKind }
   | { type: 'toggleUnused' }
-  /** `true` = what is drawn was fitted: the whole graph, or in focus mode the chain (see `ViewState.fitted`). */
+  /** Of a fit (`fitIn` in ReferenceGraphSlot.tsx): `true` = all that is drawn was fitted, which in focus mode is the chain (see `ViewState.fitted`). `false` also when the user pans or zooms. */
   | { type: 'fitted'; value: boolean }
   /**
    * An update with other nodes or edges: the selection and focus that survive it (see `survivor` in anchor.ts). What the view before the
@@ -211,7 +212,6 @@ export function planShow(g: GraphIndex, state: ViewState, steps: readonly ShowSt
         if (ids.size > 0) move = { kind: 'fit', ids }
       }
     } else if (step.kind === 'fit') {
-      act({ type: 'fitted', value: true })
       move = { kind: 'fit', ids: visible(next) }
     } else {
       if (!next.showUnused && isUnused(g.nodes.get(step.node)!)) act({ type: 'toggleUnused' })

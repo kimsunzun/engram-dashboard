@@ -67,6 +67,11 @@ export function canonicalUuid(text: string): string | null {
   return isUuid(uuid) ? uuid.toLowerCase() : null
 }
 
+/** An id a caller gave, as the page spells it where it compares ids as text; what is no UUID stays as it is. */
+export function pageId(id: string): string {
+  return canonicalUuid(id) ?? id
+}
+
 /** A value as a message quotes it. */
 // JSON.stringify throws on BigInt and cyclic objects — then that TypeError would go out instead of the error prefixed with `[<cmd>]`.
 export function quoteArg(v: unknown): string {

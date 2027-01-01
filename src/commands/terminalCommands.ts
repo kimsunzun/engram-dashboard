@@ -16,7 +16,7 @@ import { isMacPlatform, isWindowsPlatform } from '../keymap/platform'
 import { registerDefaultKeybindings, type DefaultRowInput } from '../keymap/rows'
 import { copyText } from '../lib/copyText'
 import { readClipboardText } from '../lib/readClipboardText'
-import { badArgument } from './args'
+import { badArgument, pageId } from './args'
 import { CommandFailure, register, type CommandArgs, type KeyContext, type RunContext } from './registry'
 import { registerSlotMenu } from './slotMenu'
 
@@ -48,7 +48,7 @@ function pressedIn(id: string, context: RunContext | undefined): TerminalClipboa
 /** The terminal of the slot whose menu was open; `null` = the slot shows another thing by now. */
 function terminalOfMenu(id: string, args: CommandArgs | undefined): TerminalClipboard | null {
   if (typeof args?.slotId !== 'string') throw badArgument(`[${id}] slotId required — it runs only from a key pressed in a terminal and from the menu of its slot`)
-  return terminalIn(slotFrame(args.slotId))
+  return terminalIn(slotFrame(pageId(args.slotId)))
 }
 
 register({

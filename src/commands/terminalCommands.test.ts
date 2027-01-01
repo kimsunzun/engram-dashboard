@@ -213,6 +213,14 @@ describe("the menu of a terminal's slot", () => {
     expect(terminal.clearSelection).not.toHaveBeenCalled()
   })
 
+  it('the slot of a caller that spells its id in capitals', async () => {
+    const id = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    document.querySelector<HTMLElement>('[data-slot-id="s1"]')!.dataset.slotId = id
+    selected = 'text'
+    await click('terminal.copy', id.toUpperCase())
+    expect(writeText.mock.calls).toEqual([['text']])
+  })
+
   it('Paste hands the text over for whom the terminal showed at the click', async () => {
     let answer = (_text: string) => {}
     shell.invoke.mockReturnValue(new Promise(resolve => (answer = resolve)))

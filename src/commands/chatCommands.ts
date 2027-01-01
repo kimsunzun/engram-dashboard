@@ -14,7 +14,7 @@ import { AREA } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
 import { registerWidgetCommand } from '../keymap/widgetHandlers'
 import { useToolGroupStore } from '../store/toolGroupStore'
-import { badArgument, quoteArg, requireText } from './args'
+import { badArgument, pageId, quoteArg, requireText } from './args'
 import { register } from './registry'
 
 register({
@@ -25,7 +25,7 @@ register({
   // Arguments = `{ slotId, groupKey, expanded }` · `groupKey` = the DOM `data-tool-group` value of the group root · return value = `{ expanded }`.
   run: args => {
     const cmd = 'chat.toolGroup.setExpanded'
-    const slotId = requireText(args, 'slotId', cmd)
+    const slotId = pageId(requireText(args, 'slotId', cmd))
     const groupKey = args?.groupKey
     if (typeof groupKey !== 'string' || !isToolGroupKey(groupKey)) {
       // Only the shape is checked — a mistake of passing a backend call id without the prefix is caught, but a key whose shape fits and has no group drawn (the id of a call

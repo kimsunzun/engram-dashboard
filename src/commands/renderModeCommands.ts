@@ -6,7 +6,7 @@
 import { t } from '../i18n'
 import { RENDER_MODES, type RenderMode } from '../components/slot/renderMode'
 import { useViewStore } from '../store/viewStore'
-import { badArgument, quoteArg, requireText } from './args'
+import { badArgument, pageId, quoteArg, requireText } from './args'
 import { matchDeclaredSpelling } from './enumArg'
 import { register, type CommandArgs } from './registry'
 
@@ -15,7 +15,7 @@ import { register, type CommandArgs } from './registry'
  * ★Unknown fields are not rejected (extra keys ignored)★ — ADR-0055 "arguments = one object (a bag); each handler destructures only the keys it needs". So if these ids are **later** contributed to the slot menu (no contribution now — no registerSlotMenu call here), the menu's execution bag `{viewId, slotId, agentId, content}` (`commandArgs` of `SlotContextMenu`) fits as is. Do not transplant ADR-0157's "reject any field not in the declaration" — that list must be **derived from the argument declaration**, and these five attach no `help`, so there is nothing to derive from.
  */
 function requireSlotId(args: CommandArgs | undefined, cmd: string): string {
-  return requireText(args, 'slotId', cmd)
+  return pageId(requireText(args, 'slotId', cmd))
 }
 
 /**
