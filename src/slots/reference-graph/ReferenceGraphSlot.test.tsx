@@ -100,6 +100,16 @@ import { isMenuKey } from '../../lib/contextMenuKey'
 import { MINIMAP_SIZE } from './anchor'
 import ReferenceGraphSlot from './ReferenceGraphSlot'
 
+/** jsdom has no canvas: every character is 0.6 of the font's size wide. */
+function fakeCanvas() {
+  return {
+    font: '',
+    measureText(text: string) {
+      return { width: text.length * 0.6 * parseFloat(this.font.split(' ')[1]) }
+    },
+  }
+}
+
 class FakeObserver {
   observe() {}
   unobserve() {}
@@ -117,6 +127,7 @@ beforeEach(() => {
       constructor(_t?: string) {}
     },
   )
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => fakeCanvas()) as never)
   fake.busCommand.mockReset()
   fake.library.clear()
   channel.state.requests.clear()
@@ -871,6 +882,99 @@ describe('ReferenceGraphSlot — keys typed elsewhere in the window', () => {
       expect(fireEvent.keyDown(input, space), nth).toBe(true)
       fireEvent.keyUp(input, space)
     }
+  })
+})
+
+// ADR-0609. With `fakeCanvas` a name needs 7.5 px for each character and 28.1 px around it.
+describe('ReferenceGraphSlot — the widths of the columns', () => {
+  // jsdom's frame times are not on the clock of `performance.now()`. Every frame here comes at once and after the end of the move.
+  const frames = vi.fn((cb: FrameRequestCallback) => Number(setTimeout(() => cb(performance.now() + 1000), 0)))
+  beforeEach(() => {
+    vi.stubGlobal('requestAnimationFrame', frames)
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => clearTimeout(id))
+  })
+
+  const wrapper = (id: string) => nodeEl(id)!.closest('.react-flow__node') as HTMLElement
+  const widthOf = (id: string) => parseFloat(wrapper(id).style.width)
+  const xOf = (id: string) => parseFloat(/translate\(([-\d.]+)px/.exec(wrapper(id).style.transform)![1])
+  const renamed = (id: string, name: string) => {
+    const reply = sampleReply()
+    reply.nodes = reply.nodes.map(n => (n.id === id ? { ...n, name } : n))
+    return reply
+  }
+  const show = async (reply: LibraryReferenceGraphOk) => {
+    graphOnce(reply)
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
+  }
+  const update = async (reply: LibraryReferenceGraphOk) => {
+    graphOnce(reply)
+    await act(async () => fake.emitLibraryChanged())
+  }
+
+  it('draws every node of a column as wide as the widest text in it', async () => {
+    await show(renamed('lib/p2.preset.yaml', 'x'.repeat(20)))
+    expect([widthOf('lib/p1.preset.yaml'), widthOf('lib/p2.preset.yaml')]).toEqual([179, 179])
+    expect([widthOf('agent:alpha'), widthOf('agent:beta')]).toEqual([96, 96])
+    expect(xOf('lib/nested.preset.yaml') - xOf('lib/p1.preset.yaml')).toBeCloseTo(179 + 80)
+  })
+
+  it('a hidden node still counts: the Unused toggle moves and resizes nothing', async () => {
+    const reply = sampleReply()
+    reply.nodes.push(node('lib/u.preset.yaml', 'Preset', { name: 'u'.repeat(20), used: null }))
+    reply.edges.push({ from: 'agent:alpha', to: 'lib/u.preset.yaml', via: 'attach' })
+    await show(reply)
+    expect(widthOf('lib/p1.preset.yaml')).toBe(179)
+    const before = [wrapper('lib/p1.preset.yaml').style.width, wrapper('lib/skills/s1').style.transform]
+    fireEvent.click(document.querySelector('[data-unused-toggle]')!)
+    await waitFor(() => expect(nodeEl('lib/u.preset.yaml')).toBeNull())
+    expect([wrapper('lib/p1.preset.yaml').style.width, wrapper('lib/skills/s1').style.transform]).toEqual(before)
+  })
+
+  it('a node that got a longer name widens its column, and the columns right of it move; a name that fits moves nothing', async () => {
+    await show(sampleReply())
+    expect(widthOf('lib/p1.preset.yaml')).toBe(96)
+    const x = xOf('lib/nested.preset.yaml')
+    await update(renamed('lib/p2.preset.yaml', 'x'.repeat(20)))
+    await waitFor(() => expect(widthOf('lib/p1.preset.yaml')).toBe(179))
+    expect(xOf('lib/nested.preset.yaml')).toBeCloseTo(x + 179 - 96)
+    expect(nodeEl('lib/p2.preset.yaml')!.querySelector('[data-flash]')).not.toBeNull()
+
+    frames.mockClear()
+    const fits = renamed('lib/p2.preset.yaml', 'x'.repeat(20))
+    await update({ ...fits, nodes: fits.nodes.map(n => (n.id === 'lib/p1.preset.yaml' ? { ...n, name: 'p1b' } : n)) })
+    await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')!.textContent).toContain('p1b'))
+    expect(frames).not.toHaveBeenCalled()
+    expect(widthOf('lib/p1.preset.yaml')).toBe(179)
+  })
+
+  it('a switch of the language lays the graph out with the widths of its words, and a fitted view fits again', async () => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600))
+    // A short name for `settings.json`, so the word INSTRUCTIONS is the widest text of its column.
+    await show(renamed('lib/settings.json', 'cfg'))
+    const view = () => document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform
+    // INSTRUCTIONS: 12 letters of 6 px and 0.6 px of spacing. The Korean word is under the lower limit.
+    expect(widthOf('lib/CLAUDE.md')).toBe(108)
+    const before = view()
+    fireEvent.click(nodeEl('lib/p1.preset.yaml')!)
+    try {
+      act(() => setLanguage('ko'))
+      await waitFor(() => expect(widthOf('lib/CLAUDE.md')).toBe(96))
+      expect(nodeEl('lib/CLAUDE.md')!.textContent).toContain(t('referenceGraph.kindInstruction'))
+      await waitFor(() => expect(view()).not.toBe(before))
+      expect(nodeEl('lib/p1.preset.yaml')!.dataset.selected).toBe('true')
+    } finally {
+      act(() => setLanguage('en'))
+    }
+    await waitFor(() => expect(widthOf('lib/CLAUDE.md')).toBe(108))
+    await waitFor(() => expect(view()).toBe(before))
+  })
+
+  it('without a canvas the graph is drawn all the same, its columns at the upper limit', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await show(sampleReply())
+    expect([widthOf('agent:alpha'), widthOf('lib/CLAUDE.md')]).toEqual([240, 240])
   })
 })
 

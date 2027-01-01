@@ -1,6 +1,6 @@
-// The title row of a light window: icon, title and ×. A pop-out's compact row has the same icon and × (`CompactTitleIcon`, `CloseWindowButton`) in nodes of its own,
-//   because its title is a tab. The look = `compactTitle.ts`.
-// ADR-0599
+// The title row of a light window: title and ×, no icon. A pop-out's compact row has the same × (`CloseWindowButton`) and, before its title, `CompactTitleIcon`, in nodes of
+//   its own, because its title is a tab. The look = `compactTitle.ts`.
+// ADR-0599, ADR-0610
 
 import type { CSSProperties, MouseEvent } from 'react'
 import type { LucideIcon } from 'lucide-react'
@@ -15,19 +15,16 @@ export function CompactTitleIcon({ icon: Icon }: { icon: LucideIcon }) {
 }
 
 export interface CompactTitleRowProps {
-  /** `null` = what the window shows is not known; the title stands in the icon's place. */
-  icon: LucideIcon | null
   title: string
   /** Whether the window has the focus; without it the row dims. */
   focused: boolean
   onClose: (e: MouseEvent<HTMLButtonElement>) => void
 }
 
-export default function CompactTitleRow({ icon, title, focused, onClose }: CompactTitleRowProps) {
+export default function CompactTitleRow({ title, focused, onClose }: CompactTitleRowProps) {
   return (
     <div {...dragProps()} data-window-active={focused ? 'true' : 'false'} data-testid="light-title-row" style={ROW}>
       <div {...dragProps()} style={BOX}>
-        {icon !== null && <CompactTitleIcon icon={icon} />}
         <h1 {...dragProps()} {...MODAL_LIVE} title={title} style={COMPACT_TITLE_TEXT}>
           {title}
         </h1>

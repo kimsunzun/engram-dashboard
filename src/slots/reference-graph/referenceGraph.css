@@ -93,7 +93,9 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
-  width: 190px;
+  /* ADR-0609: the width is the layout's (layout.ts), which React Flow sets on the node's wrapper. It counts the padding, the widest border, the gap of the
+     head and the fonts below: change them in nodeWidth.ts too. */
+  width: 100%;
   height: 46px;
   padding: 0 10px 0 12px;
   /* The kind's colour is the bar and the type tag. */
@@ -125,6 +127,7 @@
   align-items: baseline;
   gap: 6px;
   min-width: 0;
+  white-space: nowrap;
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.06em;

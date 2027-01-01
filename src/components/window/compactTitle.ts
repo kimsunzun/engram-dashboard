@@ -15,7 +15,7 @@ const BOX_H = 24
 /** What the row shows above and below them. Above a pop-out's title it moves the window, as the full row's own margin does (`TOP_GAP`). */
 export const COMPACT_TOP_GAP = (COMPACT_ROW_H - BOX_H) / 2
 
-/** From the window's edge to the title's box; the icon starts `BOX_PAD_LEFT` further in. */
+/** From the window's edge to the title's box; what stands first in it, the icon or a title without one, starts `BOX_PAD_LEFT` further in. */
 export const COMPACT_INSET = 5
 const BOX_PAD_LEFT = 7
 const BOX_PAD_RIGHT = 8
@@ -25,7 +25,7 @@ const ICON_GAP = 7
 export const COMPACT_GLYPH = 15
 export const COMPACT_GLYPH_STROKE = 1.75
 
-/** Width of the title's box without its text. */
+/** Width of the box of a title with an icon, without its text. */
 export const COMPACT_TITLE_PAD = BOX_PAD_LEFT + COMPACT_GLYPH + ICON_GAP + BOX_PAD_RIGHT
 
 /** Height of a pop-out's tab bar, which stands under the gap and over the row's line. */

@@ -1,5 +1,4 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { Layers } from 'lucide-react'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -19,7 +18,7 @@ function Window({ children }: { children?: ReactNode }) {
   const contentRef = useRef<HTMLDivElement>(null)
   return (
     <LightWindowContext value={{ close, hold: () => {} }}>
-      <LightWindowFrame icon={Layers} title="Presets - reviewer" contentRef={contentRef} className="content">
+      <LightWindowFrame title="Presets - reviewer" contentRef={contentRef} className="content">
         {children}
       </LightWindowFrame>
     </LightWindowContext>

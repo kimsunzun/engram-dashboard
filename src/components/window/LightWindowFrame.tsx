@@ -1,5 +1,5 @@
-// The frame of every light window: a title row to move it by, with an icon, the title and × (`CompactTitleRow.tsx`), and the content under it. A kind gives the icon, the
-//   title and the content; it draws no title, close button or Esc of its own.
+// The frame of every light window: a title row to move it by, with the title and × (`CompactTitleRow.tsx`), and the content under it. A kind gives the title and the
+//   content; it draws no title, close button or Esc of its own.
 // - Esc closes the window unless a control inside used it (it stops the key: a menu, a search popover, a typed folder, a dialog). A press elsewhere or a lost
 //   focus closes nothing.
 // - A right-click brings up WebView2's own menu (with Reload) only on text to type in or to copy; a menu of the content opens as elsewhere.
@@ -8,7 +8,6 @@
 // ADR-0591
 
 import { useContext, useEffect, useLayoutEffect, type CSSProperties, type ReactNode, type RefObject } from 'react'
-import type { LucideIcon } from 'lucide-react'
 
 import { TITLE_ROW_HEIGHT_VAR } from '../ui/modalStack'
 import { COMPACT_ROW_H } from './compactTitle'
@@ -17,8 +16,6 @@ import { LightWindowContext } from './lightWindow'
 import { WindowFocusedContext } from './useWindowFocused'
 
 export interface LightWindowFrameProps {
-  /** The kind's icon; `null` = the kind is not known. */
-  icon: LucideIcon | null
   title: string
   /** The content's root: a column as high as the window leaves it. */
   contentRef: RefObject<HTMLDivElement | null>
@@ -27,7 +24,7 @@ export interface LightWindowFrameProps {
   children?: ReactNode
 }
 
-export default function LightWindowFrame({ icon, title, contentRef, className, children }: LightWindowFrameProps) {
+export default function LightWindowFrame({ title, contentRef, className, children }: LightWindowFrameProps) {
   const { close } = useContext(LightWindowContext)
   const focused = useContext(WindowFocusedContext)
 
@@ -66,7 +63,6 @@ export default function LightWindowFrame({ icon, title, contentRef, className, c
   return (
     <div data-light-window="" style={FRAME}>
       <CompactTitleRow
-        icon={icon}
         title={title}
         focused={focused}
         // The second click of a double click would be a second request (as a held Esc above).

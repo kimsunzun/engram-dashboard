@@ -4,7 +4,7 @@
 //   another screen only — the shell's `libraryView.reveal` or the agent-link rule (`nodeMenu.ts`); what it could not do shows in
 //   the note line under the toolbar.
 // ADR-0427: every fact (problems, unused, mount state) comes from the daemon; this folder computes only screen state —
-//   coordinates (layout.ts), selection / focus / search / filters (viewState.ts), the anchor rule (anchor.ts) and what changed (diff.ts).
+//   coordinates and widths (layout.ts, from the texts of nodeText.ts measured by nodeWidth.ts), selection / focus / search / filters (viewState.ts), the anchor rule (anchor.ts) and what changed (diff.ts).
 // Wiring: graphSource.ts re-fetches on the triggers of `../libraryTriggers.ts` and hands every reply to `applyReply` below.
 // LLM path (`referenceGraph.show`): each mounted viewer registers a random instance id for its slot, reports pointer-down and
 //   wheel touches, and takes the request the shell holds for its slot (showChannel.ts) — on the shell's event and right after
@@ -41,7 +41,7 @@ import {
 } from '@xyflow/react'
 import { Maximize, RefreshCw, X } from 'lucide-react'
 
-import type { GraphNodeKind, LibraryReferenceGraphOk } from '../../api/busTypes'
+import type { LibraryReferenceGraphOk } from '../../api/busTypes'
 import type { HeldGraphRequest } from '../../api/layoutTypes'
 import { agentClient } from '../../api/clientFactory'
 import { showAgentLink } from '../../commands/agentLinks'
@@ -50,7 +50,7 @@ import { Button, IconButton } from '../../components/ui/Button'
 import { Chip } from '../../components/ui/Chip'
 import ContextMenu, { type ContextMenuPlace } from '../../components/ui/ContextMenu'
 import { SearchField } from '../../components/ui/Field'
-import { t, type StringKey } from '../../i18n'
+import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import { isMenuKey } from '../../lib/contextMenuKey'
@@ -70,8 +70,10 @@ import {
   type GraphIndex,
 } from './graphModel'
 import { startGraphSource } from './graphSource'
-import { layoutGraph, lerpPositions, lerpRoutes, NODE_HEIGHT, NODE_WIDTH, type Layout } from './layout'
+import { layoutGraph, lerpPositions, lerpRoutes, MIN_NODE_WIDTH, NODE_HEIGHT, sameWidths, type Layout, type NodeBox } from './layout'
 import { nodeLocation, revealInLibrary, type NodeLocation } from './nodeMenu'
+import { kindText, mountStateText, nodeText, sameTexts } from './nodeText'
+import { canvasTextWidth, fullNodeWidth } from './nodeWidth'
 import Popup from './Popup'
 import RoutedEdgeView, { type RoutedFlowEdge } from './RoutedEdge'
 import { createTouchReporter, createViewReporter, graphShowChannel, showSteps } from './showChannel'
@@ -99,27 +101,8 @@ const EDGE_TYPES = { routed: RoutedEdgeView }
 const ANIMATE_MS = 300
 const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2)
 
-const KIND_TEXT = {
-  Agent: 'referenceGraph.kindAgent',
-  Preset: 'referenceGraph.kindPreset',
-  Instruction: 'referenceGraph.kindInstruction',
-  Skill: 'referenceGraph.kindSkill',
-  Hook: 'referenceGraph.kindHook',
-  Settings: 'referenceGraph.kindSettings',
-  Folder: 'referenceGraph.kindFolder',
-  Missing: 'referenceGraph.kindMissing',
-  Unknown: 'referenceGraph.kindUnknown',
-} as const satisfies Record<GraphNodeKind, StringKey>
-
-function kindText(kind: GraphNodeKind): string {
-  return t(KIND_TEXT[kind])
-}
-
-function mountStateText(state: string | undefined): string {
-  if (state === 'missing') return t('referenceGraph.mountMissing')
-  if (state === 'unreadable') return t('referenceGraph.mountUnreadable')
-  return t('referenceGraph.mountUnavailable')
-}
+/** A node of a new graph until the first frame of the move to its layout. */
+const UNPLACED: NodeBox = { x: 0, y: 0, width: MIN_NODE_WIDTH }
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -260,6 +243,13 @@ function GraphView({ slotId }: { slotId: string }) {
     animRef.current = requestAnimationFrame(step)
   }
 
+  /** Measures the texts as they are now: in the current UI language and font. */
+  const layOut = (g: GraphIndex): Layout => {
+    const several = severalMounts(g)
+    const textWidth = canvasTextWidth(rootRef.current!)
+    return layoutGraph(g, row => fullNodeWidth(nodeText(g, row, several), textWidth))
+  }
+
   const applyReply = (reply: LibraryReferenceGraphOk) => {
     const next = indexGraph(reply)
     const prev = graphRef.current
@@ -268,7 +258,7 @@ function GraphView({ slotId }: { slotId: string }) {
     if (prev === null) {
       graphRef.current = next
       setGraph(next)
-      const first = layoutGraph(next)
+      const first = layOut(next)
       targetLayoutRef.current = first
       showLayout(first)
       // A query typed while loading frames its matches, as an update during a search does.
@@ -282,11 +272,16 @@ function GraphView({ slotId }: { slotId: string }) {
         const seq = ++flashSeq.current
         setFlash(new Map(diff.changed.map(id => [id, seq])))
       }
-      return
+      if (sameTexts(prev, next)) return
     }
+    const newLayout = layOut(next)
+    // A renamed node or another mount state can need another width while the nodes and edges stay.
+    if (diff.structural || !sameWidths(newLayout.positions, targetLayoutRef.current.positions)) moveToLayout(prev, next, newLayout)
+  }
+
+  const moveToLayout = (prev: GraphIndex, next: GraphIndex, newLayout: Layout) => {
     const state = viewRef.current
     const oldLayout = layoutRef.current
-    const newLayout = layoutGraph(next)
     targetLayoutRef.current = newLayout
     const oldPositions = oldLayout.positions
     const newPositions = newLayout.positions
@@ -316,6 +311,17 @@ function GraphView({ slotId }: { slotId: string }) {
   }
   const applyRef = useRef(applyReply)
   applyRef.current = applyReply
+
+  // ADR-0609: the kinds and the mount states are words of the UI language, so a switch changes the widths.
+  const onLanguage = () => {
+    const g = graphRef.current
+    if (g === null) return
+    const newLayout = layOut(g)
+    if (!sameWidths(newLayout.positions, targetLayoutRef.current.positions)) moveToLayout(g, g, newLayout)
+  }
+  const onLanguageRef = useRef(onLanguage)
+  onLanguageRef.current = onLanguage
+  useEffect(() => onLanguageRef.current(), [lang])
 
   useEffect(() => {
     const stop = startGraphSource({
@@ -446,19 +452,14 @@ function GraphView({ slotId }: { slotId: string }) {
     if (graph === null || visuals === null) return []
     return [...graph.nodes.values()].map(row => {
       const v = visuals.nodes.get(row.id)!
-      const kindLabel = kindText(row.kind)
-      const mountDown = inUnusableMount(row)
+      const { kindLabel, extra, mountDown } = nodeText(graph, row, several)
       const badge = holdsProblem(graph, row.id)
-      const extra = mountDown
-        ? mountStateText(row.mount ? graph.mountState.get(row.mount) : undefined)
-        : several && row.mount
-          ? row.mount
-          : null
+      const box = layout.positions.get(row.id) ?? UNPLACED
       return {
         id: row.id,
         type: 'graphNode' as const,
-        position: layout.positions.get(row.id) ?? { x: 0, y: 0 },
-        width: NODE_WIDTH,
+        position: { x: box.x, y: box.y },
+        width: box.width,
         height: NODE_HEIGHT,
         hidden: v.hidden,
         ariaRole: 'button',

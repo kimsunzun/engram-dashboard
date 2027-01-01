@@ -18,7 +18,7 @@ Every node was 190 x 46 px whatever its text, so short names filled less than ha
 
 ## Rationale
 - GitLab's pipeline graph has one width per column (240 to 384 px).
-- 96 holds the longest kind label; 240 is near GitLab's minimum and Dify's node. No product in the report limits a text-sized box on both sides, so the pair is ours.
+- 96 fits a short file name (`evening.yaml`) and every kind label but the longest (`INSTRUCTIONS` needs about 106, so its column is at least that wide); 240 is near GitLab's minimum and Dify's node. No product in the report limits a text-sized box on both sides, so the pair is ours.
 
 ## Consequences / invariants
 - ★The width is part of the layout's result★: what places, draws, centres on or fits a node takes its width from there, never from a constant.
