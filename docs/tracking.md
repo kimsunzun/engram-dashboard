@@ -198,7 +198,6 @@ Full text before the simplification (investigation records · reverted attempts 
 | T-30 | No `in_flight_targets` backstop | Bug | Registered preventively · the axis is kept — it guards the drain tail window (S60 finding; the "clear this axis" follow-up is withdrawn) |
 | T-31 | Someone else delivers first → 「대기 중」 reply | Bug | Deferred |
 | T-32 | No serialization of registry broadcasts | Bug | Not started · T-16 is a prerequisite |
-| T-19 | Mail CLI empty response = success | Bug | Deferred |
 | T-53 | Spawning — a grandchild that started before being put in the group | Bug | Not started · theoretical path |
 | T-55 | Atomic write ignores a folder sync failure and reports 「썼다」 | Porting | Design needed — trigger fired (S42, `ce32a99b`); S60 found the restart path (boot deletes the copy on the new hash), dropped from S60 |
 | T-57 | Late reap × failed activation → `auto_restore=true` on a dead agent | Bug | Not started · theoretical path · harmless for now because boot auto-restore is OFF |
@@ -733,12 +732,6 @@ Full text before the simplification (investigation records · reverted attempts 
 - **Scope grown (moved from the former todo list 2026-12-01):** not one defect but a lump of three requirements — ① emission order ② frame-loss recovery ③ race between state notifications and snapshots (③ found by adversarial review during the investigation). ★Read first = `docs/research/roster-broadcast-ordering.md`★ (peer survey · decision rules · constraints · review results): candidates A–E laid out, none chosen (the provisional recommendation was rejected in review). ★Major design decision — raise the options to the user before implementing★ (CLAUDE.md 「개발 순서」).
 - **View · daemon off-and-on consistency (same lump; user had deferred it, reopened 2026-08-26):** ⓐ the registry snapshot has no freshness barrier — a late old snapshot detaches a live agent, and what reverts it hangs on an unrelated event (another agent's creation · exit) ⓑ after an upgrade, attaching to an old daemon keeps the symptom — the admission gate is only the protocol number, no build identifier. **Prerequisite:** the registry query was originally a read but was promoted to attach authority, so every new query caller becomes a detach trigger — decide this structure first, or the ordering-fix design splits.
 - **Rationale:** `docs/research/roster-broadcast-ordering.md` · `RosterDiff::dispatch` in `crates/engram-dashboard-daemon/src/messaging_host.rs` (enqueue while holding the snapshot lock — the `RosterDiff` header is the canonical rationale) · ADR-0006
-
-### T-19. The mail CLI query decision treats an empty response as success
-- **Status:** Deferred (pre-existing defect · it touches the exit code contract, so a standalone slice).
-- **Problem:** `exit_code_for_query_response` unconditionally treats a 2xx JSON object as 0 — if the daemon gives `200 {}` to `mail status m-1`, the CLI ends as a success. The send decision (`exit_code_for_response`) actually verifies the success shape, but only the query decision lacks that symmetry.
-- **Next:** Define the query success shape (`mail status` · `mail pending` have different shapes, so they must be split) and then reflect it in the decision. Canonical source = the response shape section of spec §6 (only the CLI argument block of §6 was discarded by ADR-0132).
-- **Rationale:** ADR-0132 slice ① review (2026-08-11)
 
 ### T-53. In spawning, a grandchild that started before being put in the group stays outside the group
 - **Status:** Not started · theoretical path (how often that race is lost was not measured — the put-in happens within µs right after spawn, and `cmd.exe` takes longer than that to start the CLI). Outside crate boundary A scope (main decision 2026-10-10 — TRD A §8-3).

@@ -88,14 +88,14 @@
 //! ★Exit code three-way split★: **0** = accepted/query succeeded · **1** = failure (rejection `{status:"error",code,hint}`·connection/env
 //!   error·non-2xx·non-JSON) · **2** = a 2xx whose response shape is broken (daemon/proxy defect — report, do not retry;
 //!   one reason line on stderr). Deciders: send = `exit_code_for_response`, query (`status`·`pending`) = `exit_code_for_query_response`
-//!   ("success unless error", the success shape differs per verb),
+//!   (each verb has its own success shape),
 //!   help = `exit_code_for_help_response` (only a 2xx with a string `screen` is 0).
 //! ★The third surface uses the **same three-way split**★: `commands` is 0 if rendering succeeds · 1 if the list could not be received or
 //!   the name is not in the table · 2 if a 2xx **envelope** is not `{commands:[…]}`.
 //!   ★One broken row is not a 2★ — only that row is dropped (count to stderr). A call is the same up to the schema fetch, and the call
 //!   response is measured by **the `ok` that command declared** (`exit_code_for_call_response`):
 //!   a 2xx missing a declared required slot is a matter to report (2). That declaration arrives in the same round trip as the schema; only
-//!   a command with no declaration falls back to the query rule (`null` = nothing to return = 0).
+//!   a command with no declaration passes with any JSON object (`null` = nothing to return = 0).
 //!   An unknown flag or unmovable value ends in `BAD_ARGS` (1) **without a round trip**.
 //! ★stderr says which request failed★: when the call path's first round trip (the list) fails, its stdout body is indistinguishable from
 //!   that command's own rejection — without that line the caller fixes perfectly good arguments.
@@ -257,12 +257,14 @@ fn run_legacy(base: &str, token: &str, command: Command) -> i32 {
         Ok(resp) => {
             // Print the body even for non-2xx — it carries correction JSON that the sending agent parses.
             println!("{}", resp.body);
-            // ★The decider is chosen by family and verb★: send uses a fixed shape, mail query is "success unless error", control checks
-            //   the per-verb success shape (reasons in each function's doc).
+            // ★The decider is chosen by family and verb★: every verb is held to its own success shape (reasons in each function's doc).
             match &command {
                 Command::Send(_) => exit_code_for_response(resp.status, &resp.body),
-                Command::Status { .. } | Command::Pending => {
-                    exit_code_for_query_response(resp.status, &resp.body)
+                Command::Status { .. } => {
+                    exit_code_for_query_response(resp.status, &resp.body, message_state_ok)
+                }
+                Command::Pending => {
+                    exit_code_for_query_response(resp.status, &resp.body, open_items_ok)
                 }
                 Command::Agent(a) => exit_code_for_agent_response(a, resp.status, &resp.body),
             }
@@ -1306,19 +1308,19 @@ fn exit_code_for_response(status: u16, resp_body: &str) -> i32 {
     0
 }
 
-/// ★Exit code mapping for a query response (D)★ — for `status`/`pending` only.
+/// ★Exit code mapping for a query response (D)★ — for `status`/`pending` only. `is_success_shape` = the asked verb's own success shape
+///   ([`message_state_ok`] · [`open_items_ok`]).
 ///
-/// ★Why a different decider from send (load-bearing)★: send success has a **single fixed shape** (`{id, results[]}`); query success
-///   differs per verb (`{id,from,awaiting_reply,rows}` / `{me,open}`), and describing those shapes again would
-///   need two places fixed per daemon response change (fixing one makes a normal response jump to exit 2 — a false alarm). So the query
-///   decides inversely: **a validated error shape is failure (1), any other 2xx JSON object is success (0)**,
-///   which holds because the error vocabulary (`status:"error"` + non-empty `code`) is a stable contract shared with send.
-/// ★Why 2 remains★: a 2xx whose JSON is **not an object** (array·scalar·null) is outside our contract — a proxy or version skew, to report
-///   not retry.
-/// ★`status:"error"` can **never be 0** (load-bearing)★: with only the inverted check, a **half-broken rejection** like
-///   `{"status":"error"}` (no code) or `{"status":"error","code":""}` passed as "an object, not an error shape" and got **exit 0**.
-///   So an object whose `status` is `"error"` is filtered first and sent to only two branches.
-fn exit_code_for_query_response(status: u16, resp_body: &str) -> i32 {
+/// ★Each verb is held to its own shape★: both queries share one route and only the `id` in the request body tells them apart, so the other
+///   verb's answer is a wrong answer, not a success.
+/// ★`status:"error"` can **never be 0** (load-bearing)★: it is filtered before the shape, so a rejection that also carries every success
+///   field is not read as success.
+// T-19
+fn exit_code_for_query_response(
+    status: u16,
+    resp_body: &str,
+    is_success_shape: fn(&serde_json::Value) -> bool,
+) -> i32 {
     if !(200..300).contains(&status) {
         return EXIT_FAILED;
     }
@@ -1334,21 +1336,86 @@ fn exit_code_for_query_response(status: u16, resp_body: &str) -> i32 {
         );
         return EXIT_MALFORMED_SUCCESS;
     }
-    if !v.is_object() {
+    if !is_success_shape(&v) {
         eprintln!(
-            "{CLI_EXE_NAME}: malformed response — expected a JSON object from the daemon query route"
+            "{CLI_EXE_NAME}: malformed success response — the daemon answered 2xx without the fields this mail query must carry"
         );
         return EXIT_MALFORMED_SUCCESS;
     }
     0
 }
 
+/// The delivery status words of a `mail status` row — wider than the send answer's ([`VALID_RESULT_STATUSES`]).
+///   Source of truth = `status_label` of the messaging crate.
+const MESSAGE_ROW_STATUSES: [&str; 6] = [
+    "pending",
+    "delivered",
+    "replied",
+    "expired",
+    "skipped",
+    "failed",
+];
+
+/// The `direction` words of a `mail pending` item. Source of truth = `Direction::as_str` of the messaging crate.
+const OPEN_ITEM_DIRECTIONS: [&str; 3] = [
+    "outbound_pending",
+    "awaiting_their_reply",
+    "reply_owed_by_me",
+];
+
+/// The `mail status` answer. Source of truth of both query shapes = the daemon's `control::ingress::handle_messages`; the slots it
+///   carries only sometimes (`code`·`hint`·`reply_by`·`timed_out`) are not checked.
+fn message_state_ok(v: &serde_json::Value) -> bool {
+    let flag = |key: &str| v.get(key).and_then(|f| f.as_bool());
+    let (Some(awaiting_reply), Some(may_be_truncated)) =
+        (flag("awaiting_reply"), flag("may_be_truncated"))
+    else {
+        return false;
+    };
+    let Some(rows) = v.get("rows").and_then(|r| r.as_array()) else {
+        return false;
+    };
+    nonempty_str(v, "id")
+        && nonempty_str(v, "from")
+        // No rows is a normal answer in one case: the history dropped them all while the request still waits for its reply.
+        && (!rows.is_empty() || (awaiting_reply && may_be_truncated))
+        && rows.iter().all(|row| {
+            nonempty_str(row, "to")
+                && is_one_of(row, "status", &MESSAGE_ROW_STATUSES)
+                && is_seconds(row, "age_secs")
+                && is_seconds(row, "updated_secs_ago")
+        })
+}
+
+/// The `mail pending` answer. An empty `open` is a normal answer (nothing is outstanding).
+fn open_items_ok(v: &serde_json::Value) -> bool {
+    nonempty_str(v, "me")
+        && v.get("open")
+            .and_then(|o| o.as_array())
+            .is_some_and(|open| {
+                open.iter().all(|item| {
+                    is_one_of(item, "direction", &OPEN_ITEM_DIRECTIONS)
+                        && nonempty_str(item, "id")
+                        && nonempty_str(item, "from")
+                        && nonempty_str(item, "to")
+                        && is_seconds(item, "age_secs")
+                })
+            })
+}
+
+fn is_one_of(v: &serde_json::Value, key: &str, words: &[&str]) -> bool {
+    v.get(key)
+        .and_then(|x| x.as_str())
+        .is_some_and(|s| words.contains(&s))
+}
+
+fn is_seconds(v: &serde_json::Value, key: &str) -> bool {
+    v.get(key).is_some_and(|x| x.is_u64())
+}
+
 /// ★Exit code mapping for a control verb response (ADR-0132 piece ②)★ — for the `agent` family only.
 ///
-/// ★Why not the mail query decider (load-bearing)★: that one is "success unless a validated error", so even `{}` or `{"status":"ok"}` is
-///   exit 0 — in mail an accepted pre-existing leniency (T-19), untouched. **Control is different**:
-///   both ends (the daemon route and this CLI) were built in the same piece, so the per-verb success shape is the contract and can be checked.
-/// ★The symptom if not checked★: a response where `engram agent new --cwd …` created nothing would give exit 0, and the caller (LLM) would
+/// ★The symptom if the per-verb success shape is not checked★: a response where `engram agent new --cwd …` created nothing would give exit 0, and the caller (LLM) would
 ///   write letters to that name. So **a 2xx carrying no evidence of the change is an "unreadable response" (2)**
 ///   — to report, not retry, and distinct from a rejection (1).
 fn exit_code_for_agent_response(agent: &ParsedAgent, status: u16, resp_body: &str) -> i32 {
@@ -1710,7 +1777,7 @@ fn run_invoke(base: &str, token: &str, invoke: ParsedInvoke) -> i32 {
                     "{CLI_EXE_NAME}: run `{CLI_EXE_NAME} {CLI_VERB_COMMANDS}` for every name the daemon lists"
                 );
             }
-            // ★Measure by the declared return — the material came in the same round trip★: the lenient query decider would give
+            // ★Measure by the declared return — the material came in the same round trip★: accepting any JSON object would give
             //   `agent.new` exit 0 on `{"status":"ok"}` while **the old family gives exit 2 for the same command and response**;
             //   opposite verdicts by entrance would make the caller record something that did not happen as fact (the symptom ADR-0132
             //   wrote down).
@@ -1728,7 +1795,7 @@ fn run_invoke(base: &str, token: &str, invoke: ParsedInvoke) -> i32 {
 ///
 /// ★The check covers only the **presence** of `required`★: measuring value types too would turn a normal response into exit 2 (false
 ///   alarm) the day the daemon widens a slot; not even checking presence would pass `{"status":"ok"}` for a response that created nothing.
-/// ★With no declaration it folds into the old query rule, but accepts only `null` as an exception★: inventing a contract for a command of
+/// ★With no declaration any JSON object passes, and `null` besides★: inventing a contract for a command of
 ///   an owner that publishes no schema would give exit 2 forever even on normal responses — **a command that
 ///   has nothing to return and so emits no `ok`** was exactly that case (measured with `theme.set`).
 fn exit_code_for_call_response(
@@ -3954,20 +4021,6 @@ mod tests {
         }
     }
 
-    /// ★The mail decider is not changed in this piece (T-19 stays as is)★ — pinned so that it is not misread as having tightened mail
-    ///   together while making control strict.
-    #[test]
-    fn the_mail_query_judge_keeps_its_documented_permissiveness() {
-        assert_eq!(exit_code_for_query_response(200, r#"{}"#), 0);
-        assert_eq!(exit_code_for_query_response(200, r#"{"status":"ok"}"#), 0);
-        // The control decider does not pass the same body — the point is that the two deciders really differ.
-        let new = agent_of(&["agent", "new", "--cwd", "c"]);
-        assert_eq!(
-            exit_code_for_agent_response(&new, 200, r#"{}"#),
-            EXIT_MALFORMED_SUCCESS
-        );
-    }
-
     /// The same opposite direction as the mail-side defense — a value is arbitrary text. A flag of another family (`--to`) does not
     /// intercept this family's value slot (such a string can appear in a path or name).
     #[test]
@@ -4270,16 +4323,72 @@ mod tests {
     }
 
     // ── D: query response exit code mapping ─────────────────────────────────────────────────────
+    const MESSAGE_STATE: &str = r#"{"id":"m-1","from":"a","awaiting_reply":false,"may_be_truncated":false,"rows":[{"to":"b","status":"delivered","age_secs":1,"updated_secs_ago":0}]}"#;
+    const OPEN_ITEMS: &str = r#"{"me":"alice","open":[{"direction":"outbound_pending","id":"m-1","from":"alice","to":"ghost","age_secs":90}]}"#;
+
+    type ShapeCheck = fn(&serde_json::Value) -> bool;
+    /// Every query verb's shape check with one real answer.
+    const QUERY_VERBS: [(ShapeCheck, &str); 2] = [
+        (message_state_ok, MESSAGE_STATE),
+        (open_items_ok, OPEN_ITEMS),
+    ];
+
+    /// `body` with the value at `pointer` replaced, or its key removed (`None`).
+    fn altered(body: &str, pointer: &str, value: Option<serde_json::Value>) -> String {
+        let mut v: serde_json::Value = serde_json::from_str(body).expect("body json");
+        match value {
+            Some(new) => *v.pointer_mut(pointer).expect("pointer") = new,
+            None => {
+                let (parent, key) = pointer.rsplit_once('/').expect("pointer");
+                v.pointer_mut(parent)
+                    .and_then(|p| p.as_object_mut())
+                    .and_then(|o| o.remove(key))
+                    .expect("key to remove");
+            }
+        }
+        v.to_string()
+    }
+
     #[test]
-    fn query_exit_code_accepts_every_daemon_success_shape() {
+    fn mail_status_exit_code_accepts_the_daemon_success_shapes() {
         for body in [
-            r#"{"id":"m-1","from":"a","awaiting_reply":false,"rows":[{"to":"b","status":"delivered","age_secs":1,"updated_secs_ago":1}]}"#,
-            r#"{"me":"alice","open":[]}"#,
-            r#"{"me":"alice","open":[{"id":"m-1","direction":"reply_owed_by_me"}]}"#,
-            r#"{"id":"m-1","from":"a","awaiting_reply":true,"rows":[]}"#,
+            MESSAGE_STATE,
+            r#"{"id":"m-1","from":"a","awaiting_reply":false,"may_be_truncated":false,"rows":[{"to":"b","status":"failed","age_secs":1,"updated_secs_ago":1,"code":"RECIPIENT_DELETED","hint":"h"},{"to":"c","status":"replied","age_secs":1,"updated_secs_ago":1}]}"#,
+            r#"{"id":"m-1","from":"a","awaiting_reply":true,"may_be_truncated":true,"rows":[],"hint":"h"}"#,
+            r#"{"id":"m-1","from":"a","awaiting_reply":false,"may_be_truncated":true,"rows":[{"to":"b","status":"delivered","age_secs":1,"updated_secs_ago":1}],"hint":"h"}"#,
         ] {
             assert_eq!(
-                exit_code_for_query_response(200, body),
+                exit_code_for_query_response(200, body, message_state_ok),
+                0,
+                "success: {body}"
+            );
+        }
+        for word in [
+            "pending",
+            "delivered",
+            "replied",
+            "expired",
+            "skipped",
+            "failed",
+        ] {
+            let body = altered(MESSAGE_STATE, "/rows/0/status", Some(word.into()));
+            assert_eq!(
+                exit_code_for_query_response(200, &body, message_state_ok),
+                0,
+                "a ledger status word: {word}"
+            );
+        }
+    }
+
+    #[test]
+    fn mail_pending_exit_code_accepts_the_daemon_success_shapes() {
+        for body in [
+            OPEN_ITEMS,
+            r#"{"me":"alice","open":[]}"#,
+            r#"{"me":"alice","open":[{"direction":"awaiting_their_reply","id":"m-2","from":"alice","to":"bob","age_secs":30,"reply_by":"10m","timed_out":false},{"direction":"reply_owed_by_me","id":"m-3","from":"carol","to":"alice","age_secs":5}]}"#,
+        ] {
+            assert_eq!(
+                exit_code_for_query_response(200, body, open_items_ok),
                 0,
                 "success: {body}"
             );
@@ -4287,61 +4396,166 @@ mod tests {
     }
 
     #[test]
-    fn query_exit_code_maps_rejections_to_failure() {
-        for body in [
-            r#"{"status":"error","code":"MESSAGE_NOT_FOUND","hint":"h"}"#,
-            r#"{"status":"error","code":"BAD_ARGS","hint":"h"}"#,
+    fn mail_status_exit_code_flags_a_wrong_shape_as_malformed() {
+        let mut bodies = vec![
+            "{}".to_string(),
+            r#"{"status":"ok"}"#.to_string(),
+            OPEN_ITEMS.to_string(),
+        ];
+        for slot in [
+            "/id",
+            "/from",
+            "/awaiting_reply",
+            "/may_be_truncated",
+            "/rows",
+            "/rows/0/to",
+            "/rows/0/status",
+            "/rows/0/age_secs",
+            "/rows/0/updated_secs_ago",
         ] {
+            bodies.push(altered(MESSAGE_STATE, slot, None));
+            bodies.push(altered(MESSAGE_STATE, slot, Some(serde_json::Value::Null)));
+        }
+        for slot in ["/id", "/from", "/rows/0/to"] {
+            bodies.push(altered(MESSAGE_STATE, slot, Some("".into())));
+        }
+        bodies.push(altered(
+            MESSAGE_STATE,
+            "/rows/0/status",
+            Some("exploded".into()),
+        ));
+        // No rows without the truncation mark, or on a message that waits for no reply.
+        bodies.push(
+            r#"{"id":"m-1","from":"a","awaiting_reply":true,"may_be_truncated":false,"rows":[]}"#
+                .to_string(),
+        );
+        bodies.push(
+            r#"{"id":"m-1","from":"a","awaiting_reply":false,"may_be_truncated":true,"rows":[]}"#
+                .to_string(),
+        );
+        for body in bodies {
             assert_eq!(
-                exit_code_for_query_response(200, body),
-                EXIT_FAILED,
-                "bounced: {body}"
+                exit_code_for_query_response(200, &body, message_state_ok),
+                EXIT_MALFORMED_SUCCESS,
+                "wrong shape: {body}"
             );
         }
-        assert_eq!(exit_code_for_query_response(503, "{}"), EXIT_FAILED);
-        assert_eq!(exit_code_for_query_response(200, "not json"), EXIT_FAILED);
+    }
+
+    #[test]
+    fn mail_pending_exit_code_flags_a_wrong_shape_as_malformed() {
+        let mut bodies = vec![
+            "{}".to_string(),
+            r#"{"status":"ok"}"#.to_string(),
+            MESSAGE_STATE.to_string(),
+        ];
+        for slot in [
+            "/me",
+            "/open",
+            "/open/0/direction",
+            "/open/0/id",
+            "/open/0/from",
+            "/open/0/to",
+            "/open/0/age_secs",
+        ] {
+            bodies.push(altered(OPEN_ITEMS, slot, None));
+            bodies.push(altered(OPEN_ITEMS, slot, Some(serde_json::Value::Null)));
+        }
+        for slot in ["/me", "/open/0/id", "/open/0/from", "/open/0/to"] {
+            bodies.push(altered(OPEN_ITEMS, slot, Some("".into())));
+        }
+        bodies.push(altered(
+            OPEN_ITEMS,
+            "/open/0/direction",
+            Some("sideways".into()),
+        ));
+        for body in bodies {
+            assert_eq!(
+                exit_code_for_query_response(200, &body, open_items_ok),
+                EXIT_MALFORMED_SUCCESS,
+                "wrong shape: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn query_exit_code_maps_rejections_to_failure() {
+        for (shape, real) in QUERY_VERBS {
+            for body in [
+                r#"{"status":"error","code":"MESSAGE_NOT_FOUND","hint":"h"}"#,
+                r#"{"status":"error","code":"BAD_ARGS","hint":"h"}"#,
+            ] {
+                assert_eq!(
+                    exit_code_for_query_response(200, body, shape),
+                    EXIT_FAILED,
+                    "bounced: {body}"
+                );
+            }
+            assert_eq!(exit_code_for_query_response(503, "{}", shape), EXIT_FAILED);
+            assert_eq!(
+                exit_code_for_query_response(503, real, shape),
+                EXIT_FAILED,
+                "non-2xx is 1 even if the body is fine"
+            );
+            assert_eq!(
+                exit_code_for_query_response(200, "not json", shape),
+                EXIT_FAILED
+            );
+        }
     }
 
     #[test]
     fn query_exit_code_flags_non_object_payloads_as_malformed() {
-        for body in ["[]", "null", "42", "\"ok\""] {
-            assert_eq!(
-                exit_code_for_query_response(200, body),
-                EXIT_MALFORMED_SUCCESS,
-                "not an object: {body}"
-            );
+        for (shape, _) in QUERY_VERBS {
+            for body in ["[]", "null", "42", "\"ok\""] {
+                assert_eq!(
+                    exit_code_for_query_response(200, body, shape),
+                    EXIT_MALFORMED_SUCCESS,
+                    "not an object: {body}"
+                );
+            }
         }
     }
 
     #[test]
     fn query_exit_code_never_reports_success_for_an_error_status() {
-        let cases: [(&str, i32); 7] = [
-            (
-                r#"{"status":"error","code":"MESSAGE_NOT_FOUND","hint":"h"}"#,
-                EXIT_FAILED,
-            ),
-            (
-                r#"{"status":"error","code":"MESSAGE_NOT_FOUND"}"#,
-                EXIT_FAILED,
-            ),
-            (r#"{"status":"error"}"#, EXIT_MALFORMED_SUCCESS),
-            (r#"{"status":"error","code":""}"#, EXIT_MALFORMED_SUCCESS),
-            (r#"{"status":"error","code":7}"#, EXIT_MALFORMED_SUCCESS),
-            (r#"{"status":"error","code":null}"#, EXIT_MALFORMED_SUCCESS),
-            (r#"{"status":"error","rows":[]}"#, EXIT_MALFORMED_SUCCESS),
-        ];
-        for (body, want) in cases {
-            let got = exit_code_for_query_response(200, body);
-            assert_eq!(got, want, "body={body}");
-            assert_ne!(
-                got, 0,
-                "status:\"error\" cannot be a success in any shape: {body}"
-            );
+        for (shape, real) in QUERY_VERBS {
+            // A rejection that also carries every success field.
+            let with_error =
+                |code: &str| real.replacen('{', &format!(r#"{{"status":"error"{code},"#), 1);
+            let cases: [(String, i32); 8] = [
+                (
+                    r#"{"status":"error","code":"MESSAGE_NOT_FOUND","hint":"h"}"#.to_string(),
+                    EXIT_FAILED,
+                ),
+                (
+                    r#"{"status":"error","code":"MESSAGE_NOT_FOUND"}"#.to_string(),
+                    EXIT_FAILED,
+                ),
+                (with_error(r#","code":"MESSAGE_NOT_FOUND""#), EXIT_FAILED),
+                (r#"{"status":"error"}"#.to_string(), EXIT_MALFORMED_SUCCESS),
+                (
+                    r#"{"status":"error","code":""}"#.to_string(),
+                    EXIT_MALFORMED_SUCCESS,
+                ),
+                (
+                    r#"{"status":"error","code":7}"#.to_string(),
+                    EXIT_MALFORMED_SUCCESS,
+                ),
+                (
+                    r#"{"status":"error","code":null}"#.to_string(),
+                    EXIT_MALFORMED_SUCCESS,
+                ),
+                (with_error(""), EXIT_MALFORMED_SUCCESS),
+            ];
+            for (body, want) in cases {
+                assert_eq!(
+                    exit_code_for_query_response(200, &body, shape),
+                    want,
+                    "body={body}"
+                );
+            }
         }
-        assert_eq!(
-            exit_code_for_query_response(200, r#"{"status":"ok","rows":[]}"#),
-            0
-        );
     }
 
     // ── ADR-0155/0156: discovery and full-name calls ──────────────────────────────────────────
@@ -5170,7 +5384,7 @@ mod tests {
             ),
             EXIT_FAILED
         );
-        // With no declaration it folds into the old query rule — no nonexistent contract is invented.
+        // With no declaration any JSON object passes — no nonexistent contract is invented.
         assert_eq!(
             exit_code_for_call_response(None, 200, r#"{"status":"ok"}"#),
             0
