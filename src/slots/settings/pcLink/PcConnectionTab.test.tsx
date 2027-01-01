@@ -55,7 +55,6 @@ import PcConnectionTab from './PcConnectionTab'
 import { focusCalls, WITHOUT_SCROLL } from './testing/focusCalls'
 import { MAX_NAME_BYTES } from './pcName'
 import { groupId, HOLD_MS } from './peerUi'
-import { ago } from './rowParts'
 
 const MY_ID = 'a'.repeat(64)
 const PC_ID = 'b'.repeat(56) + '12345678'
@@ -1585,8 +1584,8 @@ describe('other PCs', () => {
     )
     const view = render(tab(true))
     await act(async () => {})
-    const says = () => [knockOf(NEAR_ID).textContent, visibleText(screen.getByTestId('pc-state')), visibleText(screen.getByTestId('phone-state'))].map(text => /now|\d+ \w+ ago/.exec(text!)?.[0])
-    expect(says()).toEqual(['now', '1 minute ago', '1 hour ago'])
+    const says = () => [knockOf(NEAR_ID).textContent, visibleText(screen.getByTestId('pc-state')), visibleText(screen.getByTestId('phone-state'))].map(text => /\d+ \w+ ago/.exec(text!)?.[0])
+    expect(says()).toEqual(['0 seconds ago', '1 minute ago', '1 hour ago'])
     await advance(40_000)
     expect(says()).toEqual(['40 seconds ago', '1 minute ago', '1 hour ago'])
     await advance(3_600_000)
@@ -1598,12 +1597,6 @@ describe('other PCs', () => {
     expect(says()).toEqual(['1 hour ago', '1 hour ago', '2 hours ago'])
     view.rerender(tab(true))
     expect(says()).toEqual(['3 hours ago', '3 hours ago', '4 hours ago'])
-  })
-
-  it('ago() words', () => {
-    expect(ago(NOW - 30_000, NOW)).toBe('30 seconds ago')
-    expect(ago(NOW + 5_000, NOW)).toBe('now')
-    expect(ago(NOW - 3 * 86_400_000, NOW)).toBe('3 days ago')
   })
 })
 

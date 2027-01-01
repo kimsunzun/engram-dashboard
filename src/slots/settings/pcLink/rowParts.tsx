@@ -1,27 +1,14 @@
-// What the lists of the PC connection page share — PCs, phones, those asking to connect, nearby PCs: how long ago, a name from outside, and where the
-//   focus goes when a row leaves with it.
+// What the lists of the PC connection page share — PCs, phones, those asking to connect, nearby PCs: a name from outside, and where the focus goes when
+//   a row leaves with it.
 
 import { useContext, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 
 import type { PeerStatePc } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStatePc'
 import { GroupOffContext } from '../../../components/ui/groupOff'
 import { SettingsRow } from '../../../components/ui/SettingsParts'
-import { useNow } from '../../../components/ui/useNow'
+import { TimeText } from '../../../components/ui/TimeText'
 import { t } from '../../../i18n'
-import { perLanguage } from '../../../i18n/intlLocale'
 import { idEnd, OnlineWord, Outside, Sentence } from './peerUi'
-
-// ADR-0373: in the locale of the UI language.
-const relative = perLanguage(locale => new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }))
-
-/** How long before `now` (`useNow`) `ms` (Unix milliseconds) was, in the UI language — a time ahead of this PC's clock reads as now. */
-export function ago(ms: number, now: number): string {
-  const s = Math.max(0, Math.round((now - ms) / 1000))
-  if (s < 60) return relative().format(-s, 'second')
-  if (s < 3600) return relative().format(-Math.floor(s / 60), 'minute')
-  if (s < 86400) return relative().format(-Math.floor(s / 3600), 'hour')
-  return relative().format(-Math.floor(s / 86400), 'day')
-}
 
 /** The element of the page marked `testId` — a settings part hands out no ref of its own. */
 export function sectionOf(page: RefObject<HTMLElement | null>, testId: string): HTMLElement | null {
@@ -94,9 +81,13 @@ export function PcState({ pc }: { pc: PeerStatePc }) {
 
 /** "Disconnected", with when it was last connected where that is known. */
 export function Disconnected({ lastConnectedMs }: { lastConnectedMs: number | null }) {
-  const now = useNow(lastConnectedMs)
   const word = t('pcLink.stateDisconnected')
-  return <>{lastConnectedMs === null ? word : `${word} · ${t('pcLink.lastConnected', { when: ago(lastConnectedMs, now) })}`}</>
+  if (lastConnectedMs === null) return <>{word}</>
+  return (
+    <TimeText type="elapsed" at={lastConnectedMs} length="long">
+      {when => `${word} · ${t('pcLink.lastConnected', { when })}`}
+    </TimeText>
+  )
 }
 
 /** The last time a row had: `lastConnectedMs`, or the one before while there is none — the daemon is not reached (`peerStore.ts`), or a link that was cut is

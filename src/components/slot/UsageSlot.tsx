@@ -4,7 +4,7 @@
 // ★Only enabled companies are drawn★ — a disabled company, even with store values, is absent from the small display · badge · popup detail; its name remains only in the popup's display toggle row (the place to turn it back on).
 //   Query demand (interest) is computed by the shell from the layout, so this component does not report interest.
 // ★The width stage is chosen by the drawn width (R3)★ — each stage's hidden render natural width is measured against the real width; no px threshold, since font · text · values changing would move it.
-// ★Time is driven by a single per-minute tick★ — age · remaining time · next attempt flow locally with no request (R32).
+// Time passes locally with no request (R32): the age, the reset time and the time until it draw themselves (`TimeText`); expiry, staleness and the status line are judged anew by the minute, for the whole slot.
 // Values are kept as DOM text + `data-usage-vendor`/`data-usage-window` (R27 — LLM and cdp read them).
 
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
@@ -30,14 +30,12 @@ import { FLOATING_MARGIN } from '../ui/floatingPlacement'
 import { belowTitleRow, TITLE_ROW_HEIGHT_VAR } from '../ui/modalStack'
 import { PopupSurface } from '../ui/PopupSurface'
 import { ScrollArea } from '../ui/scroll-area'
+import { TimeText } from '../ui/TimeText'
+import { useNow } from '../ui/useNow'
 import VendorIcon from './VendorIcon'
 import {
   STALE_AFTER_SECS,
   elapsedSecs,
-  formatAge,
-  formatDuration,
-  formatResetAt,
-  formatResetClock,
   isStale,
   oldestAgeSecs,
   readWindow,
@@ -66,7 +64,7 @@ export const USAGE_PAGE_URL: Record<AgentBackendKind, string> = {
   codex: 'https://chatgpt.com/codex/settings/usage',
 }
 
-const TICK_MS = 60_000
+const everyMinute = () => 60_000
 
 // Inner padding of the summary button. The horizontal value enters the stage decision — the hidden copy is measured without padding, and the width the content will use is obtained by subtracting it from the slot width.
 const SUMMARY_PAD_Y_PX = 4
@@ -163,14 +161,6 @@ function summaryLabel(views: VendorView[]): string {
   return parts.length === 2 ? t('usage.a11yTwoVendors', { first: parts[0], second: parts[1] }) : parts[0]
 }
 
-function useMinuteTick(): void {
-  const [, setTick] = useState(0)
-  useEffect(() => {
-    const id = setInterval(() => setTick(n => n + 1), TICK_MS)
-    return () => clearInterval(id)
-  }, [])
-}
-
 export default function UsageSlot({
   content,
   viewId,
@@ -185,14 +175,13 @@ export default function UsageSlot({
   useEffect(() => {
     void useUsageStore.getState().pull()
   }, [])
-  useMinuteTick()
   const claude = useUsageVendor('claude')
   const codex = useUsageVendor('codex')
   const claudePending = useUsagePending('claude')
   const codexPending = useUsagePending('codex')
 
   const nowPerf = performance.now()
-  const nowWall = Date.now() / 1000
+  const nowWall = useNow(everyMinute) / 1000
   const views: VendorView[] = []
   if (content.show_claude) views.push(buildVendorView('claude', claude, claudePending, nowPerf, nowWall))
   if (content.show_codex) views.push(buildVendorView('codex', codex, codexPending, nowPerf, nowWall))
@@ -371,7 +360,7 @@ function UsageSummary({
                 {t('usage.hint')}
               </span>
             ) : (
-              <StageRender stage={stage} views={views} nowWall={nowWall} measure={false} />
+              <StageRender stage={stage} views={views} measure={false} />
             )}
           </span>
         </button>
@@ -385,10 +374,10 @@ function UsageSummary({
         style={{ position: 'absolute', top: 0, left: 0, visibility: 'hidden', pointerEvents: 'none' }}
       >
         <div ref={measure1Ref} data-usage-measure="1" style={{ width: 'max-content' }}>
-          <StageRender stage={1} views={views} nowWall={nowWall} measure />
+          <StageRender stage={1} views={views} measure />
         </div>
         <div ref={measure2Ref} data-usage-measure="2" style={{ width: 'max-content' }}>
-          <StageRender stage={2} views={views} nowWall={nowWall} measure />
+          <StageRender stage={2} views={views} measure />
         </div>
       </div>
       {open && (
@@ -491,12 +480,10 @@ function RefreshIconButton({
 function StageRender({
   stage,
   views,
-  nowWall,
   measure,
 }: {
   stage: Stage
   views: VendorView[]
-  nowWall: number
   measure: boolean
 }) {
   if (stage === 1) {
@@ -513,7 +500,6 @@ function StageRender({
                 key={w.key}
                 view={view}
                 w={w}
-                nowWall={nowWall}
                 measure={measure}
                 row={v + 1}
                 column={2 + i * WINDOW_TRACK_COUNT}
@@ -545,7 +531,6 @@ function StageRender({
                   key={w.key}
                   view={view}
                   w={w}
-                  nowWall={nowWall}
                   measure={measure}
                   row={first + i}
                   column={2}
@@ -626,7 +611,6 @@ function Badge({ view, measure }: { view: VendorView; measure: boolean }) {
 function WindowCells({
   view,
   w,
-  nowWall,
   measure,
   row,
   column,
@@ -634,7 +618,6 @@ function WindowCells({
 }: {
   view: VendorView
   w: WindowView
-  nowWall: number
   measure: boolean
   row: number
   column: number
@@ -670,7 +653,6 @@ function WindowCells({
           {r.resetsAt !== null && (
             <ResetMark
               resetsAt={r.resetsAt}
-              nowWall={nowWall}
               measure={measure}
               attrs={{ 'data-usage-reset-clock': '' }}
               style={{ ...at(3), marginLeft: PCT_TO_RESET }}
@@ -688,27 +670,28 @@ const RESET_ICON_GAP = '0.15em'
 /** Reset time — shared by the small display and the popup. Tooltip = 「reset 11:29」 (on another day, date + time). `measure` = hidden copy (no name · role · `attrs`). */
 function ResetMark({
   resetsAt,
-  nowWall,
   measure,
   attrs,
   style,
 }: {
   resetsAt: number
-  nowWall: number
   measure: boolean
   attrs?: Record<string, string>
   style?: CSSProperties
 }) {
-  const name = formatResetClock(resetsAt, nowWall)
   return (
-    <span
-      // No separate `aria-label` — `role="img"` takes its name from `title`; giving the same text as `aria-label` would attach `title` as a description and read it twice (accname).
-      {...(measure ? {} : { ...attrs, role: 'img', title: name })}
-      style={{ display: 'inline-flex', alignItems: 'center', gap: RESET_ICON_GAP, color: 'var(--text-muted)', ...style }}
-    >
-      <Hourglass aria-hidden="true" className="size-3" />
-      {formatResetAt(resetsAt, nowWall)}
-    </span>
+    <TimeText type="clock" at={resetsAt * 1000}>
+      {time => (
+        <span
+          // No separate `aria-label` — `role="img"` takes its name from `title`; giving the same text as `aria-label` would attach `title` as a description and read it twice (accname).
+          {...(measure ? {} : { ...attrs, role: 'img', title: t('usage.resetClock', { time }) })}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: RESET_ICON_GAP, color: 'var(--text-muted)', ...style }}
+        >
+          <Hourglass aria-hidden="true" className="size-3" />
+          {time}
+        </span>
+      )}
+    </TimeText>
   )
 }
 
@@ -1007,7 +990,8 @@ function VendorDetail({
                 : {})}
               style={{ color: stale ? 'var(--usage-stale)' : 'var(--text-muted)' }}
             >
-              {formatAge(age)}
+              {/* `age` is as of the slot's last draw; the moment it counts from does not depend on that. Whole milliseconds, so that no rounding moves it. */}
+              <TimeText type="elapsed" at={Math.round(view.entry!.receivedAt + (view.elapsed - age) * 1000)} length="short" steady />
             </span>
           )}
           <RefreshIconButton
@@ -1023,7 +1007,7 @@ function VendorDetail({
         </span>
       </div>
       {rows.map(row => (
-        <PopupWindowRow key={row.key} view={view} row={row} nowWall={nowWall} />
+        <PopupWindowRow key={row.key} view={view} row={row} />
       ))}
       <div style={POPUP_FULL_ROW}>
         <TextLink
@@ -1041,10 +1025,9 @@ function VendorDetail({
 }
 
 /** One window row of the popup — the table's five cells are position-pinned (with no bar or no reset time the later cells are not pulled forward). If expired, one 「reset — waiting for refresh」 cell covers from the bar to the end. */
-function PopupWindowRow({ view, row, nowWall }: { view: VendorView; row: WindowView; nowWall: number }) {
+function PopupWindowRow({ view, row }: { view: VendorView; row: WindowView }) {
   const r = row.reading
   const resetsAt = r.kind === 'expired' ? null : r.resetsAt
-  const resetInSecs = r.kind === 'expired' ? null : r.resetInSecs
   return (
     <div
       data-usage-vendor={view.vendor}
@@ -1068,13 +1051,15 @@ function PopupWindowRow({ view, row, nowWall }: { view: VendorView; row: WindowV
           </span>
         </>
       )}
-      {resetsAt !== null && resetInSecs !== null && (
+      {resetsAt !== null && (
         // The remaining time is outside the name — the marker carrying the name (「reset 11:29」) hides inner text from assistive tech, so inside it the remaining time would not be read.
         // The whitespace between the two is for the side that reads DOM text (R27 — LLM·cdp); the visible gap is the gap between cells (whitespace-only text in the grid is not drawn). The wrapping `span` is `display: contents` so the two cells are cells of the row directly.
         <span data-usage-reset-at="" style={{ display: 'contents' }}>
-          <ResetMark resetsAt={resetsAt} nowWall={nowWall} measure={false} style={{ gridColumn: 4 }} />{' '}
+          <ResetMark resetsAt={resetsAt} measure={false} style={{ gridColumn: 4 }} />{' '}
           <span data-usage-reset-in="" style={{ gridColumn: 5, color: 'var(--text-muted)' }}>
-            {t('usage.resetIn', { duration: formatDuration(resetInSecs) })}
+            <TimeText type="remaining" at={resetsAt * 1000} length="short" units={2}>
+              {remaining => t('usage.resetIn', { remaining })}
+            </TimeText>
           </span>
         </span>
       )}

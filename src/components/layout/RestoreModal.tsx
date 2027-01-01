@@ -10,30 +10,8 @@ import { useState } from 'react'
 import type { RestoreView } from '../../api/restoreClient'
 import { tagged, useDaemonWait, WaitButton, type WaitResult } from '../ui/daemonWait'
 import { Dialog } from '../ui/Dialog'
+import { TimeText } from '../ui/TimeText'
 import { t } from '../../i18n'
-import { perLanguage } from '../../i18n/intlLocale'
-
-// ADR-0373: in the locale of the UI language.
-const savedAtFormat = perLanguage(
-  locale =>
-    new Intl.DateTimeFormat(locale, {
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    }),
-)
-
-/**
- * Unix milliseconds → date · time in this PC's time zone; `null` for a value not representable as a `Date` (outside ±8.64e15 · not finite).
- */
-export function formatSavedAt(ms: number): string | null {
-  const at = new Date(ms)
-  // ★Unfiltered, `format` throws a RangeError and the whole screen — not the modal — goes to the error boundary★: the shell carries the copy's `saved_at_ms` as a u64 as is and the copy is the disk bytes as is, so a corrupted or hand-edited file exceeds this range.
-  return Number.isNaN(at.getTime()) ? null : savedAtFormat().format(at)
-}
 
 interface Props {
   /** The state where `crash_copy === 'awaiting'`. */
@@ -57,7 +35,8 @@ export default function RestoreModal({ status, onAnswer }: Props) {
   })
 
   const { windows, tabs } = status
-  const savedAt = status.saved_at_ms === null ? null : formatSavedAt(status.saved_at_ms)
+  // ★A value no `Date` can hold (outside ±8.64e15, not finite) is left out★: worded, it throws a RangeError and the whole screen — not the modal — goes to the error boundary. The shell carries the copy's `saved_at_ms` as a u64 as is and the copy is the disk bytes as is, so a corrupted or hand-edited file exceeds this range.
+  const savedAt = status.saved_at_ms !== null && !Number.isNaN(new Date(status.saved_at_ms).getTime()) ? status.saved_at_ms : null
   // `null` does not come while asking — if it does, put it on the "deletes · cannot be undone" side; saying it stays and then deleting is worse than the opposite.
   const warning = status.durable === false ? t('restore.rejectWarningNotSaving') : t('restore.rejectWarning')
 
@@ -81,7 +60,9 @@ export default function RestoreModal({ status, onAnswer }: Props) {
         {savedAt !== null && (
           <>
             <dt className="text-muted">{t('restore.savedAt')}</dt>
-            <dd data-restore-saved-at="">{savedAt}</dd>
+            <dd data-restore-saved-at="">
+              <TimeText type="clock" at={savedAt} date="full" />
+            </dd>
           </>
         )}
         {windows !== null && (

@@ -41,7 +41,8 @@ import { installKeybindings } from '../../commands/keybindings'
 import { topmostOpenPopup } from '../../keymap/openPopups'
 import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindingsClient'
 import { register } from '../../commands/registry'
-import { formatAge, formatClock, formatResetAt, STALE_AFTER_SECS, statusLine, statusSentence } from './usageFormat'
+import { STALE_AFTER_SECS, statusLine, statusSentence } from './usageFormat'
+import { TabShownContext } from '../ui/tabShown'
 import { answerBack } from '../../device/backLayers'
 
 // Reads the theme.css source with Node fs — the reason and declaration shape are the same as `store/chatStyleStore.test.ts`.
@@ -79,7 +80,7 @@ class FakeResizeObserver {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   vi.setSystemTime(NOW * 1000)
   perfNow = 50_000
   vi.spyOn(performance, 'now').mockImplementation(() => perfNow)
@@ -195,6 +196,12 @@ function setWidths(avail: number, s1: number, s2: number, { rootH = 1000, s2h = 
   fireSizes({ rootW: avail + refreshW + SUMMARY_PAD_X_TOTAL, rootH, refreshW, s1, s2, s2h })
 }
 
+/** 「HH:MM」, built apart from the code under test. */
+function clockText(epochSecs: number): string {
+  const d = new Date(epochSecs * 1000)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
 /**
  * The visible text of the reset time — an expected value built apart from the formatter (the local getters of `Date`). If it is the same local date as now (`NOW`) 「HH:MM」,
  * otherwise 「M/D HH:MM」. Depending on the time zone NOW + a few hours can cross midnight, so the date is always compared directly.
@@ -202,7 +209,7 @@ function setWidths(avail: number, s1: number, s2: number, { rootH = 1000, s2h = 
 function resetText(epochSecs: number): string {
   const d = new Date(epochSecs * 1000)
   const now = new Date(NOW * 1000)
-  const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  const time = clockText(epochSecs)
   const sameDay =
     d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
   return sameDay ? time : `${d.getMonth() + 1}/${d.getDate()} ${time}`
@@ -538,7 +545,7 @@ describe('status badge and sentence', () => {
       'Claude: Not installed',
       'Claude: Sign-in required (auth_error)',
       'Claude: Limit information is unavailable for this account (limits_unavailable)',
-      `Claude: Could not fetch — Response: rate_limits_available: true, rate_limits: null · next try at ${formatClock(NOW + 300)}`,
+      `Claude: Could not fetch — Response: rate_limits_available: true, rate_limits: null · next try at ${clockText(NOW + 300)}`,
       'Claude: Rejected — retry in 12m (rate_limited · 429)',
     ])
   })
@@ -552,7 +559,7 @@ describe('status badge and sentence', () => {
     )
     mount(false, true)
     expect(q('[data-usage-badge="codex"]')!.getAttribute('aria-label')).toBe(
-      `Codex: Could not fetch — Response (-32001): ${upstream} · next try at ${formatClock(NOW + 60)}`,
+      `Codex: Could not fetch — Response (-32001): ${upstream} · next try at ${clockText(NOW + 60)}`,
     )
   })
 })
@@ -577,7 +584,7 @@ describe('stale · expired · refreshing', () => {
     expect(fresh.style.opacity).toBe('')
     // Only the number is dimmed — the bar and name stay as they are.
     expect(q('[data-usage-vendor="claude"][data-usage-window="five_hour"] [data-usage-bar]')!.style.opacity).toBe('')
-    expect(summary().textContent).not.toMatch(/m ago|Just now/)
+    expect(summary().textContent).not.toMatch(/ago/)
 
     const popup = openPopup()
     expect(q('[data-usage-value][data-usage-stale]', popup)).toBeNull()
@@ -642,7 +649,7 @@ describe('stale · expired · refreshing', () => {
     expect(vendorRefresh(popup, 'codex').hasAttribute('data-usage-refreshing')).toBe(false)
   })
 
-  it('age · remaining time · next attempt flow locally by one minute tick (no request)', () => {
+  it('age · remaining time · next attempt flow locally (no request)', () => {
     seed(
       snap('claude', {
         weekly: null,
@@ -652,15 +659,15 @@ describe('stale · expired · refreshing', () => {
     mount(true, false)
     const popup = openPopup()
     const reset = () => popupReset(q('[data-usage-window="five_hour"]', popup)!)
-    expect(reset().text).toBe(formatResetAt(NOW + 7_980, NOW))
+    expect(reset().text).toBe(resetText(NOW + 7_980))
     expect(reset().after).toBe('(in 2h 13m)')
-    expect(q('[data-usage-age]', popup)!.textContent).toBe('Just now')
+    expect(q('[data-usage-age]', popup)!.textContent).toBe('0s ago')
     const before = q('[data-usage-badge]')!.getAttribute('aria-label')
-    expect(before).toBe(`Claude: Could not fetch · next try at ${formatClock(NOW + 600)}`)
+    expect(before).toBe(`Claude: Could not fetch · next try at ${clockText(NOW + 600)}`)
 
     advance(60_000)
     expect(reset().after).toBe('(in 2h 12m)')
-    expect(q('[data-usage-age]', popup)!.textContent).toBe(formatAge(60))
+    expect(q('[data-usage-age]', popup)!.textContent).toBe('1m ago')
     // The next attempt time itself points to the same instant (relative seconds from the receipt moment − elapsed seconds + now).
     expect(q('[data-usage-badge]')!.getAttribute('aria-label')).toBe(before)
     expect(client.getUsageSnapshot).toHaveBeenCalledTimes(1)
@@ -741,9 +748,9 @@ describe('popup', () => {
     const claude = q('[data-usage-popup-vendor="claude"]', popup)!
     const five = q('[data-usage-window="five_hour"]', claude)!
     expect(q('[data-usage-value]', five)!.textContent).toBe('62%')
-    expect(popupReset(five).text).toBe(formatResetAt(NOW + 7_980, NOW))
+    expect(popupReset(five).text).toBe(resetText(NOW + 7_980))
     expect(popupReset(five).after).toBe('(in 2h 13m)')
-    expect(popupReset(q('[data-usage-window="weekly"]', claude)!).text).toBe(formatResetAt(NOW + 86_400 * 3, NOW))
+    expect(popupReset(q('[data-usage-window="weekly"]', claude)!).text).toBe(resetText(NOW + 86_400 * 3))
     expect(q('[data-usage-window] [data-usage-age]', claude)).toBeNull()
     expect(claude.querySelectorAll('[data-usage-age]')).toHaveLength(1)
     expect(q('[data-usage-age]', popupHead(popup, 'claude'))!.textContent).toBe('2m ago')
@@ -880,7 +887,7 @@ describe('popup company head', () => {
     const head = popupHead(openPopup(), 'codex')
     expect(q('[data-usage-plan]', head)).toBeNull()
     expect(head.children).toHaveLength(2)
-    expect(head.textContent).toBe('CodexJust now')
+    expect(head.textContent).toBe('Codex0s ago')
   })
 
   it('age = the oldest of 5-hour and weekly — an older per-model window is not included (amber is the same)', () => {
@@ -956,6 +963,37 @@ describe('popup company head', () => {
     expect(stale.getAttribute('title')).toBe('No new value for more than 30 minutes')
     // In the small display only the number is dimmed — the same window goes stale at the same moment.
     expect(valueOf('claude', 'five_hour')!.hasAttribute('data-usage-stale')).toBe(true)
+  })
+
+  it('the age counts by the second from when its value was taken, also in a popup opened between two draws of the slot', () => {
+    seed(snap('claude', { five_hour: { used_pct: 38, resets_at: NOW + 7_980, age_secs: 10, expired: false } }))
+    mount(true, false)
+    advance(40_000)
+    const popup = openPopup()
+    const age = () => q('[data-usage-age]', popupHead(popup, 'claude'))!.textContent
+    expect(age()).toBe('50s ago')
+    advance(1_000)
+    expect(age()).toBe('51s ago')
+    advance(9_000)
+    expect(age()).toBe('1m ago')
+  })
+
+  it('no timer while its tab is not shown, nor after it has gone; shown again it is right at once', () => {
+    seed(snap('claude', { five_hour: { used_pct: 38, resets_at: NOW + 90, age_secs: 0, expired: false } }))
+    const tab = (shown: boolean) => (
+      <TabShownContext value={shown}>
+        <UsageSlot content={usage(true, false)} viewId="v1" slotId="s1" />
+      </TabShownContext>
+    )
+    const view = render(tab(true))
+    expect(vi.getTimerCount()).toBe(1)
+    view.rerender(tab(false))
+    expect(vi.getTimerCount()).toBe(0)
+    advance(120_000)
+    view.rerender(tab(true))
+    expect(valueOf('claude', 'five_hour')!.textContent).toBe('Reset — waiting for update')
+    view.unmount()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('after crossing 30 minutes by a minute tick it becomes amber without a request', () => {
@@ -1554,7 +1592,7 @@ describe('height · windows carrying only a reset', () => {
     const row = q('[data-usage-window="five_hour"]', openPopup())!
     expect(q('[data-usage-bar]', row)).toBeNull()
     expect(q('[role="meter"]', row)).toBeNull()
-    expect(popupReset(row).text).toBe(formatResetAt(NOW + 600, NOW))
+    expect(popupReset(row).text).toBe(resetText(NOW + 600))
     expect(popupReset(row).after).toBe('(in 10m)')
     expect(q('[data-usage-age]', row)).toBeNull()
   })

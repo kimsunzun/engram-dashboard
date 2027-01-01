@@ -233,7 +233,7 @@ export const en = {
     //   "logged out" or "account without limits" would mislead that user.
     stateUnavailable: 'Limit information is unavailable for this account',
     stateFailed: 'Could not fetch',
-    stateRejected: 'Rejected — retry in {duration}',
+    stateRejected: 'Rejected — retry {remaining}',
     // Frames of the status sentence — how the detail is attached. `AfterWait` is only for the rejection, whose head already
     //   carries the wait time after "—".
     sourceResponse: 'Response',
@@ -249,17 +249,7 @@ export const en = {
     resetWaiting: 'Reset — waiting for update',
     resetWaitingShort: 'Reset', // Only for the width step where only numbers remain.
     resetClock: 'Resets at {time}', // Name of the reset time (tooltip, assistive technology) — the visible spot shows an hourglass instead of a word.
-    resetDateTime: '{month}/{day} {time}', // A reset time that is not today — date only, no weekday.
-    resetIn: '(in {duration})', // Remaining time after the reset time in the popup.
-    durationMinutes: '{minutes}m',
-    durationHours: '{hours}h',
-    durationHoursMinutes: '{hours}h {minutes}m',
-    durationDays: '{days}d',
-    durationDaysHours: '{days}d {hours}h',
-    ageJustNow: 'Just now',
-    ageMinutes: '{minutes}m ago',
-    ageHours: '{hours}h ago',
-    ageDays: '{days}d ago',
+    resetIn: '({remaining})', // Remaining time after the reset time in the popup.
     stale: 'No new value for more than {minutes} minutes',
     refreshing: 'Refreshing',
     refreshAll: 'Refresh usage', // Name of the small ⟳ and the `usageSlot.refresh` title.
@@ -465,6 +455,26 @@ export const en = {
     copyFailed: 'Could not copy', // In place of `copied`, worded like `pcLink.copyFailed`.
     contentPrivate: 'Content hidden',
     noPath: '(no path)', // Name of a path-derived label when the path is blank (`basename` in `src/util/basename.ts`).
+  },
+  // ADR-0608: every time on the screen, put together by `src/lib/timeWords.ts`.
+  time: {
+    elapsed: '{time} ago',
+    remaining: 'in {time}',
+    two: '{first} {second}', // Two units, the larger first.
+    secondShort: '{n}s',
+    minuteShort: '{n}m',
+    hourShort: '{n}h',
+    dayShort: '{n}d',
+    secondOne: '1 second',
+    secondMany: '{n} seconds',
+    minuteOne: '1 minute',
+    minuteMany: '{n} minutes',
+    hourOne: '1 hour',
+    hourMany: '{n} hours',
+    dayOne: '1 day',
+    dayMany: '{n} days',
+    secondsOnly: '{n}s', // The count beside `chat.wait`; as that word, it stays English in `ko.ts`.
+    dateClock: '{month}/{day} {time}', // A time of day that is not today — no weekday, no zero padding.
   },
   // ADR-0584: copy and paste in a terminal. The question, its buttons and the two entries of the slot menu are VS Code's words (`terminalClipboard.ts`, `terminalMenus.ts`).
   terminal: {

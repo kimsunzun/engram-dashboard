@@ -1,16 +1,11 @@
 // usageFormat — numbers and phrasing of the usage slot (the pure-computation share of the 「frontend display」 rows of TRD S21 usage-limit-slot §4).
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import type { UsageWindow } from '../../../crates/engram-dashboard-protocol/bindings/UsageWindow'
 import {
   STALE_AFTER_SECS,
   elapsedSecs,
-  formatAge,
-  formatClock,
-  formatDuration,
-  formatResetAt,
-  formatResetClock,
   isExpired,
   isStale,
   leftFromUsed,
@@ -22,6 +17,7 @@ import {
   usageLevel,
   visibleLeft,
 } from './usageFormat'
+import { timeWords } from '../../lib/timeWords'
 
 const NOW = 1_900_000_000
 
@@ -55,16 +51,14 @@ describe('visible number and color band', () => {
     expect(readWindow(win({ used_pct: null, resets_at: null }), 0, NOW)).toEqual({
       kind: 'none',
       resetsAt: null,
-      resetInSecs: null,
     })
-    expect(readWindow(null, 0, NOW)).toEqual({ kind: 'none', resetsAt: null, resetInSecs: null })
+    expect(readWindow(null, 0, NOW)).toEqual({ kind: 'none', resetsAt: null })
   })
 
-  it('a window carrying only the reset time → none but it holds the reset time · remaining seconds', () => {
+  it('a window carrying only the reset time → none but it holds the reset time', () => {
     expect(readWindow(win({ used_pct: null, resets_at: NOW + 600 }), 0, NOW)).toEqual({
       kind: 'none',
       resetsAt: NOW + 600,
-      resetInSecs: 600,
     })
     // If the reset has passed, it is expired even without a value.
     expect(readWindow(win({ used_pct: null, resets_at: NOW }), 0, NOW)).toEqual({ kind: 'expired' })
@@ -126,79 +120,11 @@ describe('age · stale · expired', () => {
     expect(isExpired(win({ resets_at: null }), NOW)).toBe(false)
     expect(readWindow(win({ resets_at: NOW - 1 }), 0, NOW)).toEqual({ kind: 'expired' })
   })
-
-  it('remaining time = resets_at − wall clock', () => {
-    expect(readWindow(win({ resets_at: NOW + 7_980 }), 0, NOW)).toMatchObject({ resetInSecs: 7_980 })
-  })
-})
-
-// ── Phrasing ──
-describe('time text', () => {
-  it('remaining time — rounds up by minute · does not go below 1 minute', () => {
-    expect(formatDuration(1)).toBe('1m')
-    expect(formatDuration(60)).toBe('1m')
-    expect(formatDuration(61)).toBe('2m')
-    expect(formatDuration(3_600)).toBe('1h')
-    expect(formatDuration(7_980)).toBe('2h 13m')
-    expect(formatDuration(86_400 * 3 + 7_200)).toBe('3d 2h')
-    expect(formatDuration(86_400)).toBe('1d')
-  })
-
-  it('age — just now · N minutes ago · N hours ago · N days ago', () => {
-    expect(formatAge(59)).toBe('Just now')
-    expect(formatAge(60)).toBe('1m ago')
-    expect(formatAge(3_599)).toBe('59m ago')
-    expect(formatAge(3_600 * 5)).toBe('5h ago')
-    expect(formatAge(86_400 * 2)).toBe('2d ago')
-  })
-
-  it('time is the Intl locale format (R28) — 24-hour 「HH:MM」', () => {
-    const clock = new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-    expect(formatClock(NOW)).toBe(clock.format(new Date(NOW * 1000)))
-  })
-})
-
-// ── Reset time — same local date "HH:MM", otherwise "M/D HH:MM" (no weekday · no zero padding) ──
-describe('reset time', () => {
-  // Built from local time so the same text comes out regardless of time zone. Now = passed as an argument (the real clock is not read).
-  const at = (month: number, day: number, hour: number, minute: number, year = 2026) =>
-    new Date(year, month - 1, day, hour, minute).getTime() / 1000
-
-  it('same day → time only · another day → month/day + time (no weekday)', () => {
-    expect(formatResetAt(at(9, 30, 21, 5), at(9, 30, 9, 0))).toBe('21:05')
-    expect(formatResetAt(at(10, 1, 1, 48), at(9, 30, 9, 0))).toBe('10/1 01:48')
-    expect(formatResetAt(at(10, 3, 1, 48), at(9, 30, 9, 0))).toBe('10/3 01:48')
-    expect(formatResetAt(at(10, 1, 1, 48), at(9, 30, 9, 0))).not.toMatch(/Mon|Tue|Wed|Thu|Fri|Sat|Sun/)
-  })
-
-  it('around midnight — if the date changes it attaches the date · until the end of the same day only the time', () => {
-    const now = at(9, 30, 23, 50)
-    expect(formatResetAt(at(9, 30, 23, 59), now)).toBe('23:59')
-    expect(formatResetAt(at(10, 1, 0, 0), now)).toBe('10/1 00:00')
-    expect(formatResetAt(at(10, 1, 0, 58), now)).toBe('10/1 00:58')
-    // If now has just passed midnight, a reset within that day shows the time only.
-    expect(formatResetAt(at(10, 1, 0, 58), at(10, 1, 0, 0))).toBe('00:58')
-    expect(formatResetAt(at(10, 1, 23, 59), at(10, 1, 0, 0))).toBe('23:59')
-  })
-
-  it('month · year boundary — month · day are not zero-padded', () => {
-    expect(formatResetAt(at(11, 1, 9, 5), at(10, 31, 22, 0))).toBe('11/1 09:05')
-    expect(formatResetAt(at(1, 1, 0, 5, 2027), at(12, 31, 23, 0))).toBe('1/1 00:05')
-    // Even with the same month and day, a different year is a different day.
-    expect(formatResetAt(at(9, 30, 10, 0, 2027), at(9, 30, 9, 0))).toBe('9/30 10:00')
-  })
-
-  it('the name of the reset time (tooltip · assistive tech) = 「reset 」 + the same rule — common to small display · popup (regardless of window kind · no ↻ symbol)', () => {
-    const now = at(9, 30, 22, 0)
-    expect(formatResetClock(at(9, 30, 23, 58), now)).toBe('Resets at 23:58')
-    expect(formatResetClock(at(10, 1, 1, 48), now)).toBe('Resets at 10/1 01:48')
-    expect(formatResetClock(at(10, 1, 1, 48), now)).not.toContain('↻')
-  })
 })
 
 // ── Status sentence (R31 · §6 #20) ──
 describe('status sentence', () => {
-  const at = (secs: number) => formatClock(NOW + secs)
+  const at = (secs: number) => timeWords({ type: 'clock', at: (NOW + secs) * 1000, date: 'none' }, NOW * 1000)
 
   it('five state phrases — Ready has no sentence', () => {
     expect(statusSentence({ kind: 'Ready' }, 0, NOW)).toBeNull()
@@ -290,6 +216,11 @@ describe('status sentence', () => {
     )
   })
 
+  it('the next attempt is a time without a date, also past midnight', () => {
+    const lateEvening = new Date(2026, 8, 30, 23, 58).getTime() / 1000
+    expect(statusSentence({ kind: 'Failed', next_attempt_in_secs: 300, detail: null }, 0, lateEvening)).toBe('Could not fetch · next try at 00:03')
+  })
+
   it('one line = company name + sentence · short name = without detail·number', () => {
     expect(statusLine('Claude', 'Sign-in required')).toBe('Claude: Sign-in required')
     expect(stateHead({ kind: 'Ready' }, 0)).toBeNull()
@@ -297,36 +228,5 @@ describe('status sentence', () => {
       'Could not fetch',
     )
     expect(stateHead({ kind: 'Rejected', retry_in_secs: 600, detail: null }, 0)).toBe('Rejected — retry in 10m')
-  })
-})
-
-// ADR-0373: the clock formatter follows the UI language — made per language when used, never once at module load. The
-//   24-hour 「HH:MM」 text is the same in both locales, so the test reads the locale each formatter is made with.
-describe('clock — locale of the UI language', () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
-    vi.resetModules()
-  })
-
-  it('formatClock / formatResetAt build their formatter in the current language, after a switch too', async () => {
-    vi.resetModules()
-    const Real = Intl.DateTimeFormat
-    const made = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (
-      ...args: ConstructorParameters<typeof Intl.DateTimeFormat>
-    ) {
-      return new Real(...args)
-    } as typeof Intl.DateTimeFormat)
-    const i18n = await import('../../i18n')
-    const fresh = await import('./usageFormat')
-    i18n.setLanguage('ko')
-    expect(made).not.toHaveBeenCalled()
-
-    fresh.formatClock(NOW)
-    expect(made.mock.calls.map(c => c[0])).toEqual(['ko-KR'])
-
-    i18n.setLanguage('en')
-    fresh.formatResetAt(NOW, NOW)
-    fresh.formatClock(NOW)
-    expect(made.mock.calls.map(c => c[0])).toEqual(['ko-KR', 'en-US'])
   })
 })

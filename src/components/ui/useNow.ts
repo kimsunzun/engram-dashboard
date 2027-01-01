@@ -1,62 +1,62 @@
-// The time now, for words that say how long ago something was. It moves on as often as the unit they show does (ui-conventions C87): every second under a
-//   minute, every minute under an hour, else every hour. One timer serves all of them, armed for the next words due, and none runs for a tab that is not
-//   shown. Only what calls the hook is drawn anew: call it in the part that holds the words alone.
+// The one clock behind what a screen shows of time (ADR-0608, ui-conventions C87). One timer serves all who read it, armed for the next of them that is due,
+//   and none runs for a tab that is not shown. Words of a time are `TimeText`'s; this hook alone is for what changes with time and is no such words.
 
 import { useEffect, useReducer } from 'react'
 
 import { useTabShown } from './tabShown'
 
-const SECOND = 1000
-const HOUR = 3600 * SECOND
+const HOUR = 3_600_000
 
-/** How long after `now` words about `since` change. They round to the second and cut to the larger units, as `ago` (`slots/settings/pcLink/rowParts.tsx`) does. */
-function untilNextWords(since: number, now: number): number {
-  const s = Math.max(0, Math.round((now - since) / SECOND))
-  const unit = s < 60 ? 1 : s < 3600 ? 60 : 3600
-  // Rounded up from the half second before. A time far ahead of this PC's clock is looked at again by the hour.
-  return Math.min((Math.floor(s / unit) + 1) * unit * SECOND - SECOND / 2 - (now - since), HOUR)
-}
+const wallClock = () => Date.now()
+const steadyClock = () => performance.now()
 
-interface Words {
-  since: number
+interface Reader {
   due: number
+  clock: () => number
   redraw: () => void
 }
-const shownWords = new Set<Words>()
+const readers = new Set<Reader>()
 let timer: ReturnType<typeof setTimeout> | undefined
 
 function arm(): void {
   clearTimeout(timer)
   timer = undefined
-  if (shownWords.size === 0) return
-  const next = Math.min(...[...shownWords].map(words => words.due))
-  timer = setTimeout(redrawDue, Math.max(0, next - Date.now()))
+  if (readers.size === 0) return
+  const wait = Math.min(...[...readers].map(reader => reader.due - reader.clock()))
+  timer = setTimeout(redrawDue, Math.max(0, Math.ceil(wait)))
 }
 
 function redrawDue(): void {
-  const now = Date.now()
-  for (const words of shownWords) {
-    if (words.due > now) continue
-    words.due = now + untilNextWords(words.since, now)
-    words.redraw()
+  for (const reader of readers) {
+    if (reader.due > reader.clock()) continue
+    // Its next draw signs it up again.
+    readers.delete(reader)
+    reader.redraw()
   }
   arm()
 }
 
-/** The time now (Unix milliseconds), for words about `since`; `null` = there are none. */
-export function useNow(since: number | null): number {
+/**
+ * The time now in milliseconds: Unix time, or with `steady` `performance.now()`, which a change of the PC's clock does not move.
+ * @param until how long after `now` the caller is to be drawn anew; `Infinity` = never. It is at the latest after an hour. Only the caller is drawn: call the
+ *   hook in the part that changes alone.
+ */
+export function useNow(until: (now: number) => number, steady = false): number {
   const shown = useTabShown()
   const [, redraw] = useReducer((n: number) => n + 1, 0)
+  const clock = steady ? steadyClock : wallClock
+  const now = clock()
+  const wait = until(now)
+  // After every draw: counted from the time that draw showed, so a change between the draw and this is not missed.
   useEffect(() => {
-    if (since === null || !shown) return
-    const now = Date.now()
-    const words = { since, due: now + untilNextWords(since, now), redraw }
-    shownWords.add(words)
+    if (!shown || wait === Infinity) return
+    const reader = { due: now + Math.min(wait, HOUR), clock, redraw }
+    readers.add(reader)
     arm()
     return () => {
-      shownWords.delete(words)
+      readers.delete(reader)
       arm()
     }
-  }, [since, shown])
-  return Date.now()
+  })
+  return now
 }

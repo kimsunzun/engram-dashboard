@@ -21,7 +21,6 @@ vi.mock('./WindowLayout', () => ({
 vi.mock('./ConnectionNotice', () => ({ default: () => null }))
 
 import AppLayout from './AppLayout'
-import { formatSavedAt } from './RestoreModal'
 import { createRestoreClient, type RestoreStatusView } from '../../api/restoreClient'
 import { deferred, fakeRestoreIpc, flush, view } from '../../api/testing/fakeRestoreIpc'
 import { installKeybindings } from '../../commands/keybindings'
@@ -229,8 +228,7 @@ describe('RestoreModal — covers and blocks', () => {
     mount(view('awaiting', { saved_at_ms: at, windows: 3, tabs: 7 }))
     await settle()
     const d = dialog() as HTMLElement
-    expect(d.querySelector('[data-restore-saved-at]')?.textContent).toBe(formatSavedAt(at))
-    expect(formatSavedAt(at)).toContain('14:03')
+    expect(d.querySelector('[data-restore-saved-at]')?.textContent).toBe('10/5/2026, 14:03')
     expect(d.querySelector('[data-restore-windows]')?.textContent).toBe('3')
     expect(d.querySelector('[data-restore-tabs]')?.textContent).toBe('7')
   })
@@ -273,27 +271,28 @@ describe('RestoreModal — covers and blocks', () => {
     expect(fireEvent.mouseDown(acceptBtn())).toBe(true)
   })
 
-  // ADR-0373: the formatter follows the UI language, made per language when used.
-  it('formatSavedAt — in the locale of the UI language', () => {
-    const at = new Date(2026, 9, 21, 14, 3).getTime()
-    const options = { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const
+  // ADR-0373
+  it('the saved time is in the form of the UI language', async () => {
     try {
-      expect(formatSavedAt(at)).toBe(new Intl.DateTimeFormat('en-US', options).format(at))
       setLanguage('ko')
-      expect(formatSavedAt(at)).toBe(new Intl.DateTimeFormat('ko-KR', options).format(at))
-      expect(formatSavedAt(at)).not.toBe(new Intl.DateTimeFormat('en-US', options).format(at))
+      mount(view('awaiting', { saved_at_ms: new Date(2026, 9, 21, 14, 3).getTime() }))
+      await settle()
+      expect(dialog()?.querySelector('[data-restore-saved-at]')?.textContent).toBe('2026. 10. 21. 14:03')
     } finally {
       setLanguage('en')
     }
   })
 
-  it('formatSavedAt — formats within the Date range (±8.64e15) and null outside it · for a non-finite value', () => {
-    expect(formatSavedAt(8.64e15)).not.toBeNull()
-    expect(formatSavedAt(-8.64e15)).not.toBeNull()
-    expect(formatSavedAt(8.64e15 + 1)).toBeNull()
-    expect(formatSavedAt(1.8e19)).toBeNull()
-    expect(formatSavedAt(Number.POSITIVE_INFINITY)).toBeNull()
-    expect(formatSavedAt(Number.NaN)).toBeNull()
+  it('the saved time is shown within the Date range (±8.64e15), and left out outside it and for a non-finite value', async () => {
+    const shown = async (ms: number) => {
+      mount(view('awaiting', { saved_at_ms: ms }))
+      await settle()
+      const line = dialog()!.querySelector('[data-restore-saved-at]')
+      cleanup()
+      return line !== null
+    }
+    for (const ms of [8.64e15, -8.64e15]) expect([ms, await shown(ms)]).toEqual([ms, true])
+    for (const ms of [8.64e15 + 1, 1.8e19, Number.POSITIVE_INFINITY, Number.NaN]) expect([ms, await shown(ms)]).toEqual([ms, false])
   })
 
   it('if the saved time is a value Date cannot represent (near the u64 limit) only that line is dropped and the modal is still usable', async () => {

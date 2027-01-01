@@ -205,7 +205,7 @@ export const ko = {
     // ★Do not assert the cause (TRD §6 #20)★: the cause set includes a login token without profile scope, so "logged out" or "account without limits" would mislead that user.
     stateUnavailable: '이 계정의 한도 정보를 받을 수 없음',
     stateFailed: '조회 실패',
-    stateRejected: '거절됨 — {duration} 뒤',
+    stateRejected: '거절됨 — {remaining}',
     // Status sentence frame; `AfterWait` is only for the refusal whose head already carries the wait time with "—".
     sourceResponse: '응답',
     sourceError: '오류', // Not installed — the original text may be an execution error, not the vendor's response.
@@ -220,17 +220,7 @@ export const ko = {
     resetWaiting: '리셋됨 — 갱신 대기',
     resetWaitingShort: '리셋됨', // Only for the width step where only numbers remain.
     resetClock: '리셋 {time}', // The name of the reset time (tooltip · assistive technology) — the visible spot shows an hourglass instead of a word.
-    resetDateTime: '{month}/{day} {time}', // A reset time that is not today — date only, no weekday.
-    resetIn: '({duration} 뒤)', // The remaining time attached after the reset time in the popup.
-    durationMinutes: '{minutes}분',
-    durationHours: '{hours}시간',
-    durationHoursMinutes: '{hours}시간 {minutes}분',
-    durationDays: '{days}일',
-    durationDaysHours: '{days}일 {hours}시간',
-    ageJustNow: '방금',
-    ageMinutes: '{minutes}분 전',
-    ageHours: '{hours}시간 전',
-    ageDays: '{days}일 전',
+    resetIn: '({remaining})', // The remaining time attached after the reset time in the popup.
     stale: '{minutes}분 넘게 새로 들어오지 않은 값',
     refreshing: '갱신 중',
     refreshAll: '사용량 새로고침', // Name of the small display's ⟳ · the `usageSlot.refresh` title.
@@ -409,6 +399,25 @@ export const ko = {
     copyFailed: '복사하지 못함',
     contentPrivate: '내용 비공개',
     noPath: '(경로 없음)',
+  },
+  time: {
+    elapsed: '{time} 전',
+    remaining: '{time} 뒤',
+    two: '{first} {second}',
+    secondShort: '{n}초',
+    minuteShort: '{n}분',
+    hourShort: '{n}시간',
+    dayShort: '{n}일',
+    secondOne: '1초',
+    secondMany: '{n}초',
+    minuteOne: '1분',
+    minuteMany: '{n}분',
+    hourOne: '1시간',
+    hourMany: '{n}시간',
+    dayOne: '1일',
+    dayMany: '{n}일',
+    secondsOnly: '{n}s', // English on purpose, as `chat.wait` beside it (ADR-0372).
+    dateClock: '{month}/{day} {time}',
   },
   terminal: {
     copy: '복사',

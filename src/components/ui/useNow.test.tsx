@@ -1,9 +1,10 @@
-// useNow — the clock behind "… ago" (ui-conventions C87): how often it draws a word anew, by the unit that word shows; one timer for all of them; none for a
-// tab that is not shown and none once the words have gone.
+// useNow — the one clock behind what a screen shows of time (ui-conventions C87), with the words of "… ago" on it: how often it draws them anew, by the unit
+// they show; one timer for all of them; none for a tab that is not shown and none once the words have gone.
 
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { untilNextWords } from '../../lib/timeWords'
 import { TabShownContext } from './tabShown'
 import { useNow } from './useNow'
 
@@ -11,7 +12,7 @@ const NOW = Date.UTC(2027, 0, 1)
 const drawn = new Map<string, number>()
 
 function Words({ id, since }: { id: string; since: number | null }) {
-  const now = useNow(since)
+  const now = useNow(at => (since === null ? Infinity : untilNextWords({ type: 'elapsed', at: since, length: 'long' }, at)))
   drawn.set(id, (drawn.get(id) ?? 0) + 1)
   return <p data-id={id}>{since === null ? '-' : Math.round((now - since) / 1000)}</p>
 }
@@ -64,8 +65,7 @@ describe('useNow', () => {
   it('draws at the moment its words change, whenever it came to the screen', () => {
     render(<Words id="a" since={NOW - 90_000} />)
     draws()
-    // Two minutes, rounded to the second.
-    pass(29_499)
+    pass(29_999)
     expect(draws()).toEqual({})
     pass(1)
     expect(draws()).toEqual({ a: 1 })

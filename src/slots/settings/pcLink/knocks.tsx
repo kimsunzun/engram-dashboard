@@ -9,11 +9,11 @@ import { Button } from '../../../components/ui/Button'
 import { useDaemonWait } from '../../../components/ui/daemonWait'
 import { SendButton } from '../../../components/ui/SendButton'
 import { SettingsGroup, SettingsRow } from '../../../components/ui/SettingsParts'
-import { useNow } from '../../../components/ui/useNow'
+import { TimeText } from '../../../components/ui/TimeText'
 import { t } from '../../../i18n'
 import { useBlocked } from './pageBlock'
 import { HOLD_MS, NoticeLine, noKeyRepeat, Outside, type Notice, type RunCommand } from './peerUi'
-import { ago, AnnouncedName, announcedLine, endOf, ID_COPY, sectionOf, useLostFocus } from './rowParts'
+import { AnnouncedName, announcedLine, endOf, ID_COPY, sectionOf, useLostFocus } from './rowParts'
 
 export type Knock = PeerState['knocks'][number]
 
@@ -217,9 +217,14 @@ function KnockRow({
   )
 }
 
-/** When it last asked, with the ID end — a part of its own, so that time passing draws nothing else anew. */
+/** When it last asked, with the ID end. */
 function AskedAgo({ knock: k }: { knock: Knock }) {
-  const when = ago(k.last_at_ms, useNow(k.last_at_ms))
-  const line = (end: string) => t('pcLink.knockLine', { when, end })
-  return <>{kindOf(k) === 'phone' ? line(endOf(k.id)) : announcedLine(k, line, () => t('pcLink.knockLineShort', { when }))}</>
+  return (
+    <TimeText type="elapsed" at={k.last_at_ms} length="long">
+      {when => {
+        const line = (end: string) => t('pcLink.knockLine', { when, end })
+        return kindOf(k) === 'phone' ? line(endOf(k.id)) : announcedLine(k, line, () => t('pcLink.knockLineShort', { when }))
+      }}
+    </TimeText>
+  )
 }

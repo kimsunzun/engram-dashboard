@@ -3,15 +3,16 @@
 // User decision 2026-10-01: the wait indicator stands outside the conversation scroll list, on its own row (`WaitStrip`) right above the input box. ★That row is always
 //   mounted and its height is fixed by the single `--chat-wait-strip-h`★ — even when the indicator turns on and off the conversation list height stays the same, so text
 //   does not jump. Moving it back to a tail at the end of the list would make the last lines bounce by the indicator height every time a turn ends.
-// ★Timer identity (load-bearing)★: the elapsed seconds are held by the `WaitRow` instance — it mounts when `streaming` turns on and counts from 0,
+// ★Timer identity (load-bearing)★: the time the wait began is held by the `WaitRow` instance — it mounts when `streaming` turns on and counts from 0,
 //   and disappears when it turns off. It is the only one of the same type in the same position in the row, so a re-render in between does not remount it.
 // ★「interrupting」 (ADR-0244) is a prop of the same instance★ — if drawn split into another component or key, then when the interrupt is refused and it goes back to the wait
-//   indicator the elapsed seconds would be 0. So the timer keeps running in the meantime (it is just not visible).
+//   indicator the elapsed seconds would be 0. So the time it began stays in the meantime, while no count is drawn.
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { CircleStop } from 'lucide-react'
 
 import { t } from '../../../i18n'
+import { TimeText } from '../../ui/TimeText'
 
 // ADR-0263 — fixed wait row above the input box (amendment of ADR-0244 implementation detail b).
 /** @param label right-hand area — wait text takes its place first and this side shrinks when narrow (the passing side attaches `min-w-0 truncate`). */
@@ -42,13 +43,7 @@ export function WaitStrip({
 }
 
 export function WaitRow({ interrupting = false }: { interrupting?: boolean }) {
-  const [seconds, setSeconds] = useState(0)
-
-  useEffect(() => {
-    // The cleanup clearInterval is invariant — prevents leaks and test act warnings.
-    const id = setInterval(() => setSeconds((s) => s + 1), 1000)
-    return () => clearInterval(id)
-  }, [])
+  const [began] = useState(() => performance.now())
 
   if (interrupting) {
     // Uses the same icon as the outcome row (interrupt — bold · accent color) but the tone stays that of the wait indicator — it has not stopped yet.
@@ -69,7 +64,9 @@ export function WaitRow({ interrupting = false }: { interrupting?: boolean }) {
       <span className="animate-pulse" aria-hidden>
         …
       </span>
-      <span className="tabular-nums">{seconds}s</span>
+      <span className="tabular-nums">
+        <TimeText type="duration" at={began} secondsOnly steady />
+      </span>
     </div>
   )
 }

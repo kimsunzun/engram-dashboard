@@ -6,7 +6,7 @@ import type { UsageStateDetail } from '../../../crates/engram-dashboard-protocol
 import type { UsageVendorState } from '../../../crates/engram-dashboard-protocol/bindings/UsageVendorState'
 import type { UsageWindow } from '../../../crates/engram-dashboard-protocol/bindings/UsageWindow'
 import { t } from '../../i18n'
-import { perLanguage } from '../../i18n/intlLocale'
+import { timeWords } from '../../lib/timeWords'
 
 /** If a value's age **exceeds** this many seconds it is shown as an old value (R32) — exactly 1800 seconds is still a new value. */
 export const STALE_AFTER_SECS = 1800
@@ -17,9 +17,8 @@ export type UsageLevel = 'ok' | 'warn' | 'danger' | 'none'
 export type WindowReading =
   | {
       kind: 'none'
+      /** Not expired, so always ahead. */
       resetsAt: number | null
-      /** Seconds until reset — null if there is no `resetsAt`. Not expired, so always greater than 0. */
-      resetInSecs: number | null
     }
   | { kind: 'expired' }
   | {
@@ -29,9 +28,8 @@ export type WindowReading =
       /** Age of the value (seconds) as of now. */
       ageSecs: number
       stale: boolean
+      /** Not expired, so always ahead. */
       resetsAt: number | null
-      /** Seconds until reset — null if there is no `resetsAt`. Not expired, so always greater than 0. */
-      resetInSecs: number | null
     }
 
 /** Convert the used amount (the value Claude gives) to the remaining amount — so every company looks the same direction (it decreases as it is used) (R1). */
@@ -81,10 +79,9 @@ export function isExpired(win: UsageWindow, nowWallSecs: number): boolean {
 }
 
 export function readWindow(win: UsageWindow | null, elapsed: number, nowWallSecs: number): WindowReading {
-  if (win === null) return { kind: 'none', resetsAt: null, resetInSecs: null }
+  if (win === null) return { kind: 'none', resetsAt: null }
   if (isExpired(win, nowWallSecs)) return { kind: 'expired' }
-  const resetInSecs = win.resets_at === null ? null : win.resets_at - nowWallSecs
-  if (win.used_pct === null) return { kind: 'none', resetsAt: win.resets_at, resetInSecs }
+  if (win.used_pct === null) return { kind: 'none', resetsAt: win.resets_at }
   const visible = visibleLeft(leftFromUsed(win.used_pct))
   const ageSecs = win.age_secs + elapsed
   return {
@@ -94,64 +91,7 @@ export function readWindow(win: UsageWindow | null, elapsed: number, nowWallSecs
     ageSecs,
     stale: isStale(ageSecs),
     resetsAt: win.resets_at,
-    resetInSecs,
   }
-}
-
-/** Time remaining in minutes — rounded up, never below 1 minute (once the reset passes "reset" replaces this phrase; when a refusal ends the daemon's changed state takes over). */
-export function formatDuration(secs: number): string {
-  const total = Math.max(1, Math.ceil(secs / 60))
-  const days = Math.floor(total / 1440)
-  const hours = Math.floor((total % 1440) / 60)
-  const minutes = total % 60
-  if (days > 0) {
-    return hours > 0
-      ? t('usage.durationDaysHours', { days: String(days), hours: String(hours) })
-      : t('usage.durationDays', { days: String(days) })
-  }
-  if (hours > 0) {
-    return minutes > 0
-      ? t('usage.durationHoursMinutes', { hours: String(hours), minutes: String(minutes) })
-      : t('usage.durationHours', { hours: String(hours) })
-  }
-  return t('usage.durationMinutes', { minutes: String(minutes) })
-}
-
-export function formatAge(ageSecs: number): string {
-  if (ageSecs < 60) return t('usage.ageJustNow')
-  const minutes = Math.floor(ageSecs / 60)
-  if (minutes < 60) return t('usage.ageMinutes', { minutes: String(minutes) })
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) return t('usage.ageHours', { hours: String(hours) })
-  return t('usage.ageDays', { days: String(Math.floor(hours / 24)) })
-}
-
-// ADR-0373: in the locale of the UI language.
-const clock = perLanguage(locale => new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }))
-
-export function formatClock(epochSecs: number): string {
-  return clock().format(new Date(epochSecs * 1000))
-}
-
-// Dates are told apart by `Date`'s local getters — `clock`, which prints the time, is in the same default time zone, so the two do not disagree.
-function sameLocalDay(a: Date, b: Date): boolean {
-  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
-}
-
-// ADR-0258: a reset that is not today shows a date instead of a weekday.
-/**
- * Reset time — same local date as now "HH:MM", otherwise "M/D HH:MM" (no weekday, no zero padding of month · day). Small display and popup use the same rule.
- */
-export function formatResetAt(epochSecs: number, nowWallSecs: number): string {
-  const at = new Date(epochSecs * 1000)
-  const time = clock().format(at)
-  if (sameLocalDay(at, new Date(nowWallSecs * 1000))) return time
-  return t('usage.resetDateTime', { month: String(at.getMonth() + 1), day: String(at.getDate()), time })
-}
-
-/** Name of the reset time (tooltip · assistive tech) — in the visible place an hourglass stands in place of the word (ADR-0259). */
-export function formatResetClock(epochSecs: number, nowWallSecs: number): string {
-  return t('usage.resetClock', { time: formatResetAt(epochSecs, nowWallSecs) })
 }
 
 /**
@@ -178,7 +118,8 @@ function withDetail(status: string, detail: UsageStateDetail | null, source: str
 
 /** Refusal wait — human-language time reduced by what elapsed since receipt. */
 function rejectedHead(retryInSecs: number, elapsed: number): string {
-  return t('usage.stateRejected', { duration: formatDuration(remainingSecs(retryInSecs, elapsed)) })
+  const remaining = timeWords({ type: 'remaining', at: retryInSecs * 1000, length: 'short', units: 2 }, elapsed * 1000)
+  return t('usage.stateRejected', { remaining })
 }
 
 /** Short name of an abnormal state (no detail · next attempt) for places that must speak briefly, like the summary button's accessibility name. null for `Ready`. */
@@ -215,9 +156,10 @@ export function statusSentence(state: UsageVendorState, elapsed: number, nowWall
     case 'Unavailable':
       return withDetail(t('usage.stateUnavailable'), state.detail, response, false)
     case 'Failed': {
-      const at = nowWallSecs + remainingSecs(state.next_attempt_in_secs, elapsed)
+      const now = nowWallSecs * 1000
+      const at = now + remainingSecs(state.next_attempt_in_secs, elapsed) * 1000
       const sentence = withDetail(t('usage.stateFailed'), state.detail, response, false)
-      return t('usage.withNextAttempt', { sentence, time: formatClock(at) })
+      return t('usage.withNextAttempt', { sentence, time: timeWords({ type: 'clock', at, date: 'none' }, now) })
     }
     case 'Rejected':
       return withDetail(rejectedHead(state.retry_in_secs, elapsed), state.detail, response, true)

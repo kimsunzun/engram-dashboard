@@ -4,7 +4,7 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { t } from '../../../i18n'
+import { setLanguage, t } from '../../../i18n'
 import { WaitStrip } from './WaitRow'
 
 afterEach(() => {
@@ -77,6 +77,18 @@ describe('WaitStrip — elapsed seconds', () => {
     rerender(<WaitStrip streaming interrupting={false} />)
     expect(screen.getByText(t('chat.wait'))).toBeTruthy()
     expect(screen.getByText('5s')).toBeTruthy()
+  })
+
+  it('past a minute it still counts seconds, in Korean too', () => {
+    vi.useFakeTimers()
+    setLanguage('ko')
+    try {
+      render(<WaitStrip streaming interrupting={false} />)
+      act(() => vi.advanceTimersByTime(75_000))
+      expect(screen.getByText('75s')).toBeTruthy()
+    } finally {
+      setLanguage('en')
+    }
   })
 
   it('if streaming goes off and on again (a new turn) it counts from 0', () => {
