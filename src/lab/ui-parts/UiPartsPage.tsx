@@ -171,9 +171,12 @@ function Settings() {
             description="Needed when the other PC or phone is on another network."
             error="Engram did not answer in time."
             control={ids => <Switch checked={false} onChange={nothing} aria-labelledby={ids.nameId} />}
-          >
-            {ids => <TextField width={290} aria-labelledby={ids.nameId} placeholder="Default (n0)" />}
-          </SettingsRow>
+            field={{
+              label: 'Server address',
+              help: 'Leave empty to use the default server.',
+              input: props => <TextField {...props} placeholder="Default (n0)" />,
+            }}
+          />
           <SettingsRow
             name="Preset attached to new agents"
             control={ids => (

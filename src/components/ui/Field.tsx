@@ -31,7 +31,7 @@ interface FieldText {
   help?: ReactNode
   /** What is wrong with the value; set = the field is invalid. */
   error?: ReactNode
-  /** The value is wrong and the caller says why elsewhere (`SettingsField`'s `error`). */
+  /** The value is wrong and the caller says why elsewhere (`SettingsRowField.error`). */
   invalid?: boolean
   /** The error is a box over what is below the field, for a field with no room under it; answers where the field can be seen, in window coordinates. */
   errorOver?: () => Rect

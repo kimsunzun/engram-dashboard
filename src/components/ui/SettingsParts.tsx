@@ -72,12 +72,31 @@ export interface SettingsRowIds {
 
 type WithIds = ReactNode | ((ids: SettingsRowIds) => ReactNode)
 
+/** A field under a row's text. ★All its text stands above it, and only what is wrong under it★ (ADR-0606, ui-rules R47). */
+export interface SettingsRowField {
+  /** At its left. */
+  label: ReactNode
+  /** What to do with it: the last line of the row's description. */
+  help: ReactNode
+  /** What is wrong with the value. */
+  error?: ReactNode
+  /** In px, for a short value (a port); default = as wide as the row's text. */
+  width?: number
+  /** The field's own; the help line and the error carry it with `-help` / `-error` added. */
+  testId?: string
+  /** Draws the field, which takes all of `props`: the label is its name, the help line and the error describe it. */
+  input: (props: { id: string; 'aria-describedby': string; invalid: boolean }) => ReactNode
+}
+
 export interface SettingsRowProps extends Omit<HTMLAttributes<HTMLDivElement>, 'children'>, Marked {
   name: ReactNode
+  /** `''` = given but empty now: the row keeps the least height of one with a description. `undefined`, `null`, `false` = it has none. */
   description?: ReactNode
-  /** At the right end. As a function it gets the row's ids — a switch or a field has no name of its own, so it needs them. */
+  /** At the right end; level with the name in a row with a `field`. As a function it gets the row's ids — a switch or a field has no name of its own, so it needs them. */
   control?: WithIds
-  /** Under the description, inside the row: the field that belongs to the row's switch, a notice line. */
+  /** The value that goes with the row's control. */
+  field?: SettingsRowField
+  /** Under the description, inside the row: a notice line. */
   children?: WithIds
   /** The last change was refused or got no answer. */
   error?: ReactNode
@@ -85,7 +104,7 @@ export interface SettingsRowProps extends Omit<HTMLAttributes<HTMLDivElement>, '
   off?: boolean
 }
 
-export function SettingsRow({ name, description, control, children, error, off = false, testId, className, ...rest }: SettingsRowProps) {
+export function SettingsRow({ name, description, control, field, children, error, off = false, testId, className, ...rest }: SettingsRowProps) {
   const base = useId()
   const groupOff = useContext(GroupOffContext)
   const nameId = `${base}-name`
@@ -94,8 +113,16 @@ export function SettingsRow({ name, description, control, children, error, off =
   const shown = (node: WithIds) => (typeof node === 'function' ? node(ids) : node)
   const extra = shown(children)
   const controls = shown(control)
+  const fieldId = `${base}-field`
   return (
-    <div {...rest} data-testid={testId} data-off={off ? '' : undefined} className={cn('ui-settings-row', className)}>
+    <div
+      {...rest}
+      data-testid={testId}
+      data-off={off ? '' : undefined}
+      data-described={described || description === '' || field ? '' : undefined}
+      data-with-field={field ? '' : undefined}
+      className={cn('ui-settings-row', className)}
+    >
       <GroupOffContext value={groupOff || off}>
         <div className="ui-settings-text">
           <div id={nameId} className="ui-settings-name">
@@ -105,6 +132,14 @@ export function SettingsRow({ name, description, control, children, error, off =
             <div id={ids.descriptionId} className="ui-settings-description">
               {description}
             </div>
+          )}
+          {field && (
+            <>
+              <div id={`${fieldId}-help`} className="ui-settings-description" data-testid={field.testId && `${field.testId}-help`}>
+                {field.help}
+              </div>
+              <RowField {...field} id={fieldId} />
+            </>
           )}
           {hasContent(extra) && <div className="ui-settings-extra">{extra}</div>}
           {hasContent(error) && (
@@ -119,44 +154,23 @@ export function SettingsRow({ name, description, control, children, error, off =
   )
 }
 
-/**
- * A field under a row's description: its label at its left, and its help line below both, as wide as the row. The field takes `id` (the label is then
- * its name) and `aria-describedby={helpId}`.
- */
-export function SettingsField({
-  label,
-  help,
-  error,
-  testId,
-  children,
-}: {
-  label: ReactNode
-  help: ReactNode
-  /** What the value has to be, in place of the help line: the field keeps its width and takes `invalid`. */
-  error?: ReactNode
-  /** The field's own; the help line carries it with `-help` added. */
-  testId?: string
-  children: (ids: { id: string; helpId: string }) => ReactNode
-}) {
-  const id = useId()
-  const helpId = `${id}-help`
+function RowField({ id, label, error, width, testId, input }: SettingsRowField & { id: string }) {
+  const wrong = hasContent(error)
+  const errorId = `${id}-error`
   return (
     <>
-      {/* On the baseline: a problem under the field makes it taller. */}
-      <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
+      <div className="ui-settings-field">
         <label htmlFor={id} className="ui-settings-field-label">
           {label}
         </label>
-        {children({ id, helpId })}
+        <div className="ui-settings-field-input" style={width === undefined ? undefined : { flex: `0 1 ${width}px` }}>
+          {input({ id, 'aria-describedby': `${id}-help${wrong ? ` ${errorId}` : ''}`, invalid: wrong })}
+        </div>
       </div>
-      {hasContent(error) ? (
-        <FieldError role="alert" id={helpId} data-testid={testId && `${testId}-error`}>
+      {wrong && (
+        <FieldError role="alert" id={errorId} data-testid={testId && `${testId}-error`}>
           {error}
         </FieldError>
-      ) : (
-        <div id={helpId} className="ui-field-help" data-testid={testId && `${testId}-help`}>
-          {help}
-        </div>
       )}
     </>
   )

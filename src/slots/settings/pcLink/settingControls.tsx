@@ -3,13 +3,13 @@
 import type { ReactNode } from 'react'
 
 import { TextField } from '../../../components/ui/Field'
-import { SettingsField } from '../../../components/ui/SettingsParts'
+import type { SettingsRowField } from '../../../components/ui/SettingsParts'
 import { Spinner } from '../../../components/ui/Spinner'
 import { Switch } from '../../../components/ui/Switch'
 import { t } from '../../../i18n'
 import type { SettingFields } from '../settingSender'
 import type { SettingSend } from '../useSettingSend'
-import { ProblemText, refusedName, refusedValue } from './peerUi'
+import { ProblemText, refusedValue } from './peerUi'
 
 /** Where a switch stands once its value is known: nothing beside it moves then. */
 export function SwitchPlace() {
@@ -45,42 +45,40 @@ export function BusySwitch<F extends SettingFields>({
   )
 }
 
-/**
- * A typed setting: Enter or leaving it sends it (ADR-0548); its problem shows under it until it is typed in again — but what the value has to be
- * ([`refusedValue`]) stands in place of the help line of the `SettingsField` around it.
- */
+/** What is wrong with the typed value of `field`, until it is typed in again: what it has to be, else why it was not set. */
+export function valueProblem<F extends SettingFields>(
+  control: SettingSend<F>,
+  field: keyof F & string,
+  noAnswer: 'pcLink.noAnswerName' | 'pcLink.noAnswerMethods',
+): ReactNode {
+  const problem = control.problem?.fields.includes(field) ? control.problem : null
+  return refusedValue(problem, field) ?? (problem && <ProblemText problem={problem} noAnswer={noAnswer} />)
+}
+
+/** A typed setting: Enter or leaving it sends it (ADR-0548). What is wrong with it is said by its caller ([`valueProblem`]). */
 export function SentField<F extends SettingFields>({
   control,
   field,
-  error,
-  noAnswer,
   ...rest
 }: {
   control: SettingSend<F>
   field: keyof F & string
-  /** What the page itself finds wrong with the text. */
+  /** Drawn under the field. */
   error?: ReactNode
-  noAnswer: 'pcLink.noAnswerName' | 'pcLink.noAnswerMethods'
+  /** The row says what is wrong (`SettingsRowField.error`). */
+  invalid?: boolean
   testId: string
   id?: string
-  width?: number
   placeholder?: string
   inputMode?: 'numeric'
   'aria-labelledby'?: string
   'aria-describedby'?: string
 }) {
-  const problem = control.problem?.fields.includes(field) ? control.problem : null
-  const text = String(control.shown(field) ?? '')
-  // This PC's name has no help line of its own to give way.
-  const name = field === 'lan_name' ? refusedName(problem, field, text.trim()) : null
-  const inHelp = name === null && refusedValue(problem, field) !== null
   return (
     <TextField
       {...rest}
       spellCheck={false}
-      value={text}
-      invalid={inHelp}
-      error={error ?? name ?? (problem && !inHelp && <ProblemText problem={problem} noAnswer={noAnswer} />)}
+      value={String(control.shown(field) ?? '')}
       onChange={e => control.type(field, e.target.value)}
       onBlur={() => control.commit()}
       onKeyDown={e => {
@@ -91,22 +89,13 @@ export function SentField<F extends SettingFields>({
   )
 }
 
-/** The address of a relay or lookup server; empty = the default one. */
-export function ServerField<F extends SettingFields>({ control, field, testId }: { control: SettingSend<F>; field: keyof F & string; testId: string }) {
-  return (
-    <SettingsField label={t('pcLink.serverAddress')} help={t('pcLink.serverHelp')} error={refusedValue(control.problem, field)} testId={testId}>
-      {({ id, helpId }) => (
-        <SentField
-          control={control}
-          field={field}
-          testId={testId}
-          noAnswer="pcLink.noAnswerMethods"
-          id={id}
-          aria-describedby={helpId}
-          width={290}
-          placeholder={t('pcLink.helperDefault')}
-        />
-      )}
-    </SettingsField>
-  )
+/** The address of a relay or lookup server, in the row of its switch; empty = the default one. */
+export function serverField<F extends SettingFields>(control: SettingSend<F>, field: keyof F & string, testId: string): SettingsRowField {
+  return {
+    label: t('pcLink.serverAddress'),
+    help: t('pcLink.serverHelp'),
+    error: valueProblem(control, field, 'pcLink.noAnswerMethods'),
+    testId,
+    input: props => <SentField {...props} control={control} field={field} testId={testId} placeholder={t('pcLink.helperDefault')} />,
+  }
 }

@@ -1,10 +1,7 @@
 // ADR-0463 · ADR-0506 · ADR-0548: the PC connection tab of the settings slot, on the shared settings parts (ui-rules R26) — in the order of R31:
 //   the switch "Connect with other PCs", PCs and phones asking to connect (each only while something waits, or it holds a line), This PC
 //   (what blocks the page, Name, ID, the new-ID-key action), Other PCs, PCs nearby, Phones and Connection methods.
-// ★A text that changes by itself leaves the page as long as it is★ (ADR-0592, ui-rules R56): a place whose words change with a link, the daemon,
-//   another PC or a phone has them all in one cell (`OneCellText`), and a text that only a state brings may not stand in a line of its own — but for the
-//   line that says a block. What a person's press came to may (so does the line under a list that says why it is off), and an entry that comes
-//   or goes (a PC or phone that asks, a PC nearby) makes the page longer or shorter. `docs/process/S100-pc-connection-page/capture-harness` measures it.
+// ★No room is kept for a text that does not show★ (ADR-0606, ui-rules R56): a place gives the one text that holds now, and its row grows with it.
 // ★While "Connect with other PCs" is off★ (ADR-0586 decision 5) Other PCs and PCs nearby are off, with one line each that says so, and the connection
 //   methods unless phones may connect — but for a method whose value has to be corrected before the switch goes on: typed and
 //   not landed, or stored and named by the switch's last refusal.
@@ -40,8 +37,7 @@ import { Button } from '../../../components/ui/Button'
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { useDaemonWait } from '../../../components/ui/daemonWait'
 import { DisclosureButton } from '../../../components/ui/DisclosureButton'
-import { OneCellText } from '../../../components/ui/OneCellText'
-import { SettingsField, SettingsGroup, SettingsPage, SettingsRow } from '../../../components/ui/SettingsParts'
+import { SettingsGroup, SettingsPage, SettingsRow, type SettingsRowField } from '../../../components/ui/SettingsParts'
 import { useDialogReturn } from '../../../components/ui/useDialogReturn'
 import { t, type StringKey } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
@@ -71,7 +67,7 @@ import {
   peerCall,
   ProblemText,
   refusedMethodValue,
-  refusedValue,
+  refusedName,
   Sentence,
   StateWord,
   useHumanAct,
@@ -84,7 +80,7 @@ import {
 import { PhonesSection } from './phones'
 import { PC_REMOVAL } from './removal'
 import { AnnouncedName, announcedLine, EmptyRow, ID_COPY, sectionOf, STATE_LINE, useLostFocus } from './rowParts'
-import { BusySwitch, SentField, ServerField, SwitchPlace } from './settingControls'
+import { BusySwitch, SentField, serverField, SwitchPlace, valueProblem } from './settingControls'
 
 /** Where a notice shows — next to what was acted on. */
 type Scope = 'my' | 'key' | 'knocks' | 'phoneKnocks'
@@ -355,6 +351,7 @@ export default function PcConnectionTab() {
   const readFailed = usePeerStore(s => s.readFailed)
   const block = usePageBlock(state)
   const blocked = block !== null
+  const noId = state === null ? undefined : NO_ID.get(state.state)
   const { notices, setNotice, act } = useHumanAct<Scope>(block)
   const [askingKey, setAskingKey] = useState<AskedFrom | null>(null)
   const [dialog, setDialog] = useState<PcDialogRequest | null>(null)
@@ -421,17 +418,15 @@ export default function PcConnectionTab() {
                 <SettingsRow
                   name={t('pcLink.id')}
                   description={
-                    <OneCellText
-                      testId={state.id !== null ? 'pc-my-id' : 'pc-no-id'}
-                      texts={{
-                        id: <Outside mono>{groupId(state.id ?? '0'.repeat(64))}</Outside>,
-                        none: t('peers.stateNoIdentity'),
-                        unreadable: t('pcLink.idUnreadable'),
-                        loading: t('pcLink.idLoading'),
-                        unknown: '',
-                      }}
-                      shown={state.id !== null ? 'id' : (NO_ID.get(state.state) ?? 'unknown')}
-                    />
+                    state.id !== null ? (
+                      <span data-testid="pc-my-id">
+                        <Outside mono>{groupId(state.id)}</Outside>
+                      </span>
+                    ) : noId === undefined ? (
+                      ''
+                    ) : (
+                      <span data-testid="pc-no-id">{t(noId)}</span>
+                    )
                   }
                   control={<CopyButton testId={ID_COPY} text={state.id} />}
                 />
@@ -467,14 +462,14 @@ export default function PcConnectionTab() {
 const NEW_KEY = 'pc-new-key'
 
 /** What the ID row says without an ID, by the daemon's state word: "none yet" only where the daemon knows that. */
-const NO_ID: ReadonlyMap<string, 'none' | 'unreadable' | 'loading'> = new Map([
-  ['no_identity', 'none'],
-  ['adopt_or_fresh', 'none'],
-  ['list_refused', 'none'],
-  ['key_unreadable', 'unreadable'],
-  ['key_transient', 'unreadable'],
-  ['unavailable', 'unreadable'],
-  ['not_started', 'loading'],
+const NO_ID: ReadonlyMap<string, 'peers.stateNoIdentity' | 'pcLink.idUnreadable' | 'pcLink.idLoading'> = new Map([
+  ['no_identity', 'peers.stateNoIdentity'],
+  ['adopt_or_fresh', 'peers.stateNoIdentity'],
+  ['list_refused', 'peers.stateNoIdentity'],
+  ['key_unreadable', 'pcLink.idUnreadable'],
+  ['key_transient', 'pcLink.idUnreadable'],
+  ['unavailable', 'pcLink.idUnreadable'],
+  ['not_started', 'pcLink.idLoading'],
 ])
 
 const WAY_LABEL = {
@@ -512,6 +507,18 @@ function WayOutButton({ way, state, onNewKey, onFocusLost }: { way: WayOut; stat
   )
 }
 
+
+/** [Details] beside a failure. It goes with the failure, and the focus on it to the row's switch. */
+function DetailsButton({ open, onClick }: { open: boolean; onClick: () => void }) {
+  const button = useLostFocus(row => row.querySelector<HTMLElement>('[role="switch"]')?.focus({ preventScroll: true }))
+  return (
+    <span ref={button} className="flex-none">
+      <DisclosureButton open={open} className="w-auto whitespace-nowrap" onClick={onClick}>
+        {t('pcLink.details')}
+      </DisclosureButton>
+    </span>
+  )
+}
 
 /** Ends the problem of a switch that is about another field once that field is no longer in the way, so its line does not come back. */
 function useDismissSettled({ dismissProblem }: SettingSend<Network>, settled: boolean): void {
@@ -558,23 +565,13 @@ function LinkSwitch<F extends Record<string, SettingValue>>({
   testId: string
 }) {
   const [detail, setDetail] = useState(false)
-  const detailButton = useRef<HTMLDivElement>(null)
   const cause = linkError ? endpointCause(state) : null
-  const shown = stale ? 'stale' : (cause ?? 'help')
-  const unknown = shown === 'unknown'
-  // The button to the detail goes with the failure: the focus on it goes to the switch, before the browser drops it.
+  const unknown = !stale && cause === 'unknown'
+  // The next failure starts closed.
   useLayoutEffect(() => {
-    if (unknown) return
-    setDetail(false)
-    const row = detailButton.current?.contains(document.activeElement) ? detailButton.current.closest('.ui-settings-row') : null
-    row?.querySelector<HTMLElement>('[role="switch"]')?.focus({ preventScroll: true })
+    if (!unknown) setDetail(false)
   }, [unknown])
   const port = state.endpoint_reason?.port ?? state.network?.port ?? state.network?.listen_port ?? 0
-  const failure = (words: string) => (
-    <span role="alert" style={{ color: 'var(--status-danger)' }}>
-      {words}
-    </span>
-  )
   const refused = (held: HoldingField) => isRefused({ methods, name }, held)
   const heldField = notSavedField(control.problem?.refusal)
   const heldId = heldField === null ? undefined : METHOD_IDS.find(id => METHODS[id].on === heldField || (METHODS[id] as MethodSpec).value === heldField)
@@ -610,28 +607,18 @@ function LinkSwitch<F extends Record<string, SettingValue>>({
       description={
         <>
           <div>{line}</div>
-          <OneCellText
-            testId={`${testId}-line`}
-            texts={{
-              help,
-              stale: stale === undefined ? '' : <span role="status">{t('pcLink.readFailedStale')}</span>,
-              relay: failure(endpointWords('relay', port)),
-              address_lookup: failure(endpointWords('address_lookup', port)),
-              port: failure(endpointWords('port', port)),
-              unknown: (
-                // Beside the sentence, so that the place needs no line more for it.
-                <div className="flex flex-wrap items-baseline gap-x-2.5">
-                  {failure(endpointWords('unknown', port))}
-                  <div ref={detailButton} className="flex-none">
-                    <DisclosureButton open={detail} className="w-auto whitespace-nowrap" onClick={() => setDetail(o => !o)}>
-                      {t('pcLink.details')}
-                    </DisclosureButton>
-                  </div>
-                </div>
-              ),
-            }}
-            shown={shown}
-          />
+          <div data-testid={`${testId}-line`} className={unknown ? 'flex flex-wrap items-baseline gap-x-2.5' : undefined}>
+            {stale ? (
+              <span role="status">{t('pcLink.readFailedStale')}</span>
+            ) : cause === null ? (
+              help
+            ) : (
+              <span role="alert" style={{ color: 'var(--status-danger)' }}>
+                {endpointWords(cause, port)}
+              </span>
+            )}
+            {unknown && <DetailsButton open={detail} onClick={() => setDetail(o => !o)} />}
+          </div>
           {unknown && detail && (
             <div data-testid={`${testId}-detail`}>
               <Outside>{state.endpoint_error ?? ''}</Outside>
@@ -711,27 +698,22 @@ function PhoneAccessSwitch({ state, controls }: { state: PeerState; controls: Ne
  */
 function NameRow({ control, known, effective }: { control: NetworkControls['name']; known: boolean; effective: string | null }) {
   const error = known ? nameError(control) : null
+  const typed = String(control.shown('lan_name') ?? '').trim()
   const blocked = useBlocked()
   return (
     <SettingsRow
       off={blocked || !known}
       name={t('pcLink.name')}
-      description={
-        <OneCellText
-          texts={{ hint: <Sentence text={t('pcLink.nameHint', { name: '{name}' })} values={{ name: effective ?? '' }} />, none: '' }}
-          shown={effective !== null ? 'hint' : 'none'}
-        />
-      }
+      description={effective === null ? '' : <Sentence text={t('pcLink.nameHint', { name: '{name}' })} values={{ name: effective }} />}
       control={ids => (
         <SentField
           control={control}
           field="lan_name"
           testId="pc-name"
-          noAnswer="pcLink.noAnswerName"
           aria-labelledby={ids.nameId}
           aria-describedby={ids.descriptionId}
           placeholder={effective ?? ''}
-          error={error !== null ? t(error) : undefined}
+          error={error !== null ? t(error) : (refusedName(control.problem, 'lan_name', typed) ?? valueProblem(control, 'lan_name', 'pcLink.noAnswerName'))}
         />
       )}
     />
@@ -762,21 +744,20 @@ function NearbySection({
     const add = sectionOf(page, PC_REMOVAL.heir)
     ;(own ?? (add?.getAttribute('aria-disabled') === 'true' ? (more[more.length - 1] ?? sectionOf(page, ID_COPY)) : add))?.focus({ preventScroll: true })
   })
-  const none = blocked ? 'blocked' : switchOff ? 'switchOff' : state.network?.lan !== true ? 'lanOff' : state.nearby.length === 0 ? 'none' : null
+  const none = blocked
+    ? t('pcLink.nearbyBlocked')
+    : switchOff
+      ? t('pcLink.nearbySwitchOff')
+      : state.network?.lan !== true
+        ? t('pcLink.nearbyOff')
+        : state.nearby.length === 0
+          ? t('pcLink.nearbyNone')
+          : null
   return (
     <SettingsGroup title={t('pcLink.nearby')} testId="pc-nearby" off={blocked || switchOff}>
       {none !== null ? (
         <EmptyRow>
-          <OneCellText
-            testId="pc-nearby-none"
-            texts={{
-              blocked: t('pcLink.nearbyBlocked'),
-              switchOff: t('pcLink.nearbySwitchOff'),
-              lanOff: t('pcLink.nearbyOff'),
-              none: t('pcLink.nearbyNone'),
-            }}
-            shown={none}
-          />
+          <span data-testid="pc-nearby-none">{none}</span>
         </EmptyRow>
       ) : (
         state.nearby.map(n => (
@@ -816,7 +797,7 @@ function NearbyName({ pc, onFocusLost }: { pc: PeerState['nearby'][number]; onFo
   )
 }
 
-/** One connection method: its switch and, under its line, the value that goes with it — one control (ADR-0548 decision 3). */
+/** One connection method: its switch and, under its text, the value that goes with it — one control (ADR-0548 decision 3). */
 function MethodRow({
   id,
   control,
@@ -825,7 +806,7 @@ function MethodRow({
   name,
   description,
   error,
-  children,
+  field,
 }: {
   id: MethodId
   control: SettingSend<Network>
@@ -837,8 +818,8 @@ function MethodRow({
   description: ReactNode
   /** Instead of the control's own problem. */
   error?: ReactNode
-  /** The value's field. */
-  children?: ReactNode
+  /** The value's. */
+  field?: SettingsRowField
 }) {
   const { on, value }: MethodSpec = METHODS[id]
   const { problem } = control
@@ -875,9 +856,8 @@ function MethodRow({
           />
         )
       }
-    >
-      {children}
-    </SettingsRow>
+      field={field}
+    />
   )
 }
 
@@ -891,7 +871,6 @@ function MethodsSection({ network, controls, switchOff }: { network: PeerStateNe
   const phonesOn = phones.shown('phone_access') === true
   const nameHolds = (master.shown('enabled') === true || phonesOn) && !name.landed('lan_name')
   useDismissSettled(methods.lan, lanHeld && !nameHolds)
-  const refusedPort = refusedValue(methods.direct.problem, 'port')
   const blocked = useBlocked()
   const unused = switchOff && phones.shown('phone_access') === false
   // What a link switch tells the person to look at under this group must be usable there, though nothing was typed.
@@ -905,13 +884,7 @@ function MethodsSection({ network, controls, switchOff }: { network: PeerStateNe
       title={t('pcLink.methods')}
       testId="pc-methods"
       off={blocked}
-      note={
-        <OneCellText
-          testId="pc-methods-note"
-          texts={{ none: '', note: t('pcLink.methodsNote'), off: t('pcLink.methodsOff') }}
-          shown={blocked ? 'none' : unused ? 'off' : 'note'}
-        />
-      }
+      note={!blocked && <span data-testid="pc-methods-note">{unused ? t('pcLink.methodsOff') : t('pcLink.methodsNote')}</span>}
     >
       <MethodRow
         {...row('lan')}
@@ -926,32 +899,31 @@ function MethodsSection({ network, controls, switchOff }: { network: PeerStateNe
         name={t('pcLink.methodRelay')}
         // Always there: nothing tells whether another device is on another network (ui-rules R31).
         description={t('pcLink.descRelay')}
-      >
-        <ServerField control={methods.relay} field="relay" testId="pc-relay-value" />
-      </MethodRow>
-      <MethodRow {...row('direct')} control={methods.direct} name={t('pcLink.methodDirect')} description={t('pcLink.descDirect')}>
-        <SettingsField
-          label={t('pcLink.port')}
-          help={t('pcLink.portHelp', { port: String(network?.port ?? network?.listen_port ?? '') })}
-          error={refusedPort}
-          testId="pc-port-value"
-        >
-          {({ id, helpId }) => (
+        field={serverField(methods.relay, 'relay', 'pc-relay-value')}
+      />
+      <MethodRow
+        {...row('direct')}
+        control={methods.direct}
+        name={t('pcLink.methodDirect')}
+        description={t('pcLink.descDirect')}
+        field={{
+          label: t('pcLink.port'),
+          help: t('pcLink.portHelp', { port: String(network?.port ?? network?.listen_port ?? '') }),
+          error: valueProblem(methods.direct, 'port', 'pcLink.noAnswerMethods'),
+          width: 120,
+          testId: 'pc-port-value',
+          input: props => (
             <SentField
+              {...props}
               control={methods.direct}
               field="port"
               testId="pc-port-value"
-              noAnswer="pcLink.noAnswerMethods"
-              id={id}
-              aria-describedby={helpId}
               inputMode="numeric"
-              // Room for a problem that stands under it.
-              width={methods.direct.problem === null || refusedPort !== null ? 80 : 290}
               placeholder={network === null ? '' : String(network.listen_port)}
             />
-          )}
-        </SettingsField>
-      </MethodRow>
+          ),
+        }}
+      />
       <MethodRow
         {...row('lookup')}
         control={methods.lookup}
@@ -962,9 +934,8 @@ function MethodsSection({ network, controls, switchOff }: { network: PeerStateNe
             <div>{t('pcLink.descLookupExposes')}</div>
           </>
         }
-      >
-        <ServerField control={methods.lookup} field="address_lookup" testId="pc-lookup-value" />
-      </MethodRow>
+        field={serverField(methods.lookup, 'address_lookup', 'pc-lookup-value')}
+      />
     </SettingsGroup>
   )
 }

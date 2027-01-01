@@ -21,5 +21,5 @@
 - The clock is ours: Chromium's class has none.
 
 ## Consequences / invariants
-- No other file words a time or runs a timer for one.
+- No other file words a time or runs a timer for one. Words inside a longer text or an attribute are made with the same function, and the part that holds them is drawn by the shared clock no later than they change.
 - What the usage slot and the chat's wait show stays, but for "just now".

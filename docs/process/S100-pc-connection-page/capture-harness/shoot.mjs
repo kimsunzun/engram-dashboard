@@ -1,7 +1,4 @@
 // Real app components with made-up states, in headless Edge. Never starts a daemon, never turns the PC link on. Copy this folder to a scratch folder first: it writes out/, .vite/ and edge-profile/ beside itself.
-// node shoot.mjs heights  — checks that a text which changes by itself leaves the PC connection page as long as it is (ADR-0592): the panel's scrollHeight in every
-//   state of `HEIGHTS` and `BLOCKS` (`states.js`, a new state goes there) and while the daemon is not reached (ADR-0600), at 970 and 580 px, in English and Korean, with each list of `ENTRIES`. A state is
-//   compared only with those that show the same entries. Prints each one that differs; exit 1 = one did.
 // node shoot.mjs [name ...]  — starts its own dev server and headless Edge, writes out/<name>.png, stops both. "serve" = the dev server only.
 import { spawn, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -123,89 +120,34 @@ const APP_SHOTS = {
 
 /** The daemon is not reached any more, and the page has taken it in. */
 const gone = async () => { await js('__shots.connection(false)'); await until(OFF('pc-new-key'), 5000); await wait(120) }
-const back = async () => { await js('__shots.connection(true)'); await until('!(' + OFF('pc-new-key') + ')', 5000) }
 const OFF = id => T(id) + '.getAttribute("aria-disabled") === "true"'
 
-const heights = async () => {
-  const HEIGHT = PANEL + '.scrollHeight'
-  // Without the line of a block, which is the one exception, and the border between it and the next row; and without the lines under a list that a
-  //   person's press brings (the switch or every method off), each with the 9 px above it.
-  const REST = '(() => { const line = ' + T('pc-state-line') + '; const said = [' + T('pc-knocks-why') + ', ' + T('pc-others-why') + '].filter(Boolean); return ' + HEIGHT + ' - (line ? line.offsetHeight + 1 : 0) - said.reduce((sum, e) => sum + e.offsetHeight + 9, 0) })()'
-  const ROWS = '(() => { const ids = a => [...document.querySelectorAll("[" + a + "]")].map(e => e.getAttribute(a)), p = __shots.peer, same = (a, rows) => String(ids(a)) === String(rows.map(r => r.id));'
-    + ' const knocks = ["pc", "phone"].flatMap(k => p.knocks.filter(r => r.kind === k)), nearby = ids("data-nearby");'
-    + ' return { shown: JSON.stringify(["data-pc", "data-phone", "data-knock", "data-nearby"].map(ids)), listed: same("data-pc", p.pcs) && same("data-phone", p.phones) && same("data-knock", knocks) && (nearby.length === 0 || same("data-nearby", p.nearby)) } })()'
-  let bad = 0, measured = 0
-  for (const w of [970, 580]) for (const lang of ['en', 'ko']) {
-    // By the entries on the page: the first state that showed them, and its height.
-    const wanted = new Map()
-    const load = stale => open('plain&lang=' + lang + (stale ? '&stale=1' : ''), w, 750)
-    await load(false)
-    const measure = async (more, name) => {
-      const { shown, listed } = await js(ROWS)
-      // PCs nearby is emptied in some states; every other list shows what it holds.
-      if (!listed) { bad++; console.log(w, lang, more, '·', name, 'does not show its entries') }
-      const h = await js(REST), first = wanted.get(shown)
-      measured++
-      if (first === undefined) wanted.set(shown, { name: more + ' · ' + name, h, states: 1 })
-      else { first.states++; if (h !== first.h) { bad++; console.log(w, lang, more, '·', name, h, 'not', first.h, 'as', first.name) } }
-    }
-    for (const more of await js('Object.keys(__shots.ENTRIES)')) {
-      const show = set => js('__shots.push({ ...' + set + ', ...__shots.ENTRIES[' + JSON.stringify(more) + '] })')
-      for (const [group, wants] of [['HEIGHTS', false], ['BLOCKS', true]]) for (const name of await js('Object.keys(__shots.' + group + ')')) {
-        await show('__shots.' + group + '[' + JSON.stringify(name) + ']()')
-        if (wants) await until(T('pc-state-line'), 5000); else await until('!' + T('pc-state-line'), 5000)
-        await wait(120)
-        await measure(more, name)
-      }
-      await show(H('as listed')); await until('!' + T('pc-state-line'), 5000)
-      await gone(); await measure(more, 'daemon not reached'); await back()
-    }
-    await js('__shots.push(__shots.HEIGHTS["as listed"]())'); await wait(120)
-    const texts = await js(T('pc-switch-line') + '.textContent')
-    await load(true)
-    await js('new Promise(r => setTimeout(r, 300))')
-    if ((await js(T('pc-switch-line') + '.textContent')) === texts) throw new Error('the state is not said to be out of date')
-    // The page of this load has the same rows but no phone: compared with the same state, read well.
-    const stale = await js(REST)
-    await js('__shots.push(__shots.peer)'); await wait(120)
-    const fresh = await js(REST)
-    if (stale !== fresh) { bad++; console.log(w, lang, 'out of date', stale, 'not', fresh) }
-    for (const { name, h, states } of wanted.values()) {
-      console.log(w, lang, 'height', h, 'in', states, 'states, first', name)
-      if (states < 2) { bad++; console.log(w, lang, name, 'has nothing to be compared with') }
-    }
-  }
-  console.log(bad === 0 ? 'PASS heights, ' + measured + ' measured' : 'FAIL heights: ' + bad)
-  if (bad > 0) failed++
-}
-
-/** `set` = a state of `HEIGHTS` or `BLOCKS`; the picture as the window opens and, with -full added, of the whole page. */
+/** `set` = a state of `PAGES` (`states.js`); the picture as the window opens and, with -full added, of the whole page. */
 const pageShot = (name, set, then = null, w = 970, query = '') => [name, async () => {
   await open('plain' + query, w, 750)
   await js('__shots.push((' + set + '))'); await wait(1300)
   if (then) await then()
   await shot(name); await fit(w); await shot(name + '-full')
 }]
-const H = key => '__shots.HEIGHTS[' + JSON.stringify(key) + ']()'
-const withEntries = (key, ...names) => '({ ...' + H(key) + names.map(n => ', ...__shots.ENTRIES[' + JSON.stringify(n) + ']').join('') + ' })'
+const pageOf = key => '__shots.PAGES[' + JSON.stringify(key) + ']()'
+const withEntries = (key, ...names) => '({ ...' + pageOf(key) + names.map(n => ', ...__shots.ENTRIES[' + JSON.stringify(n) + ']').join('') + ' })'
 const ASK = 'two PCs and a phone ask'
 
 const SHOTS = Object.fromEntries([
-  ['heights', heights],
   pageShot('page-on', withEntries('all linked', 'five nearby')),
-  pageShot('page-off', H('switch off')),
-  pageShot('page-off-light', H('switch off'), null, 970, '&theme=light'),
-  pageShot('page-off-e-ink', H('switch off'), null, 970, '&theme=e-ink'),
-  pageShot('page-off-phones-on', H('switch off, phones on')),
-  pageShot('page-dropped', H('all dropped')),
+  pageShot('page-off', pageOf('switch off')),
+  pageShot('page-off-light', pageOf('switch off'), null, 970, '&theme=light'),
+  pageShot('page-off-e-ink', pageOf('switch off'), null, 970, '&theme=e-ink'),
+  pageShot('page-off-phones-on', pageOf('switch off, phones on')),
+  pageShot('page-dropped', pageOf('all dropped')),
   pageShot('page-asking', withEntries('as listed', ASK, 'five nearby')),
   pageShot('page-asking-off', withEntries('switch off', ASK)),
   pageShot('page-unreached', withEntries('all linked', ASK), gone),
   ['tree-unreached', async () => { await open('tree', 460, 420, 'tree'); await js('__shots.connection(false)'); await wait(1300); await blur(); await shot('tree-unreached') }],
-  pageShot('page-block', '__shots.BLOCKS["list changed outside"]()'),
-  pageShot('page-endpoint', H('endpoint: no known cause'), () => click(T('pc-switch-line') + '.querySelector("button")')),
-  pageShot('page-warning', H('two copies')),
-  pageShot('page-narrow', H('switch off'), null, 580),
+  pageShot('page-block', pageOf('list changed outside')),
+  pageShot('page-endpoint', pageOf('endpoint: no known cause'), () => click(T('pc-switch-line') + '.querySelector("button")')),
+  pageShot('page-warning', pageOf('two copies')),
+  pageShot('page-narrow', pageOf('switch off'), null, 580),
   ...Object.entries(APP_SHOTS),
   win('w-720', 720, 500), win('w-900', 900, 700), win('w-970', 970, 750), win('w-1100', 1100, 850),
   ['ids', async () => { await open('blocked', 1000, 900); console.log(await js(IDS)); console.log(await js("document.querySelector('[data-testid=pc-methods]').outerHTML.slice(0, 1500)")) }],

@@ -9,7 +9,7 @@ import { Chip } from './Chip'
 import { Checkbox, SearchField, SelectButton, TextField } from './Field'
 import { PressHoldContext } from './pressHold'
 import { PopupFrame } from './PopupSurface'
-import { SettingsField, SettingsGroup, SettingsRow, SettingsTabs } from './SettingsParts'
+import { SettingsGroup, SettingsRow, SettingsTabs } from './SettingsParts'
 import { Switch } from './Switch'
 
 // The project has no node types.
@@ -210,6 +210,31 @@ describe('Button — fill and state', () => {
   )
 })
 
+// ADR-0606
+describe('the least height of a settings row', () => {
+  const field = { label: 'Port', help: '1 to 65535', input: () => <TextField /> }
+  it.each<[string, ReactElement, string]>([
+    ['with a description', <SettingsRow name="Name" description="Shown to other PCs" />, '64px'],
+    ['with a description that is empty now', <SettingsRow name="Name" description="" />, '64px'],
+    ['with a field', <SettingsRow name="Name" field={field} />, '64px'],
+    ['without a description', <SettingsRow name="Name" />, '48px'],
+    ['with null for a description', <SettingsRow name="Name" description={null} />, '48px'],
+    ['with false for a description', <SettingsRow name="Name" description={false} />, '48px'],
+  ])('%s', (_what, row, height) => {
+    const el = render(row).container.firstElementChild!
+    expect([value(el, 'min-height'), value(el, 'box-sizing'), value(el, 'height')]).toEqual([height, 'border-box', undefined])
+  })
+
+  it('is not set again for a finger', () => {
+    expect(read('device/touch.css')).not.toContain('.ui-settings-row')
+  })
+
+  it('a control stands in the middle of its row, and at the first line in a row with a field', () => {
+    const align = (row: ReactElement) => value(render(row).container.firstElementChild!, 'align-items')
+    expect([align(<SettingsRow name="Name" />), align(<SettingsRow name="Name" field={field} />)]).toEqual(['center', 'flex-start'])
+  })
+})
+
 describe('a settings group that is off', () => {
   it.each(THEMES)('%s: its words look like its controls; its title, its note and an error do not', name => {
     document.documentElement.dataset.theme = name
@@ -217,11 +242,18 @@ describe('a settings group that is off', () => {
       cleanup()
       const { container } = render(
         <SettingsGroup title="Other PCs" note="They connect when you turn it on." off={off}>
-          <SettingsRow name="laptop" description="Connected" error="No answer.">
-            <SettingsField label="Server address" help="Leave empty to use the default.">
-              {() => <TextField label="Port" help="1 to 65535" />}
-            </SettingsField>
-          </SettingsRow>
+          <SettingsRow
+            name="laptop"
+            description="Connected"
+            error="No answer."
+            field={{
+              label: 'Server address',
+              help: 'Leave empty to use the default.',
+              error: 'Enter an address.',
+              testId: 'field',
+              input: () => <TextField label="Port" help="1 to 65535" />,
+            }}
+          />
         </SettingsGroup>,
       )
       const drawn = (selector: string) => {
@@ -229,9 +261,9 @@ describe('a settings group that is off', () => {
         return [value(el, 'color'), value(el, 'font-style'), value(el, 'opacity')]
       }
       return {
-        words: ['.ui-settings-name', '.ui-settings-description', '.ui-settings-field-label', '.ui-field-label', '.ui-field-help'].map(drawn),
+        words: ['.ui-settings-name', '.ui-settings-description', '[data-testid="field-help"]', '.ui-settings-field-label', '.ui-field-label', '.ui-field-help'].map(drawn),
         control: drawn('input'),
-        rest: ['h3', '.ui-settings-note', '.ui-settings-error'].map(drawn),
+        rest: ['h3', '.ui-settings-note', '.ui-settings-error', '[data-testid="field-error"]'].map(drawn),
       }
     }
     const on = texts(false)

@@ -399,7 +399,7 @@ describe('this phone', () => {
 })
 
 describe('the methods', () => {
-  it('the relay field is named by its label and described by its help line, as on the PC', async () => {
+  it('the relay field is named by its label and described by the help line above it, as on the PC', async () => {
     await mount()
     const input = within(el('phone-methods')).getByRole('textbox', { name: 'Server address' }) as HTMLInputElement
     expect(input).toBe(el('phone-relay-value'))
@@ -408,6 +408,7 @@ describe('the methods', () => {
     expect(el('phone-relay-value-help').textContent).toBe(
       'Leave empty to use n0’s public servers. If you run your own, enter its address (https://…).',
     )
+    expect(input.compareDocumentPosition(el('phone-relay-value-help')) & Node.DOCUMENT_POSITION_PRECEDING).not.toBe(0)
   })
 
   it('a switch sends all of them, with the value on screen', async () => {

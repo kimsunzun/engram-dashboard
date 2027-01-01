@@ -1,5 +1,5 @@
 /* What a finger needs of the shared parts and rows. ★By the main pointer, never by the device★ (ui-conventions C32): a tablet with a mouse as its main pointer keeps the PC's sizes.
-   Row heights of the virtual lists are script's (`pointer.ts` `useRowHeight`), the splitter's area too (`Splitter.tsx`).
+   A settings row is high enough on every device (`uiParts.css`); row heights of the virtual lists are script's (`pointer.ts` `useRowHeight`), the splitter's area too (`Splitter.tsx`).
    `:root` in front: this file can load before the parts' own sheets, which are as specific. */
 
 @layer theme, base, components, utilities;
@@ -7,7 +7,6 @@
 @layer components {
   @media (pointer: coarse) {
     :root .ui-menu-row,
-    :root .ui-settings-row,
     :root [data-row-key],
     :root [data-monitoring-candidate] {
       box-sizing: border-box;

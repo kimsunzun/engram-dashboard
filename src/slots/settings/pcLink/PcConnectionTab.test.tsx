@@ -204,9 +204,6 @@ const value = (testId: string) => (screen.getByTestId(testId) as HTMLInputElemen
 const type = (testId: string, text: string) => fireEvent.change(screen.getByTestId(testId), { target: { value: text } })
 const enterIn = (testId: string) => fireEvent.keyDown(screen.getByTestId(testId), { key: 'Enter' })
 const settled = () => act(async () => {})
-/** The text of `el` without what a cell of texts hides. */
-const visibleText = (el: Element): string =>
-  [...el.childNodes].map(n => (n instanceof HTMLElement ? (n.style.visibility === 'hidden' ? '' : visibleText(n)) : (n.textContent ?? ''))).join('')
 const lastDialog = () => dialogs.requests[dialogs.requests.length - 1]
 const isOff = (el: HTMLElement) => el.getAttribute('aria-disabled') === 'true'
 const sectionOrder = () =>
@@ -250,8 +247,7 @@ describe('layout', () => {
     await mount(state({ pcs: [pc('online', { name: HOSTILE })], nearby: [{ id: NEAR_ID, name: HOSTILE, addresses: [], last_seen_ms: 0 }] }))
     expect(document.querySelector('img')).toBeNull()
     const hostile = Array.from(document.querySelectorAll('bdi[data-outside]')).filter(el => el.textContent === HOSTILE)
-    // The two names, and the one in a state the row's cell hides.
-    expect(hostile).toHaveLength(3)
+    expect(hostile).toHaveLength(2)
   })
 
   it('every PC connection string has its Korean twin', () => {
@@ -314,7 +310,7 @@ describe('the switch', () => {
   it('its description says what it is for and that both ways are chosen under Connection methods', async () => {
     await mount(fresh())
     const described = document.getElementById(screen.getByTestId('pc-switch').getAttribute('aria-describedby')!)!
-    expect(visibleText(described)).toBe(t('pcLink.switchLine') + t('pcLink.switchHow'))
+    expect(described.textContent).toBe(t('pcLink.switchLine') + t('pcLink.switchHow'))
   })
 
   // ADR-0548 decision 3: it never starts a method the screen does not show, nor with another value.
@@ -857,6 +853,21 @@ describe('the switch', () => {
     expect(section.queryByTestId('pc-switch-detail')).toBeNull()
     push(failed)
     expect(section.queryByTestId('pc-switch-detail')).toBeNull()
+  })
+
+  it('the failure of the phones gets a cause the page knows: the focus on its Details goes to the switch of that row', async () => {
+    const failed = (endpoint_reason: PeerState['endpoint_reason']) => state({ endpoint: 'error', endpoint_error: HOSTILE, endpoint_reason, phone_access: true })
+    await mount(failed(null))
+    act(() => within(screen.getByTestId('phone-access-line')).getByRole('button', { name: t('pcLink.details') }).focus())
+    expect(focusCalls(() => push(failed({ reason: 'port_in_use', port: 47120 })))).toEqual(WITHOUT_SCROLL)
+    expect(document.activeElement).toBe(screen.getByTestId('phone-access'))
+  })
+
+  it('a failure that ends takes no focus from elsewhere', async () => {
+    await mount(state({ endpoint: 'error', endpoint_error: HOSTILE }))
+    act(() => screen.getByTestId('pc-id-copy').focus())
+    expect(focusCalls(() => push(state()))).toEqual([])
+    expect(document.activeElement).toBe(screen.getByTestId('pc-id-copy'))
   })
 })
 
@@ -1425,21 +1436,21 @@ describe('other PCs', () => {
   })
 
   // ui-rules R56
-  it('the state of a PC stands in one cell with every other it can have, said with the name and the time of its row', async () => {
-    await mount(state({ pcs: [pc('online', { last_connected_ms: NOW - 2 * 3600_000 })] }))
-    const texts = () => [...screen.getByTestId('pc-state').parentElement!.children].map(el => el.textContent)
-    const known = [
-      t('pcLink.stateConnected'),
-      `${t('pcLink.stateDisconnected')} · ${t('pcLink.lastConnected', { when: '2 hours ago' })}`,
-      t('pcLink.stateRequested', { name: 'office' }),
-      t('peers.onlineVersionMismatch'),
-      t('peers.onlineDuplicateIdentity'),
-      t('peers.onlineEndpointError'),
-    ]
-    expect(texts()).toEqual(known)
-    expect(screen.getByTestId('pc-state').textContent).toBe(known[0])
-    push(state({ pcs: [pc('a_word_of_a_newer_daemon')] }))
-    expect(screen.getByTestId('pc-state').textContent).toContain('a_word_of_a_newer_daemon')
+  it('the row of a PC has the one state that holds now and no other, said with its name and its time', async () => {
+    await mount(state())
+    const last = { last_connected_ms: NOW - 2 * 3600_000 }
+    for (const [online, text] of [
+      ['online', t('pcLink.stateConnected')],
+      ['offline', `${t('pcLink.stateDisconnected')} · ${t('pcLink.lastConnected', { when: '2 hours ago' })}`],
+      ['refused', t('pcLink.stateRequested', { name: 'office' })],
+      ['version_mismatch', t('peers.onlineVersionMismatch')],
+      ['duplicate_identity', t('peers.onlineDuplicateIdentity')],
+      ['endpoint_error', t('peers.onlineEndpointError')],
+      ['a_word_of_a_newer_daemon', t('peers.onlineUnknown', { word: 'a_word_of_a_newer_daemon' })],
+    ]) {
+      push(state({ pcs: [pc(online, last)] }))
+      expect(document.querySelector(`[data-pc="${PC_ID}"]`)!.textContent).toBe(`office${text}`)
+    }
   })
 
   it('a disconnected PC says when it was last connected, in the UI language', async () => {
@@ -1457,7 +1468,7 @@ describe('other PCs', () => {
     await mount(state({ pcs: [pc('offline')] }))
     const relayRow = document.querySelector('[data-method="relay"]') as HTMLElement
     expect(within(relayRow).getByText(t('pcLink.descRelay'))).toBeTruthy()
-    expect(visibleText(document.querySelector(`[data-pc="${PC_ID}"]`)!)).toBe(`office${t('pcLink.stateDisconnected')}`)
+    expect(document.querySelector(`[data-pc="${PC_ID}"]`)!.textContent).toBe(`office${t('pcLink.stateDisconnected')}`)
   })
 
   // ui-rules R34
@@ -1584,7 +1595,7 @@ describe('other PCs', () => {
     )
     const view = render(tab(true))
     await act(async () => {})
-    const says = () => [knockOf(NEAR_ID).textContent, visibleText(screen.getByTestId('pc-state')), visibleText(screen.getByTestId('phone-state'))].map(text => /\d+ \w+ ago/.exec(text!)?.[0])
+    const says = () => [knockOf(NEAR_ID), screen.getByTestId('pc-state'), screen.getByTestId('phone-state')].map(el => /\d+ \w+ ago/.exec(el.textContent!)?.[0])
     expect(says()).toEqual(['0 seconds ago', '1 minute ago', '1 hour ago'])
     await advance(40_000)
     expect(says()).toEqual(['40 seconds ago', '1 minute ago', '1 hour ago'])
@@ -1627,7 +1638,7 @@ describe('PCs nearby and PCs asking to connect', () => {
     ] as const) {
       push(next)
       expect(rows()).toHaveLength(1)
-      expect(visibleText(rows()[0])).toBe(line)
+      expect(rows()[0].textContent).toBe(line)
     }
     const ids = ['0', '1', '2', '3', '4'].map(c => c.repeat(64))
     push(state({ nearby: ids.map(id => ({ id, name: null, addresses: [], last_seen_ms: 0 })) }))
@@ -2128,7 +2139,7 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
     expect(document.activeElement).toBe(screen.getByTestId(`${other}-knock-ignore`))
   })
 
-  // ui-rules R56: nothing was pressed.
+  // Nothing was pressed.
   it('a knock row that goes elsewhere with the focus hands it on without scrolling the page: to the next row, then to [Copy]', async () => {
     const NEXT = 'd'.repeat(64)
     await mount(state({ knocks: [knock(PC_ID), knock(NEXT)] }))

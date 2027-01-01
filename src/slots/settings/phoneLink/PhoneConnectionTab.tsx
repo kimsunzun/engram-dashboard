@@ -28,7 +28,7 @@ import { OtherPcsSection } from '../pcLink/otherPcs'
 import { PcDialogHost, type PcDialogRequest } from '../pcLink/PcDialogs'
 import { CopyButton, CopyFailed, groupId, NoticeLine, Outside, peerCall, ProblemText, Sentence, type Notice } from '../pcLink/peerUi'
 import { sectionOf, StateDot, useLostFocus } from '../pcLink/rowParts'
-import { BusySwitch, ServerField } from '../pcLink/settingControls'
+import { BusySwitch, serverField } from '../pcLink/settingControls'
 import type { SettingValue } from '../settingSender'
 import { useSettingSend } from '../useSettingSend'
 import { useSaysNoPc } from './NoPcAdded'
@@ -320,9 +320,8 @@ function MethodsSection({ methods }: { methods: PhoneLinkMethods }) {
             onChange={on => relay.set(on ? { relay_on: true, relay: relay.shown('relay') ?? '' } : { relay_on: false })}
           />
         )}
-      >
-        <ServerField control={relay} field="relay" testId="phone-relay-value" />
-      </SettingsRow>
+        field={serverField(relay, 'relay', 'phone-relay-value')}
+      />
     </SettingsGroup>
   )
 }

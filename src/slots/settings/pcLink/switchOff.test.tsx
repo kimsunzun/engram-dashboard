@@ -82,7 +82,7 @@ describe('what is off', () => {
     expect([text('pc-others-why'), text('pc-nearby-none'), text('pc-methods-note')]).toEqual([en.pcLink.othersOff, en.pcLink.nearbySwitchOff, note])
     push(on({ phone_access }))
     expect(offOf(['pc-add', 'pc-nearby-add', ...METHODS])).toEqual([])
-    // No empty place is left under the list (ui-rules R56).
+    // No empty line is left under the list.
     expect([screen.queryByTestId('pc-others-why'), text('pc-methods-note')]).toEqual([null, en.pcLink.methodsNote])
   })
 
@@ -135,7 +135,7 @@ describe('what is off', () => {
 
   it('a block says it once for the whole page: none of these lines', async () => {
     await mount(page({ state: 'list_changed_outside' }))
-    expect([screen.queryByTestId('pc-others-why'), text('pc-nearby-none'), text('pc-methods-note')]).toEqual([null, en.pcLink.nearbyBlocked, ''])
+    expect([screen.queryByTestId('pc-others-why'), text('pc-nearby-none'), screen.queryByTestId('pc-methods-note')]).toEqual([null, en.pcLink.nearbyBlocked, null])
   })
 })
 

@@ -126,7 +126,6 @@ const push = next => { peer = next; emit('peer-state-updated', peer) }
 const connection = up => emit('daemon-connection-state', { state: up ? 'connected' : 'down', band: up ? null : { kind: 'not_connected', refused: false }, cause: null })
 const reply = (request_id, outcome) => ({ CommandReply: { reply: { request_id, outcome }, socket_epoch: 1 } })
 function bus({ name, request_id, args }) {
-  if (name === 'peer.list' && q.get('stale')) return reply(request_id, { Err: { code: 'INTERNAL', message: 'no answer', args: null } })
   if (name === 'peer.list') return reply(request_id, { Ok: peer })
   if (name === 'peer.add') {
     push({ ...peer, pcs: [...peer.pcs, { ...pc('studio'), id: args.id, name: args.name, address: args.address ?? null }] })
@@ -174,48 +173,25 @@ window.__TAURI_INTERNALS__ = {
   unregisterCallback: id => cbs.delete(id), runCallback: (id, d) => cbs.get(id)?.(d), callbacks: cbs, convertFileSrc: p => p,
   invoke: async (cmd, args) => { const f = COMMANDS[cmd]; if (f) return f(args ?? {}); if (!unhandled.includes(cmd)) unhandled.push(cmd); return null },
 }
-// The texts that change by themselves on the PC connection page, on one page with three PCs and a phone ("node shoot.mjs heights"). The page keeps its height
-//   through all of them (ui-rules R56) but the last group, which adds the line that says a block; `ENTRIES` is what it lists besides, each measured apart.
+// The PC connection page with three PCs and a phone, in one state each; `ENTRIES` is what it lists besides.
 const base = o => state({ pcs: [laptop(), office(), studio()], phones: [{ id: ID.near, name: 'pixel', connected: true, last_connected_ms: NOW - 5 * HOUR }], ...o })
 const DUPLICATE = "suspected duplicate identity — this PC's link to it keeps being replaced"
 const manyIds = n => Array.from({ length: n }, (_, i) => String(i + 1).repeat(64))
 const nearBy = (n, name) => manyIds(n).map((id, i) => ({ id, name: name && i % 2 === 0 ? 'near-' + i : null, addresses: ['192.168.0.' + (30 + i) + ':50962'], last_seen_ms: NOW }))
 const asking = (n, kind) => manyIds(n).map((id, i) => ({ kind, id, name: kind === 'pc' && i % 2 === 1 ? 'asks-' + i : null, count: 1, last_at_ms: NOW - 4 * MIN }))
-const failed = (reason, o) => base({ endpoint: 'error', endpoint_error: 'the endpoint could not bind: ' + 'a long cause from outside '.repeat(6), endpoint_reason: reason, ...o })
 const switchedOff = { endpoint: 'off', addresses: [], pcs: [laptop, office, studio].map(p => p({ online: 'offline' })) }
-const HEIGHTS = {
+const PAGES = {
   'all linked': () => base({ pcs: [laptop(), office({ online: 'online' }), studio({ online: 'online' })] }),
   'as listed': () => base(),
   'all dropped': () => base({ pcs: [laptop, office, studio].map(p => p({ online: 'offline', last_connected_ms: NOW - 3 * HOUR })), phones: [{ id: ID.near, name: 'pixel', connected: false, last_connected_ms: NOW - 5 * HOUR }] }),
-  'waiting for the others': () => base({ pcs: [laptop, office, studio].map(p => p({ online: 'refused' })) }),
   'two copies': () => base({ pcs: [laptop({ online: 'duplicate_identity', warning: DUPLICATE }), office({ warning: DUPLICATE }), studio()] }),
-  'words that hardly ever show': () => base({ pcs: [laptop({ online: 'version_mismatch' }), office({ online: 'endpoint_error' }), studio({ online: 'refused', warning: DUPLICATE })] }),
-  'relay off': () => base({ network: net({ relay_on: false }), pcs: [laptop, office, studio].map(p => p({ online: 'offline' })) }),
-  'every method off': () => base({ ...switchedOff, network: net({ lan: false, relay_on: false }) }),
-  'endpoint off for a moment': () => base({ endpoint: 'off' }),
-  'endpoint: no known cause': () => failed(null),
-  'endpoint: relay address': () => failed({ reason: 'bad_server', field: 'relay' }),
-  'endpoint: lookup address, phones on': () => failed({ reason: 'bad_server', field: 'address_lookup' }, { phone_access: true }),
-  'endpoint: port': () => failed({ reason: 'port_in_use', port: 47120 }),
+  'endpoint: no known cause': () => base({ endpoint: 'error', endpoint_error: 'the endpoint could not bind: ' + 'a long cause from outside '.repeat(6) }),
   'switch off': () => base({ ...switchedOff, network: net({ enabled: false }) }),
   'switch off, phones on': () => base({ network: net({ enabled: false }), phone_access: true, pcs: switchedOff.pcs }),
-  'no ID yet': () => base({ state: 'no_identity', id: null }),
-  'no name yet': () => base({ name: null }),
-}
-const BLOCKS = {
-  'not started': () => base({ state: 'not_started', id: null, name: null, network: null, endpoint: 'off' }),
   'list changed outside': () => base({ ...switchedOff, state: 'list_changed_outside', requests: [askList()] }),
-  'key not readable': () => base({ ...switchedOff, state: 'key_unreadable', id: null }),
-  'key not readable now': () => base({ ...switchedOff, state: 'key_transient', retrying: true, id: null }),
 }
 const ENTRIES = {
-  'nothing more': {},
   'two PCs and a phone ask': { knocks: [...asking(2, 'pc'), { ...asking(3, 'phone')[2] }] },
   'five nearby': { nearby: nearBy(5, true) },
-  // The same entries twice, so the second is compared with the first: more addresses heard for each. The first address coming or going is no such pair:
-  //   the PC enters or leaves PCs nearby at that moment. Nor does this see how long ago a PC asked or a phone was connected: those words grow by themselves and
-  //   can take a second line in a narrow window.
-  'two that ask, heard nearby': { knocks: asking(2, 'pc'), nearby: nearBy(2, true) },
-  'the same, heard at more addresses': { knocks: asking(2, 'pc'), nearby: nearBy(2, true).map(n => ({ ...n, addresses: [...n.addresses, '[fe80::1c2d:3e4f:5a6b:7c8d]:50962', '10.0.0.7:50962'] })) },
 }
-window.__shots = { STATES, HEIGHTS, BLOCKS, ENTRIES, full, askList, unhandled, push, connection, ID, group, get peer() { return peer } }
+window.__shots = { STATES, PAGES, ENTRIES, full, askList, unhandled, push, connection, ID, group, get peer() { return peer } }

@@ -39,9 +39,9 @@ export function StateDot({ online }: { online: string }) {
   )
 }
 
-/** Goes on an element of a row: calls `lost` as that element goes, with its row or alone, while the focus is inside the row — before the browser drops that focus.
- *  ★Who hands that focus on does it with `preventScroll`★: the row may have gone by itself, and then the page does not move (ui-rules R56). */
-export function useLostFocus(lost: () => void): RefObject<HTMLSpanElement | null> {
+/** Goes on an element of a row: calls `lost` with the row as that element goes, with its row or alone, while the focus is inside the row — before the browser drops that focus.
+ *  ★Who hands that focus on does it with `preventScroll`★: the element may have gone by itself, and then the page does not scroll. */
+export function useLostFocus(lost: (row: Element) => void): RefObject<HTMLSpanElement | null> {
   const inRow = useRef<HTMLSpanElement>(null)
   const latest = useRef(lost)
   latest.current = lost
@@ -49,7 +49,7 @@ export function useLostFocus(lost: () => void): RefObject<HTMLSpanElement | null
   useLayoutEffect(() => {
     const row = inRow.current?.closest('.ui-settings-row')
     return () => {
-      if (row?.contains(document.activeElement)) latest.current()
+      if (row?.contains(document.activeElement)) latest.current(row)
     }
   }, [])
   return inRow
@@ -88,14 +88,6 @@ export function Disconnected({ lastConnectedMs }: { lastConnectedMs: number | nu
       {when => `${word} · ${t('pcLink.lastConnected', { when })}`}
     </TimeText>
   )
-}
-
-/** The last time a row had: `lastConnectedMs`, or the one before while there is none — the daemon is not reached (`peerStore.ts`), or a link that was cut is
- *  still closing. For a hidden text that keeps the row's height (ui-rules R56), never to be shown. */
-export function useLastKnown(lastConnectedMs: number | null): number | null {
-  const known = useRef(lastConnectedMs)
-  known.current = lastConnectedMs ?? known.current
-  return known.current
 }
 
 /** The ID end in a sentence that calls it that. */

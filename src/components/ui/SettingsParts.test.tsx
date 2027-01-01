@@ -3,7 +3,7 @@ import type { ReactElement, ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TextField } from './Field'
-import { SettingsField, SettingsGroup, SettingsPage, SettingsRow, SettingsTabs } from './SettingsParts'
+import { SettingsGroup, SettingsPage, SettingsRow, SettingsTabs } from './SettingsParts'
 import { Switch } from './Switch'
 
 afterEach(cleanup)
@@ -36,7 +36,7 @@ describe('SettingsGroup', () => {
 })
 
 describe('SettingsRow', () => {
-  it("ties its name and description to the control and to the field under it", () => {
+  it('ties its name and description to the control and to what stands under them', () => {
     render(
       <SettingsRow
         name="Relay server"
@@ -73,29 +73,50 @@ describe('SettingsRow', () => {
   })
 })
 
-describe('SettingsField', () => {
-  it('names the field by its label and describes it by its help line', () => {
-    render(
-      <SettingsField label="Server address" help="Leave empty to use the default." testId="relay">
-        {({ id, helpId }) => <TextField id={id} aria-describedby={helpId} testId="relay" />}
-      </SettingsField>,
-    )
+describe('a row with a field', () => {
+  const view = (error?: string) => (
+    <SettingsRow
+      name="Relay server"
+      description="For PCs on other networks."
+      testId="row"
+      error="Not turned on."
+      control={ids => <Switch checked={false} onChange={() => {}} aria-labelledby={ids.nameId} aria-describedby={ids.descriptionId} />}
+      field={{
+        label: 'Server address',
+        help: 'Leave empty to use the default.',
+        error,
+        testId: 'relay',
+        input: props => <TextField {...props} testId="relay" />,
+      }}
+    />
+  )
+  const describedBy = (el: HTMLElement) => el.getAttribute('aria-describedby')!.split(' ').map(id => document.getElementById(id)?.textContent)
+
+  it('has all its text above the field, the help line last, and under it only what is wrong', () => {
+    render(view('Enter an address.'))
+    const field = screen.getByTestId('relay')
+    const side = (text: string) =>
+      field.compareDocumentPosition(screen.getByText(text)) & Node.DOCUMENT_POSITION_PRECEDING ? 'above' : 'under'
+    const texts = ['Relay server', 'For PCs on other networks.', 'Leave empty to use the default.', 'Server address', 'Enter an address.', 'Not turned on.']
+    expect(texts.map(side)).toEqual(['above', 'above', 'above', 'above', 'under', 'under'])
+    expect(screen.getByTestId('row').textContent).toBe(texts.join(''))
+  })
+
+  it('names the field by its label and describes it by its help line, and by the error while there is one', () => {
+    const { rerender } = render(view())
     const field = screen.getByRole('textbox', { name: 'Server address' })
     expect(field).toBe(screen.getByTestId('relay'))
-    expect(field.getAttribute('aria-describedby')).toBe(screen.getByTestId('relay-help').id)
+    expect([describedBy(field), field.getAttribute('aria-invalid')]).toEqual([['Leave empty to use the default.'], null])
+    expect(screen.queryByTestId('relay-error')).toBeNull()
+    rerender(view('Enter an address.'))
+    expect([describedBy(field), field.getAttribute('aria-invalid')]).toEqual([['Leave empty to use the default.', 'Enter an address.'], 'true'])
+    expect(screen.getByTestId('relay-error').getAttribute('role')).toBe('alert')
     expect(screen.getByTestId('relay-help').textContent).toBe('Leave empty to use the default.')
   })
 
-  it('what the value has to be takes the place of the help line and describes the field', () => {
-    render(
-      <SettingsField label="Server address" help="Leave empty to use the default." error="Enter an address." testId="relay">
-        {({ id, helpId }) => <TextField id={id} aria-describedby={helpId} testId="relay" invalid />}
-      </SettingsField>,
-    )
-    const field = screen.getByTestId('relay')
-    expect(screen.queryByTestId('relay-help')).toBeNull()
-    expect(screen.getByRole('alert').textContent).toBe('Enter an address.')
-    expect([field.getAttribute('aria-describedby'), field.getAttribute('aria-invalid')]).toEqual([screen.getByRole('alert').id, 'true'])
+  it('leaves the help line out of what describes its switch', () => {
+    render(view())
+    expect(describedBy(screen.getByRole('switch', { name: 'Relay server' }))).toEqual(['For PCs on other networks.'])
   })
 })
 
@@ -113,13 +134,14 @@ describe.each([
       cleanup()
       return out
     }
+    // An empty description is one that says nothing now (its least height: `uiParts.test.tsx`).
     expect(
       html(
         <SettingsRow name="Name" description={none} error={none} control={() => none}>
           {none}
         </SettingsRow>,
       ),
-    ).toBe(html(<SettingsRow name="Name" />))
+    ).toBe(html(<SettingsRow name="Name" description={none === '' ? '' : undefined} />))
     expect(
       html(
         <SettingsGroup title={none} action={none} note={none} aria-label="Group">

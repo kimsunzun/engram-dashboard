@@ -5,7 +5,6 @@ import { useState, type ReactNode, type RefObject } from 'react'
 
 import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { PeerStatePhone } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStatePhone'
-import { OneCellText } from '../../../components/ui/OneCellText'
 import { RowMenu } from '../../../components/ui/RowMenu'
 import { SettingsGroup, SettingsRow } from '../../../components/ui/SettingsParts'
 import { t } from '../../../i18n'
@@ -13,7 +12,7 @@ import { useBlocked } from './pageBlock'
 import type { PcDialogRequest } from './PcDialogs'
 import { Outside } from './peerUi'
 import { PHONE_REMOVAL, RemovableRows, RemovalNotice, type RemovalLine, type RowRemoval } from './removal'
-import { Disconnected, EmptyRow, StateDot, useLastKnown, useLostFocus } from './rowParts'
+import { Disconnected, EmptyRow, StateDot, useLostFocus } from './rowParts'
 
 export function PhonesSection({
   state,
@@ -62,19 +61,9 @@ export function PhonesSection({
   )
 }
 
-function stateLine(online: string, text: ReactNode): ReactNode {
-  return (
-    <>
-      <StateDot online={online} />
-      <span data-online={online}>{text}</span>
-    </>
-  )
-}
-
 function PhoneRow({ phone, onRename, removal }: { phone: PeerStatePhone; onRename: () => void; removal: RowRemoval }) {
   const inRow = useLostFocus(removal.onFocusLost)
   const online = phone.connected ? 'online' : 'offline'
-  const lastKnown = useLastKnown(phone.last_connected_ms)
   return (
     <SettingsRow
       data-phone={phone.id}
@@ -84,15 +73,10 @@ function PhoneRow({ phone, onRename, removal }: { phone: PeerStatePhone; onRenam
         </span>
       }
       description={
-        <OneCellText
-          texts={{
-            online: stateLine('online', t('pcLink.stateConnected')),
-            offline: stateLine('offline', <Disconnected lastConnectedMs={phone.last_connected_ms} />),
-            lastKnown: lastKnown === phone.last_connected_ms ? '' : stateLine('offline', <Disconnected lastConnectedMs={lastKnown} />),
-          }}
-          shown={online}
-          testId="phone-state"
-        />
+        <span data-testid="phone-state">
+          <StateDot online={online} />
+          <span data-online={online}>{phone.connected ? t('pcLink.stateConnected') : <Disconnected lastConnectedMs={phone.last_connected_ms} />}</span>
+        </span>
       }
       control={
         <RowMenu

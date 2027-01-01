@@ -160,10 +160,12 @@ describe('the line', () => {
     ['list_refused', en.peers.stateNoIdentity],
     // A PC with an ID reads it at every start.
     ['not_started', en.pcLink.idLoading],
-    ['a_word_from_a_newer_daemon', ''],
+    ['a_word_from_a_newer_daemon', undefined],
   ])('%s without an ID: its row says no ID yet only where there is none; [Copy] is off', async (word, text) => {
     await mount(page({ state: word, id: null }))
-    expect(screen.getByTestId('pc-no-id').textContent).toBe(text)
+    expect(screen.queryByTestId('pc-no-id')?.textContent).toBe(text)
+    // With nothing to say it is a row with a description all the same (ui-rules R57).
+    expect(screen.getByTestId('pc-id-copy').closest('.ui-settings-row')!.hasAttribute('data-described')).toBe(true)
     expect(isOff(screen.getByTestId('pc-id-copy'))).toBe(true)
   })
 
@@ -279,13 +281,12 @@ describe('a daemon that is not reached', () => {
     expect(items.filter(el => !el.hasAttribute('data-pc-menu-disabled')).map(el => el.dataset.pcMenuItem)).toEqual(['copy-id'])
   })
 
-  // ui-rules R56: in a narrow window that text takes two lines.
-  it('the row of a phone keeps the room of the last time it had', async () => {
+  // ui-rules R56
+  it('the row of a phone does not hold the last time it had', async () => {
     const s = linked()
     await mount({ ...s, phones: [{ ...s.phones![0], connected: false, last_connected_ms: NOW - 3 * 3_600_000 }] })
     await gone()
-    expect(screen.getByTestId('phone-state').textContent).toBe(en.pcLink.stateDisconnected)
-    expect(screen.getByTestId('phone-state').parentElement!.textContent).toContain('Last connected 3 hours ago')
+    expect(document.querySelector('[data-phone]')!.textContent).toBe(`pixel${en.pcLink.stateDisconnected}`)
   })
 
   it('an endpoint that failed is not said to have, at either switch, until the daemon says so again', async () => {
@@ -535,20 +536,24 @@ describe('refusals in the page\'s own words (ADR-0586 decision 4)', () => {
     ['pc-relay-value', 'relay', 'ftp://x', en.pcLink.badServer],
     ['pc-lookup-value', 'address_lookup', 'ftp://x', en.pcLink.badServer],
     ['pc-port-value', 'port', '99999', en.pcLink.badPort],
-  ])('%s: what the value has to be takes the place of its help line; the text and the width stay', async (testId, field, text, words) => {
+  ])('%s: what the value has to be stands under it, its help line above; the text and the width stay', async (testId, field, text, words) => {
     daemon.answers['peer.setNetwork'] = bad(field)
     await mount(page())
-    const width = screen.getByTestId(testId).parentElement!.style.width
+    const width = () => screen.getByTestId(testId).closest<HTMLElement>('.ui-settings-field-input')!.style.flex
+    const before = width()
     type(screen.getByTestId(testId), text)
     fireEvent.blur(screen.getByTestId(testId))
     await act(async () => {})
-    expect(screen.queryByTestId(`${testId}-help`)).toBeNull()
-    expect(screen.getByRole('alert').textContent).toBe(words)
+    const alert = screen.getByRole('alert')
+    const help = screen.getByTestId(`${testId}-help`)
     const input = screen.getByTestId(testId)
-    expect([value(testId), input.getAttribute('aria-invalid'), input.parentElement!.style.width]).toEqual([text, 'true', width])
-    expect(document.getElementById(input.getAttribute('aria-describedby')!)!.textContent).toBe(words)
+    expect(alert.textContent).toBe(words)
+    expect([value(testId), input.getAttribute('aria-invalid'), width()]).toEqual([text, 'true', before])
+    expect(input.getAttribute('aria-describedby')!.split(' ')).toEqual([help.id, alert.id])
+    expect([help, alert].map(el => (input.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING ? 'above' : 'under'))).toEqual(['above', 'under'])
     type(input, '')
-    expect(screen.getByTestId(`${testId}-help`)).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(input.getAttribute('aria-describedby')).toBe(help.id)
   })
 
   it('a save that failed keeps the daemon\'s detail: its cause lies outside Engram', async () => {

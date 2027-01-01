@@ -563,7 +563,16 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px 22px;
+    box-sizing: border-box;
+    min-height: 48px;
     padding: 12px 18px;
+  }
+  /* ADR-0606: the least heights of Chrome's settings rows; a row grows with its text and no screen sets a height. */
+  .ui-settings-row[data-described] {
+    min-height: 64px;
+  }
+  .ui-settings-row[data-with-field] {
+    align-items: flex-start;
   }
   .ui-settings-text {
     flex: 1 1 200px;
@@ -582,8 +591,23 @@
   .ui-settings-description {
     color: var(--text-muted);
   }
+  /* The help line of the row's field, one more line of the description. */
+  .ui-settings-description + .ui-settings-description {
+    margin-top: 0;
+  }
   .ui-settings-error {
     color: var(--status-danger);
+  }
+  .ui-settings-field {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    margin-top: 9px;
+  }
+  .ui-settings-field-input {
+    flex: 1 1 200px;
+    min-width: 0;
   }
   .ui-settings-extra {
     margin-top: 7px;
@@ -613,6 +637,10 @@
     gap: 8px;
     max-width: 100%;
     margin-left: auto;
+  }
+  /* As high as the name's line, so a switch stands in the middle of it. */
+  .ui-settings-row[data-with-field] > .ui-settings-control {
+    min-height: 20px;
   }
   .ui-settings-control :is(.ui-field, .ui-select) {
     width: 200px;

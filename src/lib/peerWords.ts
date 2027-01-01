@@ -19,9 +19,6 @@ const ONLINE_KEY = {
   endpoint_error: 'peers.onlineEndpointError',
 } as const satisfies Record<string, PlainKey>
 
-/** Every word of `PeerStatePc.online` this build knows. */
-export const ONLINE_WORDS: readonly string[] = Object.keys(ONLINE_KEY)
-
 export function onlineKey(word: string): PlainKey | undefined {
   return lookup(ONLINE_KEY, word)
 }

@@ -30,7 +30,7 @@ const kindOf = (knock: Knock): AskingKind => (knock.kind === 'phone' ? 'phone' :
 /**
  * PCs or phones asking to connect — a section for each (ui-rules R31, R35), shown while it lists a row or holds the line of an [Ignore] that did not
  * work; one that did says nothing, and the section goes with its last row (ADR-0600 decision 5). The line that says why no PC can be added is there only
- * while the switch is off: a person turns that, so it may move the page (ui-rules R56), and a place kept for it would be a gap under this list only.
+ * while the switch is off.
  */
 export function KnocksSection({
   kind,
@@ -122,7 +122,7 @@ export function KnocksSection({
           gone={gone}
           hold={() => hold(k, index)}
           onFocusLost={() => (lost.current = k.id)}
-          // The first only, as in PCs nearby: one more, heard later, would add a line (ui-rules R56).
+          // The first only, as in PCs nearby.
           address={state.nearby.find(n => n.id === k.id)?.addresses[0]}
           act={act}
           shownWhile={shownWhile}

@@ -376,7 +376,7 @@ export function refusedAt(notice: Notice | undefined): { field: string; words: s
   return notice?.kind === 'failed' ? valueRefusal(notice.refusal) : null
 }
 
-/** What the daemon refused about the text in `field` of a settings control, to stand in place of its help line; `null` = nothing about it. */
+/** What the daemon refused about the text in `field` of a settings control: what the value has to be; `null` = nothing about it. */
 export function refusedValue(problem: SettingProblem | null, field: string): string | null {
   const refused = problem?.refusal === undefined || !problem.fields.includes(field) ? null : valueRefusal(problem.refusal)
   return refused?.field === field ? refused.words : null
