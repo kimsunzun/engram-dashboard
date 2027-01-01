@@ -252,7 +252,12 @@ describe('what is off meanwhile', () => {
 
 // ADR-0607 decisions 1 · 2 · 3, ADR-0600 decision 2
 describe('a daemon that is not reached', () => {
-  const connection = (up: boolean) => act(() => usePeerStore.getState().connection(up))
+  /** As the event bus does: the questions go with the connection. */
+  const connection = (up: boolean) =>
+    act(() => {
+      if (!up) usePeerStore.getState().dropRequests()
+      usePeerStore.getState().connection(up)
+    })
   const linked = () =>
     page({
       pcs: [pc('online', { last_connected_ms: NOW, route: 'direct', address_in_use: '10.0.0.5:47120' })],
@@ -365,6 +370,27 @@ describe('a daemon that is not reached', () => {
     await gone()
     expect(line()).not.toBeNull()
     expect(document.activeElement).toBe(wayOut())
+  })
+
+  it.each([
+    ['[Review…]', () => changed(), en.pcLink.reviewList],
+    ['[Choose ID…]', () => page({ state: 'adopt_or_fresh', requests: [question('adopt')] }), en.pcLink.chooseId],
+  ])('%s of a blocked page looks and presses as always, and a press fails; with the question back it opens it', async (_name, blocked, label) => {
+    await mount(blocked())
+    for (const wait of [0, SHOW_AFTER_MS]) {
+      connection(false)
+      await advance(wait)
+      expect([wayOut()!.textContent, isOff(wayOut()!), wayOut()!.getAttribute('aria-busy')]).toEqual([label, false, null])
+    }
+    expect(raised()).toEqual([])
+    await click(wayOut()!)
+    expect(raised()).toEqual([en.ui.commandFailed])
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    connection(true)
+    push(blocked())
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await click(wayOut()!)
+    expect(screen.getByRole('alertdialog')).toBeTruthy()
   })
 
   it('a page without a state keeps its one line of text', async () => {

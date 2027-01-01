@@ -18,10 +18,7 @@ import { useLanguage } from '../../../i18n/react'
 import { parsePeerId } from '../pcLink/AddPcDialog'
 import { badValue, groupId, NoticeLine, Outside, peerCall, refusedAt, Sentence } from '../pcLink/peerUi'
 import { useDialogSubmit } from '../pcLink/useDialogSubmit'
-import { isSocketAddress } from './linkValues'
-
-/** `MAX_PC_NAME_CHARS` in `mobile/link/mod.rs`. */
-export const MAX_NAME_CHARS = 64
+import { isSocketAddress, MAX_NAME_CHARS, phonePcNameError } from './linkValues'
 
 /** An ID as its field shows it: in groups of four once it is whole, so it can be compared. */
 function idShown(text: string): string {
@@ -42,12 +39,12 @@ export function PhonePcDialog({ pc, ownId, onClose }: { pc: PhoneLinkPc | null; 
   const id = pc?.id ?? parsePeerId(idText)
   const idError = pc !== null || idText.trim() === '' ? null : id === null ? t('pcLink.badId') : id === ownId ? t('phone.ownId') : null
   const name = nameText.trim()
-  const tooLong = [...name].length > MAX_NAME_CHARS
+  const nameError = phonePcNameError(name)
   const unchanged = pc !== null && name === pc.name && addressText.trim() === (pc.address ?? '')
 
   const save = useDialogSubmit({
     send:
-      id === null || idError !== null || tooLong || unchanged
+      id === null || idError !== null || nameError !== null || unchanged
         ? null
         : () => {
             // An empty name is the ID end, as on the PC.
@@ -115,7 +112,7 @@ export function PhonePcDialog({ pc, ownId, onClose }: { pc: PhoneLinkPc | null; 
         placeholder={id?.slice(-8)}
         readOnly={save.waiting}
         value={nameText}
-        error={tooLong && t('phone.nameTooLong', { max: String(MAX_NAME_CHARS) })}
+        error={nameError !== null && t(nameError, { max: String(MAX_NAME_CHARS) })}
         onChange={typed(setNameText)}
       />
       <TextField

@@ -4,7 +4,8 @@
 //   action runs, nothing is asked.
 // ★It asks only over what did not land★, in Chrome's words for a page with unsent input: "Changes you made may not be saved", [Cancel] with the
 //   focus · [Leave]. [Leave] lets the action run — a refused value goes with its panel. It says what came of the first run that did not land (panel order,
-//   then admission order) in one of the app's two sentences — the popup does not (`leaveWaitsFor`) — and makes the layout tab holding that panel active.
+//   then admission order) in one of the app's two sentences — the popup does not (`leaveTakes`) — and makes the layout tab holding that panel active.
+// ★Closed during the wait★, what had come by then is said in the popup (`AskedLeave.settle`).
 // ★What it shows now is its question★ (`questionKey`, ADR-0547): the question comes in place of the wait, so its first second is held — a press
 //   meant for [Cancel] of the wait must not answer it unread.
 // ★On close the focus returns to the leave control★ — or the text field — that held it when the leave was asked.
@@ -83,6 +84,7 @@ function Prompt({ leave, label }: { leave: AskedLeave; label: string }) {
         leave.settle(true)
         return
       }
+      leave.told()
       setPhase({ kind: 'ask', failures: failures.map(run => run.outcome) })
       showTabOf(label, at)
     })

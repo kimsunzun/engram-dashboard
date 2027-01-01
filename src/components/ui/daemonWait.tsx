@@ -45,12 +45,15 @@ export type WaitResult<T> = { ok: T } | { failed: WaitFailure } | { noAnswer: tr
 /** How an admitted run ended. */
 export type WaitOutcome = 'ok' | 'failed' | 'noAnswer'
 
+/** How a run ended that did not land. */
+export type Unlanded = Exclude<WaitOutcome, 'ok'>
+
 /** The app's two sentences for a run that did not land. */
 // ADR-0607 decision 4
-export const FAILURE_WORDS = { failed: 'ui.commandFailed', noAnswer: 'ui.commandNoAnswer' } as const satisfies Record<Exclude<WaitOutcome, 'ok'>, PlainKey>
+export const FAILURE_WORDS = { failed: 'ui.commandFailed', noAnswer: 'ui.commandNoAnswer' } as const satisfies Record<Unlanded, PlainKey>
 
 /** Says in the window's popup that what a person did failed or got no answer. */
-export function raiseFailure(outcome: keyof typeof FAILURE_WORDS): void {
+export function raiseFailure(outcome: Unlanded): void {
   raiseNotice('error', FAILURE_WORDS[outcome])
 }
 
@@ -99,8 +102,11 @@ function logRefusal(refusal: Refusal): void {
 export class WaitScope {
   private readonly runs = new Set<Promise<WaitOutcome>>()
 
-  /** `asked` = whether a leave is being asked that waits for `run`: its dialog says what came of it, so the popup does not. */
-  constructor(readonly asked: (run: Promise<WaitOutcome>) => boolean = () => false) {}
+  /**
+   * `takes` = called with a run that did not land and that nobody said at its control; `true` = a leave is being asked that waits for it and says it from
+   * then on, so the popup does not.
+   */
+  constructor(readonly takes: (run: Promise<WaitOutcome>, came: Unlanded) => boolean = () => false) {}
 
   /** The outcomes of the runs open now, in admission order — a snapshot; a run admitted later is not in it. */
   inFlight(): Promise<WaitOutcome>[] {
@@ -239,7 +245,7 @@ export function useDaemonWait(options: DaemonWaitOptions = {}): DaemonWait {
         const by = saidBy.current
         const there = mounted.current
         const said = typeof by === 'function' ? by({ there, ...('failed' in result && { refusal: result.failed.refusal }) }) : by === 'state' || (by === 'here' && there)
-        if (!said && !me.scope?.asked(outcome)) raiseFailure(came)
+        if (!said && !me.scope?.takes(outcome, came)) raiseFailure(came)
       }
       settle(came)
       const shownAbove = !mounted.current && (shownWhile.current?.() ?? false)

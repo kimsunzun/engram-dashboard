@@ -9,9 +9,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // The real client looks for the shell at import and warns on the real clock while it retries: a line too many in the counted ones below.
 vi.mock('../../api/clientFactory', () => ({ agentClient: {} }))
 
-import type { WaitOutcome } from '../../components/ui/daemonWait'
+import { BusCommandError, CommandDeadlineError } from '../../api/agentClient'
+import { useDaemonWait, type DaemonWait, type DaemonWaitOptions, type WaitOutcome } from '../../components/ui/daemonWait'
 import { Modal } from '../../components/ui/Modal'
 import { MODAL_LIVE } from '../../components/ui/modalStack'
+import { forgetNotices, raised } from '../../components/ui/testing/notices'
+import { answerBack } from '../../device/backLayers'
 import { setLanguage } from '../../i18n'
 import { en } from '../../i18n/en'
 import { ko } from '../../i18n/ko'
@@ -19,6 +22,7 @@ import { useViewStore, type CachedView } from '../../store/viewStore'
 import { askedLeave, confirmLeave, register, type Registration } from './leaveCheck'
 import LeavePrompt from './LeavePrompt'
 import { HOLD_MS } from './pcLink/peerUi'
+import { SettingsPanelHost } from './SettingsPanelHost'
 
 function deferred<T>() {
   let resolve: (value: T) => void = () => {}
@@ -72,6 +76,7 @@ async function advance(ms: number) {
 
 beforeEach(() => {
   vi.useFakeTimers()
+  forgetNotices()
   render(<LeavePrompt label="main" />)
 })
 
@@ -383,5 +388,69 @@ describe('LeavePrompt — a leave waits for sends in flight', () => {
       })
     }
     expect(line()).toBe(english)
+  })
+})
+
+// ADR-0607 decision 5: over the real panel and the real waiting piece, which leaves to the leave what it waits for.
+describe('LeavePrompt — closed during the wait', () => {
+  const refusal = () => new BusCommandError({ code: 'INTERNAL', message: 'x' })
+  /** A panel `s1` with two controls that each have a send out, and a leave of it asked. */
+  async function waitingFor(options: DaemonWaitOptions = {}) {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const waits: DaemonWait[] = []
+    const fail: ((e: unknown) => void)[] = []
+    function Control({ at }: { at: number }) {
+      waits[at] = useDaemonWait(options)
+      return null
+    }
+    const view = render(
+      <SettingsPanelHost slotId="s1">
+        <Control at={0} />
+        <Control at={1} />
+      </SettingsPanelHost>,
+    )
+    act(() => {
+      for (const at of [0, 1]) void waits[at].run(() => new Promise((_resolve, reject) => (fail[at] = reject)))
+    })
+    const asked = await leave(['s1'])
+    return { asked, view, fail: (at: number, e: unknown) => act(async () => fail[at](e)) }
+  }
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it.each<[string, (view: { unmount(): void }) => void]>([
+    ['[Cancel]', () => void fireEvent.click(button('cancel'))],
+    ['Esc', () => void fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' })],
+    ['Back', () => void answerBack()],
+    ['its panel going', view => view.unmount()],
+    ['its panel being replaced', () => mount('s1', panel().reg)],
+  ])('by %s: a failure that had come is said in the popup, and so is one that comes after it', async (_name, end) => {
+    const { asked, view, fail } = await waitingFor()
+    await fail(0, refusal())
+    expect(screen.getByTestId('leave-prompt-waiting')).toBeTruthy()
+    expect(raised()).toEqual([])
+    await act(async () => end(view))
+    expect([asked.result(), prompt()]).toEqual([false, null])
+    expect(raised()).toEqual([en.ui.commandFailed])
+    await fail(1, new CommandDeadlineError('peer.add', 10_000))
+    expect(raised()).toEqual([en.ui.commandFailed, en.ui.commandNoAnswer])
+  })
+
+  it('what was said at its control is not said again', async () => {
+    const { fail } = await waitingFor({ saidBy: 'here' })
+    await fail(0, refusal())
+    await click(button('cancel'))
+    expect(raised()).toEqual([])
+  })
+
+  it('what the question showed is not said again', async () => {
+    const { fail } = await waitingFor()
+    await fail(0, refusal())
+    await fail(1, refusal())
+    expect(screen.getByTestId('leave-prompt-error')).toBeTruthy()
+    await advance(HOLD_MS)
+    await click(button('cancel'))
+    expect(raised()).toEqual([])
   })
 })

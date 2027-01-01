@@ -15,7 +15,7 @@
 //   `<bdi>` so a right-to-left or control character cannot reorder the sentence around it.
 // ★Notices are kept as data and translated at render★ (ADR-0373) — a language switch re-words them.
 // ADR-0519: ★every peer command is called through [`peerCall`]★, which tags its rejection with the operation ([`PeerOp`]), for its log line — and, for a
-//   Remove and an Ignore, takes an entry that is not there any more for done ([`GONE_IS_DONE`]).
+//   Remove, takes an entry that is not there any more for done ([`GONE_IS_DONE`]).
 // ADR-0607 decisions 4 · 6: ★this page words only what a person can do something about, or what did happen★ ([`reasonWords`], by the reason the daemon
 //   types — ADR-0586 decision 4), where it stands: a value at its field ([`refusedAt`], [`refusedValue`]), a switch held back in its row, the rest in the
 //   dialog. Every other refusal, and no answer, is one of the app's two sentences: in an open dialog its line, else the shared popup (`daemonWait.tsx`).
@@ -43,7 +43,7 @@ import { lookup, onlineKey } from '../../../lib/peerWords'
 import { usePeerStore } from '../../../store/peerStore'
 import type { SettingProblem } from '../settingSender'
 import { cardFieldLabel, isCardKey, settingLabel, type CardKey } from './cardFields'
-import { PageBlockContext, useForgetBlocked } from './pageBlock'
+import { pageBlock, PageBlockContext, useForgetBlocked } from './pageBlock'
 import { pcNameError } from './pcName'
 
 /** A setting that can keep the switch from going on: one under Connection methods, or this PC's Name (ADR-0548 decision 3). */
@@ -389,6 +389,7 @@ export function reasonWords(refusal: Refusal): string | null {
       return key === undefined ? null : t(key)
     }
   }
+  if (tag === ('answer' satisfies PeerOp) && refusal.code === 'NOT_FOUND') return t('pcLink.noLongerWaiting')
   const value = valueRefusal(refusal)
   if (value === null) return null
   // ADR-0548 decision 3: the row may be another one than the value's, so it names it. At the field itself [`refusedValue`] goes first.
@@ -475,12 +476,29 @@ export function NotLinkingText({ state }: { state: PeerState }) {
   }
 }
 
+/** The daemon found nothing with the ID it was given. */
+export function isNotFound(e: unknown): e is BusCommandError {
+  return e instanceof BusCommandError && e.code === 'NOT_FOUND'
+}
+
+/** The daemon's state read again; `null` = it could not be read. A push that came before the answer is newer than it, and counts. */
+export async function stateNow(): Promise<PeerState | null> {
+  const { broadcasts, read } = usePeerStore.getState()
+  const answer = await read()
+  if ('ok' in answer) return answer.ok
+  const now = usePeerStore.getState()
+  return now.broadcasts !== broadcasts ? now.state : null
+}
+
 /**
- * The operations that want an entry off its list: when the daemon finds none, that holds. Not `addCancel`, which takes back the one entry its dialog added,
- * nor an answer or a change of an entry: those did not happen.
+ * The operations that want an entry off its list: when the daemon finds none, that holds. Not `addCancel`: the PC it takes back is trusted until it is
+ * removed, so its dialog looks for it in the list (`AddPcDialog.tsx`). Not an Ignore: the daemon says the same of a request that was pushed out, whose ID
+ * is then not ignored.
  */
 // ADR-0607: no failure, so nothing is said
-const GONE_IS_DONE: ReadonlySet<PeerOp> = new Set<PeerOp>(['remove', 'phoneRemove', 'ignore', 'phoneIgnore'])
+const GONE_IS_DONE: ReadonlySet<PeerOp> = new Set<PeerOp>(['remove', 'phoneRemove'])
+/** The others whose row or question on the screen is older than a `NOT_FOUND`: the state is read again, which a refused command does not do. */
+const SHOWS_OLD: ReadonlySet<PeerOp> = new Set<PeerOp>(['ignore', 'phoneIgnore', 'answer'])
 
 /** Calls one peer command as operation `op`: its rejection carries `tag` = `op` ([`tagged`]). `undefined` = done without an answer ([`GONE_IS_DONE`]). */
 // ADR-0519
@@ -488,10 +506,13 @@ export async function peerCall<T>(op: PeerOp, call: () => T): Promise<Awaited<T>
   try {
     return await tagged(op, call)
   } catch (e) {
-    if (!GONE_IS_DONE.has(op) || !(e instanceof BusCommandError) || e.code !== 'NOT_FOUND') throw e
+    if (!isNotFound(e)) throw e
+    if (SHOWS_OLD.has(op)) void usePeerStore.getState().read()
+    if (!GONE_IS_DONE.has(op)) throw e
+    const now = await stateNow()
+    // The daemon that could not take the list in finds nothing either, and the entry is still in the file.
+    if (now !== null && pageBlock(now) !== null) throw e
     console.info(`[${op}] not there any more:`, JSON.stringify(e.message))
-    // The list on the screen is older than this answer, and a command that is refused reads nothing again.
-    void usePeerStore.getState().read()
     return undefined
   }
 }

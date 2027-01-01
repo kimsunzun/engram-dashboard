@@ -13,7 +13,7 @@ import type { InboundMessage, Transport } from '../../api/transport'
 import { setLanguage } from '../../i18n'
 import { en } from '../../i18n/en'
 import { ko } from '../../i18n/ko'
-import { refusalOf, useDaemonWait, WaitButton, WaitScope, WaitScopeProvider, type DaemonWait, type DaemonWaitOptions, type Refusal, type WaitResult } from './daemonWait'
+import { refusalOf, useDaemonWait, WaitButton, WaitScope, WaitScopeProvider, type DaemonWait, type DaemonWaitOptions, type Refusal, type WaitOutcome, type WaitResult } from './daemonWait'
 import { forgetNotices, raised } from './testing/notices'
 
 /** A promise the test settles by hand. */
@@ -563,11 +563,14 @@ describe('what the popup says of a run that did not land', () => {
     expect(refused.mock.calls).toEqual([[{ there: true, refusal: { code: 'CONFLICT', detail: 'the daemon says no' } }], [{ there: true }]])
   })
 
-  it('nothing while a leave that waits for the run is asked', async () => {
-    const asked = vi.fn(() => true)
-    const scope = new WaitScope(asked)
+  it('nothing while a leave that waits for the run is asked: that gets it, but for one said at its control', async () => {
+    const takes = vi.fn((_run: Promise<WaitOutcome>, _came: string) => true)
+    const scope = new WaitScope(takes)
+    await ran(refusal, { saidBy: 'here' }, scope)
+    expect(takes).not.toHaveBeenCalled()
     await ran(refusal, undefined, scope)
-    expect(asked).toHaveBeenCalledTimes(1)
+    await ran(noAnswer, undefined, scope)
+    expect(takes.mock.calls.map(([, came]) => came)).toEqual(['failed', 'noAnswer'])
     expect(raised()).toEqual([])
   })
 

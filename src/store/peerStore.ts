@@ -41,6 +41,8 @@ interface PeerStoreState {
   readFailed: boolean
   /** Times the waiting requests were dropped — a read started before the latest drop does not bring them back. */
   drops: number
+  /** The daemon connection is not up, from its end on: a question that is not listed has not been answered, it was dropped. */
+  down: boolean
   /** The daemon has not been reached for [`SHOW_AFTER_MS`] (module head). */
   unreached: boolean
   /** The other PCs on the list, in its order; empty = none, or nothing has come yet. */
@@ -110,6 +112,7 @@ export const usePeerStore = create<PeerStoreState>()((set, get) => ({
   broadcasts: 0,
   readFailed: false,
   drops: 0,
+  down: false,
   unreached: false,
   listedPcs: [],
   agentsByPc: new Map(),
@@ -163,6 +166,7 @@ export const usePeerStore = create<PeerStoreState>()((set, get) => ({
   },
 
   connection: up => {
+    set({ down: !up })
     if (up) {
       clearTimeout(unreachedTimer)
       unreachedTimer = undefined

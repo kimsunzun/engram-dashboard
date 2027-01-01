@@ -620,6 +620,7 @@ export const en = {
     removeTitle: 'Remove “{name}”?',
     removeBody: 'It will no longer connect to this PC. To connect again, add it again.',
     removeNotSaved: 'Could not save the removal. The PC may be listed again after the daemon restarts.',
+    staysListed: 'The PC stays in the list.', // After a [Cancel adding] that did not work.
     alreadyRemoved: 'The PC was already removed.',
     noEntry: 'The PC was added, but this dialog cannot cancel it. Remove it from the list if you did not mean to add it.',
     // ADR-0548 decision 4: the in-page leave prompt (`slots/settings/LeavePrompt.tsx`) — Chrome's words for a page with unsent input.
@@ -645,8 +646,8 @@ export const en = {
     adopting: 'Switching to the old ID…',
     accepting: 'Accepting…',
     startingFresh: 'Making a new ID…',
-    // When Engram did not answer in time, on the screens whose commands do not go through `components/ui/daemonWait.tsx` yet, and at the preset for
-    //   new agents; every other one says `ui.commandNoAnswer`.
+    // When Engram did not answer in time, on the screens whose commands do not go through `components/ui/daemonWait.tsx` yet; every other one says
+    //   `ui.commandNoAnswer`.
     noAnswerChange: 'Engram did not answer in time. The change may or may not have been made — check the list.',
     noAnswerName: 'Engram did not answer in time. The name may have been changed.',
     noAnswerSwitch: 'Engram did not answer in time. The setting may have been changed.',
@@ -656,6 +657,7 @@ export const en = {
     reaskedAsked: 'Nothing was changed — this request would now do something else, so it was asked again.',
     reaskedPending: 'Nothing was changed — the same change is already waiting as another request.',
     reaskedNotAsked: 'Nothing was changed — this request would now do something else, and it couldn’t be asked again.',
+    noLongerWaiting: 'This request is no longer waiting.',
     questionChanged: 'The question changed before your answer arrived, so nothing was done. Read it again.',
     refusalLinkOff: 'Turn on “Connect with other PCs”, or a connection method if it is on, then try again.',
     // ADR-0586 decision 4: refusals whose reason the daemon types, in the page's own words.
@@ -1383,6 +1385,7 @@ export const en = {
     idHint: 'On the PC, copy the ID from Settings › PC connection › This PC.',
     addressHelp: 'Leave it empty to find it automatically.',
     nameTooLong: 'A name has up to {max} characters.',
+    nameCharacters: 'A name cannot contain tabs or other control characters.',
     removePcBody: 'This phone disconnects from it. Your tabs stay.',
     otherPcs: 'Other PCs of {pc}',
     otherPcsLater: 'Shown once this phone is connected.',

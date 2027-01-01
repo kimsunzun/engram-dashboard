@@ -7,12 +7,14 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { PeerState } from '../../../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { PeerStateRequest } from '../../../../crates/engram-dashboard-protocol/bindings/PeerStateRequest'
 import { BusCommandError } from '../../../api/agentClient'
 import type { DaemonWait } from '../../../components/ui/daemonWait'
 import { setLanguage, t } from '../../../i18n'
 import { en } from '../../../i18n/en'
 import { ko } from '../../../i18n/ko'
+import { usePeerStore } from '../../../store/peerStore'
 import {
   CONFIRM_MS,
   ConfirmButton,
@@ -270,6 +272,7 @@ describe('what a refusal says', () => {
     ['an approval used up', 'INTERNAL', { reason: 'applied_failed' }, 'answer', en.pcLink.refusedAppliedFailed],
     ['an approval used up, whatever its code', 'NOT_FOUND', { reason: 'applied_failed' }, 'answer', en.pcLink.refusedAppliedFailed],
     ['a question that changed', 'CONFLICT', { reason: 'question_changed' }, 'answer', en.pcLink.questionChanged],
+    ['a request that is gone', 'NOT_FOUND', {}, 'answer', en.pcLink.noLongerWaiting],
     ['asked again', 'CONFLICT', { reason: 'reasked', reask: 'asked', request: 'r2' }, 'answer', en.pcLink.reaskedAsked],
     ['the same change waits already', 'CONFLICT', { reason: 'reasked', reask: 'pending' }, 'answer', en.pcLink.reaskedPending],
     ['it could not be asked again', 'CONFLICT', { reason: 'reasked', reask: 'not_asked' }, 'answer', en.pcLink.reaskedNotAsked],
@@ -353,7 +356,7 @@ describe('peerCall (ADR-0519)', () => {
   const gone = () => new BusCommandError({ code: 'NOT_FOUND', message: 'nothing there' })
 
   // ADR-0607: what the person asked for holds.
-  it.each<PeerOp>(['remove', 'phoneRemove', 'ignore', 'phoneIgnore'])('%s of what is not there any more is done; any other refusal of it is one', async op => {
+  it.each<PeerOp>(['remove', 'phoneRemove'])('%s of what is not there any more is done; any other refusal of it is one', async op => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     await expect(peerCall(op, () => Promise.reject(gone()))).resolves.toBeUndefined()
     expect(info).toHaveBeenCalledWith(`[${op}] not there any more:`, JSON.stringify('NOT_FOUND: nothing there'))
@@ -362,9 +365,19 @@ describe('peerCall (ADR-0519)', () => {
     await expect(peerCall(op, () => Promise.reject(refused))).rejects.toBe(refused)
   })
 
-  it.each<PeerOp>(['addCancel', 'redial', 'rename', 'setAddress', 'setAddressAfterRename', 'answer', 'phoneRename'])('%s that finds nothing did not happen', async op => {
+  it.each<PeerOp>(['addCancel', 'redial', 'rename', 'setAddress', 'setAddressAfterRename', 'answer', 'phoneRename', 'ignore', 'phoneIgnore'])('%s that finds nothing did not happen', async op => {
     const refused = gone()
     await expect(peerCall(op, () => Promise.reject(refused))).rejects.toBe(refused)
+  })
+
+  it('a Remove that finds nothing while the daemon could not take the list in is a failure: the entry is still in the file', async () => {
+    const refused = gone()
+    const read = vi.spyOn(usePeerStore.getState(), 'read').mockResolvedValue({ ok: { state: 'list_refused' } as PeerState })
+    try {
+      await expect(peerCall('remove', () => Promise.reject(refused))).rejects.toBe(refused)
+    } finally {
+      read.mockRestore()
+    }
   })
 
   it('a call that throws at once is tagged the same way', async () => {

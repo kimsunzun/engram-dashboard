@@ -328,15 +328,28 @@ describe('[Cancel adding] while connecting', () => {
     expect(seam.closed).toBe(1)
   })
 
-  it.each([
-    ['removed but not saved', () => ({ id: PC_ID, name: 'office', saved: false, message: 'm' }), 'pcLink.removeNotSaved'],
-    ['CONFLICT (another entry is listed)', refusal('CONFLICT'), 'ui.commandFailed'],
-    ['NOT_FOUND (removed elsewhere)', refusal('NOT_FOUND'), 'ui.commandFailed'],
-  ] as const)('%s keeps the dialog with its line and only [Close]', async (_name, answer, key) => {
-    daemon.answers['peer.remove'] = answer
+  /** `peer.remove` finds nothing; the list read after it is `listed`, `null` = it cannot be read. */
+  const findsNothing = (listed: ReturnType<typeof state> | null) => () => {
+    if (listed !== null) daemon.listed = listed
+    else client.peerCommand.mockRejectedValue(new Error('not connected'))
+    throw new BusCommandError({ code: 'NOT_FOUND', message: 'no trusted PC has the ID' })
+  }
+
+  it.each<[string, () => unknown, boolean, 'pcLink.removeNotSaved' | 'pcLink.staysListed']>([
+    ['removed but not saved', () => ({ id: PC_ID, name: 'office', saved: false, message: 'm' }), false, 'pcLink.removeNotSaved'],
+    ['CONFLICT (another entry, or a daemon that started again)', refusal('CONFLICT'), true, 'pcLink.staysListed'],
+    ['any other refusal', refusal('INTERNAL'), true, 'pcLink.staysListed'],
+    // The daemon that could not take the list in finds nothing: the PC is still in the file.
+    ['NOT_FOUND with a list it could not take in', findsNothing(state({ state: 'list_refused' })), true, 'pcLink.staysListed'],
+    ['NOT_FOUND with the PC in the list', findsNothing(state({ pcs: [pc('offline')] })), true, 'pcLink.staysListed'],
+    ['NOT_FOUND with a list that cannot be read again', findsNothing(null), true, 'pcLink.staysListed'],
+  ])('%s keeps the dialog with its line and only [Close]', async (_name, answer, failed, key) => {
+    if (key === 'pcLink.staysListed') vi.spyOn(console, 'warn').mockImplementation(() => {})
     await connecting()
+    daemon.answers['peer.remove'] = answer
     await click(screen.getByTestId('pc-add-cancel'))
-    expect(screen.getByRole('dialog').textContent).toContain(t(key))
+    expect(screen.getByTestId('pc-add-outcome').textContent).toBe(t(key))
+    expect(screen.queryByRole('status')?.textContent).toBe(failed ? t('ui.commandFailed') : undefined)
     expect(seam.closed).toBe(0)
     expect(screen.queryByTestId('pc-add-retry')).toBeNull()
     expect(screen.queryByTestId('pc-add-cancel')).toBeNull()
@@ -345,6 +358,27 @@ describe('[Cancel adding] while connecting', () => {
     expect(seam.closed).toBe(0)
     await pastHold()
     await click(screen.getByTestId('pc-add-close'))
+    expect(seam.closed).toBe(1)
+  })
+
+  it('NOT_FOUND with a list that counts and does not have the PC is done: the dialog closes without a word', async () => {
+    await connecting()
+    daemon.answers['peer.remove'] = findsNothing(state())
+    await click(screen.getByTestId('pc-add-cancel'))
+    expect(seam.closed).toBe(1)
+    expect(raised()).toEqual([])
+  })
+
+  it('a push that overtakes the list read again counts for it', async () => {
+    await connecting()
+    daemon.answers['peer.remove'] = refusal('NOT_FOUND')
+    const read = later<ReturnType<typeof state>>()
+    const answer = client.peerCommand.getMockImplementation()!
+    client.peerCommand.mockImplementation(async (name, args) => (name === 'peer.list' ? read.promise : answer(name, args)))
+    await click(screen.getByTestId('pc-add-cancel'))
+    expect(seam.closed).toBe(0)
+    push(state())
+    await act(async () => read.resolve(state({ pcs: [pc('offline')] })))
     expect(seam.closed).toBe(1)
   })
 
@@ -631,7 +665,7 @@ describe('waiting for the daemon (settings-ui rule 6)', () => {
     expect(isOff(screen.getByTestId('pc-add-close'))).toBe(false)
   })
 
-  it('no answer to [Cancel adding]: "Cancelling…" meanwhile with [Close] on, then the line with [Cancel adding] and [Close] on again; a repeat that finds it gone is refused', async () => {
+  it('no answer to [Cancel adding]: "Cancelling…" meanwhile with [Close] on, then the line with [Cancel adding] and [Close] on again; a repeat that finds it gone is done', async () => {
     const remove = later<unknown>()
     daemon.answers['peer.remove'] = () => remove.promise
     await connecting()
@@ -649,7 +683,8 @@ describe('waiting for the daemon (settings-ui rule 6)', () => {
       { id: PC_ID, entry: 'e1' },
       { id: PC_ID, entry: 'e1' },
     ])
-    expect(screen.getByRole('status').textContent).toBe(t('ui.commandFailed'))
+    expect(seam.closed).toBe(1)
+    expect(raised()).toEqual([])
   })
 })
 
@@ -807,6 +842,40 @@ describe('the submitted ID (A5)', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     await act(async () => answer.resolve(Promise.reject(new BusCommandError({ code: 'INTERNAL', message: 'x' }))))
     expect(raised()).toEqual([t('ui.commandFailed')])
+  })
+})
+
+describe('[Close] while the list is read again after a refused [Add]', () => {
+  const noAnswer = () => Promise.reject(new CommandDeadlineError('peer.add', 10_000))
+  const refused = () => new BusCommandError({ code: 'CONFLICT', message: 'x' })
+  /** [Add] refused, the read after it out, [Close] pressed; the returned function answers the read. */
+  async function closedInTheRead() {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const read = later<ReturnType<typeof state>>()
+    client.peerCommand.mockImplementation(async (name: string) => {
+      if (name === 'peer.list') return read.promise
+      throw refused()
+    })
+    await click(screen.getByTestId('pc-add-submit'))
+    await click(screen.getByTestId('pc-add-close'))
+    expect(seam.closed).toBe(1)
+    return (s: ReturnType<typeof state>) => act(async () => read.resolve(s))
+  }
+
+  it('the popup says it', async () => {
+    await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
+    const answer = await closedInTheRead()
+    await answer(state())
+    expect(raised()).toEqual([t('ui.commandFailed')])
+  })
+
+  it('a repeat whose first [Add] landed after all is no failure', async () => {
+    daemon.answers['peer.add'] = noAnswer
+    await open({ kind: 'add', prefill: { id: PC_ID, name: 'office' } })
+    await click(screen.getByTestId('pc-add-submit'))
+    const answer = await closedInTheRead()
+    await answer(state({ pcs: [pc('offline')] }))
+    expect(raised()).toEqual([])
   })
 })
 

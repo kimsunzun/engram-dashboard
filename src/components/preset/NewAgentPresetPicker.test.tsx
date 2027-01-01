@@ -23,7 +23,7 @@ import LeavePrompt from '../../slots/settings/LeavePrompt'
 import { SettingsPanelHost } from '../../slots/settings/SettingsPanelHost'
 import { en } from '../../i18n/en'
 import { SHOW_AFTER_MS } from '../ui/daemonWait'
-import { raised } from '../ui/testing/notices'
+import { forgetNotices, raised } from '../ui/testing/notices'
 import { BUILT_IN_DEFAULT } from './agentTarget'
 import NewAgentPresetPicker, { PICKER_RESULT_CAP } from './NewAgentPresetPicker'
 import { SEARCH_DELAY_MS, SEARCH_ROW_HEIGHT, type SearchRow } from './SearchList'
@@ -82,6 +82,7 @@ async function openAndSearch(text: string) {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  forgetNotices()
   value = { set: false }
   setAnswer = args => ({ preset: args.preset, set: true })
   rows = []
@@ -180,7 +181,7 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     expect(button().textContent).toContain('None')
   })
 
-  it('a leave of the settings panel around it waits for the write; no answer is said in its row and not in the popup', async () => {
+  it('a leave of the settings panel around it waits for the write; no answer is said in the popup and not in its row', async () => {
     let lose = (_why: Error) => {}
     setAnswer = () => new Promise((_resolve, reject) => (lose = reject))
     render(
@@ -197,8 +198,8 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     lose(new OutcomeUnknownError('no answer'))
     await advance()
     expect(await open[0]).toBe('noAnswer')
-    expect(screen.getByTestId('settings-new-agent-preset').textContent).toContain(en.pcLink.noAnswerSwitch)
-    expect(raised()).toEqual([])
+    expect(screen.queryByTestId('settings-new-agent-preset-error')).toBeNull()
+    expect(raised()).toEqual([en.ui.commandNoAnswer])
   })
 
   it('a leave during a write that is refused says so; the row says why', async () => {
@@ -239,11 +240,30 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     }
   })
 
+  // ADR-0607 decision 6
   it.each([
-    ['a refusal with a code of its own', () => new BusCommandError({ code: 'CONFLICT', message: 'x', args: { code: 'library-unavailable' } }), 'its library folder cannot be read'],
-    ['a refusal without one', () => new BusCommandError({ code: 'INTERNAL', message: 'disk full' }), 'INTERNAL'],
-    ['a transport failure', () => new Error('link down'), 'link down'],
-  ])('%s keeps its words in the row', async (_name, refusal, why) => {
+    ['that it is not there', 'NOT_FOUND', 'not-found', 'the preset is no longer there'],
+    ['that it is no preset', 'INVALID_ARGUMENT', 'wrong-kind', 'wrong-kind'],
+    ['that its path is none', 'INVALID_ARGUMENT', 'item-path-invalid', 'item-path-invalid'],
+    ['that its folder cannot be read', 'CONFLICT', 'library-unavailable', 'its library folder cannot be read'],
+  ])('a refusal about the preset chosen stays in the row: %s', async (_name, code, reason, why) => {
+    setAnswer = () => {
+      throw new BusCommandError({ code, message: 'x', args: { code: reason } })
+    }
+    await mount()
+    fireEvent.click(button())
+    fireEvent.click(pinned('None'))
+    await advance()
+    expect(screen.getByRole('alert').textContent).toContain(why)
+    expect(raised()).toEqual([])
+  })
+
+  it.each([
+    ['a failed save', () => new BusCommandError({ code: 'INTERNAL', message: 'disk full' }), en.ui.commandFailed],
+    ['a refusal with another reason', () => new BusCommandError({ code: 'CONFLICT', message: 'x', args: { code: 'later' } }), en.ui.commandFailed],
+    ['no connection', () => new Error('link down'), en.ui.commandFailed],
+    ['no answer', () => new OutcomeUnknownError('no answer'), en.ui.commandNoAnswer],
+  ])('%s is the app\'s sentence in the popup, and nothing in the row', async (_name, refusal, words) => {
     setAnswer = () => {
       throw refusal()
     }
@@ -251,7 +271,9 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     fireEvent.click(button())
     fireEvent.click(pinned('None'))
     await advance()
-    expect(screen.getByRole('alert').textContent).toContain(why)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(raised()).toEqual([words])
+    expect(button().textContent).toContain('Default (built-in)')
   })
 
   it('draws at most 100 results', async () => {
@@ -300,7 +322,7 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     expect(spinner()).toBeNull()
   })
 
-  it('a write that got no answer says the setting may have changed — not "Not changed" — and reads the value again; a failed read keeps it', async () => {
+  it('a write that got no answer reads the value again; a failed read keeps the one shown, and the popup says it', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     setAnswer = () => {
       value = new Error('link down')
@@ -313,14 +335,17 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
       await advance()
     }
     await chooseNone()
-    expect(screen.getAllByRole('alert').map(a => a.textContent)).toEqual(['Engram did not answer in time. The setting may have been changed.'])
+    expect(raised()).toEqual([en.ui.commandNoAnswer])
+    expect(screen.queryByRole('alert')).toBeNull()
     expect(button().textContent).toContain('Default (built-in)')
+    forgetNotices()
     setAnswer = () => {
       value = { preset: null, set: true }
       throw new OutcomeUnknownError('connection lost')
     }
     await chooseNone()
     expect(button().textContent).toContain('None')
+    expect(raised()).toEqual([])
   })
 
   it.each([
@@ -354,9 +379,9 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
         throw new OutcomeUnknownError('connection lost')
       },
       'Default (built-in)',
-      ['Engram did not answer in time. The setting may have been changed.'],
+      [en.ui.commandNoAnswer],
     ],
-  ])('a refresh queued behind a write that is %s keeps the value shown when its read fails', async (_name, outcome, shown, alerts) => {
+  ])('a refresh queued behind a write that is %s keeps the value shown when its read fails', async (_name, outcome, shown, said) => {
     await mount()
     let settle: () => void = () => {}
     setAnswer = () => new Promise<void>(resolve => (settle = resolve)).then(outcome)
@@ -370,7 +395,8 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     await advance()
     expect(calls('agent.newAgentPreset')).toHaveLength(2)
     expect(button().textContent).toContain(shown)
-    expect(screen.queryAllByRole('alert').map(a => a.textContent)).toEqual(alerts)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(raised()).toEqual(said)
   })
 
   it.each([
@@ -439,7 +465,7 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     reads[0]({ preset: null, set: true })
     await advance()
     expect(button().textContent).toContain('Default (built-in)')
-    expect(screen.getByRole('alert').textContent).toBe('Engram did not answer in time. The setting may have been changed.')
+    expect(raised()).toEqual([en.ui.commandNoAnswer])
   })
 
   it('re-reads the value when the library changed (a relink, rename or delete can re-point it)', async () => {

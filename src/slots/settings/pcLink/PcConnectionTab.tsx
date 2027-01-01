@@ -36,7 +36,7 @@ import type { PeerStateNetwork } from '../../../../crates/engram-dashboard-proto
 import { runAsHuman } from '../../../commands/registry'
 import { Button } from '../../../components/ui/Button'
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
-import { useDaemonWait } from '../../../components/ui/daemonWait'
+import { raiseFailure, useDaemonWait } from '../../../components/ui/daemonWait'
 import { DisclosureButton } from '../../../components/ui/DisclosureButton'
 import { SettingsGroup, SettingsPage, SettingsRow, type SettingsRowField } from '../../../components/ui/SettingsParts'
 import { useDialogReturn } from '../../../components/ui/useDialogReturn'
@@ -111,6 +111,11 @@ const accessOf = (state: PeerState): PhoneAccess => ({ phone_access: state.phone
 /** A value as the daemon words it — an empty field = `default`. */
 function word(_field: string, value: SettingValue): SettingValue {
   return typeof value !== 'string' ? value : value.trim() === '' ? 'default' : value.trim()
+}
+
+/** What a press of `op` that was given up rejects with: nobody took it back, so it failed like any other. */
+function notDone(op: PeerOp, why: string): Error {
+  return Object.assign(new Error(why), { tag: op })
 }
 
 async function rereadNetwork(): Promise<Network | null> {
@@ -254,8 +259,7 @@ function useNetworkControls(state: PeerState | null, off: boolean) {
       while (name.sending()) await name.idle()
       if (superseded()) return NOT_SENT
       if (!mounted.current) {
-        console.warn('[pcLink] Local network was not turned on: its page went while it waited')
-        return NOT_SENT
+        throw notDone('methods', 'Local network was not turned on: its page went while it waited')
       }
       if (linkOn() && !name.landed('lan_name')) {
         throw Object.assign(fieldNotSaved('lan_name', isRefused({ methods, name }, 'lan_name')), { tag: 'methods' })
@@ -292,8 +296,7 @@ function useNetworkControls(state: PeerState | null, off: boolean) {
     switchWaits.current[which] = false
     if (superseded()) return NOT_SENT
     if (!mounted.current || methods.lan.shown('lan') === undefined) {
-      console.warn('[pcLink] the switch was not turned on: its page went, or its settings became unknown, while it waited')
-      return NOT_SENT
+      throw notDone(op, 'the switch was not turned on: its page went, or its settings became unknown, while it waited')
     }
     const held = heldBackBy({ methods, name }, accepted)
     if (held !== null) throw Object.assign(fieldNotSaved(held.field, held.refused), { tag: op })
@@ -477,11 +480,14 @@ function StateLine({ block, state, onNewKey, onFocusLost }: { block: PageBlock; 
 function WayOutButton({ way, state, onNewKey, onFocusLost }: { way: WayOut; state: PeerState; onNewKey: () => void; onFocusLost: () => void }) {
   const button = useLostFocus(onFocusLost)
   const open = useOpenedQuestion(s => s.open)
-  // An answer is being applied, or the question is asked again: it comes back with the question.
-  const busy = way !== 'newKey' && systemQuestion(state.requests) === undefined
+  const down = usePeerStore(s => s.down)
+  const noQuestion = way !== 'newKey' && systemQuestion(state.requests) === undefined
+  // Without a connection the questions are dropped (`peerStore.dropRequests`), which takes nothing off the page (ADR-0607 decision 1): a press fails.
+  const press = way === 'newKey' ? onNewKey : noQuestion ? () => raiseFailure('failed') : open
   return (
     <span ref={button}>
-      <Button testId="pc-way-out" busy={busy} onClick={way === 'newKey' ? onNewKey : open}>
+      {/* Busy while an answer is being applied, or the question is asked again: it comes back with the question. */}
+      <Button testId="pc-way-out" busy={noQuestion && !down} onClick={press}>
         {t(WAY_LABEL[way])}
       </Button>
     </span>

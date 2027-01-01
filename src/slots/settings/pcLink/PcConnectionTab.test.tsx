@@ -370,16 +370,20 @@ describe('the switch', () => {
       expect(sent('peer.setNetwork')[1]).toEqual(['peer.setNetwork', { enabled: false }])
     })
 
-    it('the page going while it waits: on is never sent', async () => {
+    it.each([
+      ['the page going', () => cleanup(), relayOn()],
+      ['the settings becoming unknown', () => push({ ...relayOn(), network: null }), { ...relayOn(), network: null }],
+    ])('%s while it waits: on is never sent, and the popup says that it failed', async (_name, happens, after) => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       await mount(relayOn())
       type('pc-relay-value', 'https://b.relay')
-      const answer = holdEach(relayOn())
+      const answer = holdEach(after)
       await press()
-      cleanup()
+      happens()
       await answer(0, { ok: true })
       expect(enabling()).toEqual([])
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('[pcLink] the switch was not turned on'))
+      expect(raised()).toEqual([FAILED])
+      expect(warn).toHaveBeenCalledWith('[networkSwitch] refused:', expect.stringContaining('the switch was not turned on'))
       warn.mockRestore()
     })
 
@@ -768,7 +772,7 @@ describe('the switch', () => {
           expect(patches()).toEqual([{ lan_name: 'study' }, { lan: false }])
         })
 
-        it('the page going while it waits: on is never sent', async () => {
+        it('the page going while it waits: on is never sent, and the popup says that it failed', async () => {
           const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
           try {
             await mount(linked())
@@ -778,7 +782,8 @@ describe('the switch', () => {
             cleanup()
             await answer(0, { ok: true })
             expect(patches()).toEqual([{ lan_name: 'study' }])
-            expect(warn).toHaveBeenCalledWith(expect.stringContaining('[pcLink] Local network was not turned on'))
+            expect(raised()).toEqual([FAILED])
+            expect(warn).toHaveBeenCalledWith('[methods] refused:', expect.stringContaining('Local network was not turned on'))
           } finally {
             warn.mockRestore()
           }
@@ -2458,7 +2463,7 @@ describe('the leave prompt over this panel', () => {
 
 })
 
-// ADR-0607: what the person asked for holds already.
+// ADR-0607: what a Remove asks for holds already.
 describe('an entry that another window or the daemon took off its list, on a page that still shows it', () => {
   const PHONE = 'e'.repeat(64)
   const phone = { id: PHONE, name: 'pixel', connected: false, last_connected_ms: null }
@@ -2473,12 +2478,13 @@ describe('an entry that another window or the daemon took off its list, on a pag
     await advance(MODAL_GUARD_MS)
     await click(screen.getByTestId('pc-remove-confirm'))
   }
-  it.each<[string, string, PeerState, string, () => Promise<void>]>([
-    ['Remove of a PC', 'peer.remove', state({ pcs: [pc('online')] }), '[data-pc]', removePc],
-    ['Remove of a phone', 'phone.remove', state({ phones: [phone] }), '[data-phone]', removePhone],
-    ['Ignore of a PC', 'peer.ignore', state({ knocks: [knock(PC_ID)] }), '[data-knock]', () => click(screen.getByTestId('pc-knock-ignore'))],
-    ['Ignore of a phone', 'phone.ignore', state({ knocks: [knock(PHONE, { kind: 'phone' })] }), '[data-knock]', () => click(screen.getByTestId('phone-knock-ignore'))],
-  ])('%s ends as one that worked: no popup, no line, no question left, and the row goes', async (_name, command, shown, row, press) => {
+  it.each<[string, string, string, PeerState, string, () => Promise<void>, string[]]>([
+    ['Remove of a PC', 'ends as one that worked: no popup', 'peer.remove', state({ pcs: [pc('online')] }), '[data-pc]', removePc, []],
+    ['Remove of a phone', 'ends as one that worked: no popup', 'phone.remove', state({ phones: [phone] }), '[data-phone]', removePhone, []],
+    // The daemon says the same of a request that was pushed out, and its ID is then not ignored.
+    ['Ignore of a PC', 'fails: the popup says it', 'peer.ignore', state({ knocks: [knock(PC_ID)] }), '[data-knock]', () => click(screen.getByTestId('pc-knock-ignore')), [FAILED]],
+    ['Ignore of a phone', 'fails: the popup says it', 'phone.ignore', state({ knocks: [knock(PHONE, { kind: 'phone' })] }), '[data-knock]', () => click(screen.getByTestId('phone-knock-ignore')), [FAILED]],
+  ])('%s %s, no line, no question left, and the row goes', async (_name, _ends, command, shown, row, press, popup) => {
     await mount(shown)
     client.peerCommand.mockImplementation(async (name: string) => {
       if (name === command) throw notFound()
@@ -2491,8 +2497,19 @@ describe('an entry that another window or the daemon took off its list, on a pag
     // No push comes: the list is read again.
     await advance(HOLD_MS)
     expect(document.querySelectorAll(row)).toHaveLength(0)
-    expect(raised()).toEqual([])
+    expect(raised()).toEqual(popup)
     expect([...screen.queryAllByRole('status'), ...screen.queryAllByRole('alert')]).toEqual([])
+  })
+
+  it('a Remove that finds nothing because the daemon could not take the list in is a failure, and the popup says it', async () => {
+    await mount(state({ pcs: [pc('online')] }))
+    client.peerCommand.mockImplementation(async (name: string) => {
+      if (name === 'peer.remove') throw notFound()
+      return name === 'peer.list' ? state({ state: 'list_refused' }) : {}
+    })
+    await removePc()
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(raised()).toEqual([FAILED])
   })
 })
 
@@ -2589,9 +2606,9 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
   })
 
   it.each([
-    ['a refusal then closes it, said in the popup', notSaved, [FAILED]],
-    ['pressed again it closes without a word once the daemon does not list the PC either', notFound, []],
-  ])('no answer after a push took the row: the confirm keeps its [Remove], and %s', async (_name, error, said) => {
+    ['a refusal', notSaved],
+    ['one that says there is no such PC', notFound],
+  ])('no answer after a push took the row: the confirm keeps its [Remove], and %s then closes it without a word: the PC is off the list', async (_name, error) => {
     const s = state({ pcs: [pc('online')] })
     await mount(s)
     let reply = holdCommand(s, 'peer.remove')
@@ -2606,7 +2623,7 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
     await reply({ error: error() })
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(line()).toBe('')
-    expect(raised()).toEqual(said)
+    expect(raised()).toEqual([])
   })
 
   it('a push dropping the PC takes away a confirm that has sent nothing in that same commit — nothing is sent, and it does not come back when the ID is listed again', async () => {
@@ -2642,19 +2659,23 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
     expect(sent('peer.remove')).toEqual([])
   })
 
-  it('a refused Remove removed nothing: a push dropping the PC afterwards takes the confirm away too', async () => {
+  it.each<[string, PeerState, string[]]>([
+    ['without a word: what was asked holds', state(), []],
+    ['said in the popup when the daemon could not take the list in: the PC is still in the file', state({ state: 'list_refused' }), [FAILED]],
+  ])('a refused Remove removed nothing: a push dropping the PC afterwards takes the confirm away too, %s', async (_name, without, said) => {
     const s = state({ pcs: [pc('online')] })
     await mount(s)
     const reply = holdCommand(s, 'peer.remove')
     await removeFromRow()
     await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) })
     expect(screen.getByRole('alertdialog')).toBeTruthy()
-    push(state())
+    push(without)
     expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(raised()).toEqual(said)
     expect(sent('peer.remove')).toHaveLength(1)
   })
 
-  it('a refusal after a push dropped the PC closes the confirm and is said in the popup', async () => {
+  it('a refusal after a push dropped the PC closes the confirm without a word: what was asked holds', async () => {
     const s = state({ pcs: [pc('online')] })
     await mount(s)
     const reply = holdCommand(state(), 'peer.remove')
@@ -2664,7 +2685,7 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
     await reply({ error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) })
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(line()).toBe('')
-    expect(raised()).toEqual([FAILED])
+    expect(raised()).toEqual([])
     expect(sent('peer.remove')).toHaveLength(1)
   })
 
@@ -2783,7 +2804,8 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
     // ADR-0600 decision 5: the row has gone.
     ['removed and saved', { ok: { id: PC_ID, name: 'office', saved: true, message: 'm' } }, '', []],
     ['removed but not saved', { ok: { id: PC_ID, name: 'office', saved: false, message: 'm' } }, en.pcLink.removeNotSaved, []],
-    ['a refusal', { error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) }, '', [FAILED]],
+    // What was asked holds: the PC is off the list.
+    ['a refusal', { error: new BusCommandError({ code: 'CONFLICT', message: 'the peer link is not running' }) }, '', []],
     ['no answer', { error: noAnswer('peer.remove') }, '', [NO_ANSWER]],
   ] as const)('with the confirm closed while it waited: %s, in the line below the rows the push took or in the popup', async (_name, answer, text, popup) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})

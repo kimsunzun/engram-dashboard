@@ -35,6 +35,14 @@ export function pageBlock({ state, retrying }: Pick<PeerState, 'state' | 'retryi
   return { word: state, retrying: retrying === true, way: WAY.get(state) ?? null }
 }
 
+/**
+ * `state` has no PC and no phone with `id`, and its list is the one that counts: in a state that blocks the page the daemon holds no list, or not the one
+ * in the file, so an ID missing from it says nothing.
+ */
+export function listLacks(state: PeerState, id: string): boolean {
+  return pageBlock(state) === null && !state.pcs.some(pc => pc.id === id) && state.phones?.some(phone => phone.id === id) !== true
+}
+
 /** Since when the state blocks, so that a page opened later does not wait anew; `null` = it does not. */
 let since: number | null = null
 const track = () => {

@@ -11,7 +11,7 @@
 //   [Cancel adding] "Cancelling…", each with its own deadline; [Close] stays on while one waits (what landed stays; a failure is then said in the
 //   popup, unless the dialog closed because the list shows the PC). ★No answer in time infers nothing★: the dialog keeps its fields and says the change may
 //   have been made, and the button that waited and [Close] are on again — a repeat is safe (an add that landed is refused as already trusted, a cancel that
-//   landed as not found, a redial is harmless).
+//   landed finds nothing and is done, a redial is harmless).
 // ★After [Add] the dialog waits for the new PC★ — the fields give way to what it waits for (ui-rules R28) — and closes when the pushed state shows that PC `online` or
 //   `refused` (the row then says connected, or requested and waiting for the other PC). The wait starts when the `peers.add` answer
 //   arrives, bounded by [`CONNECT_WAIT_MS`]; past it the dialog says no response: [Close] keeps the PC listed, [Try again] asks for a
@@ -30,7 +30,9 @@
 //   middle of a press aimed at [Close], and one spot that turned from Close into Cancel would remove the PC. ★It removes only the entry this
 //   dialog added★: `peers.remove` with the `entry` token `peers.add` answered. The
 //   daemon checks the token under its store lock before it revokes anything: no row, or a row from another add (or from before a daemon
-//   restart), is refused. That, and the restart warning of one removed but not saved, stays with [Close].
+//   restart), is refused. ★After a refusal the dialog says that the PC stays in the list★ — it is trusted and may connect — with [Close]. Only no row in a
+//   list read again that counts (`listLacks`) is done: with a list it could not take in the daemon finds no row either, and the PC is still in the file. The
+//   restart warning of one removed but not saved stays with [Close] too.
 //   The button that dismisses the form says "Cancel" while nothing was sent, else "Close": it does not take back an [Add] that may have landed.
 // ★While it adds, waits, retries or cancels, Esc does nothing★ — a stray key must not remove the PC it just added, nor leave the dialog
 //   without the outcome; otherwise it closes it like [Close]. A press on the backdrop never closes it (`Modal`).
@@ -48,10 +50,11 @@ import { SendButton } from '../../../components/ui/SendButton'
 import { Spinner } from '../../../components/ui/Spinner'
 import { t, type StringKey } from '../../../i18n'
 import { useLanguage } from '../../../i18n/react'
+import { isNoAnswer } from '../../../lib/refusalCode'
 import { usePeerStore } from '../../../store/peerStore'
-import { useBlocked } from './pageBlock'
+import { listLacks, useBlocked } from './pageBlock'
 import { pcNameError } from './pcName'
-import { DialogLine, groupId, noticeOfFailure, NotLinkingText, pcsMayLink, peerCall, refusedAt, Sentence, useForgetNotice, type Notice } from './peerUi'
+import { DialogLine, groupId, isNotFound, noticeOfFailure, NotLinkingText, pcsMayLink, peerCall, refusedAt, Sentence, stateNow, useForgetNotice, type Notice } from './peerUi'
 
 /**
  * How long the add dialog waits for the new PC, from the `peers.add` answer: the daemon's connect deadline (`CONNECT_TIMEOUT`, 20 s, in
@@ -83,8 +86,9 @@ type Phase =
   /** The cancel's outcome (or a refusal) is shown with [Close]. */
   | 'ended'
 
-type Outcome = 'removeNotSaved' | 'noEntry'
+type Outcome = 'removeNotSaved' | 'noEntry' | 'staysListed'
 const OUTCOME_KEY = {
+  staysListed: 'pcLink.staysListed',
   noEntry: 'pcLink.noEntry',
   removeNotSaved: 'pcLink.removeNotSaved',
 } as const satisfies Record<Outcome, StringKey>
@@ -115,6 +119,11 @@ function idShown(text: string): string {
 /** `id` is a phone's, as far as this PC knows: one on its list, or one that asked to connect this run. */
 function isPhoneId(state: PeerState, id: string): boolean {
   return state.phones?.some(phone => phone.id === id) === true || state.knocks.some(knock => knock.kind === 'phone' && knock.id === id)
+}
+
+/** The list as the daemon last said it has the PC `id`. */
+function isListed(id: string): boolean {
+  return usePeerStore.getState().state?.pcs.some(pc => pc.id === id) === true
 }
 
 /** The `entry` token of a `peers.add` answer, else `null`. */
@@ -290,11 +299,24 @@ export function AddPcDialog({
     const repeat = unanswered.current === id
     const result = await wait.run(
       async () => {
+        landed.current = false
         setRefusal(undefined)
         setAlreadyAdded(null)
         submit(id)
         setPhase('adding')
-        return peerCall('add', () => runAsHuman('peers.add', { id, name, ...(address !== '' ? { address } : {}) }))
+        try {
+          return await peerCall('add', () => runAsHuman('peers.add', { id, name, ...(address !== '' ? { address } : {}) }))
+        } catch (e) {
+          if (isNoAnswer(e)) throw e
+          // A refused add added nothing; a refused repeat leaves the first one's outcome unknown, so its pushes still count.
+          if (!repeat) submit(null)
+          // The list may hold that ID by now (added elsewhere since this dialog's state, or by the first add of a repeat): read it, so the
+          //   dialog says "already added" from the list itself, whatever code and words the daemon refused with. Within the run: a dialog closed
+          //   meanwhile leaves the refusal to the popup.
+          await usePeerStore.getState().read()
+          if (repeat && isListed(id)) landed.current = true
+          throw e
+        }
       },
       'add',
     )
@@ -313,13 +335,7 @@ export function AddPcDialog({
       return
     }
     if ('failed' in result) {
-      // A refused add added nothing; a refused repeat leaves the first one's outcome unknown, so its pushes still count.
-      if (!repeat) submit(null)
-      // The list may hold that ID by now (added elsewhere since this dialog's state, or by the first add of a repeat): read it, so the
-      //   dialog says "already added" from the list itself, whatever code and words the daemon refused with.
-      await usePeerStore.getState().read()
-      if (!mounted.current || addedNow.current !== null) return
-      const listed = usePeerStore.getState().state?.pcs.some(pc => pc.id === id) === true
+      const listed = isListed(id)
       setRefusal(listed ? undefined : result.failed)
       if (listed && repeat) setAlreadyAdded(id)
       setPhase('form')
@@ -370,7 +386,13 @@ export function AddPcDialog({
         landed.current = false
         setRefusal(undefined)
         setPhase('cancelling')
-        return peerCall('addCancel', () => runAsHuman('peers.remove', { id: pc.id, entry }))
+        try {
+          return await peerCall('addCancel', () => runAsHuman('peers.remove', { id: pc.id, entry }))
+        } catch (e) {
+          const now = isNotFound(e) ? await stateNow() : null
+          if (now === null || !listLacks(now, pc.id)) throw e
+          return undefined
+        }
       },
       'cancel',
     )
@@ -385,6 +407,7 @@ export function AddPcDialog({
       setRefusal(noticeOfFailure(result))
       // [Cancel adding] and [Close] on again, nothing inferred (head).
       if ('noAnswer' in result) return
+      setOutcome('staysListed')
     }
     setPhase('ended')
   }
@@ -532,16 +555,7 @@ export function AddPcDialog({
     }
     return {
       title: t('pcLink.addPc'),
-      body: (
-        <>
-          {phase === 'down' && whyNot}
-          {outcome !== null && (
-            <p role="alert" data-testid="pc-add-outcome">
-              {t(OUTCOME_KEY[outcome])}
-            </p>
-          )}
-        </>
-      ),
+      body: phase === 'down' && whyNot,
       actions: close(t('pcLink.close')),
     }
   }
@@ -566,6 +580,11 @@ export function AddPcDialog({
     >
       {body}
       <DialogLine notice={refused !== null && question === 'form' ? undefined : refusal} />
+      {outcome !== null && (
+        <p role="alert" data-testid="pc-add-outcome">
+          {t(OUTCOME_KEY[outcome])}
+        </p>
+      )}
     </Dialog>
   )
 }

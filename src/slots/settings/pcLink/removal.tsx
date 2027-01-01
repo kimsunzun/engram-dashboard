@@ -8,7 +8,9 @@ import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { raiseFailure, useDaemonWait, type DaemonWait, type SaidBy } from '../../../components/ui/daemonWait'
 import { useDialogReturn } from '../../../components/ui/useDialogReturn'
 import { t } from '../../../i18n'
-import { useBlocked } from './pageBlock'
+import { isNoAnswer } from '../../../lib/refusalCode'
+import { usePeerStore } from '../../../store/peerStore'
+import { listLacks, useBlocked } from './pageBlock'
 import { DialogLine, groupId, noticeOfFailure, Outside, peerCall, Sentence, useForgetNotice, type Notice } from './peerUi'
 import { sectionOf } from './rowParts'
 
@@ -141,6 +143,13 @@ export function RemovableRows<E extends Removable>({
   )
 }
 
+/** The list as the daemon last said it does not have `id`: what a Remove asks for holds. */
+// ADR-0607
+function offTheList(id: string): boolean {
+  const { state } = usePeerStore.getState()
+  return state !== null && listLacks(state, id)
+}
+
 /** Under a list whose last Remove was for this run only. */
 export function RemovalNotice({ what }: { what: Removal }) {
   return <div role="status">{t(what.notSaved)}</div>
@@ -153,7 +162,8 @@ export function RemovalNotice({ what }: { what: Removal }) {
  * ★Once its entry has left the list it never acts on a listed one again★ — the command names only the ID, so it would remove an entry
  * added again meanwhile. It closes, sending nothing, when its entry is not listed and no Remove it sent may have removed it (none sent, or
  * the last one refused), and whenever the same ID is listed again after leaving; only a Remove waiting or unanswered keeps it open while
- * the entry is not listed (the T-222 retry). A failure it shows as it closes by itself is said in the popup then.
+ * the entry is not listed (the T-222 retry). A failure it shows as it closes by itself is said in the popup then, unless the entry is off the list: that is
+ * what was asked.
  */
 function RemoveConfirm({
   what,
@@ -199,9 +209,9 @@ function RemoveConfirm({
   // Gone in the very commit that makes it stale; the panel forgets it before paint.
   useLayoutEffect(() => {
     if (!stale) return
-    if (shown.current !== undefined) raiseFailure(shown.current.kind === 'noAnswer' ? 'noAnswer' : 'failed')
+    if (shown.current !== undefined && !offTheList(entry.id)) raiseFailure(shown.current.kind === 'noAnswer' ? 'noAnswer' : 'failed')
     close.current()
-  }, [stale])
+  }, [stale, entry.id])
   // Placed before the row could open this confirm, and kept while it is open ([`RemovableRows`]).
   if (guard === undefined || stale) return null
   return (
@@ -265,7 +275,7 @@ interface Removals {
  * ★The panel's per-row Remove guards★: one lock group per entry, held here and not in the confirm, so a Remove outlives the confirm that
  * sent it and counts in the panel's wait scope. A guard is placed for every one in `ids` and stays while its Remove waits — also after
  * the push that drops the row (the daemon drops the entry before it saves). ★Where the outcome shows★: a refusal or no answer in the remove confirm open
- * for it then (`listen`), else in the popup; removed (saved or not) closes the confirm. `onNotSaved` tells that it was for this run only; a send takes that
+ * for it then (`listen`), else in the popup; removed (saved or not) closes the confirm, and so does a refusal for an entry that is off the list by then. `onNotSaved` tells that it was for this run only; a send takes that
  * back. Removed and saved says nothing: the row has gone (ADR-0600 decision 5). Removed but not saved is not a failure (a leave waiting on it goes
  * on), so it is also logged — the line goes with the panel such a leave removes (`docs/conventions/failure-reporting-conventions.md` exception).
  */
@@ -306,8 +316,13 @@ function RemoveGuards({
         .run(
           async () => {
             notSaved.current(false)
-            const answer = await peerCall(what.op, () => runAsHuman(what.command, { id }))
-            saved = (answer as { saved?: unknown } | null)?.saved !== false
+            try {
+              const answer = await peerCall(what.op, () => runAsHuman(what.command, { id }))
+              saved = (answer as { saved?: unknown } | null)?.saved !== false
+            } catch (e) {
+              if (isNoAnswer(e) || !offTheList(id)) throw e
+              console.info(`[${what.op}] refused, and off the list all the same:`, JSON.stringify(e instanceof Error ? e.message : String(e)))
+            }
           },
         )
         .then(result => {

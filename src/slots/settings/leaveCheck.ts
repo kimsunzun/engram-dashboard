@@ -9,9 +9,11 @@
 //   mount's cleanup, whatever order React runs them in. The map keeps registration order — the order a leave reads the panels in.
 // ★Only a person's in-page leave asks★ — a pop-out's own ✕ is one (`window.close`, ADR-0512 decision 5): every other path (agent and bus commands, the OS close, tray, Quit, a tab drag, a reload)
 //   removes a panel without asking, and a value it did not send goes with it.
+// ★A failure a leave took is never lost★: what a run it waits for came to is the leave's to say ([`leaveTakes`]). One that its question has not shown when the
+//   leave ends — cancelled, or its panel gone, while other runs are still out — is said in the popup then.
 // ★The prompt is `LeavePrompt`★ (one per window, mounted by `WindowLayout`), which draws the leave being asked here and ends it.
 
-import type { WaitOutcome } from '../../components/ui/daemonWait'
+import { raiseFailure, type Unlanded, type WaitOutcome } from '../../components/ui/daemonWait'
 import { SLOT_FRAME_SELECTOR } from '../../keymap/areas'
 
 export interface Registration {
@@ -38,12 +40,16 @@ export interface AskedLeave {
   entries: readonly LeaveEntry[]
   /** The text field the leave took the focus from ([`blurField`]) — the prompt gives it back; `null` = none. */
   field: HTMLElement | null
-  /** Ends the leave — `true` runs the action. Only the first call counts. */
+  /** The question shows what the runs came to, so [`settle`] does not say it again. */
+  told(): void
+  /** Ends the leave — `true` runs the action — and says the failures it took and did not show. Only the first call counts. */
   settle(leave: boolean): void
 }
 
 const registrations = new Map<string, Registration>()
 let asked: AskedLeave | null = null
+/** What the leave being asked took ([`leaveTakes`]) and its question has not shown. */
+let untold: Unlanded[] = []
 let blocked = false
 let lastId = 0
 const listeners = new Set<() => void>()
@@ -84,10 +90,12 @@ export function askedLeave(): AskedLeave | null {
   return asked
 }
 
-/** Whether the leave being asked now waits for `run` — the prompt says what came of it. */
+/** Whether the leave being asked now waits for `run`, which came to `came`: then the leave says it, and the run does not. */
 // ADR-0607 decision 6
-export function leaveWaitsFor(run: Promise<WaitOutcome>): boolean {
-  return asked?.entries.some(entry => entry.runs.includes(run)) ?? false
+export function leaveTakes(run: Promise<WaitOutcome>, came: Unlanded): boolean {
+  if (!asked?.entries.some(entry => entry.runs.includes(run))) return false
+  untold.push(came)
+  return true
 }
 
 /**
@@ -147,10 +155,16 @@ export function confirmLeave(slots: readonly string[]): Promise<boolean> {
       id: ++lastId,
       entries,
       field,
+      told: () => {
+        if (asked === leave) untold = []
+      },
       settle: go => {
         if (asked !== leave) return
         asked = null
+        const unsaid = untold
+        untold = []
         changed()
+        unsaid.forEach(raiseFailure)
         resolve(go)
       },
     }

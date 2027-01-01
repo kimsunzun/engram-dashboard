@@ -7,8 +7,9 @@
 // The value is the daemon's: read with `agent.newAgentPreset` (and again on `library-changed` — a relink, rename or delete can
 //   re-point or reset it) and written with `agent.setNewAgentPreset`, the same commands the LLM calls, by the send rules of every settings
 //   control (ADR-0548, `useSettingSend`): while a write is out the button stays usable — a newer choice goes next — with a spinner beside it
-//   after a second (settings-ui-conventions rule 6). A failed write shows in the row (failure reporting rule a) and the button goes back to
-//   the daemon's value; one with no answer is read again first, and says the setting may have changed when the value read is not the one asked for.
+//   after a second (settings-ui-conventions rule 6). A write that did not land puts the button back to the daemon's value: a refusal
+//   about the preset chosen is said in the row, every other one and no answer by the shared popup (ADR-0607). After no answer the value is read again first:
+//   when it is the one asked for, nothing is said.
 // It carries its own `LibraryQueryProvider`: the Settings slot is not a library screen.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
@@ -51,6 +52,13 @@ function label(preset: string | null): string {
   if (preset === null) return t('presetEditorC.pickerNone')
   if (isDefault(preset)) return t('presetEditorC.pickerDefault')
   return escapeControls(lastPart(preset).replace(/\.ya?ml$/i, ''))
+}
+
+/** The daemon's reason codes about the preset a write names — another one can be chosen. */
+const ABOUT_THE_PRESET: ReadonlySet<unknown> = new Set(['not-found', 'wrong-kind', 'item-path-invalid', 'library-unavailable'])
+
+function isAboutThePreset(refusal: Refusal | undefined): refusal is Refusal {
+  return ABOUT_THE_PRESET.has(refusal?.args?.code)
 }
 
 /** The line of a write that was refused. `failureText` reads a rejection, so the refusal is made one again. */
@@ -129,8 +137,8 @@ function Picker() {
       }
     },
     reread: () => read(true),
-    // ADR-0607 decision 6: the row says it, with what is wrong with the preset chosen.
-    saidBy: 'here',
+    // ADR-0607 decision 6: the row says what is wrong with the preset chosen.
+    saidBy: ({ refusal, there }) => there && isAboutThePreset(refusal),
   })
 
   useEffect(() => {
@@ -155,10 +163,8 @@ function Picker() {
         name={t('settings.newAgentPreset')}
         description={t('presetEditorC.pickerHint')}
         error={
-          problem !== null
-            ? problem.refusal === undefined
-              ? t('pcLink.noAnswerSwitch')
-              : failureLine(problem.refusal)
+          isAboutThePreset(problem?.refusal)
+            ? failureLine(problem.refusal)
             : value.status === 'failed' && t('presetEditorC.pickerReadFailed', { why: value.why })
         }
         control={ids => (

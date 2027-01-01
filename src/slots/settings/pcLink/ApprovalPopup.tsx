@@ -30,7 +30,8 @@
 // ★Each answer has a token★, taken when the answer's lock group admits it (a press while one waits takes none) and retired when the dialog closes or starts
 //   over: a reply settles only the answer it belongs to, so a late one cannot touch a dialog opened, or an answer given, after it.
 // ★No answer is not a refusal★ (`components/ui/daemonWait.tsx`): the daemon may have recorded it, and lists a request no more while it applies the yes. The
-//   no-answer line says so; a reply after that never comes (`agentClient.peerCommand`). A repeat to a question already answered is refused `NOT_FOUND`.
+//   no-answer line says so; a reply after that never comes (`agentClient.peerCommand`). A repeat to a question already answered is refused `NOT_FOUND`, as is an
+//   answer to one that is gone: the dialog says that the request is no longer waiting, and the state is read again.
 // ADR-0394
 
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'

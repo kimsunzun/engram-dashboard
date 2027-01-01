@@ -52,7 +52,7 @@ const SPACE = /\p{White_Space}/u
  * every position of a long inner run of spaces, and a pasted name of 64,000 spaces took seconds. Every White_Space character is in the
  * BMP, so one UTF-16 unit at a time is enough.
  */
-function daemonTrim(name: string): string {
+export function daemonTrim(name: string): string {
   let start = 0
   let end = name.length
   while (start < end && SPACE.test(name[start])) start++

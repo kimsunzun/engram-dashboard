@@ -3,13 +3,14 @@
 // ★Its time is VS Code's, by severity★ (`notificationsToasts.ts` `PURGE_TIMEOUT`), and no longer for a longer text. It runs only while the notice is
 //   displayed — in a window that is active, at least half of it in the column's view, under no open modal — and is held while the pointer is over it or the
 //   focus is in it; then the full time counts again, and so it does for a new `revision`.
-// ★Three at most in a window, whoever shows them★: a further one is not drawn before one of them goes, in the order they came.
+// ★The newest three in a window show, whoever shows them★: an older one goes off the screen for a newer one and comes back, with its full time, when there
+//   is room. A new `revision` is the newest again.
 // It never takes the focus when it shows. ×, Esc while the focus is in it, and a phone's Back close it; closing it while the focus is in it puts the focus
 //   on the last element outside the column that held it (else another notice, else the first focusable element outside the column — the first that
 //   actually takes the focus), never on <body>.
 // ★For a person only★: an LLM has what it says as the answer to its command (`docs/conventions/failure-reporting-conventions.md` rule e).
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { Info, OctagonAlert, TriangleAlert, X } from 'lucide-react'
 
 import { useBackLayer } from '../../device/backLayers'
@@ -40,7 +41,7 @@ const NOTICE_ATTR = 'data-passing-notice'
 const COLUMN = `[${BOTTOM_RIGHT_COLUMN_ATTR}]`
 const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
 
-/** The notices of this window, drawn or waiting for a place, in the order they came. */
+/** The notices of this window, drawn or waiting for a place, the newest last. */
 let places: readonly object[] = []
 const listeners = new Set<() => void>()
 
@@ -54,14 +55,12 @@ function subscribePlaces(listener: () => void): () => void {
   return () => listeners.delete(listener)
 }
 
-/** Takes a place for as long as the caller is mounted; whether it is one of the first [`NOTICES_AT_ONCE`]. */
-function usePlace(): boolean {
+/** Takes a place for as long as the caller is mounted, the newest one anew with each `revision`; whether it is among the newest [`NOTICES_AT_ONCE`]. */
+function usePlace(revision: number): boolean {
   const [key] = useState(() => ({}))
-  useLayoutEffect(() => {
-    setPlaces([...places, key])
-    return () => setPlaces(places.filter(place => place !== key))
-  }, [key])
-  return useSyncExternalStore(subscribePlaces, () => places.slice(0, NOTICES_AT_ONCE).includes(key))
+  useLayoutEffect(() => () => setPlaces(places.filter(place => place !== key)), [key])
+  useLayoutEffect(() => setPlaces([...places.filter(place => place !== key), key]), [key, revision])
+  return useSyncExternalStore(subscribePlaces, () => places.slice(-NOTICES_AT_ONCE).includes(key))
 }
 
 /**
@@ -89,7 +88,7 @@ export interface PassingNoticeProps {
   revision: number
   /** Its name for a screen reader, where what it says does not begin with one. */
   label?: string
-  /** Called once for each `revision`, when it is first displayed to the person (file head) — not when it is drawn. */
+  /** Called once for each `revision`, when it is first displayed to the person (file head) — not when it is drawn, nor when it comes back. */
   onDisplayed?: () => void
   /** Takes it off the screen: closed, or its time is over. */
   onClose: () => void
@@ -98,10 +97,24 @@ export interface PassingNoticeProps {
 }
 
 export function PassingNotice(props: PassingNoticeProps) {
-  return usePlace() ? <PlacedNotice {...props} /> : null
+  // Here, not in the part that goes off the screen: ADR-0491 decision 1 counts the first display.
+  const displayedRevision = useRef<number | null>(null)
+  return usePlace(props.revision) ? <PlacedNotice {...props} displayedRevision={displayedRevision} /> : null
 }
 
-function PlacedNotice({ severity, revision, label, onDisplayed, onClose, children, ...data }: PassingNoticeProps) {
+function PlacedNotice({
+  severity,
+  revision,
+  label,
+  onDisplayed,
+  onClose,
+  children,
+  displayedRevision,
+  ...data
+}: PassingNoticeProps & {
+  /** The revision last reported as displayed. */
+  displayedRevision: RefObject<number | null>
+}) {
   const root = useRef<HTMLDivElement>(null)
   const viewport = useColumnViewport()
   const [hovered, setHovered] = useState(false)
@@ -112,8 +125,6 @@ function PlacedNotice({ severity, revision, label, onDisplayed, onClose, childre
   /** The last in-view measurement and the revision it was taken for — a replacement is measured afresh. */
   const [inView, setInView] = useState<{ revision: number; yes: boolean } | null>(null)
   const underModal = useModalOpen()
-  /** The revision last reported as displayed. */
-  const displayedRevision = useRef<number | null>(null)
   const latest = useRef({ onDisplayed, onClose })
   latest.current = { onDisplayed, onClose }
   // ADR-0491 decision 1: displayed to the person = rendered in a visible window that has the focus, inside the column's
@@ -148,7 +159,7 @@ function PlacedNotice({ severity, revision, label, onDisplayed, onClose, childre
     if (!displayed || displayedRevision.current === revision) return
     displayedRevision.current = revision
     latest.current.onDisplayed?.()
-  }, [displayed, revision])
+  }, [displayed, revision, displayedRevision])
 
   useEffect(() => {
     const blur = () => setActive(false)

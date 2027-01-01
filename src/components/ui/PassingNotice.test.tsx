@@ -1,5 +1,5 @@
-// ADR-0607 decisions 5 · 7: the notices of the window over the real column and queue (`NoticeStack.tsx`) — how long each severity stays, what holds it, three
-// at most, the same words once, the focus, and both languages. What the launch notice adds: `../launch/LaunchNoticePopup.test.tsx`.
+// ADR-0607 decisions 5 · 7: the notices of the window over the real column and queue (`NoticeStack.tsx`) — how long each severity stays, what holds it, the
+// newest three, the same words once, the focus, and both languages. What the launch notice adds: `../launch/LaunchNoticePopup.test.tsx`.
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -125,20 +125,43 @@ describe('how many show', () => {
     expect(words()).toEqual([])
   })
 
-  it('three at most, in the order they came; a further one waits for a place and has its full time then', () => {
+  it('the newest three: an older one gives its place to a newer one, and comes back with its full time when there is room', () => {
     mount()
     raise('error', 'ui.commandFailed')
+    advance(NOTICE_HIDE_MS.error - 1)
     raise('error', 'ui.commandNoAnswer')
     raise('info', 'peers.copied')
     raise('error', 'peers.copyFailed')
     expect(NOTICES_AT_ONCE).toBe(3)
-    expect(words()).toEqual([en.ui.commandFailed, en.ui.commandNoAnswer, en.peers.copied])
+    expect(words()).toEqual([en.ui.commandNoAnswer, en.peers.copied, en.peers.copyFailed])
     advance(NOTICE_HIDE_MS.info)
     expect(words()).toEqual([en.ui.commandFailed, en.ui.commandNoAnswer, en.peers.copyFailed])
     advance(NOTICE_HIDE_MS.error - 1)
-    expect(words()).toEqual([en.peers.copyFailed])
+    expect(words()).toEqual([en.ui.commandFailed])
     advance(1)
     expect(words()).toEqual([])
+  })
+
+  it('the same words raised again are the newest, also while they wait for a place', () => {
+    mount()
+    raise('error', 'ui.commandFailed')
+    raise('error', 'ui.commandNoAnswer')
+    raise('error', 'peers.copied')
+    raise('error', 'ui.commandFailed')
+    expect(words()).toEqual([en.ui.commandNoAnswer, en.peers.copied, en.ui.commandFailed])
+    raise('error', 'peers.copyFailed')
+    expect(words()).toEqual([en.peers.copied, en.ui.commandFailed, en.peers.copyFailed])
+    raise('error', 'ui.commandNoAnswer')
+    expect(words()).toEqual([en.ui.commandFailed, en.peers.copyFailed, en.ui.commandNoAnswer])
+  })
+
+  it('one that goes for a newer one with the focus in it gives the focus back', () => {
+    const behind = mount()
+    raise('error', 'ui.commandFailed')
+    act(() => notices()[0].querySelector('button')!.focus())
+    for (const other of ['ui.commandNoAnswer', 'peers.copied', 'peers.copyFailed'] as const) raise('error', other)
+    expect(words()).not.toContain(en.ui.commandFailed)
+    expect(document.activeElement).toBe(behind)
   })
 })
 

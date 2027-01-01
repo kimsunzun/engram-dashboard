@@ -309,6 +309,38 @@ describe('a send that does not land', () => {
   })
 })
 
+describe('a send that does not land with a newer one behind it', () => {
+  const overlapping = async (first: Partial<Fields>, newer: Partial<Fields>) => {
+    const c = control()
+    c.sender.set(first)
+    c.sender.set(newer)
+    await c.answers[0].fail(refused())
+    await c.answers[1].ok()
+    return c.runs[0]
+  }
+
+  it('the run fails when a value of its own was lost, though the newer one landed', async () => {
+    await expect(overlapping({ url: 'nope' }, { on: true })).resolves.toBe('failed')
+    await expect(overlapping({ on: true, url: 'nope' }, { on: false })).resolves.toBe('failed')
+  })
+
+  it('it does not when the newer one stands for it, or the daemon has the rest', async () => {
+    await expect(overlapping({ on: true }, { on: false })).resolves.toBe('ok')
+    await expect(overlapping({ on: true, url: '' }, { on: false })).resolves.toBe('ok')
+  })
+
+  it('a later send that does stand for it ends it', async () => {
+    const { sender, answers, runs } = control()
+    sender.set({ url: 'nope' })
+    sender.set({ on: true })
+    await answers[0].fail(refused())
+    sender.set({ url: 'https://good' })
+    await answers[1].ok()
+    await answers[2].ok()
+    await expect(runs[0]).resolves.toBe('ok')
+  })
+})
+
 describe('a state newer than the answer', () => {
   it('a state that came during the send and is not the old one stays: the value sent is not put over it', async () => {
     const { sender, answers, push } = control()

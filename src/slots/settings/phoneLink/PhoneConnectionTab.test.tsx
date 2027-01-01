@@ -195,6 +195,23 @@ describe('the PC', () => {
     vi.restoreAllMocks()
   })
 
+  it.each([
+    ['a control character', `desk${String.fromCharCode(9)}top`, 'phone-pc-name-error', en.phone.nameCharacters],
+    ['more than 64 characters', 'n'.repeat(65), 'phone-pc-name-error', en.phone.nameTooLong.replace('{max}', '64')],
+  ])('a name with %s is said at its field and never sent', async (_name, name, error, words) => {
+    await mount()
+    await menu('edit')
+    type(el('phone-pc-name'), name)
+    expect(el(error).textContent).toBe(words)
+    expect(isOff(el('phone-pc-save'))).toBe(true)
+    await click(el('phone-pc-save'))
+    expect(calls('phone_link_set_pc')).toEqual([])
+    type(el('phone-pc-name'), 'my desk @ home')
+    expect(screen.queryByTestId(error)).toBeNull()
+    await click(el('phone-pc-save'))
+    expect(calls('phone_link_set_pc')).toMatchObject([{ name: 'my desk @ home' }])
+  })
+
   it.each(['add', 'edit'] as const)('Back closes the dialog as [Cancel] does, but not while the shell writes: %s', async kind => {
     await mount(kind === 'add' ? { pc: null } : {})
     const open = async () => {

@@ -553,7 +553,8 @@ fn want(view: &View, loopback_only: bool) -> Want {
     }
 }
 
-// The page checks the address first, by the same rule (`isSocketAddress` in `src/slots/settings/phoneLink/linkValues.ts`): its words need to know the field.
+// The page checks the name and the address first, by the same rules (`phonePcNameError` and `isSocketAddress` in `src/slots/settings/phoneLink/linkValues.ts`): its
+//   words need to know the field.
 fn read_pc(id: &str, name: &str, address: Option<&str>) -> Result<KeptPc, String> {
     let id = PeerId::parse(id.trim()).map_err(|e| e.to_string())?;
     let name = name.trim();

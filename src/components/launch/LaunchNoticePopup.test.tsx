@@ -19,7 +19,10 @@ import { launchNoticeText } from '../../lib/launchText'
 import { useAgentStore } from '../../store/agentStore'
 import { BottomRightColumn } from '../ui/BottomRightColumn'
 import { useModalLayer } from '../ui/modalStack'
+import { raiseFailure } from '../ui/daemonWait'
+import '../ui/NoticeStack'
 import { NOTICE_HIDE_MS, NOTICES_AT_ONCE } from '../ui/PassingNotice'
+import { forgetNotices } from '../ui/testing/notices'
 import './LaunchNoticePopup'
 import { answerBack } from '../../device/backLayers'
 import { topmostOpenPopup } from '../../keymap/openPopups'
@@ -153,6 +156,7 @@ beforeEach(() => {
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility })
   vi.spyOn(document, 'hasFocus').mockImplementation(() => windowFocused)
   useLaunchNoticeQueue.setState({ pending: [], entries: [], hosts: 0 })
+  forgetNotices()
   useAgentStore.setState({ agents: [AGENT], profiles: [] })
 })
 afterEach(() => {
@@ -422,17 +426,37 @@ describe('LaunchNoticePopup — content and acknowledgement', () => {
   })
 })
 
-describe('LaunchNoticePopup — three at most (ADR-0607 decision 7)', () => {
-  it('a further one is neither shown nor acknowledged before one of them has gone', () => {
+describe('LaunchNoticePopup — the newest three (ADR-0607 decision 7)', () => {
+  const acknowledged = () => busCommand.mock.calls.map(([, args]) => (args as { target: string }).target)
+  const shown = () => popups().map((popup) => popup.dataset.launchNotice)
+
+  it('an older one gives its place to a newer one; back in it, it is not acknowledged again', () => {
     mount()
     for (const id of ['a1', 'a2', 'a3', 'a4']) show(id, [ROW], `token-${id}`)
-    const acknowledged = () => busCommand.mock.calls.map(([, args]) => (args as { target: string }).target)
     expect(popups()).toHaveLength(NOTICES_AT_ONCE)
-    expect(popupOf('a4')).toBeNull()
-    expect(acknowledged()).toEqual(['a1', 'a2', 'a3'])
-    fireEvent.click(closeOf('a2'))
-    expect(popupOf('a4')).not.toBeNull()
+    expect(shown()).toEqual(['a2', 'a3', 'a4'])
     expect(acknowledged()).toEqual(['a1', 'a2', 'a3', 'a4'])
+    fireEvent.click(closeOf('a3'))
+    expect(shown()).toEqual(['a1', 'a2', 'a4'])
+    expect(acknowledged()).toEqual(['a1', 'a2', 'a3', 'a4'])
+  })
+
+  it('one that was off the screen before it was displayed is acknowledged when it is', () => {
+    mount()
+    windowFocus(false)
+    for (const id of ['a1', 'a2', 'a3', 'a4']) show(id, [ROW], `token-${id}`)
+    windowFocus(true)
+    expect(acknowledged()).toEqual(['a2', 'a3', 'a4'])
+    fireEvent.click(closeOf('a4'))
+    expect(acknowledged()).toEqual(['a2', 'a3', 'a4', 'a1'])
+  })
+
+  it('a failure shows at once over three of them', () => {
+    mount()
+    for (const id of ['a1', 'a2', 'a3']) show(id)
+    act(() => raiseFailure('failed'))
+    expect(screen.getByRole('alert')).toBeTruthy()
+    expect(shown()).toEqual(['a2', 'a3'])
   })
 })
 

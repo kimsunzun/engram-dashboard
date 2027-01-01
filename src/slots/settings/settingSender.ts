@@ -217,22 +217,26 @@ export class SettingSender<F extends SettingFields> {
     this.changed()
   }
 
-  /** Rejects with the last send's rejection, so the run settles as that. */
+  /**
+   * Rejects with the last rejection that still counts, so the run settles as that: one for a value that a later send took the place of does not, one that
+   * left a value of its own behind does, whatever landed after it.
+   */
   private async sendAll(): Promise<void> {
-    let failure: { error: unknown } | null = null
+    let failure: { error: unknown; fields: string[] } | null = null
     while (this.next !== null) {
       const patch: SettingFields = this.next
       this.next = null
+      if (failure !== null && failure.fields.every(field => field in patch)) failure = null
       this.inFlight = patch
       this.atSend = { saved: this.host().saved, seen: new Set() }
       const sent = await this.sendOne(patch)
       this.inFlight = null
-      if (sent === NOT_SENT) {
-        failure = null
-        this.notSent(patch)
-      } else {
+      if (sent === NOT_SENT) this.notSent(patch)
+      else {
         const landed = this.settled(patch, sent)
-        failure = 'error' in sent && !landed ? sent : null
+        const next: SettingFields | null = this.next
+        const fields = Object.keys(patch).filter(field => !(next !== null && field in next) && !this.same(field, patch[field], this.known(field)))
+        if ('error' in sent && !landed && (next === null || fields.length > 0)) failure = { error: sent.error, fields }
       }
       this.changed()
     }

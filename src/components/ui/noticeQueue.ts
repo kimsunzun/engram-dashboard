@@ -1,6 +1,6 @@
 // ADR-0607 decision 5 · ui-rules R63: what this window has to tell in passing. One queue per window (each window runs its own module graph), so a notice
 //   shows in the window of the press it is about. Drawn by `NoticeStack.tsx`; this module holds no UI, so that what raises a notice does not load it.
-// ★The same words show once★: raised again they count their full time anew, in the place they have. The words are a key, worded when drawn (ADR-0373).
+// ★The same words show once★: raised again they are the newest and count their full time anew. The words are a key, worded when drawn (ADR-0373).
 
 import { create } from 'zustand'
 
@@ -20,8 +20,8 @@ export const useNoticeQueue = create<{ notices: readonly RaisedNotice[] }>(() =>
 export function raiseNotice(severity: NoticeSeverity, words: PlainKey): void {
   useNoticeQueue.setState(({ notices }) => {
     const standing = notices.find(notice => notice.words === words)
-    if (standing === undefined) return { notices: [...notices, { severity, words, revision: 0 }] }
-    return { notices: notices.map(notice => (notice === standing ? { severity, words, revision: standing.revision + 1 } : notice)) }
+    const revision = standing === undefined ? 0 : standing.revision + 1
+    return { notices: [...notices.filter(notice => notice !== standing), { severity, words, revision }] }
   })
 }
 

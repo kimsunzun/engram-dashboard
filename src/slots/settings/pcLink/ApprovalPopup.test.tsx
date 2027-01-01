@@ -700,7 +700,7 @@ describe('waiting for the daemon (T-206 — each answer by its token)', () => {
     expect(popup()).not.toBeNull()
   })
 
-  it('after no answer Esc still denies; a repeat to a question already answered is refused, and that stays when the row goes', async () => {
+  it('after no answer Esc still denies; a repeat to a question already answered says that the request is no longer waiting, also once the row goes', async () => {
     render(<ApprovalPopup />)
     push([request('add', { popup: true })])
     await pastHold()
@@ -715,12 +715,28 @@ describe('waiting for the daemon (T-206 — each answer by its token)', () => {
       ['peer.deny', { request: 'r1' }],
     ])
     await repeat({ error: notFound() })
-    expect(inPopup().getByRole('status').textContent).toBe(t('ui.commandFailed'))
+    expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noLongerWaiting'))
     pushOnly([])
-    expect(inPopup().getByRole('status').textContent).toBe(t('ui.commandFailed'))
+    expect(inPopup().getByRole('status').textContent).toBe(t('pcLink.noLongerWaiting'))
     await click(inPopup().getByTestId('approval-popup-close'))
     expect(popup()).toBeNull()
     expect(answerCalls()).toHaveLength(2)
+  })
+
+  it('an answer to a request that is gone, whose row this window still shows: it says so, and the row goes by the state read again', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    render(<ApprovalPopup />)
+    push([request('add', { popup: true })])
+    await pastHold()
+    client.peerCommand.mockImplementation(async (name: string) => {
+      if (name === 'peer.list') return state([])
+      throw notFound()
+    })
+    await click(inPopup().getByTestId('peers-approve'))
+    expect(inPopup().getByRole('status').textContent).toBe(en.pcLink.noLongerWaiting)
+    expect(answers()).toEqual([en.pcLink.close])
+    expect(raised()).toEqual([])
+    vi.restoreAllMocks()
   })
 
   it('a refusal that comes before the push removing the row survives that push — [Close] then closes it', async () => {
