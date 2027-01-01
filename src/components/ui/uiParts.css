@@ -571,9 +571,6 @@
   .ui-settings-row[data-described] {
     min-height: 64px;
   }
-  .ui-settings-row[data-with-field] {
-    align-items: flex-start;
-  }
   .ui-settings-text {
     flex: 1 1 200px;
     min-width: 0;
@@ -581,6 +578,17 @@
   }
   .ui-settings-name {
     font-size: 13.5px;
+  }
+  /* ADR-0606: in a row with a field the name and the control share one line at every width, and the rest stands under both. */
+  .ui-settings-first-line {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    gap: 22px;
+  }
+  .ui-settings-first-line > .ui-settings-name {
+    flex: 1 1 0;
+    min-width: 0;
   }
   .ui-settings-description,
   .ui-settings-error {
@@ -638,8 +646,9 @@
     max-width: 100%;
     margin-left: auto;
   }
-  /* As high as the name's line, so a switch stands in the middle of it. */
-  .ui-settings-row[data-with-field] > .ui-settings-control {
+  /* As high as one line of the name, so a switch stands in the middle of the first. */
+  .ui-settings-first-line > .ui-settings-control {
+    flex: none;
     min-height: 20px;
   }
   .ui-settings-control :is(.ui-field, .ui-select) {

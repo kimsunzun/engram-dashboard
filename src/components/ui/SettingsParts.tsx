@@ -74,13 +74,13 @@ type WithIds = ReactNode | ((ids: SettingsRowIds) => ReactNode)
 
 /** A field under a row's text. ★All its text stands above it, and only what is wrong under it★ (ADR-0606, ui-rules R47). */
 export interface SettingsRowField {
-  /** At its left. */
+  /** Before it on its line; above it where the line is too narrow for both. */
   label: ReactNode
   /** What to do with it: the last line of the row's description. */
   help: ReactNode
   /** What is wrong with the value. */
   error?: ReactNode
-  /** In px, for a short value (a port); default = as wide as the row's text. */
+  /** In px, for a short value (a port); default = as wide as the row. */
   width?: number
   /** The field's own; the help line and the error carry it with `-help` / `-error` added. */
   testId?: string
@@ -92,7 +92,7 @@ export interface SettingsRowProps extends Omit<HTMLAttributes<HTMLDivElement>, '
   name: ReactNode
   /** `''` = given but empty now: the row keeps the least height of one with a description. `undefined`, `null`, `false` = it has none. */
   description?: ReactNode
-  /** At the right end; level with the name in a row with a `field`. As a function it gets the row's ids — a switch or a field has no name of its own, so it needs them. */
+  /** At the right end; in a row with a `field` on the line of the name, however narrow the row is. As a function it gets the row's ids — a switch or a field has no name of its own, so it needs them. */
   control?: WithIds
   /** The value that goes with the row's control. */
   field?: SettingsRowField
@@ -114,20 +114,30 @@ export function SettingsRow({ name, description, control, field, children, error
   const extra = shown(children)
   const controls = shown(control)
   const fieldId = `${base}-field`
+  const nameBox = (
+    <div id={nameId} className="ui-settings-name">
+      {name}
+    </div>
+  )
+  const controlBox = hasContent(controls) && <div className="ui-settings-control">{controls}</div>
   return (
     <div
       {...rest}
       data-testid={testId}
       data-off={off ? '' : undefined}
       data-described={described || description === '' || field ? '' : undefined}
-      data-with-field={field ? '' : undefined}
       className={cn('ui-settings-row', className)}
     >
       <GroupOffContext value={groupOff || off}>
         <div className="ui-settings-text">
-          <div id={nameId} className="ui-settings-name">
-            {name}
-          </div>
+          {field ? (
+            <div className="ui-settings-first-line">
+              {nameBox}
+              {controlBox}
+            </div>
+          ) : (
+            nameBox
+          )}
           {described && (
             <div id={ids.descriptionId} className="ui-settings-description">
               {description}
@@ -148,7 +158,7 @@ export function SettingsRow({ name, description, control, field, children, error
             </div>
           )}
         </div>
-        {hasContent(controls) && <div className="ui-settings-control">{controls}</div>}
+        {!field && controlBox}
       </GroupOffContext>
     </div>
   )

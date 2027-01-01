@@ -114,6 +114,13 @@ describe('a row with a field', () => {
     expect(screen.getByTestId('relay-help').textContent).toBe('Leave empty to use the default.')
   })
 
+  it('reads the name and the switch before the description and the field', () => {
+    render(view('Enter an address.'))
+    const order = [screen.getByText('Relay server'), screen.getByRole('switch'), screen.getByText('For PCs on other networks.'), screen.getByTestId('relay-help'), screen.getByTestId('relay'), screen.getByTestId('relay-error')]
+    const later = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(order.slice(1).map((el, i) => later(order[i], el))).toEqual(order.slice(1).map(() => true))
+  })
+
   it('leaves the help line out of what describes its switch', () => {
     render(view())
     expect(describedBy(screen.getByRole('switch', { name: 'Relay server' }))).toEqual(['For PCs on other networks.'])

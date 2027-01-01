@@ -229,9 +229,24 @@ describe('the least height of a settings row', () => {
     expect(read('device/touch.css')).not.toContain('.ui-settings-row')
   })
 
-  it('a control stands in the middle of its row, and at the first line in a row with a field', () => {
-    const align = (row: ReactElement) => value(render(row).container.firstElementChild!, 'align-items')
-    expect([align(<SettingsRow name="Name" />), align(<SettingsRow name="Name" field={field} />)]).toEqual(['center', 'flex-start'])
+  it('a control stands in the middle of its row', () => {
+    expect(value(render(<SettingsRow name="Name" />).container.firstElementChild!, 'align-items')).toBe('center')
+  })
+
+  // jsdom lays nothing out: what keeps the two on one line at every width.
+  it('in a row with a field the control stands on the first line of the name, which never wraps it under and is theirs alone', () => {
+    const { container } = render(<SettingsRow name="Name" description="On other networks" error="Not set" control={<Switch checked aria-label="a" onChange={() => {}} />} field={field} />)
+    const at = (selector: string) => container.querySelector(selector)!
+    const [name, control] = [at('.ui-settings-name'), at('.ui-settings-control')]
+    const line = name.parentElement!
+    expect([...line.children]).toEqual([name, control])
+    expect([value(line, 'display'), value(line, 'flex-wrap') ?? 'nowrap', value(line, 'align-items')]).toEqual(['flex', 'nowrap', 'flex-start'])
+    // A long name gives way, not the control.
+    expect([value(name, 'min-width'), value(control, 'flex')]).toEqual(['0', 'none'])
+    // The rest stands in the block around that line, not beside the control.
+    const rest = ['.ui-settings-description', '.ui-settings-field', '.ui-settings-error'].map(at)
+    expect(rest.map(el => el.parentElement)).toEqual(rest.map(() => line.parentElement))
+    expect(value(line.parentElement!, 'display')).toBeUndefined()
   })
 })
 
