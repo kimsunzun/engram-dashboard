@@ -147,7 +147,7 @@ In the past the same "module isolation verification" was split into `examples/` 
 # ★아래 cargo·npm 명령은 셸에서 직접 돌리지 않는다★ — `scripts/run-detached.ps1` 로 프로세스 트리 밖에서 돌리고 출력은 파일로만 받는다(이유 = 로그 전체가 도구 결과로 거슬러 오지 않게 하고 판정에 필요한 줄만 읽는 것. 출력이 몇 줄뿐인 `rg`·`cargo tree` 게이트는 대상 밖).
 #   완료 판정 = 로그 마지막 줄의 `__EXIT=<코드>` 마커(프로세스 부재로 판정하지 말 것). 규칙·사용법의 정본 = qa 바인딩 「분리 실행」(여기 되올리지 않는다).
 #   예: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Command "<아래 한 줄>" -WorkDir "<루트>" -LogFile "<경로>.log"
-node scripts/affected-tests.mjs             # prints the lines below that the current change needs (ADR-0544); every crate and target together = the full CI run. Never a bare `cargo test` at the root
+node scripts/affected-tests.mjs             # a wider local run only when the user asks: prints the lines below for the crates a change reaches. Normally the coder runs the tests of its own change and the full CI run covers the rest (ADR-0605). Never a bare `cargo test` at the root
 cargo test -p engram-dashboard              # the shell package: 4 integration targets + the unit suite lib_unit; one target alone = `--test <name>` (list = §1 src-tauri)
 cargo test -p engram-dashboard --test lib_unit  # 같은 패키지의 단위 스위트(판정 = 실패 0). ★--lib·--all-targets 로 부르지 말 것 — 그쪽은 아직 0xc0000139 로 즉사한다(설명 정본 = src-tauri/Cargo.toml 주석)★
 # ★`-- --test-threads=4` 는 crate 마다 갈린다★ — 실 자식 프로세스를 띄우는 crate 에만 붙는다(agent·daemon·platform·cli — base 는 그런 시험이 platform 으로 나가 이제 안 붙는다, ADR-0266).

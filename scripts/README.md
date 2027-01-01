@@ -22,7 +22,7 @@ Builds and tests are run the same way, outside the process tree through [`run-de
 
 | Script | What it does |
 |---|---|
-| `node scripts/affected-tests.mjs [--base <ref>]` | Prints the local checks the current change needs before a push. It runs nothing; the commands come from the qa binding |
+| `node scripts/affected-tests.mjs [--base <ref>]` | Prints the tests of the whole crates a change touches and of their dependents, for a wider local run the user asks for; the normal flow does not use it (ADR-0605). It runs nothing; the commands come from the qa binding |
 | `node scripts/ci-test-targets.mjs` | Fails when the CI jobs do not name every crate and test target once, or in a call that might not count (a step of the `gates` job, ADR-0544) |
 
 ### Picture pages in `docs/human/`
