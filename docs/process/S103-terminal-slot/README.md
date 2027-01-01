@@ -1,6 +1,6 @@
 # S103: a plain terminal is no agent but a thing opened in a slot
 
-cmd and PowerShell leave the agents: no tree row, no mail, no preset, no resume. A slot shows one as it shows the usage view. claude and codex terminals stay agents. Decided by the user in talk on 2026-12-31 and 2027-01-01. Canonical: ADR-0603, ADR-0604. In work on `v0.5.0/feat/terminal-slot`.
+cmd and PowerShell leave the agents: no tree row, no mail, no preset, no resume. A slot shows one as it shows the usage view. claude and codex terminals stay agents. Decided by the user in talk on 2026-12-31 and 2027-01-01. Canonical: ADR-0603, ADR-0604. Built on `v0.5.0/feat/terminal-slot` (branched from `v0.5.0/feat/zoom-buttons`), reviewed and tested; not merged: the user looks at it first. Result page: `S103-terminal-slot/test-result.html` of the QA repository. Known limits: T-403.
 
 - `trd.md`: reviewed, units 1 to 6; status in its head.
 
