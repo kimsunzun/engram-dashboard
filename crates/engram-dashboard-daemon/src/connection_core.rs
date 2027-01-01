@@ -355,7 +355,7 @@ impl ConnectionCore {
                 epoch,
                 after_seq,
             } => {
-                if self.handle_subscribe(agent_id, epoch, after_seq, &session.subs, sink)
+                if self.handle_subscribe(agent_id, epoch, after_seq, session, sink)
                     == DispatchFlow::Close
                 {
                     return DispatchFlow::Close;
@@ -513,6 +513,9 @@ impl ConnectionCore {
                 cwd,
                 request_id,
             } => self.handle_open_terminal(TerminalId(id), shell, cwd, request_id, session, sink),
+            AgentCommand::ShowTerminal { id, request_id } => {
+                self.handle_show_terminal(TerminalId(id), request_id, session, sink)
+            }
             AgentCommand::StartTerminal {
                 id,
                 after_epoch,

@@ -69,11 +69,13 @@ use engram_dashboard_agent::harness_lookup::HarnessLookup;
 use engram_dashboard_agent::launch::{LaunchPorts, StdLaunchFs};
 use engram_dashboard_agent::manager::AgentManager;
 use engram_dashboard_agent::persistence::FileProfileStore;
-use engram_dashboard_agent::profile::{ProfileRegistry, ProfileStore};
+use engram_dashboard_agent::profile::{ProfileRegistry, ProfileStore, StoreError, StoreStatus};
 use engram_dashboard_agent::runtime::port::AdapterRuntime;
 use engram_dashboard_agent::session_tracker::{SessionTracker, TrackerConfig};
-use engram_dashboard_agent::terminal::{FileTerminalStore, TerminalManager, TerminalStore};
-use engram_dashboard_agent::types::CLI_EXE_NAME;
+use engram_dashboard_agent::terminal::{
+    FileTerminalStore, StoredTerminal, TerminalManager, TerminalStore,
+};
+use engram_dashboard_agent::types::{AgentId, CLI_EXE_NAME};
 use engram_dashboard_base::logging;
 use engram_dashboard_protocol::PROTOCOL_VERSION;
 
@@ -503,6 +505,36 @@ impl ProfileStore for DirectoryRingingStore {
     }
 }
 
+/// The terminal store as the daemon starts from it: ★an id is an agent's or a terminal's★ (`connection_core` `StreamOwners`), so a stored
+/// terminal under an agent's id is not taken up — the agent would lose its output and its input to it. Only a file somebody edited has one.
+// ADR-0603
+struct WithoutAgentsIds {
+    inner: Arc<dyn TerminalStore>,
+    agents: std::collections::HashSet<AgentId>,
+}
+
+impl TerminalStore for WithoutAgentsIds {
+    fn save(&self, terminals: &[StoredTerminal]) -> Result<(), StoreError> {
+        self.inner.save(terminals)
+    }
+
+    fn load(&self) -> Vec<StoredTerminal> {
+        let mut stored = self.inner.load();
+        stored.retain(|terminal| {
+            let taken = self.agents.contains(&terminal.id.0);
+            if taken {
+                tracing::warn!(terminal = %terminal.id, "stored terminal dropped: an agent has its id");
+            }
+            !taken
+        });
+        stored
+    }
+
+    fn status(&self) -> StoreStatus {
+        self.inner.status()
+    }
+}
+
 /// The parts the usage service receives from outside the assembly — production has the real ones ([`build_daemon_wiring`]), the test server 0 probers.
 struct UsageInputs {
     probes: Vec<Arc<dyn UsageProbe>>,
@@ -571,7 +603,10 @@ fn build_daemon_wiring_with_store(
     };
     let manager = Arc::new(manager);
     let terminals = Arc::new(TerminalManager::new(
-        terminal_store,
+        Arc::new(WithoutAgentsIds {
+            inner: terminal_store,
+            agents: manager.agent_snapshots().iter().map(|a| a.id).collect(),
+        }),
         Arc::new(connection_core::TerminalListFanout(Arc::new(
             registry.clone(),
         ))),
@@ -684,6 +719,7 @@ async fn run_accept_loop(
         library: _,
     } = wiring;
     let fanout: Arc<dyn FrameFanout> = Arc::new(registry.clone());
+    let stopping = terminals.clone();
     let handlers: Arc<dyn crate::conn_port::ConnectionHandlerFactory> =
         Arc::new(agent_conn::AgentConnections::new(
             manager,
@@ -733,6 +769,8 @@ async fn run_accept_loop(
                 }
             }
         }
+        // ADR-0603: whatever ended the loop - the links are still to be flushed, and the programs are ended long after that.
+        stopping.begin_stop();
     };
     // Returns after every connection was closed with its queue flushed (the stop `Ack` · a last `Error`), or the flush deadline passed. The
     //   process ends soon after `run()` returns, so without this wait those frames could die with it (TRD trd-3 §3-0 ④).
@@ -1328,6 +1366,7 @@ impl TestServerHandle {
     /// Brings the server down gracefully. The order end every program → end the flush worker is load-bearing (basis = the run() shutdown
     /// comment); it waits synchronously through shutdown_all to prevent zombie PTYs.
     pub async fn shutdown(self) {
+        self.terminals.begin_stop();
         let _ = self.shutdown_tx.send(true);
         let _ = self.accept_handle.await;
         connection_core::end_all_programs(self.manager.clone(), self.terminals.clone()).await;
@@ -1931,6 +1970,49 @@ mod tests {
                 "`{signature}` passes another library port: {call}"
             );
         }
+    }
+
+    /// A stored terminal under the id of an agent is not taken up, and the others are.
+    // ADR-0603
+    #[test]
+    fn a_stored_terminal_with_the_id_of_an_agent_is_dropped_at_the_start() {
+        use engram_dashboard_agent::profile::{AgentLaunch, AgentProfile};
+        use engram_dashboard_agent::terminal::{ShellKind, TerminalId};
+
+        let temp = std::env::temp_dir().join(format!("engram-wiring-{}", uuid::Uuid::new_v4()));
+        let layout = DataLayout::new(&temp);
+        let state = layout.daemon_state_dir();
+        std::fs::create_dir_all(&state).unwrap();
+        let agent = AgentProfile::new(
+            "asleep".into(),
+            AgentLaunch::program("nothing-runs-this", vec![]),
+            temp.clone(),
+            vec![],
+            false,
+        );
+        let roster = ProfileRegistry::new(Arc::new(FileProfileStore::new(state.clone())));
+        roster
+            .try_upsert(agent.clone())
+            .expect("the roster is written");
+        let mine = TerminalId(uuid::Uuid::new_v4());
+        let stored = [TerminalId(agent.id), mine].map(|id| StoredTerminal {
+            id,
+            shell: ShellKind::Cmd,
+            cwd: "C:/work".into(),
+            app_shows: true,
+        });
+        FileTerminalStore::new(state).save(&stored).unwrap();
+
+        let wiring = production_wiring_over(
+            &layout,
+            Arc::new(engram_dashboard_agent::backend::stand_in::StandInHarnesses),
+        );
+        let agents = wiring.manager.agent_snapshots().len();
+        let listed = wiring.terminals.list().terminals;
+        drop(wiring);
+        let _ = std::fs::remove_dir_all(&temp);
+        assert_eq!(agents, 1, "the agent is there");
+        assert_eq!(listed.iter().map(|row| row.id).collect::<Vec<_>>(), [mine]);
     }
 
     /// Both assemblies join the `terminal.*` commands over the manager the connections open terminals in — left out, the names would be unknown

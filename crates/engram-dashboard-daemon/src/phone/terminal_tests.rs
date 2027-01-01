@@ -5,6 +5,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use engram_dashboard_agent::profile::{AgentLaunch, AgentProfile};
 use engram_dashboard_command::ErrorCode;
 use engram_dashboard_protocol::{
     AgentCommand, AgentEvent, RequestId, ShellKind, TerminalId, TerminalInfo, TerminalState,
@@ -19,6 +20,8 @@ use super::tests::{
     HANG_GUARD, PC, PHONE,
 };
 use crate::conn_port::{ConnFlow, ConnOrigin, Saturated};
+use crate::connection_core::tests::queued_seam;
+use crate::link::peer::id::PeerId;
 
 fn new_id() -> TerminalId {
     TerminalId::new_v4()
@@ -319,6 +322,84 @@ async fn a_terminal_a_phone_shows_runs_on_until_the_phone_closes_it() {
     assert!(!rig.is_listed(id) && rig.shells.shell(0).is_over());
 }
 
+/// The same phone on two connections: its old one is not cleaned up yet, and is no second viewer.
+#[tokio::test]
+async fn a_phone_that_dialled_anew_is_not_another_phone() {
+    let rig = rig();
+    let mut pc = rig.pc().await;
+    let mut old = rig.phone().await;
+    let admission = rig.book.admit(phone_id());
+    let mut new = rig.connect(4, ConnOrigin::Phone(admission)).await;
+    let id = new_id();
+    pc.opens(id).await;
+    for conn in [&mut old, &mut new] {
+        conn.send(&subscribe(id)).await;
+        let _ = output_and_events(conn);
+    }
+    rig.shells.busy.store(true, Ordering::SeqCst);
+    pc.closes(id).await;
+    assert!(rig.is_listed(id), "the phone shows it");
+
+    assert_eq!(new.busy_of(&[id]).await, [id]);
+    new.closes(id).await;
+    assert!(!rig.is_listed(id));
+}
+
+/// Both close, and the unsubscribe of neither is here yet: the second word ends it. One that shows it again counts again.
+#[tokio::test]
+async fn a_phone_that_closed_a_terminal_does_not_keep_it_for_the_next_one() {
+    for shows_it_again in [false, true] {
+        let rig = rig();
+        let mut pc = rig.pc().await;
+        let mut one = rig.phone().await;
+        let admission = rig.book.admit(PeerId::from_bytes([8; 32]));
+        let mut other = rig.connect(4, ConnOrigin::Phone(admission)).await;
+        let id = new_id();
+        pc.opens(id).await;
+        for conn in [&mut one, &mut other] {
+            conn.send(&subscribe(id)).await;
+            let _ = output_and_events(conn);
+        }
+        rig.shells.busy.store(true, Ordering::SeqCst);
+        pc.closes(id).await;
+        one.closes(id).await;
+        assert!(rig.is_listed(id), "the other one shows it");
+        if shows_it_again {
+            one.send(&subscribe(id)).await;
+            let _ = output_and_events(&mut one);
+        }
+
+        let ends = other.busy_of(&[id]).await;
+        other.closes(id).await;
+        assert_eq!(ends.is_empty(), shows_it_again);
+        assert_eq!(rig.is_listed(id), shows_it_again);
+    }
+}
+
+/// An id is an agent's or a terminal's, and the agent keeps what it has.
+#[tokio::test]
+async fn an_open_under_the_id_of_an_agent_is_refused() {
+    let rig = rig();
+    let mut pc = rig.pc().await;
+    let asleep = AgentProfile::new(
+        "asleep".into(),
+        AgentLaunch::program("nothing-runs-this", Vec::new()),
+        "C:/work".into(),
+        Vec::new(),
+        false,
+    );
+    let asleep = rig.manager.try_create_agent(asleep).expect("registered").id;
+    let live = queued_seam::insert(&rig.manager, 1, Vec::new(), &[]);
+    for id in [asleep, live] {
+        let asked = rid();
+        pc.send(&open(id, asked)).await;
+        let refused = pc.next_error(asked).await;
+        assert!(refused.contains("belongs to an agent"), "{refused}");
+        assert!(!rig.is_listed(id));
+    }
+    assert_eq!(rig.shells.count(), 0);
+}
+
 /// The app counts until it says otherwise — a phone's close ends nothing, also when the app is not connected.
 #[tokio::test]
 async fn a_phones_close_ends_nothing_while_the_app_shows_the_terminal() {
@@ -354,6 +435,34 @@ async fn a_phone_that_is_gone_or_cut_keeps_no_terminal() {
 
         assert!(!rig.is_listed(id), "cut: {cut}");
     }
+}
+
+/// The app closes its slot, a phone keeps the terminal, and a slot of the app shows it again: the phone's close does not end it now.
+#[tokio::test]
+async fn a_terminal_the_app_shows_again_is_not_ended_by_a_phone() {
+    let rig = rig();
+    let mut pc = rig.pc().await;
+    let mut phone = rig.phone().await;
+    let id = new_id();
+    let (_, row) = pc.opens(id).await;
+    phone.send(&subscribe(id)).await;
+    let _ = output_and_events(&mut phone);
+    pc.closes(id).await;
+
+    let show = |id, request_id| AgentCommand::ShowTerminal { id, request_id };
+    let asked = rid();
+    phone.send(&show(id, asked)).await;
+    let refused = phone.next_error(asked).await;
+    assert!(refused.starts_with("UNSUPPORTED"), "{refused}");
+    pc.send(&show(id, asked)).await;
+    assert_eq!(pc.next_opened(asked).await.1, row);
+    phone.closes(id).await;
+    assert!(rig.is_listed(id));
+
+    pc.closes(id).await;
+    pc.send(&show(id, asked)).await;
+    assert!(pc.next_error(asked).await.contains("not found"));
+    assert!(!rig.is_listed(id) && rig.shells.count() == 1);
 }
 
 #[tokio::test]
@@ -405,10 +514,10 @@ async fn wait_for_end(rig: &Rig, id: TerminalId) {
     .expect("its end never reached the list");
 }
 
-/// The phone is cut while its call stands behind another one: the call does nothing.
+/// The phone is cut while its call is blocked behind another one: the call does nothing. The frame, and the command.
 #[tokio::test]
 async fn a_call_that_waits_for_its_turn_does_not_run_after_the_phone_was_cut() {
-    for cut in [false, true] {
+    for (cut, by_command) in [(false, false), (true, false), (false, true), (true, true)] {
         let rig = rig();
         let mut pc = rig.pc().await;
         let mut phone = rig.phone().await;
@@ -418,18 +527,31 @@ async fn a_call_that_waits_for_its_turn_does_not_run_after_the_phone_was_cut() {
         phone.send(&subscribe(id)).await;
         pc.closes(id).await;
         let _ = output_and_events(&mut phone);
-        let before = rig
-            .terminals
-            .place(engram_dashboard_agent::terminal::TerminalId(id));
+        let held = engram_dashboard_agent::terminal::TerminalId(id);
+        let before = rig.terminals.place(held);
         let asked = rid();
-        phone.send(&close(id, asked)).await;
-        settle().await;
-        assert!(phone.queued().is_empty(), "it waits");
+        let call = if by_command {
+            command("terminal.close", json!({ "terminal": id }))
+        } else {
+            close(id, asked)
+        };
+        phone.send(&call).await;
+        tokio::time::timeout(HANG_GUARD, async {
+            while !rig.terminals.somebody_waits(held) {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("it never came to its wait");
         if cut {
             rig.book.cut(&phone_id(), PhoneCut::NotAdded);
         }
         drop(before);
-        if cut {
+        if by_command {
+            let outcome = phone.next_reply().await.outcome;
+            let refused = outcome.err().map(|e| e.to_string());
+            assert_eq!(refused.is_some_and(|e| e.contains("taken away")), cut);
+        } else if cut {
             let answer = phone.next_error(asked).await;
             assert!(answer.contains("taken away"), "{answer}");
         } else {
@@ -539,6 +661,34 @@ async fn a_running_terminal_counts_against_a_stop_without_force() {
     rig.shells.shell(0).exits(3);
     wait_for_end(&rig, rig.terminals.list().terminals[0].id.0).await;
     assert_eq!(pc.send(&stop(false, asked)).await, ConnFlow::Close);
+}
+
+/// The shell is left between the answer to the stop and the end of the programs: the next daemon has the terminal still. Nothing here lets the
+///   runtime run in between, so the ends have not begun.
+#[tokio::test]
+async fn an_exit_between_the_answer_to_a_stop_and_the_ends_empties_no_slot() {
+    use engram_dashboard_agent::terminal::{ShellKind as Shell, TerminalId as Id, TerminalRefused};
+
+    let rig = rig();
+    let mut pc = rig.pc().await;
+    let id = new_id();
+    pc.opens(id).await;
+    let (told, kept) = (rig.told(), rig.shells.kept());
+
+    pc.send(&stop(true, rid())).await;
+    assert!(matches!(pc.queued().as_slice(), [AgentEvent::Ack { .. }]));
+    assert!(!rig.shells.shell(0).is_over(), "the ends have not begun");
+    let late = rig.terminals.place(Id(new_id())).open(Shell::Cmd, None);
+    assert_eq!(late, Err(TerminalRefused::Stopping), "it knows already");
+    rig.shells.shell(0).exits(0);
+
+    let mut stopping = rig.stopping.clone();
+    tokio::time::timeout(HANG_GUARD, stopping.wait_for(|stop| *stop))
+        .await
+        .expect("the stop goes on")
+        .unwrap();
+    assert!(rig.is_listed(id));
+    assert_eq!((rig.told(), rig.shells.kept()), (told, kept));
 }
 
 /// Quit does not empty a slot: the programs end, and neither the list nor the file says so. The next daemon has the terminal, waiting to be

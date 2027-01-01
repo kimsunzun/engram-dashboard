@@ -47,7 +47,7 @@ impl StopLatch {
 }
 
 /// The end of every program this daemon runs — ★both managers, at every place where the daemon stops★, or the ends of the one left out look like
-///   the user's. Side by side: a terminal is refused from the first moment, not once the agents are over.
+///   the user's. ★That does not replace [`TerminalManager::begin_stop`] where the stop is decided★: this runs later, in its own time.
 // ADR-0603
 pub(crate) async fn end_all_programs(manager: Arc<AgentManager>, terminals: Arc<TerminalManager>) {
     let agents = tokio::task::spawn_blocking(move || manager.shutdown_all());
@@ -103,6 +103,8 @@ impl ConnectionCore {
         // and an awaited `shutdown_all` would never reach `shutdown_tx` — the daemon survived with its agents killed (TRD S21 trd-3-2-u5 §3-4).
         // Two requests that both passed the force policy race here; the loser joins. `run()`'s `select!` watches `shutdown_tx`.
         if self.stop.set() {
+            // ADR-0603: before the `Ack` and before anything is waited for.
+            self.owners.terminals.begin_stop();
             #[cfg(test)]
             self.stop.shutdowns_spawned.fetch_add(1, Ordering::SeqCst);
             let programs = end_all_programs(self.manager.clone(), self.owners.terminals.clone());

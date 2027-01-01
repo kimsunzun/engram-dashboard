@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 
+use crate::link::peer::id::PeerId;
 use crate::phone::admission::{Admission, Mark, PhoneCut};
 
 /// Connection identifier (monotonically increasing). Both port traits take it, so it lives on the port side.
@@ -39,6 +40,14 @@ impl ConnOrigin {
         match self {
             Self::App => None,
             Self::Phone(admission) => Some(admission.mark_only()),
+        }
+    }
+
+    /// Which phone it is; `None` = the PC's app.
+    pub(crate) fn phone(&self) -> Option<&PeerId> {
+        match self {
+            Self::App => None,
+            Self::Phone(admission) => Some(admission.phone()),
         }
     }
 

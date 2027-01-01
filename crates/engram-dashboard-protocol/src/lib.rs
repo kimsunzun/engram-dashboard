@@ -166,7 +166,7 @@ pub use terminal::{ShellKind, TerminalInfo, TerminalState};
 ///   `PeerState::retrying` are always there: a peer of the other version cannot read the peer state at all. No reader of the old shape is kept
 ///   (ADR-0398 — the peer state never shipped in a `v*` tag).
 ///
-/// - v19: plain terminals (ADR-0603) — the commands `OpenTerminal` · `StartTerminal` · `CloseTerminal` · `TerminalsBusy` · `ListTerminals`, their
+/// - v19: plain terminals (ADR-0603) — the commands `OpenTerminal` · `ShowTerminal` · `StartTerminal` · `CloseTerminal` · `TerminalsBusy` · `ListTerminals`, their
 ///   answers, and the broadcast [`AgentEvent::TerminalListUpdated`]. Command axis like v3 · v6: an old daemon answers an uncorrelated `Error`
 ///   and the request hangs. Event axis like v9: it never sends the list, so a terminal's slot would wait for good with nothing loud.
 ///   In the same version a daemon refuses [`AgentSpawnCommand::Program`] in `SpawnByCwd` · `CreateProfile` — loud, not a reason.

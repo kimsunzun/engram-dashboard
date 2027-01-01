@@ -100,6 +100,7 @@ mod tests {
     use std::path::Path;
     use std::sync::Mutex;
 
+    use engram_dashboard_base::testing::wait_until;
     use engram_dashboard_command::testing::block_on;
     use serde_json::json;
 
@@ -260,7 +261,8 @@ mod tests {
                 json!({ "terminal": id.to_string() }),
             )
         });
-        // Set before the place in front is given up, so the check behind it sees it.
+        let waits = || terminals.somebody_waits(id);
+        assert!(wait_until(std::time::Duration::from_secs(20), waits));
         cut.store(true, std::sync::atomic::Ordering::SeqCst);
         drop(before);
         let refused = closing.join().unwrap().unwrap_err();

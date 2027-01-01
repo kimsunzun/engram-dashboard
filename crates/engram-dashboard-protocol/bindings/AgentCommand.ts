@@ -24,4 +24,4 @@ delivery?: SpawnDelivery, } } | { "ListProfiles": { request_id: RequestId, } } |
 /**
  * The folder to start in. Absent = the user's home.
  */
-cwd?: string, request_id: RequestId, } } | { "StartTerminal": { id: string, after_epoch?: number, request_id: RequestId, } } | { "CloseTerminal": { id: string, request_id: RequestId, } } | { "TerminalsBusy": { ids: Array<string>, request_id: RequestId, } } | { "ListTerminals": Record<string, never> };
+cwd?: string, request_id: RequestId, } } | { "ShowTerminal": { id: string, request_id: RequestId, } } | { "StartTerminal": { id: string, after_epoch?: number, request_id: RequestId, } } | { "CloseTerminal": { id: string, request_id: RequestId, } } | { "TerminalsBusy": { ids: Array<string>, request_id: RequestId, } } | { "ListTerminals": Record<string, never> };

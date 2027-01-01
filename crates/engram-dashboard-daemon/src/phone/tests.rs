@@ -640,7 +640,7 @@ fn no_blocking_body_starts_after_the_cut() {
     fn stored(manager: &Arc<AgentManager>) -> uuid::Uuid {
         manager.agent_snapshots()[0].id
     }
-    let rows: [(&str, Frame); 5] = [
+    let rows: [(&str, Frame); 6] = [
         ("Spawn", |manager| AgentCommand::Spawn {
             profile_id: stored(manager),
             request_id: rid(),
@@ -669,6 +669,10 @@ fn no_blocking_body_starts_after_the_cut() {
             env: Vec::new(),
             auto_restore: false,
             launch: a_harness(),
+            request_id: rid(),
+        }),
+        ("TerminalsBusy", |_| AgentCommand::TerminalsBusy {
+            ids: vec![uuid::Uuid::new_v4()],
             request_id: rid(),
         }),
     ];

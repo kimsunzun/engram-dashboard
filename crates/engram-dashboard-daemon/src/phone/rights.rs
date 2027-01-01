@@ -76,7 +76,9 @@ pub(crate) fn frame(cmd: &AgentCommand) -> FrameRight {
         | AgentCommand::AcquireInput { .. }
         | AgentCommand::ReleaseInput { .. }
         // ADR-0603: it picks an open one; a new one belongs to a slot of the PC.
-        | AgentCommand::OpenTerminal { .. } => FrameRight::Refused,
+        | AgentCommand::OpenTerminal { .. }
+        // ADR-0603: the word of the app's slots; what a phone shows is its subscription.
+        | AgentCommand::ShowTerminal { .. } => FrameRight::Refused,
     }
 }
 

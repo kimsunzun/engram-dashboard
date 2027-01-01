@@ -47,7 +47,12 @@ pub(crate) const SATURATED_REFUSAL: &str =
 /// immediately on every channel (PTY refuses with `Unsupported` — ADR-0245; claude JSON queues behind pending input — ADR-0238;
 /// codex uses the control queue), so skipping gains nothing. It is refused on saturation with [`SATURATED_REFUSAL`]; the user's only
 /// handle under pressure is `Kill`. `StopDaemon` is not here either (ordering group ⑤).
+///
+/// ★A plain terminal has no frame that passes★ (ADR-0603): `Kill` names an agent, and a `CloseTerminal` has its place among the calls for its
+/// terminal. A connection whose lane stands still closes no terminal until the lane moves again; `terminal.close` from the command line
+/// or another connection does.
 // ADR-0206
+// ADR-0603
 pub(crate) fn inbound_lane(cmd: &AgentCommand) -> InboundLane {
     match cmd {
         AgentCommand::Kill { .. } => InboundLane::Bypass,
@@ -141,9 +146,10 @@ pub(crate) fn dispatch_order(cmd: &AgentCommand) -> DispatchOrder {
         | AgentCommand::SetUiLanguage { .. }
         // A peer subscription is a full replacement too: the last must win. No await.
         | AgentCommand::PeerSubscribe { .. }
-        // ADR-0603: a terminal's open, start and close take their place in its line here, in arrival order, and then run and answer off the
+        // ADR-0603: a terminal's open, show, start and close take their place in its line here, in arrival order, and then run and answer off the
         //   lane by themselves (`ConnectionCore::in_its_turn`). `Detached` would take the place later, in any order.
         | AgentCommand::OpenTerminal { .. }
+        | AgentCommand::ShowTerminal { .. }
         | AgentCommand::StartTerminal { .. }
         | AgentCommand::CloseTerminal { .. }
         // Runs off the lane the same way.

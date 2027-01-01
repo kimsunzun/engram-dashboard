@@ -8,7 +8,8 @@
 //!
 //! ★Known limit★ (`Known::below_a_spared`): a program counts as an orphan and is ended if the one that started it is over and was never
 //!   looked at - it lived for less than a wake-up of the listener, it could not be held, or its announcement never came (delivery is not
-//!   guaranteed) - or if that one's file could not be read.
+//!   guaranteed) - or if that one's file could not be read while it ran: the handle of a program that is over does not name its file any more
+//!   (measured, Windows 26200).
 //!
 //! ★When not everybody who should end is known to have ended★ (the group could not be listed, a member could not be held or did not go in
 //!   time, the rounds ran out): the whole group is ended as an agent's is, unless a window program is known in it. If one is, its work is
@@ -151,7 +152,8 @@ pub(crate) struct Family {
 }
 
 struct Known {
-    /// Everybody noted who is not known to be over. ★Each is held★, so its number is given to nobody else as long as it stands here.
+    /// Everybody noted who is not known to be over. ★Each is held★, so its number is given to nobody else as long as it stands here. The hold
+    ///   on one that is over keeps nobody from writing its file anew or deleting it (measured, Windows 26200).
     members: BTreeMap<u32, Member>,
     /// At this many the ones that are over are looked for.
     look_at: usize,
@@ -169,6 +171,20 @@ impl Member {
     /// A wait query that fails counts as "still there".
     fn has_exited(&self) -> bool {
         matches!(self.pin.exited(), Ok(true))
+    }
+
+    /// It was looked at while it was only being created, so not even its file is known.
+    fn is_nameless(&self) -> bool {
+        self.pin.facts().image.is_empty()
+    }
+
+    /// Asks a program again whose file said nothing. It is held all the while, so `pid` is its own.
+    fn look_again(&mut self, group: &dyn Members, pid: u32) {
+        if let Ok(Some(pin)) = hold(group, pid) {
+            self.kind = group.kind_of(&pin.facts().image);
+            self.spared |= self.kind == Kind::Window;
+            self.pin = pin;
+        }
     }
 }
 
@@ -207,7 +223,10 @@ impl Family {
         if let Some(births) = &self.births {
             let mut known = sync::lock(&self.known);
             if !known.swept {
-                match births.next(wait) {
+                let heard = births.next(wait);
+                // ★Before the next one is over★: one that ended without a name is never known for what it was.
+                known.look_again_at_the_nameless(&*self.group);
+                match heard {
                     Ok(PortEvent::Joined(pid)) => {
                         let _ = known.note(&*self.group, pid);
                         known.forget_the_dead(&*self.group, &**births);
@@ -268,9 +287,7 @@ impl Known {
         if self.members.contains_key(&pid) {
             return Ok(());
         }
-        // One that may not be ended is still somebody's parent.
-        let held = group.pin(pid, true).or_else(|_| group.pin(pid, false))?;
-        if let Some(pin) = held {
+        if let Some(pin) = hold(group, pid)? {
             let kind = group.kind_of(&pin.facts().image);
             let spared = kind == Kind::Window;
             self.members.insert(pid, Member { pin, kind, spared });
@@ -337,6 +354,7 @@ impl Known {
             .map(|(pid, _)| *pid)
             .collect();
         if self.drain(group, births) {
+            self.look_again_at_the_unreadable(group);
             self.settle();
             for pid in over {
                 self.members.remove(&pid);
@@ -418,23 +436,31 @@ impl Known {
         self.members.values().filter(|member| !member.has_exited())
     }
 
-    /// A program whose file said nothing may have been looked at while it was only being created. If it still says nothing, the windows
-    ///   decide.
+    fn look_again_at_the_nameless(&mut self, group: &dyn Members) {
+        for (pid, member) in &mut self.members {
+            if member.is_nameless() && !member.has_exited() {
+                member.look_again(group, *pid);
+            }
+        }
+    }
+
+    /// If the file still says nothing, the windows decide. ★Before the notes are settled★, or what such a program started is told nothing.
     fn look_again_at_the_unreadable(&mut self, group: &dyn Members) {
         for (pid, member) in &mut self.members {
             if member.kind != Kind::Unreadable || member.has_exited() {
                 continue;
             }
-            if let Ok(Some(pin)) = group.pin(*pid, false) {
-                member.kind = group.kind_of(&pin.facts().image);
+            member.look_again(group, *pid);
+            if member.kind == Kind::Unreadable {
+                member.spared |= group.shows_window(*pid);
             }
-            member.spared |= match member.kind {
-                Kind::Window => true,
-                Kind::Unreadable => group.shows_window(*pid),
-                Kind::Console | Kind::ConsoleHost => false,
-            };
         }
     }
+}
+
+/// One that may not be ended is still somebody's parent.
+fn hold(group: &dyn Members, pid: u32) -> io::Result<Option<Box<dyn Pinned>>> {
+    group.pin(pid, true).or_else(|_| group.pin(pid, false))
 }
 
 /// The list is briefly incomplete while a member is torn down, so an `Err` is asked again until `deadline`.
@@ -632,7 +658,7 @@ mod tests {
         fn kind_of(&self, image: &str) -> Kind {
             match image {
                 CONHOST => Kind::ConsoleHost,
-                "unreadable" => Kind::Unreadable,
+                "" | "unreadable" => Kind::Unreadable,
                 window if window.starts_with("window") => Kind::Window,
                 _ => Kind::Console,
             }
@@ -891,6 +917,58 @@ mod tests {
         drop(world);
         group.sweep_of(&family, BUDGET);
         assert_eq!(group.left(), [2]);
+    }
+
+    impl Group {
+        fn says(&self, pid: u32, image: &str) {
+            let mut world = self.0.lock().unwrap();
+            world.processes.get_mut(&pid).unwrap().facts.image = image.to_owned();
+        }
+    }
+
+    /// A window program had no name at its first look. It starts a launcher, and both are over when the terminal ends; only the server runs.
+    #[test]
+    fn a_program_without_a_name_is_asked_again_before_it_is_over() {
+        let group = Group::of(&[(1, 0, 1, "shell"), (2, 1, 2, "")]);
+        let family = group.watch();
+        for _ in 0..2 {
+            family.listen(Duration::ZERO);
+        }
+        group.says(2, "window");
+        family.listen(Duration::ZERO);
+        group.start(3, 2, 3, "server");
+        group.exits(2);
+        group.sweep_of(&family, BUDGET);
+        assert_eq!(group.left(), [3]);
+    }
+
+    /// The notes of its dead launcher are dropped while the window program still runs, and its file could not be read at first.
+    #[test]
+    fn an_unreadable_program_is_looked_at_again_before_the_dead_are_forgotten() {
+        for by_its_window in [false, true] {
+            let group = Group::of(&[(1, 0, 1, "shell"), (2, 1, 2, "unreadable")]);
+            let family = group.watch();
+            group.start(3, 2, 3, "launcher");
+            group.start(4, 3, 4, "server");
+            for _ in 0..4 {
+                family.listen(Duration::ZERO);
+            }
+            group.exits(3);
+            if by_its_window {
+                group.0.lock().unwrap().with_a_window.insert(2);
+            } else {
+                group.says(2, "window");
+            }
+            for pid in 100..100 + u32::try_from(KEPT_AT_LEAST).unwrap() {
+                group.start(pid, 1, u64::from(pid), "short");
+            }
+            while !group.0.lock().unwrap().announced.is_empty() {
+                family.listen(Duration::ZERO);
+            }
+            assert!(!sync::lock(&family.known).members.contains_key(&3));
+            group.sweep_of(&family, BUDGET);
+            assert_eq!(group.left(), [2, 4], "by its window: {by_its_window}");
+        }
     }
 
     /// Everything that keeps a sweep from its end, with a window program in the group and without one.

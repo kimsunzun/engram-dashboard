@@ -414,11 +414,12 @@ pub enum AgentCommand {
     },
 
     // ── Plain terminals (ADR-0603) ──────────────────────────────────────────────────
-    // Open, start and close of one terminal take effect in the order they were sent, whichever connection they come on, and each is answered
+    // Open, show, start and close of one terminal take effect in the order they were sent, whichever connection they come on, and each is answered
     //   once it is through: a later command of the same connection can be answered first. Their output, input and size go by the five stream
     //   messages.
-    /// Opens a terminal and starts its shell; the sender makes the `id`. A known `id` = nothing is opened and its row is answered. Either way
-    /// the app shows it from now on ([`Self::CloseTerminal`]). Answer = [`AgentEvent::TerminalOpened`], also when the shell did not start —
+    /// Opens a terminal and starts its shell; the sender makes the `id`. The same open sent twice opens one: the second is answered with its row.
+    /// The app shows it from now on ([`Self::CloseTerminal`]). ★Not for a terminal of the list★: one that is just ending would be opened anew,
+    /// in the home folder — [`Self::ShowTerminal`]. Answer = [`AgentEvent::TerminalOpened`], also when the shell did not start —
     /// the row then says so; `Error` = nothing was opened. Refused from a phone.
     OpenTerminal {
         #[ts(type = "string")]
@@ -428,6 +429,14 @@ pub enum AgentCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         cwd: Option<String>,
+        request_id: RequestId,
+    },
+    /// A slot of the app shows a terminal that is there — picked from the list, or back with a restored screen — so the app shows it again from
+    /// now on. Starts nothing, whatever the state. Answer = [`AgentEvent::TerminalOpened`]; `Error` = it is not open (any more). Refused from a
+    /// phone: its subscription says what it shows.
+    ShowTerminal {
+        #[ts(type = "string")]
+        id: TerminalId,
         request_id: RequestId,
     },
     /// Starts the shell of a terminal that is `Stored` or `Failed`, and of one that `Ended` only when `after_epoch` is the epoch of that end, so
@@ -558,6 +567,7 @@ impl AgentCommand {
             | Self::RefreshUsageLimits { request_id, .. }
             // ADR-0603
             | Self::OpenTerminal { request_id, .. }
+            | Self::ShowTerminal { request_id, .. }
             | Self::StartTerminal { request_id, .. }
             | Self::CloseTerminal { request_id, .. }
             | Self::TerminalsBusy { request_id, .. } => RequestIdAt::Own(*request_id),
@@ -974,8 +984,9 @@ pub enum AgentEvent {
         rev: u64,
         terminals: Vec<TerminalInfo>,
     },
-    /// The answer to [`AgentCommand::OpenTerminal`] and [`AgentCommand::StartTerminal`]: the terminal's row, and the `rev` of the first list that has
-    /// it so. ★Look at `state`★: a shell that did not start answers here too.
+    /// The answer to [`AgentCommand::OpenTerminal`], [`AgentCommand::ShowTerminal`] and [`AgentCommand::StartTerminal`]: the terminal's row, and the `rev` it
+    /// was read at — a list older than that says less. ★Do not wait for a list with this `rev` or a newer one★: a size raises it and is told to
+    /// phones only, so none need come. ★Look at `state`★: a shell that did not start answers here too.
     // ADR-0603
     TerminalOpened {
         request_id: RequestId,
@@ -2324,6 +2335,10 @@ mod tests {
                 format!(
                     r#"{{"OpenTerminal":{{"id":"{NIL}","shell":"Cmd","cwd":"C:/work","request_id":"{NIL}"}}}}"#
                 ),
+            ),
+            (
+                AgentCommand::ShowTerminal { id, request_id },
+                format!(r#"{{"ShowTerminal":{{"id":"{NIL}","request_id":"{NIL}"}}}}"#),
             ),
             (
                 AgentCommand::StartTerminal {

@@ -819,8 +819,8 @@ impl AgentManager {
         Ok(session.snapshot())
     }
 
-    /// A lightweight sibling looking only at the epoch (no full `list_agents` / AgentInfo assembly under the profiles lock). ★No production caller★ — the subscription response marker comes from the
-    /// `subscribe_from` reply (ADR-0226); the remaining consumer is the daemon integration test (`tests/ws_e2e.rs`).
+    /// The marker of the agent's run; `None` = it has none. Looks at the epoch only (no full `list_agents` / AgentInfo assembly under the profiles lock). ★Not for a subscription★: its
+    /// marker comes from the `subscribe_from` reply (ADR-0226).
     pub fn agent_epoch(&self, agent_id: AgentId) -> Option<u32> {
         self.sessions
             .read()

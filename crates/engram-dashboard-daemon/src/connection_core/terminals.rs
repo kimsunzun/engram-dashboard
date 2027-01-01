@@ -1,3 +1,5 @@
+use std::fmt::Display;
+
 use engram_dashboard_agent::terminal::{Answer, Asker, Place, TerminalId, TerminalRefused};
 use engram_dashboard_protocol::{AgentEvent, RequestId, ShellKind};
 
@@ -33,9 +35,29 @@ impl ConnectionCore {
         session: &ConnectionSession,
         sink: &dyn OutboundSink,
     ) {
+        let agents = self.manager.clone();
         self.in_its_turn(id, request_id, session, sink, move |place| {
-            let answer = place.open(shell_kind_from_wire(shell), cwd.as_deref())?;
-            Ok(opened(request_id, answer))
+            // ★An id is an agent's or a terminal's★ (`StreamOwners::of`): a terminal under an agent's id would take its output and input over.
+            // Asked for its run too: one that was deleted while it ran is out of the roster already.
+            if agents.agent_snapshot(id.0).is_some() || agents.agent_epoch(id.0).is_some() {
+                return Err(format!("the id {id} belongs to an agent"));
+            }
+            let answer = place.open(shell_kind_from_wire(shell), cwd.as_deref());
+            answer
+                .map(|answer| opened(request_id, answer))
+                .map_err(|e| e.to_string())
+        });
+    }
+
+    pub(super) fn handle_show_terminal(
+        &self,
+        id: TerminalId,
+        request_id: RequestId,
+        session: &ConnectionSession,
+        sink: &dyn OutboundSink,
+    ) {
+        self.in_its_turn(id, request_id, session, sink, move |place| {
+            Ok::<_, TerminalRefused>(opened(request_id, place.show()?))
         });
     }
 
@@ -48,7 +70,7 @@ impl ConnectionCore {
         sink: &dyn OutboundSink,
     ) {
         self.in_its_turn(id, request_id, session, sink, move |place| {
-            Ok(opened(request_id, place.start(after_epoch)?))
+            Ok::<_, TerminalRefused>(opened(request_id, place.start(after_epoch)?))
         });
     }
 
@@ -59,11 +81,16 @@ impl ConnectionCore {
         session: &ConnectionSession,
         sink: &dyn OutboundSink,
     ) {
-        let (views, sender, asker) = (self.phone_views.clone(), session.conn_id, asker(session));
+        let (views, asker) = (self.phone_views.clone(), asker(session));
+        let phone = session.origin.phone().copied();
+        // Here, in the lane, and not in its turn: what the phone subscribes to after this word counts again.
+        if let Some(phone) = &phone {
+            views.closes(phone, id.0);
+        }
         self.in_its_turn(id, request_id, session, sink, move |place| {
             // Ended, runs on for somebody else, or was not there: the sender's word is taken either way.
-            place.close(asker, || views.shown_beside(sender, id.0))?;
-            Ok(AgentEvent::Ack { request_id })
+            place.close(asker, || views.shown_beside(phone.as_ref(), id.0))?;
+            Ok::<_, TerminalRefused>(AgentEvent::Ack { request_id })
         });
     }
 
@@ -73,13 +100,13 @@ impl ConnectionCore {
     ///   the lane must go on. The phone's mark is read when the turn has come, not before the wait.
     // ADR-0603
     // ADR-0552
-    fn in_its_turn(
+    fn in_its_turn<E: Display>(
         &self,
         id: TerminalId,
         request_id: RequestId,
         session: &ConnectionSession,
         sink: &dyn OutboundSink,
-        call: impl FnOnce(Place) -> Result<AgentEvent, TerminalRefused> + Send + 'static,
+        call: impl FnOnce(Place) -> Result<AgentEvent, E> + Send + 'static,
     ) {
         let place = self.owners.terminals.place(id);
         let origin = session.origin.clone();
@@ -103,12 +130,13 @@ impl ConnectionCore {
         sink: &dyn OutboundSink,
     ) {
         let terminals = self.owners.terminals.clone();
-        let (views, sender, asker) = (self.phone_views.clone(), session.conn_id, asker(session));
+        let (views, asker) = (self.phone_views.clone(), asker(session));
         let origin = session.origin.clone();
         let sink = sink.for_later();
         tokio::task::spawn_blocking(move || {
             let answer = may_start(&origin).map_err(|e| e.to_string()).map(|()| {
-                let busy = terminals.busy(&ids, asker, |id| views.shown_beside(sender, id.0));
+                let busy =
+                    terminals.busy(&ids, asker, |id| views.shown_beside(origin.phone(), id.0));
                 AgentEvent::TerminalsBusy {
                     request_id,
                     ids: busy.into_iter().map(|id| id.0).collect(),

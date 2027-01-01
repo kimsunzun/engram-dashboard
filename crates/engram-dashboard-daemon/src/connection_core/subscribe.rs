@@ -1,8 +1,6 @@
-use std::collections::HashMap;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 
-use engram_dashboard_agent::types::{AgentId, ReplayKind, SinkId, SubscribeReply};
+use engram_dashboard_agent::types::{AgentId, ReplayKind, SubscribeReply};
 use engram_dashboard_protocol::AgentEvent;
 
 use super::replies::send_error;
@@ -36,7 +34,7 @@ impl ConnectionCore {
         agent_id: AgentId,
         requested_epoch: Option<u32>,
         after_seq: Option<u64>,
-        subs: &Arc<Mutex<HashMap<AgentId, SinkId>>>,
+        session: &ConnectionSession,
         sink: &dyn OutboundSink,
     ) -> DispatchFlow {
         let (out_sink, replay_dropped) = sink.make_output_sink();
@@ -80,10 +78,12 @@ impl ConnectionCore {
         };
         let outcome = reply.outcome;
 
-        let old = subs
+        let old = session
+            .subs
             .lock()
             .expect("subs poisoned")
             .insert(agent_id, outcome.sink_id);
+        self.phone_views.shows(session.conn_id, agent_id);
         if let Some(old_sid) = old {
             if old_sid != outcome.sink_id {
                 self.unsubscribe(agent_id, old_sid);

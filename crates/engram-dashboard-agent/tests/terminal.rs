@@ -563,6 +563,30 @@ fn a_program_with_a_console_of_its_own_ends_with_the_terminal() {
     assert!(server.exited());
 }
 
+/// A build that runs its program again and again: the terminal still holds the ones that are over, and their file can be written anew.
+#[test]
+fn the_file_of_a_program_that_is_over_can_be_replaced_while_the_terminal_lives() {
+    if !has_shells() {
+        return;
+    }
+    let desk = Desk::new();
+    let terminal = desk.open(ShellKind::Cmd);
+    let tool = desk.folder.join("tool.exe");
+    let system = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot"));
+    let ping = system.join("System32").join("ping.exe");
+    for build in 0..3 {
+        // The system lets go of the file a moment after the end.
+        let written = wait_until(GUARD, || std::fs::copy(&ping, &tool).is_ok());
+        assert!(written, "build {build} is kept from writing its file");
+        terminal.types(&format!(
+            "\"{}\" -n 2 127.0.0.1 > nul & echo built-{build}-%OS%",
+            tool.display()
+        ));
+        terminal.shows(&format!("built-{build}-Windows_NT"));
+    }
+    assert!(wait_until(GUARD, || std::fs::remove_file(&tool).is_ok()));
+}
+
 /// As with an agent: a daemon that dies takes everything along, window programs too.
 #[test]
 fn a_killed_daemon_takes_everything_in_its_terminals_along() {

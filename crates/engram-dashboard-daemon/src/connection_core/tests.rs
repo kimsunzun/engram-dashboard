@@ -280,6 +280,10 @@ fn only_the_activations_and_the_usage_refresh_leave_the_arrival_queue() {
             cwd: None,
             request_id: rid(),
         },
+        AgentCommand::ShowTerminal {
+            id: agent_id,
+            request_id: rid(),
+        },
         AgentCommand::StartTerminal {
             id: agent_id,
             after_epoch: None,

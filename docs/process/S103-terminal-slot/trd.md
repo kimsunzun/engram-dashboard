@@ -52,7 +52,8 @@ An entry goes when the program ends with 0, or when the terminal is closed (3.3)
 The list has **every** entry in every state, from the greeting on, so that an id that is not in it is an entry that is gone, never one that is "not there yet". It has a revision that grows with every change; list and revision are built and queued under one lock (an exception to I3, named there and at the code). A client ignores a list older than the newest it has seen on this connection, and the answer to an open carries the revision too.
 
 ### 3.2 Opening and starting
-- `OpenTerminal { id, shell, cwd? }`: the id is made by the shell. New id = a new entry, started. Known id = its row, and "the app shows it" (3.3) becomes true. Only from the app of this PC.
+- `OpenTerminal { id, shell, cwd? }`: the id is made by the shell. New id = a new entry, started. The same open sent twice answers its row. Only from the app of this PC.
+- `ShowTerminal { id }`: the app shows a terminal (again): a pick, a restored screen, every new connection for what its views show. It sets "the app shows it" (3.3), refuses an unknown id and starts nothing. Only from the app.
 - `StartTerminal { id, after_epoch? }`: `Stored` or `Failed` = start; `Ended` = start only if `after_epoch` is that end, so that Enter on two devices restarts once; `Running` = its row. Shell and folder are the entry's, never the sender's. From the app and from a phone.
 - After a daemon restart each client sends `StartTerminal` for the `Stored` ids in its layout. The slot sends it when it is mounted (hidden tabs too), so a start into the tray starts nothing. A start under the same id gets a new epoch and the last known size; after a daemon restart that is the default size until a PC sends its own.
 

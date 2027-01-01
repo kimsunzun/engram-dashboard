@@ -49,7 +49,8 @@ pub const MAX_TERMINALS: usize = 64;
 // ADR-0001
 const END_WAIT: Duration = Duration::from_secs(5);
 
-/// The answer to an open or a start: the terminal's row, and the revision of the first list that has it so.
+/// The answer to an open or a start: the terminal's row, and the revision it was read at. ★No list need ever come with that number★: a size
+///   raises it and is told to nobody ([`TerminalManager::resize`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Answer {
     pub rev: u64,
@@ -85,7 +86,7 @@ struct Inner {
     /// Held over one whole change ([`Self::change`]).
     writer: Mutex<()>,
     state: Mutex<State>,
-    /// Set for good by `shutdown_all` under `writer`, so a change that saw it unset is over before the programs to end are counted.
+    /// Set for good by `begin_stop` under `writer`, so a change that saw it unset is over before the programs to end are counted.
     stopping: Arc<AtomicBool>,
     store: Arc<dyn TerminalStore>,
     sink: Arc<dyn TerminalSink>,
@@ -111,7 +112,7 @@ struct Entry {
     shell: ShellKind,
     cwd: String,
     opened_at: i64,
-    /// True from the open on, false after the app's own close.
+    /// True from the open on, false after the app's own close, and true again once it shows it again ([`Place::show`]).
     app_shows: bool,
     /// What the present run has and the next one gets.
     size: Size,
@@ -280,8 +281,9 @@ impl TerminalManager {
         list_of(&sync::lock(&self.inner.state))
     }
 
-    /// Whether `id` is a terminal of this manager — in any state, and also while it opens and is not listed yet: a size sent then is its
-    ///   ([`Self::resize`]). For who has to tell a terminal's id from an agent's.
+    /// Whether `id` is a terminal of this manager — in any state, and also while its program starts for the first time and it is not listed yet:
+    ///   a size sent then is its ([`Self::resize`]). For who has to tell a terminal's id from an agent's. ★Not while its open still waits for
+    ///   its turn★: until then nobody knows whether there will be one.
     pub fn holds(&self, id: TerminalId) -> bool {
         let state = sync::lock(&self.inner.state);
         state.opening.contains_key(&id) || state.entries.iter().any(|entry| entry.id == id)
@@ -331,17 +333,29 @@ impl TerminalManager {
         self.inner.store.status()
     }
 
+    /// Whether a call for `id` is blocked behind another one.
+    #[cfg(any(test, feature = "test-harness"))]
+    pub fn somebody_waits(&self, id: TerminalId) -> bool {
+        self.inner.order.somebody_waits(id)
+    }
+
     #[cfg(test)]
     pub(super) fn take_end_for_tests(&self, msg: ReapMsg) {
         self.inner.take_end(msg);
     }
 
-    /// The daemon stops: every open and start from now on is refused, and every program is ended. Neither the file nor the list changes, so
-    ///   the next daemon opens the same terminals again.
+    /// The daemon stops: every open, start and close from now on is refused, and no end changes the file or the list any more, so the next
+    ///   daemon opens the same terminals again. ★Say it at the moment the stop is decided★, before anything else is waited for: a shell that is
+    ///   left meanwhile would be gone for the next daemon. Ends nothing - [`Self::shutdown_all`] does - and waits for one change at most.
+    pub fn begin_stop(&self) {
+        let _writer = sync::lock(&self.inner.writer);
+        self.inner.stopping.store(true, Ordering::SeqCst);
+    }
+
+    /// Ends every program, with [`Self::begin_stop`] before it.
     pub fn shutdown_all(&self) {
+        self.begin_stop();
         let running: Vec<Arc<Run>> = {
-            let _writer = sync::lock(&self.inner.writer);
-            self.inner.stopping.store(true, Ordering::SeqCst);
             let state = sync::lock(&self.inner.state);
             // One that ended too: its program can outlive its output ([`Inner::take_end`]).
             let runs = state.entries.iter().filter_map(Entry::run);
@@ -380,19 +394,23 @@ impl Place {
         self.line.wait();
     }
 
-    /// Opens a new terminal, or answers the row of one that is there; either way the app shows it from now on.
+    /// A slot of the app shows the terminal again, whatever its state; from now on it counts as shown until the app closes it. ★Starts nothing★:
+    ///   one that ended for good meanwhile is `NotFound`, where [`Self::open`] would make a new one of it.
+    pub fn show(self) -> Result<Answer, TerminalRefused> {
+        self.wait();
+        let id = self.line.id();
+        let known = self.inner.shown_by_the_app(id)?;
+        known.ok_or(TerminalRefused::NotFound(id))
+    }
+
+    /// Opens a new terminal. The same open sent twice opens one: an id that is there is answered with its row. Either way the app shows it
+    ///   from now on. For a terminal the caller did not make itself: [`Self::show`].
     /// A program that does not start is no refusal: the entry says so ([`TerminalState::Failed`]). `cwd` = `None`: the user's home.
     pub fn open(self, shell: ShellKind, cwd: Option<&str>) -> Result<Answer, TerminalRefused> {
         self.wait();
         let (id, inner) = (self.line.id(), &self.inner);
-        let known = inner.change_unless_stopping(|entries| {
-            find(entries, id).map(|entry| {
-                entry.app_shows = true;
-                entry.row()
-            })
-        })?;
-        if let (Some(row), rev) = known {
-            return Ok(Answer { rev, row });
+        if let Some(known) = inner.shown_by_the_app(id)? {
+            return Ok(known);
         }
         let _reserved = inner.reserve(id)?;
         let cwd = match cwd {
@@ -506,6 +524,17 @@ impl Inner {
     fn entry(&self, id: TerminalId) -> Option<Entry> {
         let state = sync::lock(&self.state);
         state.entries.iter().find(|entry| entry.id == id).cloned()
+    }
+
+    /// `None` = no such terminal.
+    fn shown_by_the_app(&self, id: TerminalId) -> Result<Option<Answer>, TerminalRefused> {
+        let (row, rev) = self.change_unless_stopping(|entries| {
+            find(entries, id).map(|entry| {
+                entry.app_shows = true;
+                entry.row()
+            })
+        })?;
+        Ok(row.map(|row| Answer { rev, row }))
     }
 
     fn answer(&self, id: TerminalId) -> Result<Answer, TerminalRefused> {

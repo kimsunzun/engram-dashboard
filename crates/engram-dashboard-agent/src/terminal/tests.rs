@@ -798,6 +798,58 @@ fn a_phones_word_ends_nothing_while_the_app_shows_the_terminal() {
     assert_eq!(rig.shells.launches().len(), 1);
 }
 
+/// Picked while it ends: the pick finds nothing afterwards, and nothing is started for it.
+#[test]
+fn a_terminal_that_is_picked_while_it_ends_is_not_opened_anew() {
+    let rig = rig();
+    let id = rig.opened();
+    let (close, pick) = (rig.manager.place(id), rig.manager.place(id));
+    std::thread::scope(|threads| {
+        let pick = threads.spawn(|| pick.show());
+        assert!(wait_until(GUARD, || rig.manager.somebody_waits(id)));
+        assert_eq!(close.close(Asker::App, || false), Ok(Closed::Ended));
+        assert_eq!(pick.join().unwrap(), Err(TerminalRefused::NotFound(id)));
+    });
+    assert_eq!(rig.shells.launches().len(), 1);
+    assert_eq!(rig.manager.list().terminals, []);
+}
+
+/// In every state, and it starts none; the file then says that the app shows it.
+#[test]
+fn a_terminal_the_app_shows_again_is_its_own_again_as_it_stands() {
+    let journal = Arc::new(Journal::default());
+    let stored = new_id();
+    journal.kept.lock().unwrap().push(kept(stored, true));
+    let rig = rig_over(journal);
+    let (runs, ended) = (rig.opened(), rig.opened());
+    rig.shells.program(1).exits(1);
+    rig.ended(ended);
+    for id in [stored, runs, ended] {
+        let row = || {
+            rig.manager
+                .list()
+                .terminals
+                .into_iter()
+                .find(|row| row.id == id)
+        };
+        let before = row().unwrap();
+        // A phone keeps it.
+        assert_eq!(rig.close(id, Asker::App, true), Closed::RunsOn);
+        assert!(rig.journal.kept().contains(&kept(id, false)) || id == stored);
+
+        let shown = rig.manager.place(id).show().expect("it is there");
+        assert_eq!((&shown.row, row().as_ref()), (&before, Some(&before)));
+        let in_the_file = rig.journal.kept().into_iter().find(|kept| kept.id == id);
+        assert!(in_the_file.unwrap().app_shows);
+        assert_eq!(rig.close(id, Asker::Other, false), Closed::RunsOn, "{id}");
+    }
+    assert_eq!(rig.shells.launches().len(), 2);
+
+    rig.manager.begin_stop();
+    let refused = rig.manager.place(runs).show();
+    assert_eq!(refused, Err(TerminalRefused::Stopping));
+}
+
 #[test]
 fn an_end_for_everybody_asks_nobody_and_an_unknown_id_is_as_good_as_closed() {
     let rig = rig();
@@ -946,6 +998,28 @@ fn a_stopping_daemon_ends_every_program_and_keeps_every_entry() {
     assert_eq!(after, list);
     assert_eq!(journal.take(), []);
     assert_eq!(journal.kept(), kept);
+}
+
+/// The stop is said before the programs are ended: a shell that is left in between is there for the next daemon.
+#[test]
+fn an_end_after_the_stop_was_said_keeps_the_entry() {
+    let rig = rig();
+    let id = rig.opened();
+    let (list, kept) = (rig.manager.list(), rig.journal.kept());
+    rig.journal.take();
+    rig.manager.begin_stop();
+    assert!(!rig.shells.program(0).was_shut_down(), "it ends nothing");
+    rig.shells.program(0).exits(0);
+    let open = rig.manager.place(new_id()).open(ShellKind::Cmd, None);
+    assert_eq!(open, Err(TerminalRefused::Stopping));
+    let journal = rig.journal.clone();
+    // Its drop waits for the reaper, which has then seen the end.
+    let manager = rig.manager;
+    assert_eq!(manager.list(), list);
+    drop(manager);
+    assert_eq!(journal.take(), []);
+    assert_eq!(journal.kept(), kept);
+    assert_eq!(kept[0].id, id);
 }
 
 #[test]

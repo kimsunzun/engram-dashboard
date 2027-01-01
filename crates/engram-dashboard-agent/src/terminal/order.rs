@@ -19,6 +19,9 @@ struct Lines {
     next: u64,
     /// An empty line is removed, so ids that are never used again leave nothing.
     by_id: HashMap<TerminalId, VecDeque<u64>>,
+    /// The tickets somebody is blocked with, or was.
+    #[cfg(any(test, feature = "test-harness"))]
+    waited: Vec<u64>,
 }
 
 impl Order {
@@ -33,6 +36,16 @@ impl Order {
             id,
             ticket,
         }
+    }
+}
+
+#[cfg(any(test, feature = "test-harness"))]
+impl Order {
+    /// Whether somebody who stands in the line of `id` is blocked in [`InLine::wait`].
+    pub(super) fn somebody_waits(&self, id: TerminalId) -> bool {
+        let lines = sync::lock(&self.lines);
+        let line = lines.by_id.get(&id);
+        line.is_some_and(|line| line.iter().any(|ticket| lines.waited.contains(ticket)))
     }
 }
 
@@ -52,6 +65,8 @@ impl InLine {
     pub(super) fn wait(&self) {
         let mut lines = sync::lock(&self.order.lines);
         while lines.by_id.get(&self.id).and_then(VecDeque::front) != Some(&self.ticket) {
+            #[cfg(any(test, feature = "test-harness"))]
+            lines.waited.push(self.ticket);
             lines = self
                 .order
                 .moved
