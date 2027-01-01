@@ -13,7 +13,7 @@ ADR-0600 greyed the PC connection page while the daemon is not reached. No produ
 4. **Two sentences for the whole app**: a command that failed, and one that got no answer and may have been applied. They come from the shared waiting piece; a new control writes none.
 5. **They show in one shared popup at the window's bottom right.** The daemon's English text is not in it; it is logged.
 6. **A reason a person can correct stays where they correct it**: a wrong value under its field, a name that is taken, a method that has to be on. So does an outcome in which something did happen (the name was saved, the address was not). In an open dialog a failure stays in the dialog, which dims the popup's place.
-7. **The popup follows VS Code's notification toasts**: 10 s for information, 12 s for a warning, 15 s for an error; held while the pointer is over it, the focus is in it or the window is not active; three at most. The same words show once (ours: a person can press again and again while the daemon is gone). The launch notice uses the same part.
+7. **The popup follows VS Code's notification toasts**: 10 s for information, 12 s for a warning, 15 s for an error; held while the pointer is over it, the focus is in it or the window is not active; the newest three show, older ones come back when there is room. The same words show once (ours: a person can press again and again while the daemon is gone). The launch notice uses the same part.
 
 ## Rejected alternatives
 - **The page grey while the daemon is not reached** (ADR-0600 decision 1) — no product found with it, and work for every new screen. Rejected directly by the user.
@@ -31,6 +31,7 @@ ADR-0600 greyed the PC connection page while the daemon is not reached. No produ
 - The other states that block the PC connection page (ADR-0586 decision 1) keep their line and their grey.
 - The LLM gets the refusal with its code as before; the popup is for the person only.
 - The page's list of typed reasons holds only those it words (ADR-0586, the invariant on a new reason): `link_down`, `link_busy` and `list_not_writable` read as a command that failed.
-- To remove or ignore what is no longer there is no failure: what the person asked for holds, so nothing is said.
+- To remove what is no longer there is no failure: what the person asked for holds, so nothing is said. To ignore it is one: the daemon says the same for a request that was pushed out, and its ID is then not ignored.
+- A refused [Cancel adding] says that the PC stays in the list: it is trusted until it is removed.
 - Words that only the shell or the daemon has in English never reach the popup; a value the phone's shell would refuse is checked on the page first.
 - `docs/conventions/failure-reporting-conventions.md` rule a changes with this.
