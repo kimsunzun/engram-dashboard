@@ -37,7 +37,7 @@ Basis: KDE HIG "Switches take effect the moment they're clicked. CheckBoxes only
 
 ### 5. A refusal shows at its control
 
-After a refusal or no answer a typed value stays in its field — until a block of the page drops it (rule 3) — and a switch goes back to the daemon's state. What the value has to be stands under the field. Any other failure, and no answer, is said in the shared popup at the window's bottom right, with one sentence for the whole app (`ui-rules.md` R63, ADR-0607). A failure that came by itself (the connection does not start) is no refusal: it takes the row's second line. After no answer the state is read again before anything is said. Nothing marks a value as "changed" and nothing says "saved": what the control shows is what is set.
+After a refusal or no answer a typed value stays in its field — until a block of the page drops it (rule 3) — and a switch goes back to the daemon's state. Enter, and the person leaving the field, send the kept value again; one refused as wrong goes again by Enter only, and nothing goes by itself when the daemon is back. What the value has to be stands under the field. Any other failure, and no answer, is said in the shared popup at the window's bottom right, with one sentence for the whole app (`ui-rules.md` R63, ADR-0607). A failure that came by itself (the connection does not start) is no refusal: it takes the row's second line. After no answer the state is read again before anything is said. Nothing marks a value as "changed" and nothing says "saved": what the control shows is what is set.
 
 Basis: ADR-0548 decision 2, ADR-0586 decision 4, ADR-0606, ADR-0607; rule 6 for the words after no answer.
 
