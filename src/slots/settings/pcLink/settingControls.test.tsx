@@ -45,14 +45,15 @@ const question: PeerStateRequest = {
   waits_for_ready: false,
 }
 
-/** The slot around the page, with its right-click menu. */
+/** The slot around the page, with its right-click menu, and another one beside it. */
 function Window() {
   const [menu, setMenu] = useState(false)
   return (
     <>
-      <div onContextMenu={() => setMenu(true)}>
+      <div data-testid="slot" onContextMenu={() => setMenu(true)}>
         <PcConnectionTab />
       </div>
+      <button type="button" data-testid="other-slot" />
       {menu && <ContextMenu x={0} y={0} items={[{ id: 'a', label: 'A', onSelect: () => {} }]} onClose={() => setMenu(false)} />}
       <ApprovalPopup />
       <BottomRightColumn />
@@ -173,6 +174,21 @@ describe('a kept value goes again when the field is left, and only then', () => 
     fireEvent.keyDown(menu, { key: 'Escape' })
     expect(document.activeElement).toBe(field())
     await goElsewhere()
+    expect(sent()).toHaveLength(2)
+  })
+
+  // As `ShownTabFocus` does after a `tab.switch`, or once another slot fills the tab.
+  it('the field is hidden under the focus, which then goes elsewhere: nothing goes', async () => {
+    await lost(noAnswer())
+    const slot = screen.getByTestId('slot')
+    slot.style.display = 'none'
+    act(() => screen.getByTestId('other-slot').focus())
+    await act(async () => {})
+    expect(sent()).toHaveLength(1)
+    slot.style.display = ''
+    act(() => field().focus())
+    press(screen.getByTestId('other-slot'))
+    await act(async () => {})
     expect(sent()).toHaveLength(2)
   })
 

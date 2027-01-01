@@ -2,6 +2,7 @@
 
 import type { ReactNode } from 'react'
 
+import { drawn } from '../../../components/layout/terminalFocus'
 import { BOTTOM_RIGHT_COLUMN_ATTR } from '../../../components/ui/BottomRightColumn'
 import { TextField } from '../../../components/ui/Field'
 import { isUnderModal } from '../../../components/ui/modalStack'
@@ -57,9 +58,12 @@ export function valueProblem<F extends SettingFields>(control: SettingSend<F>, f
 /** What a field's blur goes to that gives the focus back: the window's popups, a menu over the field. */
 const BESIDE_THE_FIELD = `[${BOTTOM_RIGHT_COLUMN_ATTR}], ${POPUP_SELECTOR}`
 
-/** Whether the blur of `field` towards `to` is the person leaving it: not when its window lost the focus, nor for a dialog, a popup or a menu. */
+/**
+ * Whether the blur of `field` towards `to` is the person leaving it: not when its window lost the focus, nor for a dialog, a popup or a menu, nor once its tab
+ * or slot is hidden, which an agent can do too. A press elsewhere, also on another tab, blurs it while it is still drawn.
+ */
 function isLeft(field: Element, to: EventTarget | null): boolean {
-  if (document.activeElement === field || isUnderModal(field)) return false
+  if (document.activeElement === field || isUnderModal(field) || !drawn(field)) return false
   return !(to instanceof Element && to.closest(BESIDE_THE_FIELD) !== null)
 }
 
