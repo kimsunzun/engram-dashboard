@@ -309,6 +309,9 @@ describe('eventBus — broadcast hookup first, pull later', () => {
       onDaemonReplaced: off,
       onPeerStateUpdated: off,
       onPeerAgentsUpdated: off,
+      onTerminalListUpdated: off,
+      pullTerminals: async () => undefined,
+      requestTerminals: async () => undefined,
       onConnectionStateChange: (cb: (s: ConnectionState) => void) => {
         cb('connected')
         return () => {}
@@ -481,6 +484,9 @@ describe('eventBus — broadcast hookup first, pull later', () => {
       return Promise.resolve(null)
     }
     getCachedPeerAgents(): Promise<null> {
+      return Promise.resolve(null)
+    }
+    getCachedTerminals(): Promise<null> {
       return Promise.resolve(null)
     }
     getUsageSnapshot(): Promise<UsageSnapshotPull> {

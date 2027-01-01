@@ -131,6 +131,9 @@ class FakeTransport implements Transport {
   getCachedPeerAgents(): Promise<null> {
     return Promise.resolve(null)
   }
+  getCachedTerminals(): Promise<null> {
+    return Promise.resolve(null)
+  }
   getUsageSnapshot(): Promise<{ socketEpoch: number; snapshots: [] }> {
     return Promise.resolve({ socketEpoch: 0, snapshots: [] })
   }

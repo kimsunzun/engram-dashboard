@@ -15,7 +15,7 @@ import type {
 } from '../api/layoutTypes'
 import { SLOT_CONTENT_KINDS, SLOT_CONTENT_TYPES, USAGE_SHOW_FIELDS } from '../api/slotContentKinds'
 import { shellOutcomeUnknown } from '../api/tauriTransport'
-import { closeAsking, tabCanvas } from '../components/preset/draftClose'
+import { closeAsking, replaceAsking, slotFrame, tabCanvas } from '../components/preset/draftClose'
 import { t } from '../i18n'
 import { AREA } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
@@ -87,7 +87,7 @@ register({
 /**
  * The run of `tab.close`, which `slot.closeOrTab` also closes a tab with (`slotCloseCommands.ts`). `view` omitted = the active tab of the
  * given window, not this webview's active one (S4-F1). ADR-0338 decision 10: a person's close, its view already resolved by `leaves`,
- * then asks about the dirty preset drafts that tab shows in this window, and is told in plain words of a tab that another window has now;
+ * then asks about the plain terminals something runs in (ADR-0603) and the dirty preset drafts that tab shows in this window, and is told in plain words of a tab that another window has now;
  * other callers close without asking and get the shell's refusal.
  */
 export async function runTabClose(args?: CommandArgs, context?: RunContext): Promise<unknown> {
@@ -356,7 +356,7 @@ register({
         'window.close',
         useViewStore.getState().controlWindow(target, 'close', ifEmpty, context?.human ? 'user' : 'command'),
       ).then(o => ({ outcome: o.close === null ? null : CLOSE_OUTCOME[o.close] }))
-    // ADR-0338 decision 10: a person closing this pop-out (its title-bar ✕) is asked about its dirty preset drafts first; main's ✕
+    // ADR-0338 decision 10 · ADR-0603 decision 3: a person closing this pop-out (its title-bar ✕) is asked about its busy plain terminals and its dirty preset drafts first; main's ✕
     //   only hides, and other callers close without asking. `leaves` has turned a known window's label into its window_id.
     const own = readWindowLabelFromHash()
     const isOwn = target === own || target === useViewStore.getState().windows[own]?.windowId
@@ -413,7 +413,7 @@ register({
     const same = next?.type === 'settings' && typeof next.tab === 'string' && shownSettingsTab(next.tab)?.id === shownSettingsTab(current.tab)?.id
     return same ? null : { slots: [slotId], args: { ...args } }
   },
-  run: args => {
+  run: (args, context) => {
     const viewId = args?.viewId
     const slotId = args?.slotId
     const raw = args?.content
@@ -432,7 +432,9 @@ register({
     const fieldError = SLOT_CONTENT_KINDS[type].fieldError?.(content) ?? null
     if (fieldError !== null) throw new Error(`[layout.setSlotContent] ${fieldError} (got: ${quoteArg(content)})`)
     const sent = type === 'usage' ? mergeUsageShows(viewId, slotId, content) : content
-    return useViewStore.getState().setSlotContent(viewId, slotId, sent as SlotContent)
+    const set = () => useViewStore.getState().setSlotContent(viewId, slotId, sent as SlotContent)
+    // ADR-0603 decision 3: the plain terminal that was there ends with it.
+    return context?.human ? replaceAsking(slotFrame(slotId), set) : set()
   },
 })
 

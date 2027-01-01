@@ -309,7 +309,7 @@ describe('a held key whose press was for something else', () => {
   const ENTER: KeyboardEventInit = { key: 'Enter', code: 'Enter' }
   const held = (init: KeyboardEventInit) => ({ ...init, repeat: true })
   const add = <K extends keyof HTMLElementTagNameMap>(tag: K, parent: Element = document.body) => parent.appendChild(document.createElement(tag))
-  /** A terminal's input, whose keys come through the hook as in `TerminalSlot.tsx`; `got` = what its program receives. */
+  /** A terminal's input, whose keys come through the hook as in `TerminalView.tsx`; `got` = what its program receives. */
   function terminal() {
     const box = add('div')
     box.className = 'xterm'

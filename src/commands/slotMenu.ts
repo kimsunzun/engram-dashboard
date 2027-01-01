@@ -21,6 +21,10 @@ export interface SlotMenuCtx {
   expanded?: boolean
   /** It is the tab's only slot. */
   alone?: boolean
+  /** This device opens PowerShell and Command Prompt (ADR-0603). */
+  opensShells?: boolean
+  /** A plain terminal is open that no slot of this device shows. */
+  unshownTerminals?: boolean
 }
 
 /**
@@ -51,6 +55,11 @@ export interface SlotMenuItem {
   checked?: (ctx: SlotMenuCtx) => boolean
   /** False → drawn disabled. Same rule as `checked` (★reads only ctx★). Not the command's `when`, which the menu does not read. Not for containers. */
   enabled?: (ctx: SlotMenuCtx) => boolean
+  /**
+   * False → the row is not there; a container with no row left is not there either. Same rule as `checked` (★reads only ctx★). Of a submenu's rows only: the
+   * dividers of the top level are fixed at build time.
+   */
+  shown?: (ctx: SlotMenuCtx) => boolean
   /** It removes something for good: red text (ui-rules R34). Stopping an agent is not one — it can be started again. Not for containers. */
   danger?: boolean
   /** ADR-0551: it needs what only a PC's shell has, such as a second window — left out on a phone, at the top level only. */
@@ -70,6 +79,7 @@ export interface ResolvedSlotMenuItem {
   label?: (ctx: SlotMenuCtx) => string
   checked?: (ctx: SlotMenuCtx) => boolean
   enabled?: (ctx: SlotMenuCtx) => boolean
+  shown?: (ctx: SlotMenuCtx) => boolean
   danger?: boolean
 }
 
@@ -137,6 +147,7 @@ function withRowState(entry: ResolvedSlotMenuItem, item: SlotMenuItem): Resolved
     ...(item.label ? { label: item.label } : {}),
     ...(item.checked ? { checked: item.checked } : {}),
     ...(item.enabled ? { enabled: item.enabled } : {}),
+    ...(item.shown ? { shown: item.shown } : {}),
     ...(item.danger ? { danger: true } : {}),
   }
 }
@@ -178,12 +189,16 @@ function validateItemShape(item: SlotMenuItem, target: SlotMenuTarget, depth: nu
       console.error(`[slotMenu] container "${label}" (target=${target}) — a container needs a title function — skipped`)
       return false
     }
-    for (const field of ['label', 'checked', 'enabled', 'danger'] as const) {
+    for (const field of ['label', 'checked', 'enabled', 'shown', 'danger'] as const) {
       if (item[field]) {
         console.error(`[slotMenu] container "${label}" (target=${target}) — a container cannot have ${field} — skipped`)
         return false
       }
     }
+  }
+  if (item.shown && depth === 0) {
+    console.error(`[slotMenu] item "${label}" (target=${target}) — shown is for the rows of a submenu — skipped`)
+    return false
   }
   return true
 }

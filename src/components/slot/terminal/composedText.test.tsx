@@ -59,15 +59,15 @@ vi.mock('../../../api/confirmHidden', async importOriginal => ({
   isConfirmHidden: () => hidden.paste,
 }))
 
-import type { AgentInfo, AgentProfile } from '../../../api/types'
+import type { TerminalInfo } from '../../../api/types'
 import { fakeKeybindingsClient, keybindingsSnapshot } from '../../../api/testing/fakeKeybindingsClient'
 import { installKeybindings } from '../../../commands/keybindings'
 import { __resetKeyFailuresForTest, keyFailures } from '../../../keymap/keyFailures'
 import { registerDefaultKeybindings, __resetDefaultKeybindingsForTest } from '../../../keymap/rows'
 import { terminalKeyRows } from '../../../commands/terminalCommands'
-import { useAgentStore } from '../../../store/agentStore'
+import { useTerminalStore } from '../../../store/terminalStore'
 import { resetModalCloseForTest } from '../../ui/modalStack'
-import TerminalSlot from '../TerminalSlot'
+import ShellTerminalSlot from '../ShellTerminalSlot'
 import { terminalOf } from './terminals'
 
 // hangul-ok-begin
@@ -75,7 +75,6 @@ const HAN = '한'
 const GEUL = '글'
 const GEUL_BEGUN = 'ㄱ'
 // hangul-ok-end
-const programOfA = (program: string) => ({ id: 'a', command: { kind: 'Program', program, args: [] } }) as unknown as AgentProfile
 const timers = () => act(() => new Promise(resolve => setTimeout(resolve, 0)))
 const field = () => document.querySelector<HTMLTextAreaElement>('.xterm textarea')!
 let off = () => {}
@@ -92,15 +91,12 @@ beforeEach(async () => {
   __resetDefaultKeybindingsForTest()
   registerDefaultKeybindings(terminalKeyRows({ windows: true, mac: false, phone: false }))
   off = installKeybindings(fakeKeybindingsClient().client)
-  useAgentStore.setState({
-    agents: ['a', 'b'].map(id => ({ id, cwd: 'C:/x', status: { type: 'Running' }, cols: 80, rows: 24, epoch: 1 }) as unknown as AgentInfo),
-    agentsLoaded: true,
-    profiles: [programOfA('pwsh')],
-  })
-  view = render(<TerminalSlot viewId="v1" agentId="a" />)
+  const running = (id: string): TerminalInfo => ({ id, shell: 'PowerShell', cwd: 'C:/x', cols: 80, rows: 24, opened_at: 0, state: { type: 'Running', epoch: 1 } })
+  useTerminalStore.getState().setTerminals([running('a'), running('b')])
+  view = render(<ShellTerminalSlot viewId="v1" terminalId="a" shell="PowerShell" />)
   await act(async () => {})
   replayed(1)
-  // True only once a paste would reach the agent, whose program is PowerShell.
+  // True only once a paste would reach the terminal, which is a PowerShell.
   await vi.waitFor(() => expect(terminalOf(field())!.shellPastes()).toBe(true))
   state.sent = []
 })
@@ -326,7 +322,7 @@ it('a right click right after a syllable leaves what is selected, and the syllab
 })
 
 it.each([
-  ['the slot shows another agent', () => view.rerender(<TerminalSlot viewId="v1" agentId="b" />)],
+  ['the slot shows another agent', () => view.rerender(<ShellTerminalSlot viewId="v1" terminalId="b" shell="PowerShell" />)],
   ['the agent was started again', () => replayed(2)],
 ])('a syllable that waits goes to nobody else: %s', async (_what, change) => {
   await finish(HAN)
@@ -338,13 +334,13 @@ it.each([
 it('nor does one that waits while the next is composed', async () => {
   await finish(HAN, true)
   begin(GEUL_BEGUN)
-  view.rerender(<TerminalSlot viewId="v1" agentId="b" />)
+  view.rerender(<ShellTerminalSlot viewId="v1" terminalId="b" shell="PowerShell" />)
   await timers()
   expect(state.sent).toEqual([])
 })
 
 it('a syllable typed before the first replay of its agent has ended is not taken for another one\'s', async () => {
-  view.rerender(<TerminalSlot viewId="v1" agentId="b" />)
+  view.rerender(<ShellTerminalSlot viewId="v1" terminalId="b" shell="PowerShell" />)
   await act(async () => {})
   await finish(HAN)
   replayed(7)
@@ -389,7 +385,7 @@ function pressComposing(name: string, text: string): void {
 
 describe('a paste key while the syllable is still composed', () => {
   it.each(Object.keys(PASTE_KEYS))('%s: the syllable goes once when the IME has finished it, then the text', async name => {
-    useAgentStore.setState({ profiles: [programOfA('cmd.exe')] })
+    view.rerender(<ShellTerminalSlot viewId="v1" terminalId="a" shell="Cmd" />)
     begin(HAN)
     await timers()
     pressComposing(name, 'pasted')
@@ -470,7 +466,7 @@ describe('a paste key while the syllable is still composed', () => {
     begin(HAN)
     await timers()
     pressComposing(name, 'pasted')
-    view.rerender(<TerminalSlot viewId="v1" agentId="b" />)
+    view.rerender(<ShellTerminalSlot viewId="v1" terminalId="b" shell="PowerShell" />)
     await act(async () => {})
     replayed(1)
     await timers()

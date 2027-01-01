@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ConnectionState, RuntimeReading } from '../api/agentClient'
-import type { AgentStatus, RuntimeSnapshot } from '../api/types'
+import type { AgentStatus, RuntimeSnapshot, TerminalInfo } from '../api/types'
 
 function snapshot(revision: number): RuntimeSnapshot {
   return { revision, node: { state: 'Ready', reason: null, url: null, path: null, bytes: null, total: null }, adapters: [] }
@@ -35,6 +35,7 @@ function stubClient() {
     state: null as ((s: ConnectionState) => void) | null,
     runtime: null as ((reading: RuntimeReading) => void) | null,
     status: null as ((id: string, status: AgentStatus, epoch: number) => void) | null,
+    terminals: null as ((terminals: TerminalInfo[]) => void) | null,
   }
   const off = () => () => {}
   holder.client = {
@@ -56,6 +57,12 @@ function stubClient() {
       return () => {}
     },
     onDaemonReplaced: off,
+    onTerminalListUpdated: (cb: (terminals: TerminalInfo[]) => void) => {
+      heard.terminals = cb
+      return () => {}
+    },
+    pullTerminals: vi.fn(async () => heard.terminals?.([{ id: 'copy' } as TerminalInfo])),
+    requestTerminals: vi.fn(async () => undefined),
     onRuntimeChanged: (cb: (reading: RuntimeReading) => void) => {
       heard.runtime = cb
       return () => {}
@@ -192,5 +199,24 @@ describe('eventBus → agentStore status epoch', () => {
     expect(store.useAgentStore.getState().agents[0].status).toEqual({ type: 'Running' })
     heard.status!('a1', { type: 'Killed' }, 4)
     expect(store.useAgentStore.getState().agents[0].status).toEqual({ type: 'Killed' })
+  })
+})
+
+// ADR-0603
+describe('eventBus → terminalStore', () => {
+  it("takes the shell's copy once it listens, every list after it, and asks the daemon on a connection that comes up", async () => {
+    const heard = stubClient()
+    vi.resetModules()
+    const bus = await import('./eventBus')
+    const { useTerminalStore } = await import('./terminalStore')
+    expect(useTerminalStore.getState().loaded).toBe(false)
+    await bus.initEventBus()
+    expect(useTerminalStore.getState()).toMatchObject({ terminals: [{ id: 'copy' }], loaded: true })
+    heard.terminals!([])
+    expect(useTerminalStore.getState()).toMatchObject({ terminals: [], loaded: true })
+    expect(holder.client.requestTerminals).not.toHaveBeenCalled()
+    heard.state!('reconnecting')
+    heard.state!('connected')
+    await vi.waitFor(() => expect(holder.client.requestTerminals).toHaveBeenCalledTimes(1))
   })
 })

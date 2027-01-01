@@ -75,6 +75,7 @@ import { SettingsPanelHost } from '../../slots/settings/SettingsPanelHost'
 import { useAgentStore } from '../../store/agentStore'
 import { usePeerStore } from '../../store/peerStore'
 import { usePhoneLinkStore } from '../../store/phoneLinkStore'
+import { useViewStore } from '../../store/viewStore'
 import AgentList from '../agent/AgentList'
 import StopQuestion from '../agent/StopQuestion'
 import { stopAsPerson } from '../agent/stopAgent'
@@ -493,6 +494,26 @@ const DIALOGS: Row[] = [
     back: opener,
   },
   {
+    name: 'closing a plain terminal something runs in',
+    dialog: 'components/preset/DraftQuestionHost.tsx',
+    Host: DraftQuestionHost,
+    open: async () => {
+      const tab = document.createElement('div')
+      tab.dataset.viewId = 'v1'
+      tab.innerHTML = '<div data-slot-id="s1" data-slot-terminal="t1"></div>'
+      document.body.append(tab)
+      const { terminalsLeaving } = useViewStore.getState()
+      useViewStore.setState({ terminalsLeaving: async () => ({ leaving: ['t1'], busy: ['t1'] }) })
+      undo.push(() => {
+        useViewStore.setState({ terminalsLeaving })
+        tab.remove()
+      })
+      await act(async () => void closeAsking(tab, () => true))
+    },
+    close: clicks('terminal-close-cancel'),
+    back: opener,
+  },
+  {
     name: 'a quit held for a draft, which comes by itself',
     dialog: 'components/preset/QuitHeldQuestion.tsx',
     Host: QuitHeldQuestion,
@@ -766,12 +787,14 @@ describe('the table', () => {
     'slots/settings/phoneLink/PhoneConnectionTab.tsx': 2,
     // One opening: the question, and what stands in its place while the draft saves.
     'components/preset/QuitHeldQuestion.tsx': 2,
+    // About a draft, and about the plain terminals: one opening, one host.
+    'components/preset/DraftQuestionHost.tsx': 2,
   }
   const PARTS = ['components/ui/Dialog.tsx', 'components/ui/ConfirmDialog.tsx']
   /** Drawn by a host that is not in the table, and why. */
   const APART: Record<string, string> = {
     'components/layout/RestoreModal.tsx': 'its host `AppLayout` gives it back (`RestoreModal.test.tsx`)',
-    'components/slot/AgentMonitoringPicker.tsx': 'gives it back after a dismissal alone; a choice sends it into the filled slot (ADR-0577)',
+    'components/slot/SlotPicker.tsx': 'gives it back after a dismissal alone; a choice sends it into the filled slot (ADR-0577)',
   }
   // A question asked through `useConfirm` has it without the caller's doing.
   const direct = DIALOGS.filter(({ dialog }) => /<(?:Modal|Dialog|ConfirmDialog)\b/.test(sources.find(({ path }) => path === dialog)?.text ?? ''))

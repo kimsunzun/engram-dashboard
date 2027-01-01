@@ -48,6 +48,7 @@ export const en = {
     fillReferenceGraph: 'Open reference graph',
     newContent: 'New content', // ADR-0065 "New content ▶" submenu container label.
     newContentLibrary: 'Library', // ADR-0514 "New content ▶ Library ▶" container label.
+    newContentTerminal: 'Terminal', // "New content ▶ Terminal ▶" container label.
     renderModeSet: 'Set render mode',
     renderModeClear: 'Clear render mode',
     domModeEnable: 'Turn on DOM mode',
@@ -477,6 +478,24 @@ export const en = {
     pasteByShell: 'Paste (by PowerShell)',
     pasteTitle: 'Are you sure you want to paste {count} lines of text into the terminal?',
     pasteAsOneLine: 'Paste as one line',
+    // ADR-0603: plain terminals. The names are Microsoft's (Windows Terminal, VS Code); the tab's automatic name has the same (`src-tauri/src/ui_text.rs`).
+    powerShell: 'PowerShell',
+    commandPrompt: 'Command Prompt',
+    openShell: 'Open {shell}', // The command's name where the menu's place does not say it: a failure band, the key settings.
+    openTerminals: 'Open terminals…', // The open ones, to show one of them again.
+    pickerLabel: 'Open terminals — show one in this slot',
+    pickerSearch: 'Search terminals (name, path)',
+    noneWithoutSlot: 'All open terminals are shown in a slot already.',
+    // Written into the terminal under its last output, in Windows Terminal's words.
+    ended: '[process exited]',
+    endedWithCode: '[process exited with code {code} ({hex})]',
+    enterRestarts: 'Press Enter to restart.',
+    // The question before a close. GNOME Terminal: "Close this terminal?"; for several, VS Code: "… the {0} active terminal sessions?".
+    closeTitle: 'Close the terminal?',
+    closeBody: 'The program running in it will be ended.',
+    closeManyTitle: 'Close {count} terminals?',
+    closeManyBody: 'The programs running in them will be ended.',
+    close: 'Close',
   },
   // ADR-0493: the shared confirmation dialog (`components/ui/ConfirmDialog.tsx`).
   confirm: {

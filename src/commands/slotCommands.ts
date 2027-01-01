@@ -4,7 +4,7 @@
 
 import { invoke } from '@tauri-apps/api/core'
 
-import { closeAsking, slotFrame } from '../components/preset/draftClose'
+import { closeAsking, replaceAsking, slotFrame } from '../components/preset/draftClose'
 import { t } from '../i18n'
 import { useViewStore, readWindowLabelFromHash } from '../store/viewStore'
 import type { SplitDir } from '../api/layoutTypes'
@@ -73,15 +73,24 @@ register({
     required: ['viewId', 'slotId'],
   },
   // ADR-0063: viewStore.setSlotContent → invoke → emit.
-  run: args => {
+  run: (args, context) => {
     const { viewId, slotId } = requireCoords(args, 'slot.empty')
-    return useViewStore.getState().setSlotContent(viewId, slotId, { type: 'empty' })
+    return replacing(slotId, context, () => useViewStore.getState().setSlotContent(viewId, slotId, { type: 'empty' }))
   },
 })
 
 /**
+ * Runs `act`, which empties slot `slotId` or puts something else there. A plain terminal in it ends with that, so a person is asked first while something runs
+ * in it; the bus and the LLM are not.
+ */
+// ADR-0603 decision 3
+export function replacing<T>(slotId: string, context: RunContext | undefined, act: () => T | Promise<T>): T | Promise<T | undefined> {
+  return context?.human ? replaceAsking(slotFrame(slotId), act) : act()
+}
+
+/**
  * The run of `slot.close`, which `slot.closeOrTab` also closes a slot with (`slotCloseCommands.ts`). ADR-0338 decision 10: a person's close
- * of a slot showing a dirty preset draft asks first; the bus and the LLM close without asking.
+ * of a slot showing a dirty preset draft asks first, and so does one of a plain terminal something runs in (ADR-0603); the bus and the LLM close without asking.
  */
 export function runSlotClose(args?: CommandArgs, context?: RunContext): unknown {
   const { viewId, slotId } = requireCoords(args, 'slot.close')

@@ -7,6 +7,7 @@ import { dropDaemonCopies } from './daemonReplaced'
 import { useHarnessStore } from './harnessStore'
 import { useRuntimeStore } from './runtimeStore'
 import { usePeerStore } from './peerStore'
+import { useTerminalStore } from './terminalStore'
 import { useUsageStore } from './usageStore'
 import { initMainWindowFromBackend, subscribeViewEvents } from './viewStore'
 
@@ -26,6 +27,14 @@ export async function refreshProfiles(): Promise<void> {
   }
 }
 
+async function requestTerminals(): Promise<void> {
+  try {
+    await agentClient.requestTerminals()
+  } catch (err) {
+    console.warn('[eventBus] resync requestTerminals failed:', err)
+  }
+}
+
 /**
  * Resync right after a connection comes up (Q2) — a reconnect, or a first connection made after the bus started (`lastConn` guard in initEventBus). Pulls the authoritative lists and rewrites the store.
  * ★This getAgents is **the main path** of output recovery (ADR-0046 amend)★: a disconnected view settles into detached and re-attaches only when its agent shows up in that roster (protocolClient.observeRoster). Without the roster pull, slots never attach after a reconnect — do not remove it as "just a list redraw".
@@ -41,6 +50,8 @@ async function resyncAfterReconnect(): Promise<void> {
   useHarnessStore.getState().changed()
   // ADR-0475: the runtime is re-asked on every connection while a panel shows it (with the link already up, its first ask is the panel's own on mount).
   useRuntimeStore.getState().connected()
+  // ADR-0603: where the agents are asked for, and for the same reason: a terminal's output view attaches only once a list has it.
+  void requestTerminals()
   try {
     const agents = await agentClient.getAgents()
     useAgentStore.getState().setAgents(agents)
@@ -111,6 +122,14 @@ export function initEventBus(): Promise<void> {
       )
 
       unlistenFns.push(agentClient.onDaemonReplaced(dropDaemonCopies))
+
+      // ADR-0603: hook up first, then take the shell's copy — the daemon sends the list when the shell connects, usually before this page listens.
+      unlistenFns.push(
+        agentClient.onTerminalListUpdated(terminals => {
+          useTerminalStore.getState().setTerminals(terminals)
+        }),
+      )
+      void agentClient.pullTerminals()
 
       unlistenFns.push(
         agentClient.onStatusChanged((id, status, epoch) => {

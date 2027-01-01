@@ -8,7 +8,7 @@
      Nothing fails for these when they lack it (search `e-ink`): the lists of their own in the tests of uiParts, TitleRow, UsageSlot, chatCss and SettingsSlot and in the lab
      page `UiPartsPage.tsx`; the texts in `bus/window_verbs.rs`, `bus/mod.rs`, `prompts/engram-help.md` and `defaults/instructions/priming.md`.
    What does not follow a palette: the vendor marks, the close button's red, the shadows and the graph's node kinds (below), the code colours (`chat.css`) and the
-   terminal's ANSI colours (xterm's own). Copies of the dark --bg and --text to change by hand: the fallback in `index.css` and `TerminalSlot.tsx`, and for every
+   terminal's ANSI colours (xterm's own). Copies of the dark --bg and --text to change by hand: the fallback in `index.css` and `TerminalView.tsx`, and for every
    theme `page_background` in `ui_theme.rs` — a test fails until they match, and one of `webview_env.rs` holds that value too; no test holds the one in Android's `colors.xml`.
    Those tests and the shell's read --bg, --surface-elevated and --text here as hex, --bg first in its block and --text on the same line.
 

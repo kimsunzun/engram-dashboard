@@ -49,6 +49,7 @@ import { useHarnessStore } from './harnessStore'
 import { useInterruptStore } from './interruptStore'
 import { usePeerStore } from './peerStore'
 import { useRuntimeStore } from './runtimeStore'
+import { useTerminalStore } from './terminalStore'
 import { useUsageStore } from './usageStore'
 
 const settle = async () => {
@@ -73,6 +74,7 @@ describe('dropDaemonCopies', () => {
     useUsageStore.getState().merge(usage, 2)
     usePeerStore.getState().receive(pc('A'))
     usePeerStore.getState().receiveAgents({ pcs: [{ id: 'A' }] } as never)
+    useTerminalStore.getState().setTerminals([{ id: 't' } as never])
     queueLaunchNotices('a', [{}] as never, null)
     useInterruptStore.getState().watch('a')
     useInterruptStore.getState().begin('a', Promise.resolve())
@@ -93,6 +95,7 @@ describe('dropDaemonCopies', () => {
     expect(useHarnessStore.getState()).toMatchObject({ rows: null, asked: true })
     expect(useRuntimeStore.getState()).toMatchObject({ snapshot: null, revision: null, answered: false })
     expect(useUsageStore.getState().vendors).toEqual({})
+    expect(useTerminalStore.getState()).toMatchObject({ terminals: [], loaded: false })
     expect(usePeerStore.getState()).toMatchObject({ state: null, readFailed: false, listedPcs: [] })
     expect(usePeerStore.getState().agentsByPc.size).toBe(0)
     expect(useLaunchNoticeQueue.getState()).toMatchObject({ pending: [], entries: [] })

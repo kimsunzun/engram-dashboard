@@ -14,24 +14,16 @@ import { reportClickFailure } from '../../../commands/dispatch'
 import { heldKeyIsUnbound } from '../../../commands/keybindings'
 import { isPhone } from '../../../device/phone'
 import { t } from '../../../i18n'
-import { useAgentStore } from '../../../store/agentStore'
-import { basename } from '../../../util/basename'
 import { useConfirm } from '../../ui/ConfirmDialog'
 import { whenParsed } from '../terminalOutput'
 import { asOneLine, CTRL_V, isNoTyping, PASTE_COMMAND, PASTE_MAX_BYTES, pasteData, pasteRule, tooLargeToPaste, type PasteAction } from './pasteRule'
 import { registerTerminal } from './terminals'
 
-/** The agent a paste is for, fixed when its text comes: the answer to the question can come when the slot shows something else. */
+/** The agent or plain terminal a paste is for, fixed when its text comes: the answer to the question can come when the slot shows something else. */
 interface PasteTarget {
   agentId: string
-  /** Counts the agents and their incarnations shown in this terminal: a restarted agent is another one. */
+  /** Counts the programs and their incarnations shown in this terminal: a restarted one is another one. */
   run: number
-}
-
-/** The program the person chose for the agent; one started inside it is not known here. */
-function runsPowerShell(agentId: string): boolean {
-  const command = useAgentStore.getState().profiles.find(profile => profile.id === agentId)?.command
-  return command?.kind === 'Program' && /^(pwsh|powershell)(\.exe)?$/i.test(basename(command.program))
 }
 
 export interface TerminalPaste {
@@ -50,15 +42,19 @@ interface Shown {
   agentIdRef: RefObject<string | null>
   /** No input is sent now. */
   unavailableRef: RefObject<boolean>
-  /** The agent ended. */
+  /** The program ended. */
   gone: boolean
+  /** The program the terminal was opened with is a PowerShell; one started inside it is not known. */
+  powerShell: boolean
 }
 
-export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavailableRef, gone }: Shown): TerminalPaste {
+export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavailableRef, gone, powerShell }: Shown): TerminalPaste {
   const { ask, dialog } = useConfirm()
   const refused = useRef<((error: unknown) => void) | null>(null)
   const asking = useRef(false)
   const run = useRef(0)
+  const powerShellRef = useRef(powerShell)
+  powerShellRef.current = powerShell
   /** The incarnation of the latest replay. ★Not the clearings of the screen★: a phone's terminal is cleared for every other size, too. */
   const incarnation = useRef<number | null>(null)
   /** The replay is parsed, so `terminal.modes` is the program's. */
@@ -103,8 +99,8 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
       return now !== null && now.agentId === target.agentId && now.run === target.run
     }
     const bracketed = (): boolean => terminalRef.current?.modes.bracketedPasteMode === true
-    const rule = (text: string, target: PasteTarget, ctrlV: boolean): PasteAction =>
-      pasteRule(text, { bracketed: bracketed(), powerShell: runsPowerShell(target.agentId), phone: isPhone(), ctrlV })
+    const rule = (text: string, ctrlV: boolean): PasteAction =>
+      pasteRule(text, { bracketed: bracketed(), powerShell: powerShellRef.current, phone: isPhone(), ctrlV })
     /** Where in xterm's textarea the latest composition began, and whether it is still open. */
     let composedFrom = 0
     let composing = false
@@ -163,7 +159,7 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
         reportClickFailure(PASTE_COMMAND, new Error(t('terminal.pasteTooLarge', { limit: String(PASTE_MAX_BYTES / 1024 / 1024) })))
         return
       }
-      const action = rule(text, target, false)
+      const action = rule(text, false)
       if (action.kind === 'send') send(action.data)
       if (action.kind !== 'ask') return
       asking.current = true
@@ -195,10 +191,10 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
       const text = e.clipboardData?.getData('text/plain') ?? ''
       const target = underSyllable ? pasteTarget() : null
       // The question about several lines does not wait: it takes the focus, and that ends the composition.
-      if (target === null || asks(text, target)) pasteNow(text)
+      if (target === null || asks(text)) pasteNow(text)
       else afterSyllable.push(() => paste(text, target))
     }
-    const asks = (text: string, target: PasteTarget): boolean => rule(text, target, false).kind === 'ask' && !isConfirmHidden('terminal-paste')
+    const asks = (text: string): boolean => rule(text, false).kind === 'ask' && !isConfirmHidden('terminal-paste')
     const pasteNow = (text: string): void => {
       const target = pasteTarget()
       if (target !== null) paste(text, target)
@@ -266,10 +262,7 @@ export function useTerminalPaste({ terminalRef, containerRef, agentIdRef, unavai
       pasteKey: () => {
         pasteKeyComposing = composing
       },
-      shellPastes: () => {
-        const target = pasteTarget()
-        return target !== null && rule('', target, true).kind === 'shell'
-      },
+      shellPastes: () => pasteTarget() !== null && rule('', true).kind === 'shell',
       pasteByShell: () => {
         const target = pasteTarget()
         const press = (): void => {

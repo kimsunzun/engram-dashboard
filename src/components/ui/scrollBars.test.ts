@@ -30,9 +30,9 @@ describe('the scroll bars', () => {
     })
   })
 
-  it('stay in view in the opened reasoning, the usage popup and the monitoring picker', () => {
+  it('stay in view in the opened reasoning, the usage popup and the pickers that fill a slot', () => {
     expect(uses(/<ScrollArea\b[^>]*\sbarInView\s/g)).toEqual({
-      'components/slot/AgentMonitoringPicker.tsx': 1,
+      'components/slot/SlotPicker.tsx': 1,
       'components/slot/UsageSlot.tsx': 1,
       'components/slot/chat/ThoughtRow.tsx': 1,
     })

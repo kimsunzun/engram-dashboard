@@ -1,6 +1,8 @@
 // `terminal.copy` · `terminal.paste` · `terminal.pasteByShell`: the clipboard keys of a terminal, as VS Code has them, and Windows Terminal where VS Code has
 //   none (Ctrl+Insert, Shift+Insert). Keys only: a run without one is refused, and no menu has them. Window-only (no `help`): an agent's run is refused,
 //   because the clipboard is the person's and may hold a password.
+// ★All three also run while a syllable is composed★: the original's keys do. A copy leaves the composition alone, and a Ctrl+C without a selection goes on to
+//   the program as at any other time.
 // ★`terminal.paste` puts nothing into the terminal itself★: the key is the browser's paste key, and the paste event that follows is taken by the terminal
 //   (`components/slot/terminal/useTerminalPaste.tsx`). So no permission is asked, and keys typed after it arrive after the text.
 // ADR-0584 · ADR-0597
@@ -27,7 +29,7 @@ function requirePerson(id: string, context: RunContext | undefined): asserts con
   if (!context?.human) {
     throw new CommandFailure(
       'CONFLICT',
-      `[${id}] only a person copies from or pastes into a terminal: the clipboard is theirs. An agent reads a terminal with the daemon's GetSnapshot and writes into it with WriteStdin (__ENGRAM_AGENT__.getSnapshot · writeStdin)`,
+      `[${id}] only a person copies from or pastes into a terminal: the clipboard is theirs. An agent reads another agent's terminal with the daemon's GetSnapshot and writes into it with WriteStdin (__ENGRAM_AGENT__.getSnapshot · writeStdin); a plain terminal (PowerShell, Command Prompt) it neither reads nor types into`,
     )
   }
 }
@@ -47,6 +49,7 @@ register({
   category: 'terminal',
   // The repeats of a held Ctrl+C that copied must not interrupt the program.
   oncePerPress: true,
+  whileComposing: true,
   // `clear` is the row of Ctrl+C, which is also the program's: without a selection it goes there. Any other key is the app's alone.
   when: ({ args, target }: KeyContext) => args.clear !== true || terminalOf(target)?.hasSelection() === true,
   run: async (args, context) => {

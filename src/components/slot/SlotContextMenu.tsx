@@ -53,13 +53,24 @@ function commandArgs(ctx: SlotMenuCtx): CommandArgs {
 }
 
 // ★Called during render, so a throw must not escape★ (fail-loud but crash-free, as slotMenu FIX-1) — without an error boundary one contribution's throw blanks the screen. Verdict failure = off · disabled.
-function evaluate(item: ResolvedSlotMenuItem, what: 'checked' | 'enabled', fn: () => boolean): boolean {
+function evaluate(item: ResolvedSlotMenuItem, what: 'checked' | 'enabled' | 'shown', fn: () => boolean): boolean {
   try {
     return fn()
   } catch (err) {
-    console.error(`[SlotContextMenu] ${what} verdict failed — drawing "${item.id}" as ${what === 'checked' ? 'off' : 'disabled'}:`, err)
+    console.error(`[SlotContextMenu] ${what} verdict failed — drawing "${item.id}" as ${{ checked: 'off', enabled: 'disabled', shown: 'absent' }[what]}:`, err)
     return false
   }
+}
+
+/** The rows there are in this slot now: a submenu whose rows are all absent is absent too. */
+function rowsIn(items: ResolvedSlotMenuItem[], ctx: SlotMenuCtx): ResolvedSlotMenuItem[] {
+  return items.flatMap(item => {
+    const { shown, children } = item
+    if (shown && !evaluate(item, 'shown', () => shown(ctx))) return []
+    if (!children || children.length === 0) return [item]
+    const rows = rowsIn(children, ctx)
+    return rows.length === 0 ? [] : [{ ...item, children: rows }]
+  })
 }
 
 // ADR-0064/0055: a row runs through the palette/keybinding/LLM helper — the sync throw, async reject and thenable-swallow safety net is not re-implemented. Submenu children run the same way (§5 — a submenu is presentation only).
@@ -88,7 +99,7 @@ export default function SlotContextMenu({ items, ctx, onClose, keybindings, ...p
   return (
     <ContextMenu
       {...place}
-      items={items.map(item => toRow(item, ctx, id => labels(id, chain, target)))}
+      items={rowsIn(items, ctx).map(item => toRow(item, ctx, id => labels(id, chain, target)))}
       onClose={onClose}
       markerPrefix="slot-menu"
       menuRef={ref}

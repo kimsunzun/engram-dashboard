@@ -119,6 +119,7 @@ import type {
   AgentOutputFormat,
   RestoreReport,
   RuntimeSnapshot,
+  TerminalInfo,
 } from './types'
 
 /** When a stop leaves the agent alone (WS `Kill`) — the daemon checks and stops in one request. */
@@ -444,6 +445,21 @@ export interface UsageSnapshotPull {
   snapshots: UsageLimitSnapshot[]
 }
 
+/**
+ * The daemon's plain terminals, every one in every state: an id that is not in it is a terminal that is gone. `rev` grows with every change and starts anew on
+ * each connection, so lists compare by the pair. `socketEpoch` = the shell's marker of that connection; `0` = a carrier without a shell.
+ */
+// ADR-0603
+export interface TerminalList {
+  socketEpoch: number
+  rev: number
+  terminals: TerminalInfo[]
+}
+
+/** Which list says whether an output stream is there and which incarnation it has: the agents' or the plain terminals'. */
+// ADR-0603
+export type StreamOwner = 'agent' | 'terminal'
+
 /** A decoded output chunk — transport-independent (base64/binary frames are already unpacked inside the client). */
 export interface OutputChunk {
   /** seq issued by the agent OutputCore (monotonically increasing). */
@@ -572,6 +588,8 @@ export interface AgentClient {
     onReset?: ViewResetFn,
     onReplayStart?: ReplayStartFn,
     onReplaySize?: ReplaySizeFn,
+    /** Absent = an agent's; for a plain terminal `agentId` is the terminal's id. */
+    owner?: StreamOwner,
   ): Promise<OutputSubscription>
 
   /**
@@ -634,6 +652,22 @@ export interface AgentClient {
   onPeerAgentsUpdated(cb: (agents: PeerAgents) => void): () => void
   /** [`getCachedPeerState`] for the last agent rows — the same rule: call it **after** [`onPeerAgentsUpdated`] is set up. */
   getCachedPeerAgents(): Promise<PeerAgents | null>
+
+  // ── plain terminals (ADR-0603) ──────────────────────────────────────────────
+  /** The terminals changed: the whole new list. One older than the newest of its connection is not handed on. */
+  onTerminalListUpdated(cb: (terminals: TerminalInfo[]) => void): () => void
+  /**
+   * Takes in the shell's copy of the list, for a page that came up after the daemon sent it: it comes through [`onTerminalListUpdated`], so set that up first.
+   * Nothing is read without a connection: the next one begins with a list. Never rejects.
+   */
+  pullTerminals(): Promise<void>
+  /** Asks the daemon for the list; it comes through [`onTerminalListUpdated`]. */
+  requestTerminals(): Promise<void>
+  /**
+   * Starts the shell of a terminal that does not run, in its folder. One that ended is started only if `afterEpoch` is that end, so that two devices start it once.
+   * resolve = its row, also when the shell did not start (its `state` says why); reject = the daemon refused it or the connection failed.
+   */
+  startTerminal(terminalId: string, afterEpoch?: number): Promise<TerminalInfo>
 
   // ── peer (ADR-0394) ─────────────────────────────────────────────────────────
   /**

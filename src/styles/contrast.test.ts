@@ -352,7 +352,7 @@ describe('the ring of the focused slot', () => {
     const tint = theme === 'e-ink' ? ":root[data-theme='e-ink'] .rich-tint-codex" : '.rich-tint-codex'
     const surfaces = {
       page: colour(root, '--bg'),
-      terminal: parseColor(/TERMINAL_BACKGROUND = '(#[0-9a-f]{6})'/.exec(rules('src/components/slot/TerminalSlot.tsx'))![1]),
+      terminal: parseColor(/TERMINAL_BACKGROUND = '(#[0-9a-f]{6})'/.exec(rules('src/components/slot/TerminalView.tsx'))![1]),
       codex: colour(computed(declared(tintCss, tint), computed(declared(tintCss, ':root'), root)), '--bg'),
     }
     for (const [where, surface] of Object.entries(surfaces)) {

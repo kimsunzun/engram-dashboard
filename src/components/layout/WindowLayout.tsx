@@ -43,8 +43,10 @@ import { useShownTab } from './tabStrip/useTabDragSource'
 import { reportUiMetrics, SLOT_FRAME_BORDER } from './uiMetricsReport'
 import StopQuestion from '../agent/StopQuestion'
 import AgentMonitoringPicker from '../slot/AgentMonitoringPicker'
+import OpenTerminalsPicker from '../slot/OpenTerminalsPicker'
 import { TabShownContext } from '../ui/tabShown'
 import { useMonitoringPickerStore } from '../../store/monitoringPickerStore'
+import { useTerminalPickerStore } from '../../store/terminalPickerStore'
 import { reportFirstPaint } from '../../theme/firstPaint'
 import { confirmLeave } from '../../slots/settings/leaveCheck'
 import LeavePrompt from '../../slots/settings/LeavePrompt'
@@ -69,6 +71,7 @@ const NO_TABS: ViewMeta[] = []
 export default function WindowLayout({ label, notices }: WindowLayoutProps) {
   const win = useViewStore(s => s.windows[label])
   const openId = useMonitoringPickerStore(s => s.openId)
+  const terminalsOpenId = useTerminalPickerStore(s => s.openId)
   const applyWindowTabsUpdated = useViewStore(s => s.applyWindowTabsUpdated)
   const applyLayoutUpdated = useViewStore(s => s.applyLayoutUpdated)
   const switchTab = useViewStore(s => s.switchTab)
@@ -316,7 +319,7 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
             onSwitch={viewId => void switchTab(label, viewId).catch(e => reportClickFailure('tab.switch', e))}
             onCreate={() => void createTab(label).catch(e => reportClickFailure('tab.create', e))}
             // ADR-0512 · ADR-0338 decision 10: the tab ✕ asks twice when both apply — first the unsaved settings edits, through the same seam
-            //   as the registry's leave commands, then the dirty preset drafts that tab shows. Cancel in either keeps the tab.
+            //   as the registry's leave commands, then the plain terminals something runs in and the dirty preset drafts that tab shows (ADR-0603). Cancel in any keeps the tab.
             onClose={viewId =>
               void confirmLeave(tabSlotIds(viewId))
                 .then(leave => (leave ? closeAsking(tabCanvas(viewId), () => closeTab(label, viewId)) : undefined))
@@ -347,11 +350,13 @@ export default function WindowLayout({ label, notices }: WindowLayoutProps) {
       {/* ADR-0067: agent monitoring search popup — one mounted per window. The slot right-click "agent monitoring"
           (slot.assignRunningAgent) opens it through monitoringPickerStore, and on-select flows to assign_agent (§5).
           When closed (target=null) nothing is rendered.
-          key={openId}: the key changes on every open() for a fresh remount → query/activeIndex are
-          reset to the useState initial values (no stale flash, monitoringPickerStore.openId ADR-0067).
+          key with openId: it changes on every open() for a fresh remount → query/activeIndex are
+          reset to the useState initial values (no stale flash, slotPickerStore.openId ADR-0067).
           ADR-0531: keep it mounted while closed and keyed by openId only — its focus return runs in the same instance's effect after close,
           so mounting it only while open, or a key that changes on close, would drop the return silently. */}
-      {tabs && <AgentMonitoringPicker key={openId} />}
+      {tabs && <AgentMonitoringPicker key={`agents:${openId}`} />}
+      {/* ADR-0603: the picker of open terminals, mounted in the same way. */}
+      {tabs && <OpenTerminalsPicker key={`terminals:${terminalsOpenId}`} />}
       <ShownTabFocus shown={shown} bar={titleRowRef} />
       {/* ADR-0512: the in-page leave prompt of this window — drawn only while a leave is asked. */}
       <LeavePrompt label={label} />

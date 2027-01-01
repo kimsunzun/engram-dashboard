@@ -1,6 +1,6 @@
 // Terminal mode lab view — xterm + FitAddon, for isolated verification of the OSS (gotty variant) resize pattern.
 //
-// Unlike the main TerminalSlot.tsx it has no dependency on agentClient (the daemon). Input comes only through props
+// Unlike the main `components/slot/TerminalView.tsx` it has no dependency on agentClient (the daemon). Input comes only through props
 // (output = mock ANSI bytes, onResize = PTY propagation mock). Isolating it this way lets us verify the
 // "fit → resize propagation" pattern itself in a browser without a daemon/PTY.
 //

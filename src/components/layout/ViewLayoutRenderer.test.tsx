@@ -76,6 +76,12 @@ vi.mock('../slot/TerminalSlot', () => ({
   ),
 }))
 
+vi.mock('../slot/ShellTerminalSlot', () => ({
+  default: ({ viewId, terminalId, shell }: { viewId: string; terminalId: string; shell: string }) => (
+    <div data-testid="shell-terminal-slot" data-view-id={viewId} data-terminal={terminalId} data-shell={shell} />
+  ),
+}))
+
 vi.mock('../slot/RichSlot', () => ({
   default: ({ viewId, agentId }: { viewId?: string; agentId: string }) => (
     <div data-testid="rich-slot" data-agent-id={agentId} data-view-id={viewId} />
@@ -162,6 +168,7 @@ import { setLanguage } from '../../i18n'
 import { ANCHOR_GAP } from '../ui/floatingPlacement'
 import type { LayoutNode, SlotContent, SplitDir } from '../../api/layoutTypes'
 import type { AgentInfo, Capabilities } from '../../api/types'
+import { useTerminalStore } from '../../store/terminalStore'
 import { useViewStore } from '../../store/viewStore'
 import { rectsFor } from './testing/rects'
 import { __resetUiMetricsReportForTest } from './uiMetricsReport'
@@ -1340,6 +1347,60 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     openNewContentFlyout()
     fireEvent.click(screen.getByText('Open reference graph'))
     await waitFor(() => expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-R', { type: 'reference_graph' }))
+  })
+
+  // ADR-0603
+  describe('New content ▸ Terminal', () => {
+    const openTerminal = vi.fn(async () => ({ id: 't-new' }))
+    const shownTerminals = vi.fn(async () => ['t-shown'])
+    const running = (id: string) => ({ id, shell: 'Cmd', cwd: 'C:/x', cols: 80, rows: 24, opened_at: 0, state: { type: 'Running', epoch: 1 } }) as const
+    const onPlatform = (platform: string) => vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform)
+    beforeEach(() => {
+      openTerminal.mockClear()
+      shownTerminals.mockClear()
+      useViewStore.setState({ openTerminal, shownTerminals } as never)
+      useTerminalStore.setState({ terminals: [], loaded: true })
+    })
+    afterEach(() => {
+      vi.restoreAllMocks()
+      useTerminalStore.setState({ terminals: [], loaded: false })
+    })
+    async function rows(): Promise<(string | null)[]> {
+      await act(async () => {})
+      openNewContentFlyout()
+      const terminal = screen.queryByText('Terminal')
+      if (terminal === null) return []
+      fireEvent.mouseEnter(terminal)
+      return [...document.querySelectorAll('[data-slot-menu-flyout="container:slot.newContent.terminal"] [role="menuitem"]')].map(row => row.textContent)
+    }
+
+    it('on Windows the two shells stand there, and a press opens one in this slot', async () => {
+      onPlatform('Win32')
+      openMenu('slot-P', null)
+      expect(await rows()).toEqual(['PowerShell', 'Command Prompt'])
+      // No terminal is open, so the shell is not asked which ones are shown.
+      expect(shownTerminals).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByText('PowerShell'))
+      await waitFor(() => expect(openTerminal).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-P', { shell: 'PowerShell' }))
+    })
+
+    it('"Open terminals…" comes with a terminal that no slot shows, and stands alone on a system without these shells', async () => {
+      onPlatform('Linux x86_64')
+      useTerminalStore.setState({ terminals: [running('t-shown')] })
+      openMenu('slot-Q', null)
+      expect(await rows()).toEqual([])
+      act(() => useTerminalStore.setState({ terminals: [running('t-shown'), running('t-alone')] }))
+      expect(await rows()).toEqual(['Open terminals…'])
+    })
+  })
+
+  it('a plain terminal: its slot is a content slot that names it, and its menu has the slot\'s own entries only', () => {
+    render(<ViewLayoutRenderer node={contentSlotNode('slot-X', { type: 'terminal', terminal_id: 't1', shell: 'Cmd' })} focusedSlotId={null} />)
+    expect({ ...screen.getByTestId('shell-terminal-slot').dataset }).toMatchObject({ viewId: 'slot-X', terminal: 't1', shell: 'Cmd' })
+    const frame = document.querySelector<HTMLElement>('[data-slot-id="slot-X"]')!
+    expect([frame.dataset.contentSlot, frame.dataset.slotTerminal]).toEqual(['1', 't1'])
+    fireEvent.contextMenu(frame)
+    expect(screen.getAllByRole('menuitem').map(row => row.textContent)).toEqual(['Split horizontally', 'Split vertically', 'Expand slot', 'Pop out', 'Clear', 'Close'])
   })
 
   // ── Usage slot — the right-click menu has no usage items (user decision 2026-09-29 — ⟳ is a small indicator, display toggles are in the popup) ──

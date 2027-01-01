@@ -1,10 +1,10 @@
-// The output of an agent's terminal, drawn into an xterm `Terminal` — for the terminal slot, which shows that terminal, and for the DOM view, which only
-//   reads its text. What a slot does with its own size stays in the slot (`TerminalSlot.tsx` `changeSize`); nothing here sends a size or an input.
+// The output of a terminal, an agent's or a plain one, drawn into an xterm `Terminal` — for the terminal slot, which shows that terminal, and for the DOM view, which only
+//   reads its text. What a slot does with its own size stays in the slot (`TerminalView.tsx` `changeSize`); nothing here sends a size or an input.
 
 import { useEffect, useRef, type RefObject } from 'react'
 import type { Terminal } from '@xterm/xterm'
 
-import type { OutputSubscription, ViewPhase } from '../../api/agentClient'
+import type { OutputSubscription, StreamOwner, ViewPhase } from '../../api/agentClient'
 import { agentClient } from '../../api/clientFactory'
 import { FRAME_TAG_TERMINAL_BYTES } from '../../api/wsFrame'
 
@@ -22,8 +22,11 @@ const WINDOWS_CONSOLE = { backend: 'conpty', buildNumber: 21376 } as const
 // ADR-0564
 const TERMINAL_RESET = new Uint8Array([0x1b, 0x63])
 
+/** The screen and the lines above it are empty and every mode is off once the bytes of before are parsed. */
+export const resetTerminal = (terminal: Terminal): void => writeTerminal(terminal, TERMINAL_RESET)
+
 /** Every write to xterm goes through here. xterm throws while 50 MB wait to be parsed, and a throw would stop the flush of a replay halfway: the view would never go live. */
-function writeTerminal(terminal: Terminal, data: Uint8Array | string, parsed?: () => void): void {
+export function writeTerminal(terminal: Terminal, data: Uint8Array | string, parsed?: () => void): void {
   try {
     terminal.write(data, parsed)
   } catch (e) {
@@ -48,8 +51,11 @@ export interface TerminalOutput {
   terminalRef: RefObject<Terminal | null>
   /** Subscription key (ADR-0046) = slot id. */
   viewId: string
+  /** The agent's id, or the plain terminal's. */
   agentId: string | null
-  /** The size the agent has in the list, for a terminal that follows it. 0 = not known, or this terminal has a size of its own. */
+  /** Absent = an agent's. */
+  owner?: StreamOwner
+  /** The size the terminal has in the list, for a terminal that follows it. 0 = not known, or this terminal has a size of its own. */
   listedCols: number
   listedRows: number
   /**
@@ -62,10 +68,12 @@ export interface TerminalOutput {
   onPhase: (phase: ViewPhase | null, epoch?: number) => void
   /** The screen is being cleared for another replay. */
   onReset?: () => void
+  /** Output was written to the terminal. */
+  onOutput?: () => void
 }
 
-/** Subscribes the terminal to its agent's output. */
-export function useTerminalOutput({ terminalRef, viewId, agentId, listedCols, listedRows, listIsCurrent, onPhase, onReset }: TerminalOutput): void {
+/** Subscribes the terminal to its program's output. */
+export function useTerminalOutput({ terminalRef, viewId, agentId, owner, listedCols, listedRows, listIsCurrent, onPhase, onReset, onOutput }: TerminalOutput): void {
   const listedSizeRef = useRef({ cols: listedCols, rows: listedRows })
   listedSizeRef.current = { cols: listedCols, rows: listedRows }
   /** The listed size the terminal was last told to take. Its own size can be another one: a replay passes through the sizes of the past. */
@@ -87,7 +95,7 @@ export function useTerminalOutput({ terminalRef, viewId, agentId, listedCols, li
     let sub: OutputSubscription | null = null
     let cancelled = false
 
-    writeTerminal(terminal, TERMINAL_RESET) // C2: StrictMode duplicate prevention
+    resetTerminal(terminal) // C2: StrictMode duplicate prevention
     onPhase(null) // The phase of a new subscription is set again by that subscription's notification.
     const lastSeq = { current: -1 } // T-2/G-2: seq dedup (component defense — the client also dedups internally)
 
@@ -103,6 +111,7 @@ export function useTerminalOutput({ terminalRef, viewId, agentId, listedCols, li
           //   A terminal attached to a structured agent (renderModeOverride · multiple subscriptions) or a wiring bug leaking tag1 into the shared stream would otherwise print JSON bytes into xterm. seq was already advanced above (one seq space), so skipping tag1 keeps dedup consistent.
           if (chunk.tag !== FRAME_TAG_TERMINAL_BYTES) return
           writeTerminal(terminal, chunk.bytes) // Decoding ends inside the client (transport encapsulation)
+          onOutput?.()
         },
         // The screen is not touched on a phase — 'buffering' includes same-incarnation resume, so clearing there would flicker a briefly disconnected slot every time.
         (state, info) => {
@@ -116,7 +125,7 @@ export function useTerminalOutput({ terminalRef, viewId, agentId, listedCols, li
         //   The guard filters what is handed over from here on, so it is cleared at once; the screen is cleared behind the bytes handed over before.
         () => {
           if (cancelled) return
-          writeTerminal(terminal, TERMINAL_RESET)
+          resetTerminal(terminal)
           lastSeq.current = -1
           onReset?.()
         },
@@ -136,6 +145,7 @@ export function useTerminalOutput({ terminalRef, viewId, agentId, listedCols, li
             if (!cancelled) terminal.resize(cols, rows)
           })
         },
+        owner,
       )
       .then(handle => {
         if (cancelled) {

@@ -42,6 +42,8 @@ import type {
   PeerCommandName,
   SpawnAnswer,
   StopCondition,
+  StreamOwner,
+  TerminalList,
   UsageSnapshotPull,
   ViewOutputState,
   ViewPhase,
@@ -67,6 +69,7 @@ import type {
   AgentOutputFormat,
   RestoreReport,
   RuntimeSnapshot,
+  TerminalInfo,
 } from './types'
 
 // ── replay state machine constants (ADR-0046 §2·§4) ────────────────────────────────────────────
@@ -114,7 +117,10 @@ interface HeldMarker {
 
 // ── internal subscription state (per view, ADR-0046 F1) ──────────────────────────────────────────────
 interface SubState {
+  /** The agent's id, or the plain terminal's. */
   agentId: string
+  /** Whose list says whether the stream is there (`rosters`). */
+  owner: StreamOwner
   onChunk: (chunk: OutputChunk) => void
   onState?: (state: ViewPhase, info?: ReplayLiveInfo) => void
   onReset?: ViewResetFn
@@ -220,8 +226,14 @@ export class ProtocolClient implements AgentClient {
   private subs = new Map<string, SubState>()
   private subSeq = 0
 
-  /** The last observed authoritative roster (agentId → incarnation marker). `null` = **not known yet**, not "empty": merging them would read the boot/reload/query-failure window as "agent does not exist" and block output. Back to `null` on disconnect (a dead daemon's roster is not a fact about a live one). */
-  private roster: Map<string, number> | null = null
+  /**
+   * The last observed authoritative rosters (id → incarnation marker), the agents' and the plain terminals'. `null` = **not known yet**, not "empty": merging them would read the boot/reload/query-failure window as "agent does not exist" and block output. Back to `null` on disconnect (a dead daemon's roster is not a fact about a live one).
+   * The terminals' has the ones with output to replay: one that ended keeps its output until it is started again or closed.
+   */
+  // ADR-0603
+  private rosters: Record<StreamOwner, Map<string, number> | null> = { agent: null, terminal: null }
+  /** Connection and revision of the newest terminal list of the open connection. */
+  private terminalsSeen: Pick<TerminalList, 'socketEpoch' | 'rev'> | null = null
 
   private agentListCbs = new Set<(agents: AgentInfo[]) => void>()
   private statusCbs = new Set<(id: string, status: AgentStatus, epoch: number) => void>()
@@ -230,6 +242,7 @@ export class ProtocolClient implements AgentClient {
   private usageCbs = new Set<(snapshot: UsageLimitSnapshot, socketEpoch: number) => void>()
   private peerStateCbs = new Set<(state: PeerState) => void>()
   private peerAgentsCbs = new Set<(agents: PeerAgents) => void>()
+  private terminalListCbs = new Set<(terminals: TerminalInfo[]) => void>()
   private libraryCbs = new Set<() => void>()
   private harnessCbs = new Set<(revision: number) => void>()
   private runtimeCbs = new Set<(reading: RuntimeReading) => void>()
@@ -676,11 +689,11 @@ export class ProtocolClient implements AgentClient {
   }
 
   /**
-   * Whether a request may be sent to this agent now. ★An unknown roster (`roster === null`) is **not absence** — send★: boot, webview reload and roster query failure land here; treating it as absence would block output
+   * Whether a request may be sent to this view's agent or terminal now. ★An unknown roster (`null`) is **not absence** — send★: boot, webview reload and roster query failure land here; treating it as absence would block output
    * on one failed query and delay the first picture by a roster round trip. A wrong send costs at worst one refusal, already absorbed (refusal → failure marker → ladder; a daemon refusal does not leave the single-flight slot as a zombie).
    */
-  private canAttach(agentId: string): boolean {
-    return this.roster === null || this.roster.has(agentId)
+  private canAttach({ owner, agentId }: SubState): boolean {
+    return this.rosters[owner]?.has(agentId) ?? true
   }
 
   /** subs is small, so a linear search is harmless. */
@@ -694,10 +707,11 @@ export class ProtocolClient implements AgentClient {
   /**
    * When the connection drops, every view settles into detached — **neither the screen nor the progress cursor is touched** (only the pipe is gone; the intent "this slot watches this agent" stays).
    * Only the buffer is dropped: it is an incomplete replay fragment of the disconnected generation and would mix in among new frames if the next attach is a new incarnation. epoch is kept — it is "the incarnation I was reading" for the next roster check.
-   * The roster is dropped too: it belongs to the daemon that just disconnected, and using it for a live daemon would read agents that vanished after a restart as alive.
+   * The rosters are dropped too: it belongs to the daemon that just disconnected, and using it for a live daemon would read agents that vanished after a restart as alive.
    */
   private detachAllViews(): void {
-    this.roster = null
+    this.rosters = { agent: null, terminal: null }
+    this.terminalsSeen = null
     for (const st of this.subs.values()) this.detachView(st)
   }
 
@@ -727,9 +741,22 @@ export class ProtocolClient implements AgentClient {
   private observeRoster(agents: AgentInfo[]): void {
     // ADR-0475: a preparing agent has no session to replay yet, so it counts as absent here — its views stay detached and send nothing (a Subscribe would be refused
     //   and run the ladder for as long as the download takes). The roster that lists it opened attaches them by the rule below.
-    const roster = new Map(agents.filter((a) => a.status?.type !== 'Preparing').map((a) => [a.id, a.epoch]))
-    this.roster = roster
+    this.observe('agent', new Map(agents.filter((a) => a.status?.type !== 'Preparing').map((a) => [a.id, a.epoch])))
+  }
+
+  /** The same for the plain terminals. One that never ran on this daemon, or whose shell did not start, has no output: its views wait as detached. */
+  // ADR-0603
+  private observeTerminals(terminals: TerminalInfo[]): void {
+    this.observe(
+      'terminal',
+      new Map(terminals.flatMap(({ id, state }) => (state.type === 'Running' || state.type === 'Ended' ? [[id, state.epoch] as const] : []))),
+    )
+  }
+
+  private observe(owner: StreamOwner, roster: Map<string, number>): void {
+    this.rosters[owner] = roster
     for (const st of this.subs.values()) {
+      if (st.owner !== owner) continue
       // Existence is decided by `has`, the marker by `get`: `get() !== undefined` would read an entry that could not carry a marker as "agent does not exist" and the slot would never attach.
       if (!roster.has(st.agentId)) {
         this.detachView(st)
@@ -745,6 +772,16 @@ export class ProtocolClient implements AgentClient {
         this.startBuffering(st, newSession ? undefined : st.epoch, /*resetLadder*/ true, newSession)
       }
     }
+  }
+
+  /** A terminal list of the open connection, pushed or read: an older one than the newest is dropped, since the two can cross. */
+  // ADR-0603
+  private takeTerminals({ socketEpoch, rev, terminals }: TerminalList): void {
+    const seen = this.terminalsSeen
+    if (seen !== null && (socketEpoch < seen.socketEpoch || (socketEpoch === seen.socketEpoch && rev < seen.rev))) return
+    this.terminalsSeen = { socketEpoch, rev }
+    for (const cb of this.terminalListCbs) cb(terminals)
+    this.observeTerminals(terminals)
   }
 
   // ── JSON control event handling ────────────────────────────────────────────────────
@@ -829,6 +866,17 @@ export class ProtocolClient implements AgentClient {
       for (const cb of this.agentListCbs) cb(agents)
       // The roster door that pushes; the door that pulls is getAgents (not through this routing).
       this.observeRoster(agents)
+      return
+    }
+    if ('TerminalListUpdated' in msg) {
+      const l = msg.TerminalListUpdated as { rev: number; terminals: TerminalInfo[]; socketEpoch?: unknown }
+      this.takeTerminals({ socketEpoch: socketMarker(l.socketEpoch), rev: l.rev, terminals: l.terminals })
+      return
+    }
+    // ADR-0603: the answer of `startTerminal`. Its row is in the list too, which is what the screens read.
+    if ('TerminalOpened' in msg) {
+      const o = msg.TerminalOpened as { request_id: string; terminal: TerminalInfo }
+      this.resolvePending(o.request_id, o.terminal)
       return
     }
     if ('ProfileList' in msg) {
@@ -1045,10 +1093,12 @@ export class ProtocolClient implements AgentClient {
     onReset?: ViewResetFn,
     onReplayStart?: ReplayStartFn,
     onReplaySize?: ReplaySizeFn,
+    owner: StreamOwner = 'agent',
   ): Promise<OutputSubscription> {
     const token = ++this.subSeq
     const st: SubState = {
       agentId,
+      owner,
       onChunk,
       onState,
       onReset,
@@ -1091,7 +1141,7 @@ export class ProtocolClient implements AgentClient {
     if (this.subs.get(viewId)?.token === token) {
       // Mount uses the same rule as re-attach (all in `canAttach`, so one question has one answer): the old unconditional fire at a missing agent hardened into refusal → ladder → error.
       // While there is no connection or the roster says "absent", nothing is sent. Reviving is the roster observation's job (observeRoster).
-      if (!linked || !this.canAttach(st.agentId)) this.detachView(st)
+      if (!linked || !this.canAttach(st)) this.detachView(st)
       // A drop and a reconnect during the wait above hand the view to observeRoster, which asks by itself. Without a drop it passes over a buffering view, so the first request is sent here.
       else if (st.phase === 'buffering' && st.replayAsk === 0) this.issueReplay(st)
     } else {
@@ -1271,6 +1321,28 @@ export class ProtocolClient implements AgentClient {
     return this.transport.getCachedPeerAgents()
   }
 
+  // ── plain terminals (ADR-0603) ──────────────────────────────────────────────────
+  async pullTerminals(): Promise<void> {
+    if (this.transport.connectionState !== 'connected') return
+    const daemon = this.daemon
+    try {
+      const list = await this.transport.getCachedTerminals()
+      // A connection that ended meanwhile: its list says nothing about the next one, which begins with its own.
+      if (list !== null && daemon === this.daemon && this.transport.connectionState === 'connected') this.takeTerminals(list)
+    } catch (e) {
+      console.warn('[ProtocolClient] terminal list not read:', e)
+    }
+  }
+  async requestTerminals(): Promise<void> {
+    await this.transport.ensureReady()
+    await this.transport.send({ ListTerminals: {} })
+  }
+  startTerminal(terminalId: string, afterEpoch?: number): Promise<TerminalInfo> {
+    return this.sendCommand<TerminalInfo>((request_id): WireCommand => ({
+      StartTerminal: { id: terminalId, ...(afterEpoch === undefined ? {} : { after_epoch: afterEpoch }), request_id },
+    }))
+  }
+
   // ── peer (ADR-0394) ─────────────────────────────────────────────────────────────
   // The envelope's `owner` is the destination token; the daemon answers its own table by name, so any token reaches it (`command_delivery`).
   peerCommand(name: PeerCommandName, args: Record<string, unknown>): Promise<unknown> {
@@ -1351,6 +1423,13 @@ export class ProtocolClient implements AgentClient {
     this.peerAgentsCbs.add(cb)
     return () => {
       this.peerAgentsCbs.delete(cb)
+    }
+  }
+
+  onTerminalListUpdated(cb: (terminals: TerminalInfo[]) => void): () => void {
+    this.terminalListCbs.add(cb)
+    return () => {
+      this.terminalListCbs.delete(cb)
     }
   }
 

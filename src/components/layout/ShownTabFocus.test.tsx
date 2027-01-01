@@ -81,9 +81,10 @@ const without = (node: LayoutNode, slotId: string): LayoutNode => {
   if (node.b.type === 'slot' && node.b.id === slotId) return node.a
   return { ...node, a: without(node.a, slotId), b: without(node.b, slotId) }
 }
-const showing = (node: LayoutNode, slotId: string, agentId: string): LayoutNode => {
-  if (node.type === 'slot') return node.id === slotId ? { ...node, content: { type: 'agent', agent_id: agentId } } : node
-  return { ...node, a: showing(node.a, slotId, agentId), b: showing(node.b, slotId, agentId) }
+const TERMINAL = { type: 'terminal', terminal_id: 'plain', shell: 'PowerShell' } as const
+const showing = (node: LayoutNode, slotId: string, content: SlotContent): LayoutNode => {
+  if (node.type === 'slot') return node.id === slotId ? { ...node, content } : node
+  return { ...node, a: showing(node.a, slotId, content), b: showing(node.b, slotId, content) }
 }
 const firstSlot = (node: LayoutNode): string => (node.type === 'slot' ? node.id : firstSlot(node.a))
 const slots = (node: LayoutNode): string[] => (node.type === 'slot' ? [node.id] : [...slots(node.a), ...slots(node.b)])
@@ -142,14 +143,15 @@ vi.mock('@tauri-apps/api/core', () => ({
         if (!slots(tab!.layout).includes(tab!.focused)) tab!.focused = firstSlot(tab!.layout)
         emit('layout:updated', viewPayload(tab!))
         return undefined
+      case 'open_terminal':
       case 'assign_agent':
         await shell.assignment
-        tab!.layout = showing(tab!.layout, args!.slotId as string, args!.agentId as string)
+        tab!.layout = showing(tab!.layout, args!.slotId as string, cmd === 'assign_agent' ? { type: 'agent', agent_id: args!.agentId as string } : TERMINAL)
         shell.generations.set(args!.slotId as string, ++shell.version)
         // ADR-0574 decision 3
         if (tab!.focused !== args!.slotId) tab!.expanded = false
         announce(tab!)
-        return undefined
+        return cmd === 'open_terminal' ? { id: TERMINAL.terminal_id } : undefined
       default:
         return undefined
     }
@@ -164,6 +166,10 @@ vi.mock('../../api/clientFactory', () => ({
   getDaemonControl: () => ({}),
 }))
 // xterm's own parts that matter here: its input, drawn after the mount, and the keymap's entry for the keys aimed at it. Over them the cover of a gone agent.
+vi.mock('../slot/ShellTerminalSlot', async () => {
+  const { default: TerminalSlot } = await import('../slot/TerminalSlot')
+  return { default: ({ viewId }: { viewId: string }) => <TerminalSlot viewId={viewId} agentId="agent-t1" /> }
+})
 vi.mock('../slot/TerminalSlot', async () => {
   const { useEffect, useRef } = await import('react')
   const { handleKeydown } = await import('../../commands/keybindings')
@@ -209,6 +215,7 @@ import { view } from '../../api/testing/fakeRestoreIpc'
 import type { AgentInfo, AgentProfile } from '../../api/types'
 import '../../commands/contributions'
 import { installKeybindings } from '../../commands/keybindings'
+import { fireAndForget } from '../../commands/dispatch'
 import { run } from '../../commands/registry'
 import { mainPointer } from '../../device/testing/finger'
 import { t } from '../../i18n'
@@ -1712,6 +1719,53 @@ describe('a close that happened already', () => {
     } finally {
       warn.mockRestore()
     }
+  })
+})
+
+// ADR-0603 · ADR-0577
+describe('a plain terminal a person opens from the menu', () => {
+  /** What the menu's entry runs, which has given the focus back by then. */
+  const openIn = (slotId: string) => act(async () => fireAndForget('slot.fill.powerShell', { viewId: 'v1', slotId }))
+  /** Keeps the shell's answer on its way until `end` is called. */
+  function hold(): () => Promise<void> {
+    let end!: () => void
+    shell.assignment = new Promise(resolve => (end = resolve))
+    return async () => {
+      end()
+      await settled()
+    }
+  }
+
+  it('has the focus, also when the menu left it in another terminal, and its slot is the focused one', async () => {
+    await open([tab('v1', beside(agent('t1'), empty('e1')))], 'term-t1')
+    await openIn('e1')
+    await settled()
+    expect([focused(), tabs()[0].focused]).toEqual(['term-e1', 'e1'])
+    expect(useSlotFocusRequest.getState().request).toBeNull()
+  })
+
+  it('does not take it from a person who went elsewhere before it was there', async () => {
+    await open([tab('v1', beside(agent('t1'), beside(agent('t2'), empty('e1'))))], 'term-t1')
+    const end = hold()
+    await openIn('e1')
+    await mousePress(at('term-t2'))
+    await end()
+    expect(document.getElementById('term-e1')).not.toBeNull()
+    expect([focused(), tabs()[0].focused]).toEqual(['term-t2', 't2'])
+    expect(useSlotFocusRequest.getState().request).toBeNull()
+  })
+
+  it('the window holds a picker of its own for the open ones beside the one of agents', async () => {
+    const error = vi.spyOn(console, 'error')
+    await open([tab('v1', empty('e1'))])
+    expect(error).not.toHaveBeenCalled()
+    error.mockRestore()
+  })
+
+  it('a click focuses its slot and its margin is the terminal, as with an agent\'s', async () => {
+    await open([tab('v1', beside(agent('t1'), holding('p1', TERMINAL)))], 'term-t1')
+    await mousePress(document.querySelector('[data-slot-id="p1"]')!)
+    expect([focused(), tabs()[0].focused]).toEqual(['term-p1', 'p1'])
   })
 })
 

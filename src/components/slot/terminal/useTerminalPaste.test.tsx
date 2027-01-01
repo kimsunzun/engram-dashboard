@@ -85,12 +85,14 @@ vi.mock('../../../api/confirmHidden', async importOriginal => ({
   hideConfirm: hidden.hide,
 }))
 
-import type { AgentInfo, AgentProfile } from '../../../api/types'
+import type { AgentInfo, ShellKind, TerminalInfo } from '../../../api/types'
 import { fakeKeybindingsClient, keybindingsSnapshot } from '../../../api/testing/fakeKeybindingsClient'
 import { handleKeydown, installKeybindings } from '../../../commands/keybindings'
 import { __resetKeyFailuresForTest, keyFailures } from '../../../keymap/keyFailures'
 import { useAgentStore } from '../../../store/agentStore'
+import { useTerminalStore } from '../../../store/terminalStore'
 import { resetModalCloseForTest } from '../../ui/modalStack'
+import ShellTerminalSlot from '../ShellTerminalSlot'
 import TerminalSlot from '../TerminalSlot'
 import { terminalOf } from './terminals'
 
@@ -102,7 +104,6 @@ const SYLLABLE = '한' // hangul-ok
 const inBracket = (text: string) => `\x1b[200~${text}\x1b[201~`
 
 const row = (id: string, type = 'Running') => ({ id, cwd: 'C:/x', status: { type }, cols: 80, rows: 24, epoch: 1 }) as unknown as AgentInfo
-const program = (id: string, name: string) => ({ id, command: { kind: 'Program', program: name, args: [] } }) as unknown as AgentProfile
 const roster = (...agents: AgentInfo[]) => act(() => useAgentStore.setState({ agents, agentsLoaded: true }))
 
 /** Until xterm has parsed what was written before. */
@@ -115,9 +116,10 @@ async function phase(now: ViewPhase, epoch = 1): Promise<void> {
   act(() => state.onState!(now, now === 'live' ? { continuesConversation: false, epoch } : undefined))
   await parsed()
 }
-/** A slot of agent A whose replay (`output`) is drawn. */
-async function mount(output = ''): Promise<ReturnType<typeof render>> {
-  const view = render(<TerminalSlot viewId="v1" agentId={A} />)
+/** A slot of agent A, or of a plain terminal of `shell`, whose replay (`output`) is drawn. */
+async function mount(output = '', shell?: ShellKind): Promise<ReturnType<typeof render>> {
+  if (shell) act(() => useTerminalStore.getState().setTerminals([{ id: A, shell, cwd: 'C:/x', cols: 80, rows: 24, opened_at: 0, state: { type: 'Running', epoch: 1 } } satisfies TerminalInfo]))
+  const view = render(shell ? <ShellTerminalSlot viewId="v1" terminalId={A} shell={shell} /> : <TerminalSlot viewId="v1" agentId={A} />)
   await act(async () => {})
   if (output) await print(output)
   await phase('live')
@@ -459,24 +461,20 @@ describe('text a keyboard inserts by itself', () => {
 describe('what the commands see of the terminal', () => {
   const terminal = () => terminalOf(textarea())!
 
-  it.each([
-    ['pwsh', true],
-    ['C:\\Program Files\\PowerShell\\7\\pwsh.exe', true],
-    ['PowerShell.exe', true],
-    ['cmd.exe', false],
-    ['C:/tools/pwsh-like/bash.exe', false],
-  ])('%s answers Ctrl+V itself: %s', async (name, shell) => {
-    await mount()
-    expect(terminal().shellPastes()).toBe(false)
-    useAgentStore.setState({ profiles: [program(B, 'pwsh'), program(A, name)] })
+  // ADR-0603: known by the shell a plain terminal was opened with; no agent is one.
+  it.each<[ShellKind | 'an agent', boolean]>([
+    ['PowerShell', true],
+    ['Cmd', false],
+    ['an agent', false],
+  ])('%s answers Ctrl+V itself: %s', async (what, shell) => {
+    await mount('', what === 'an agent' ? undefined : what)
     expect(terminal().shellPastes()).toBe(shell)
     await print(ON)
     expect(terminal().shellPastes()).toBe(false)
   })
 
   it('Ctrl+V reaches PowerShell as 0x16; a paste event there pastes the text', async () => {
-    useAgentStore.setState({ profiles: [program(A, 'pwsh')] })
-    await mount()
+    await mount('', 'PowerShell')
     terminal().pasteByShell()
     paste('x')
     expect(state.sent).toEqual([

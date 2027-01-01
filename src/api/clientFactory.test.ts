@@ -54,7 +54,12 @@ describe('clientFactory (daemon-only)', () => {
     const a = factory.getAgentClient()
     const b = factory.getAgentClient()
     expect(a).toBe(b)
-    expect((window as Win).__ENGRAM_AGENT__).toBe(a)
+    // ADR-0603: not the client itself but the same one without the screens of plain terminals.
+    const exposed = (window as Win).__ENGRAM_AGENT__ as typeof a
+    expect([exposed === a, exposed.connectionState]).toEqual([false, 'down'])
+    const { useTerminalStore } = await import('../store/terminalStore')
+    useTerminalStore.getState().setTerminals([{ id: 'aa-1' } as never])
+    await expect(exposed.getSnapshot('AA-1')).rejects.toThrow(/plain terminal/)
   })
 
   it('instantiation alone does not call invoke(discover) — lazy connect', async () => {

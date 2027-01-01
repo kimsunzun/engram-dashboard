@@ -81,7 +81,7 @@ export function observeCanvasSize(st: CanvasReportState, size: CanvasPx): void {
 
 /** Puts a debounced measurement up for sending. */
 export function submitCanvasSize(st: CanvasReportState, size: CanvasPx): void {
-  // 0×0 RO callbacks do exist (TerminalSlot.tsx filters 0×0 too). The shell ignores them as well, but the screen does not send them.
+  // 0×0 RO callbacks do exist (TerminalView.tsx filters 0×0 too). The shell ignores them as well, but the screen does not send them.
   if (isEmptyCanvas(size)) return
   st.submit(size)
 }

@@ -427,11 +427,14 @@ export class WsTransport implements Transport {
     return Promise.resolve({ socketEpoch: 0, snapshots: [] })
   }
 
-  // No shell, so no copy of the last peer state and agent rows.
+  // No shell, so no copy of the last peer state, agent rows and terminals.
   getCachedPeerState(): Promise<PeerState | null> {
     return Promise.resolve(null)
   }
   getCachedPeerAgents(): Promise<PeerAgents | null> {
+    return Promise.resolve(null)
+  }
+  getCachedTerminals(): Promise<null> {
     return Promise.resolve(null)
   }
 

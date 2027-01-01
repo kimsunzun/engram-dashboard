@@ -11,6 +11,7 @@ import type { AgentInfo, AgentProfile } from '../../api/types'
 import { selectView, useCurrentViewId, useViewStore } from '../../store/viewStore'
 import { useAgentStore } from '../../store/agentStore'
 import TerminalSlot from '../slot/TerminalSlot'
+import ShellTerminalSlot from '../slot/ShellTerminalSlot'
 import RichSlot from '../slot/RichSlot'
 import DomSlot from '../slot/DomSlot'
 import UsageSlot from '../slot/UsageSlot'
@@ -26,13 +27,16 @@ import { agentPresence, agentTreeName } from '../agent/mergeTreeNodes'
 import SlotContextMenu from '../slot/SlotContextMenu'
 import { SlotErrorBoundary } from '../slot/SlotErrorBoundary'
 import { SlotUnavailableVeil } from '../slot/SlotUnavailableVeil'
+import { useUnshownTerminals } from '../slot/unshownTerminals'
 import { RuntimeFailurePanel } from '../slot/RuntimePanels'
 import { buildSlotMenu } from '../../commands/slotMenu'
 import { defaultRenderMode, type RenderMode } from '../slot/renderMode'
 import { TOUCH_ROW_PX, useCoarsePointer } from '../../device/pointer'
+import { isPhone } from '../../device/phone'
 import { longPressSelects } from '../../device/presses'
 import SlotMoreButton from '../../device/SlotMoreButton'
 import { POPUP_SELECTOR } from '../../keymap/areas'
+import { isWindowsPlatform } from '../../keymap/platform'
 import type { ContextMenuPlace } from '../ui/ContextMenu'
 import { OwnerSlotContext } from '../ui/ownerSlot'
 import { SLOT_ROOT_ATTR } from '../ui/returnFocus'
@@ -104,6 +108,8 @@ function LayoutLeaf({
       // ADR-0066: content-slot marker for the keymap (`keymap/areas.ts` `chainTargetArgs`) — a key-run command that places content
       //   treats a frame without it (the agent tree) as no target, by the same classifier as the click gate below.
       data-content-slot={isContentSlot(node.content) ? '1' : undefined}
+      // ADR-0603: a close of the slot or of what it is in may end the program of this plain terminal (`preset/draftClose.ts` asks).
+      data-slot-terminal={node.content.type === 'terminal' ? node.content.terminal_id : undefined}
       // ADR-0066: click-to-focus — clicking the slot pane focuses this slot. viewStore.focusSlot → invoke(focus_slot) → emit(layout:updated), a single control surface (human click = LLM = slot.focus, §5).
       //   ★No optimistic update★: the ring is updated only by the backend emit snapshot (authority = src-tauri, ADR-0035).
       //   ★Bubbling allowed (no stopPropagation/preventDefault)★: do not intercept inner interactions (terminal focus, AgentList buttons, etc.).
@@ -456,8 +462,7 @@ function filledSlot(
         />
       )
     case 'terminal':
-      // ADR-0603: a placeholder; the terminal's own slot is drawn by a later step.
-      return <div data-slot-terminal={content.terminal_id} className="size-full" />
+      return <ShellTerminalSlot key={`${at.daemon}:${content.terminal_id}`} viewId={at.slotId} terminalId={content.terminal_id} shell={content.shell} />
     default: {
       const unhandled: never = content
       void unhandled
@@ -497,11 +502,23 @@ function SlotMenu({
     return view !== null && view.expanded && view.focusedSlotId === node.id
   })
   const alone = useViewStore(s => selectView(s, targetViewId)?.layout.type === 'slot')
+  // ADR-0603: only an empty slot offers them.
+  const unshown = useUnshownTerminals(content.type !== 'empty')
   return (
     <SlotContextMenu
       {...anchor}
       items={buildSlotMenu(content.type)}
-      ctx={{ viewId: targetViewId, slotId: node.id, agentId: slotAgentId, content, expanded, alone }}
+      ctx={{
+        viewId: targetViewId,
+        slotId: node.id,
+        agentId: slotAgentId,
+        content,
+        expanded,
+        alone,
+        // The daemon of an app runs on the same system; a phone's is another PC, which takes no new terminal from it.
+        opensShells: isWindowsPlatform() && !isPhone(),
+        unshownTerminals: unshown !== null && unshown.length > 0,
+      }}
       onClose={onClose}
     />
   )

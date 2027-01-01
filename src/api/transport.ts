@@ -6,7 +6,7 @@ import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/
 import type { PtyFacts } from '../../crates/engram-dashboard-protocol/bindings/PtyFacts'
 import type { PtySizeFrom } from '../../crates/engram-dashboard-protocol/bindings/PtySizeFrom'
 import type { Band } from '../../src-tauri/bindings/Band'
-import type { ConnectionState, UsageSnapshotPull } from './agentClient'
+import type { ConnectionState, TerminalList, UsageSnapshotPull } from './agentClient'
 
 /**
  * The **normalized inbound message** the carrier passes up to ProtocolClient; the per-carrier encoding (WS binary frame / TauriOutbound) is already unpacked. Control event = externally-tagged AgentEvent JSON. Auth/Hello is consumed inside the transport and does not come up here.
@@ -90,4 +90,8 @@ export interface Transport {
 
   /** The same for the last agent rows of the other PCs (ADR-0550). Contract = exactly [`AgentClient.getCachedPeerAgents`]. */
   getCachedPeerAgents(): Promise<PeerAgents | null>
+
+  /** The shell's copy of the newest terminal list, a shell command like the two above; `null` = none came yet, or a carrier with no shell. */
+  // ADR-0603
+  getCachedTerminals(): Promise<TerminalList | null>
 }

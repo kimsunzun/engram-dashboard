@@ -4,7 +4,10 @@ import type { AgentSpawnCommand } from '../../crates/engram-dashboard-protocol/b
 import type { RuntimeRef } from '../../crates/engram-dashboard-protocol/bindings/RuntimeRef'
 import type { RuntimeSnapshot } from '../../crates/engram-dashboard-protocol/bindings/RuntimeSnapshot'
 
-export type { RuntimeRef, RuntimeSnapshot }
+import type { ShellKind } from '../../crates/engram-dashboard-protocol/bindings/ShellKind'
+import type { TerminalInfo } from '../../crates/engram-dashboard-protocol/bindings/TerminalInfo'
+
+export type { RuntimeRef, RuntimeSnapshot, ShellKind, TerminalInfo }
 
 export type AgentStatus =
   /** A chat launch waiting for its runtime adapter to be installed — the agent has no session yet, so there is no output to subscribe to (ADR-0475). */

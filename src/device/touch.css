@@ -9,7 +9,7 @@
     :root .ui-menu-row,
     :root .ui-settings-row,
     :root [data-row-key],
-    :root [data-monitoring-candidate] {
+    :root [data-slot-picker-row] {
       box-sizing: border-box;
       min-height: 48px;
     }

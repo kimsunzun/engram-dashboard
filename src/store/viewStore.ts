@@ -34,6 +34,9 @@ import type {
 } from '../api/layoutTypes'
 import { slotIds } from '../components/layout/dock/dockedTree'
 import { isRenderMode, type RenderMode } from '../components/slot/renderMode'
+import type { ShellKind, TerminalInfo } from '../api/types'
+import type { CloseScope as ShellCloseScope } from '../../src-tauri/bindings/CloseScope'
+import type { TerminalsLeaving } from '../../src-tauri/bindings/TerminalsLeaving'
 import { retryAsync } from '../util/retryInvoke'
 
 /** Main window label (mirror of the backend MAIN_WINDOW_LABEL). Window decision fallback · default target. */
@@ -152,6 +155,16 @@ interface ViewState {
   closeSlot: (viewId: string, slotId: string) => Promise<void>
   assignAgent: (viewId: string, slotId: string, agentId: string) => Promise<void>
   /**
+   * Opens a plain terminal in an empty slot: a new one of `shell` in the user's home, or one of the list again → its row, also when its shell did not start
+   * (`state` says why, and so does the slot). A refusal leaves the slot as it was.
+   */
+  // ADR-0603
+  openTerminal: (viewId: string, slotId: string, what: { shell: ShellKind } | { terminalId: string }) => Promise<TerminalInfo>
+  /** The ids of the plain terminals some slot of this device shows, in any window. */
+  shownTerminals: () => Promise<string[]>
+  /** What closing `scope` would do to plain terminals: which ones no slot would show any more, and which of those would end with something running in them. */
+  terminalsLeaving: (scope: ShellCloseScope) => Promise<TerminalsLeaving>
+  /**
    * Replaces a slot's content with any of the SlotContent union (ADR-0063): tree (agent_list), usage (usage) or clear (empty). Invokes backend set_slot_content; the update comes only through layout:updated (no optimistic update, ADR-0035).
    * §5: the LLM also calls it through `layout.setSlotContent`.
    */
@@ -254,6 +267,9 @@ export const useViewStore = create<ViewState>((set, get) => ({
     get().clearRenderMode(slotId)
     return invoke<void>('assign_agent', { viewId, slotId, agentId })
   },
+  openTerminal: (viewId, slotId, what) => invoke<TerminalInfo>('open_terminal', { viewId, slotId, ...what }),
+  shownTerminals: () => invoke<string[]>('shown_terminals'),
+  terminalsLeaving: scope => invoke<TerminalsLeaving>('terminals_leaving', { scope }),
   setSlotContent: (viewId, slotId, content) => {
     // The slot content changes entirely (agent→tree etc.), so its render override is cleaned up right away (same as assignAgent); the content replacement itself is reflected by the layout:updated emit (ADR-0035).
     get().clearRenderMode(slotId)

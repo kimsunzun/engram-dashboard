@@ -15,10 +15,11 @@ import { useHarnessStore } from './harnessStore'
 import { useInterruptStore } from './interruptStore'
 import { usePeerStore } from './peerStore'
 import { useRuntimeStore } from './runtimeStore'
+import { useTerminalStore } from './terminalStore'
 import { useUsageStore } from './usageStore'
 
 export function dropDaemonCopies(): void {
-  for (const store of [useHarnessStore, useInterruptStore, usePeerStore, useRuntimeStore, useUsageStore]) store.getState().daemonReplaced()
+  for (const store of [useHarnessStore, useInterruptStore, usePeerStore, useRuntimeStore, useTerminalStore, useUsageStore]) store.getState().daemonReplaced()
   clearCreateFailures()
   clearKeyFailures()
   clearDaemonSettingFailures()

@@ -12,8 +12,11 @@
 // ★One close is asked about at a time in this window★: from its first question to its end, another close of a person — and every in-page
 //   leave (`blockLeaves`) — does nothing. A close that asks nothing runs at once and holds nothing: with no dialog there would be no way
 //   out of a command that never answers, and quick closes of several tabs would be dropped.
+// ★Plain terminals are asked about first★ (`slot/terminalClose.ts`): "Close the terminal?" [Close] [Cancel], once for all of them, and only when something runs in one
+//   the close would end. First, because [Don't save] of a draft cannot be taken back when the person then keeps the terminal. Emptying such a slot or putting
+//   something else there ends the terminal too and asks the same ([`replaceAsking`]), but not about a draft.
 // The question is drawn by this window's `DraftQuestionHost`.
-// ADR-0338 decision 10 · ADR-0525 decision 4
+// ADR-0338 decision 10 · ADR-0525 decision 4 · ADR-0603 decision 3
 
 import { useSyncExternalStore } from 'react'
 
@@ -22,11 +25,13 @@ import { t } from '../../i18n'
 import { escapeControls } from '../../lib/launchText'
 import { pathKey, presetName } from '../../lib/libraryPath'
 import { blockLeaves } from '../../slots/settings/leaveCheck'
+import { busyTerminalsIn, holdsTerminal } from '../slot/terminalClose'
 import { viewsIn } from './draftViews'
 import type { PresetDraftBinding } from './presetDraftBinding'
 import { closeSaveText, draftRefusalText } from './presetWords'
 
 export interface DraftQuestion {
+  about: 'draft'
   /** Tells one draft's question from the next. */
   key: number
   /** The preset's shown name. */
@@ -44,7 +49,22 @@ export interface DraftQuestion {
   cancel: () => void
 }
 
-let open: DraftQuestion | null = null
+/** The question about plain terminals. */
+// ADR-0603
+export interface TerminalQuestion {
+  about: 'terminals'
+  key: number
+  /** How many of them have something running in them. */
+  count: number
+  /** Lets them end; resolves when the next question or the end of the close takes this one's place. Not called again before that. */
+  carryOut: () => Promise<void>
+  /** Gives the close up, also while the close command is out. */
+  cancel: () => void
+}
+
+export type CloseQuestion = DraftQuestion | TerminalQuestion
+
+let open: CloseQuestion | null = null
 let asked = 0
 /** Ends the close that runs: takes its question down and lets other closes and leaves run. `null` = none runs. */
 let endClose: (() => void) | null = null
@@ -52,7 +72,7 @@ let endClose: (() => void) | null = null
 let replaced: (() => void) | null = null
 const listeners = new Set<() => void>()
 
-function show(question: DraftQuestion | null): void {
+function show(question: CloseQuestion | null): void {
   const same = question?.key === open?.key
   open = question
   if (!same) {
@@ -60,6 +80,35 @@ function show(question: DraftQuestion | null): void {
     replaced = null
   }
   for (const listener of listeners) listener()
+}
+
+/** Until the question whose answer went through is replaced. */
+const untilReplaced = (): Promise<void> =>
+  new Promise<void>(resolve => {
+    replaced = resolve
+  })
+
+/** Asks once about `count` busy terminals: `true` = they may end, `false` = the person gave the close up. The question stays drawn as after [`askAbout`]. */
+// ADR-0603
+function askAboutTerminals(count: number): Promise<boolean> {
+  const key = ++asked
+  return new Promise(resolve => {
+    show({
+      about: 'terminals',
+      key,
+      count,
+      carryOut: async () => {
+        const gone = untilReplaced()
+        resolve(true)
+        await gone
+      },
+      cancel: () => {
+        if (open?.key !== key) return
+        resolve(false)
+        endClose?.()
+      },
+    })
+  })
 }
 
 /**
@@ -76,6 +125,7 @@ function askAbout(view: PresetDraftBinding): Promise<boolean> {
     }
     const ask = (failure: string | null, closing = false) =>
       show({
+        about: 'draft',
         key,
         name: presetName(view.path),
         failure,
@@ -90,9 +140,7 @@ function askAbout(view: PresetDraftBinding): Promise<boolean> {
             return
           }
           ask(null, true)
-          const gone = new Promise<void>(resolve => {
-            replaced = resolve
-          })
+          const gone = untilReplaced()
           end(true)
           await gone
         },
@@ -107,7 +155,7 @@ function askAbout(view: PresetDraftBinding): Promise<boolean> {
 }
 
 /** The question shown now, for the host. */
-export function useDraftQuestion(): DraftQuestion | null {
+export function useCloseQuestion(): CloseQuestion | null {
   return useSyncExternalStore(
     listener => {
       listeners.add(listener)
@@ -169,21 +217,42 @@ function startClose(): () => void {
   return end
 }
 
+/** Another close is being asked about, so this one does not run. */
+function held(): boolean {
+  if (endClose === null) return false
+  console.warn('[draftClose] closeAsking: a close is already being asked about — this one does not run')
+  return true
+}
+
+/** Runs `act` in the same turn when there is nothing to ask, else once every question let it. */
+function asking<T>(busyTerminals: number, drafts: PresetDraftBinding[], act: () => T | Promise<T>): T | Promise<T | undefined> {
+  if (busyTerminals === 0 && drafts.length === 0) return act()
+  const end = startClose()
+  return (busyTerminals === 0 ? Promise.resolve(true) : askAboutTerminals(busyTerminals))
+    .then(go => go && askEach(drafts))
+    .then(go => (go ? act() : undefined))
+    .finally(end)
+}
+
+/** ★The look at the terminals holds nothing★: it takes up to a second with no dialog up, and another close meanwhile runs by itself. */
+function afterLook<T>(scope: CloseScope, drafts: () => PresetDraftBinding[], act: () => T | Promise<T>): T | Promise<T | undefined> {
+  if (held()) return Promise.resolve(undefined)
+  if (!holdsTerminal(scope)) return asking(0, drafts(), act)
+  return busyTerminalsIn(scope).then(busy => (held() ? undefined : asking(busy, drafts(), act)))
+}
+
 /**
- * Runs a person's `close` of `scope` — in the same turn when it shows no dirty draft, else once every question about them let it — and
+ * Runs a person's `close` of `scope` — in the same turn when it shows no dirty draft and no plain terminal, else once every question about them let it — and
  * resolves what it resolved; `undefined` when it did not run: given up, or another close is being asked about.
  */
 export function closeAsking<T>(scope: CloseScope, close: () => T | Promise<T>): T | Promise<T | undefined> {
-  if (endClose !== null) {
-    console.warn('[draftClose] closeAsking: a close is already being asked about — this one does not run')
-    return Promise.resolve(undefined)
-  }
-  const drafts = dirtyDrafts(scope)
-  if (drafts.length === 0) return close()
-  const end = startClose()
-  return askEach(drafts)
-    .then(go => (go ? close() : undefined))
-    .finally(end)
+  return afterLook(scope, () => dirtyDrafts(scope), close)
+}
+
+/** As [`closeAsking`], for a person's `act` that empties the slot in `frame` or puts something else there: only its plain terminal is asked about. */
+// ADR-0603
+export function replaceAsking<T>(frame: Element | null, act: () => T | Promise<T>): T | Promise<T | undefined> {
+  return afterLook(frame, () => [], act)
 }
 
 /** Gives up the close being asked about, if any — the host's teardown: with no dialog drawn nothing could answer or end it. */

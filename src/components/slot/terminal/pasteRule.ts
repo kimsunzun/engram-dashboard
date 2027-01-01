@@ -8,7 +8,7 @@
 export interface PastePlace {
   /** The program has bracketed paste on (mode 2004). */
   bracketed: boolean
-  /** The agent's own program is PowerShell. */
+  /** The program the terminal was opened with is a PowerShell. */
   powerShell: boolean
   /** The page runs on a phone: its clipboard is not the PC's. */
   phone: boolean

@@ -5,7 +5,12 @@ import type { AgentClient } from './agentClient'
 import { type DaemonControl, DaemonDaemonControl } from './daemonControl'
 import { ProtocolClient } from './protocolClient'
 import { TauriTransport } from './tauriTransport'
+import { agentForWindow } from './windowAgent'
+import { useTerminalStore } from '../store/terminalStore'
 import { retryAsync } from '../util/retryInvoke'
+
+/** Whatever its letter case: the daemon reads an id in either. */
+const isTerminal = (id: string): boolean => useTerminalStore.getState().terminals.some(terminal => terminal.id === id.toLowerCase())
 
 let instance: AgentClient | null = null
 let transportInstance: TauriTransport | null = null
@@ -21,7 +26,7 @@ export function getAgentClient(): AgentClient {
     transportInstance = transport
     instance = new ProtocolClient(transport)
     daemonControlInstance = new DaemonDaemonControl(instance)
-    ;(window as unknown as { __ENGRAM_AGENT__?: AgentClient }).__ENGRAM_AGENT__ = instance
+    ;(window as unknown as { __ENGRAM_AGENT__?: AgentClient }).__ENGRAM_AGENT__ = agentForWindow(instance, isTerminal)
     // Expose daemon control (start/status) the same way — the LLM and cdp drive the same handle as boot.
     ;(window as unknown as { __ENGRAM_DAEMON__?: DaemonControl }).__ENGRAM_DAEMON__ =
       daemonControlInstance

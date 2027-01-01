@@ -68,6 +68,9 @@ class FakeTransport implements Transport {
   getCachedPeerAgents() {
     return Promise.resolve(null)
   }
+  getCachedTerminals() {
+    return Promise.resolve(null)
+  }
   /** The daemon's reply to the `n`-th command sent. */
   reply(n: number, outcome: Record<string, unknown>): void {
     const request_id = this.sent[n].Command.envelope.request_id

@@ -22,13 +22,14 @@ import {
   type OutputChunk,
   type RuntimeReading,
   type StopCondition,
+  type TerminalList,
   type UsageSnapshotPull,
 } from './agentClient'
 import type { InboundMessage, Transport } from './transport'
 import type { Band } from '../../src-tauri/bindings/Band'
 import type { PtyFacts } from '../../crates/engram-dashboard-protocol/bindings/PtyFacts'
 import type { PtySizeFrom } from '../../crates/engram-dashboard-protocol/bindings/PtySizeFrom'
-import type { AgentInfo, AgentProfile, RestoreReport } from './types'
+import type { AgentInfo, AgentProfile, RestoreReport, TerminalInfo } from './types'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 
 class MockTransport implements Transport {
@@ -103,6 +104,11 @@ class MockTransport implements Transport {
   }
   getCachedPeerAgents(): Promise<null> {
     return Promise.resolve(null)
+  }
+  /** The shell's copy of the terminal list. */
+  cachedTerminals: () => Promise<TerminalList | null> = () => Promise.resolve(null)
+  getCachedTerminals(): Promise<TerminalList | null> {
+    return this.cachedTerminals()
   }
   getUsageSnapshot(): Promise<UsageSnapshotPull> {
     return Promise.resolve(this.usagePull)
@@ -3175,5 +3181,152 @@ describe('runtimeStatus — the bus runtime.status answer in the push shape, wit
     const rid = t.lastSent<{ envelope: { request_id: string } }>('Command')!.envelope.request_id
     t.control({ CommandReply: { socketEpoch: 6, reply: { request_id: rid, outcome: { Ok: { harnesses: [] } } } } })
     await expect(q).resolves.toEqual({ harnesses: [] })
+  })
+})
+
+// ADR-0603
+describe('plain terminals', () => {
+  const TERMINAL = 'aaaaaaaa-0000-0000-0000-000000000001'
+  const row = (state: TerminalInfo['state'], id = TERMINAL): TerminalInfo => ({ id, shell: 'PowerShell', cwd: 'C:/home', cols: 80, rows: 24, opened_at: 0, state })
+  const running = (epoch: number) => row({ type: 'Running', epoch })
+  const listed = (t: MockTransport, rev: number, terminals: TerminalInfo[], socketEpoch = 1) => t.control({ TerminalListUpdated: { socketEpoch, rev, terminals } })
+  const replays = (t: MockTransport) => t.replayCalls.filter(call => call.agentId === TERMINAL).length
+  const phase = (c: ProtocolClient) => c.getViewOutputState(V1)?.phase
+  /** A view of the terminal that shows the replay of incarnation 7. */
+  async function shown() {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    listed(t, 1, [running(7)])
+    const onChunk = vi.fn()
+    const onReset = vi.fn()
+    await c.subscribeOutput(V1, TERMINAL, onChunk, undefined, onReset, undefined, undefined, 'terminal')
+    await Promise.resolve()
+    t.output(TERMINAL, 7, 0)
+    t.marker(TERMINAL, 7, 1n)
+    expect(phase(c)).toBe('live')
+    return { t, c, onChunk, onReset }
+  }
+
+  it("a terminal's view goes by the list of terminals: the agents' says nothing about it, nor the terminals' about an agent's view", async () => {
+    const { t, c } = await shown()
+    await c.subscribeOutput(V2, AGENT, () => {})
+    t.control({ AgentListUpdated: { agents: [{ id: AGENT, epoch: 3 }] } })
+    expect(phase(c)).toBe('live')
+    listed(t, 2, [running(7)])
+    expect(c.getViewOutputState(V2)?.phase).toBe('buffering')
+    t.control({ AgentListUpdated: { agents: [] } })
+    expect([phase(c), c.getViewOutputState(V2)?.phase]).toEqual(['live', 'detached'])
+  })
+
+  it('one that ended keeps its output; one that is gone, never ran or did not start has none to ask for', async () => {
+    const { t, c } = await shown()
+    listed(t, 2, [row({ type: 'Ended', epoch: 7, code: 1 })])
+    expect(phase(c)).toBe('live')
+    for (const [i, terminals] of [[], [row({ type: 'Stored' })], [row({ type: 'Failed', reason: 'no folder' })]].entries()) {
+      listed(t, 10 + 2 * i, terminals)
+      expect(phase(c), JSON.stringify(terminals)).toBe('detached')
+      const before = replays(t)
+      // A view that is mounted now asks for nothing either.
+      await c.subscribeOutput(V1, TERMINAL, () => {}, undefined, undefined, undefined, undefined, 'terminal')
+      expect([phase(c), replays(t)]).toEqual(['detached', before])
+      listed(t, 11 + 2 * i, [running(7)])
+      expect([phase(c), replays(t)]).toEqual(['buffering', before + 1])
+    }
+  })
+
+  it('started again it is another incarnation: the screen is cleared when its replay comes, not before', async () => {
+    const { t, c, onChunk, onReset } = await shown()
+    listed(t, 2, [running(8)])
+    await Promise.resolve()
+    expect([phase(c), onReset.mock.calls.length]).toEqual(['buffering', 0])
+    t.output(TERMINAL, 8, 0)
+    t.marker(TERMINAL, 8, 2n)
+    expect([phase(c), onReset.mock.calls.length, onChunk.mock.calls.length]).toEqual(['live', 1, 2])
+  })
+
+  it('before the first list, and after a lost connection, an id is not known to be absent', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    t.control({ AgentListUpdated: { agents: [] } })
+    await c.subscribeOutput(V1, TERMINAL, () => {}, undefined, undefined, undefined, undefined, 'terminal')
+    expect([phase(c), replays(t)]).toEqual(['buffering', 1])
+    listed(t, 1, [])
+    t.setState('reconnecting')
+    t.setState('connected')
+    await c.subscribeOutput(V2, TERMINAL, () => {}, undefined, undefined, undefined, undefined, 'terminal')
+    expect(c.getViewOutputState(V2)?.phase).toBe('buffering')
+  })
+
+  it('a list older than the newest of its connection is dropped; the next connection begins anew', () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const seen: number[] = []
+    const off = c.onTerminalListUpdated(terminals => seen.push(terminals.length))
+    listed(t, 5, [running(7)])
+    listed(t, 4, [])
+    listed(t, 9, [], 0)
+    // The same revision comes again with another size.
+    listed(t, 5, [running(7), running(7)])
+    expect(seen).toEqual([1, 2])
+    t.setState('down')
+    t.setState('connected')
+    listed(t, 1, [], 2)
+    off()
+    listed(t, 2, [running(7)], 2)
+    expect(seen).toEqual([1, 2, 0])
+  })
+
+  it("the shell's copy comes in as a push does, and loses to a newer one that came while it was read", async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    const seen: number[] = []
+    c.onTerminalListUpdated(terminals => seen.push(terminals.length))
+    t.cachedTerminals = async () => ({ socketEpoch: 1, rev: 3, terminals: [running(7)] })
+    await c.pullTerminals()
+    expect(seen).toEqual([1])
+    t.cachedTerminals = async () => {
+      listed(t, 6, [])
+      return { socketEpoch: 1, rev: 5, terminals: [running(7)] }
+    }
+    await c.pullTerminals()
+    expect(seen).toEqual([1, 0])
+  })
+
+  it("the shell's copy is not taken without a connection, nor when the daemon became another one while it was read; a failed read is logged", async () => {
+    const t = new MockTransport('down')
+    const c = new ProtocolClient(t)
+    const seen = vi.fn()
+    c.onTerminalListUpdated(seen)
+    t.cachedTerminals = async () => ({ socketEpoch: 1, rev: 3, terminals: [running(7)] })
+    await c.pullTerminals()
+    t.setState('connected')
+    t.cachedTerminals = async () => {
+      t.control({ DaemonReplaced: {} })
+      return { socketEpoch: 1, rev: 3, terminals: [running(7)] }
+    }
+    await c.pullTerminals()
+    expect(seen).not.toHaveBeenCalled()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    t.cachedTerminals = () => Promise.reject(new Error('no such command'))
+    await c.pullTerminals()
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks the daemon for the list, and starts one after the end it names, answered by its row', async () => {
+    const t = new MockTransport()
+    const c = new ProtocolClient(t)
+    await c.requestTerminals()
+    expect(t.sent).toEqual([{ ListTerminals: {} }])
+    const first = c.startTerminal(TERMINAL)
+    const again = c.startTerminal(TERMINAL, 7)
+    await Promise.resolve()
+    expect(t.sent.slice(1)).toEqual([
+      { StartTerminal: { id: TERMINAL, request_id: 'req-1' } },
+      { StartTerminal: { id: TERMINAL, after_epoch: 7, request_id: 'req-2' } },
+    ])
+    t.control({ TerminalOpened: { request_id: 'req-2', rev: 4, terminal: running(8) } })
+    t.control({ Error: { request_id: 'req-1', message: 'no such terminal' } })
+    expect(await again).toEqual(running(8))
+    await expect(first).rejects.toThrow('no such terminal')
   })
 })

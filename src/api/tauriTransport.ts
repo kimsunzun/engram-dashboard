@@ -21,10 +21,10 @@ import type { PeerAgents } from '../../crates/engram-dashboard-protocol/bindings
 import type { PeerState } from '../../crates/engram-dashboard-protocol/bindings/PeerState'
 import type { UsageLimitSnapshot } from '../../crates/engram-dashboard-protocol/bindings/UsageLimitSnapshot'
 import type { Band } from '../../src-tauri/bindings/Band'
-import { OutcomeUnknownError, type ConnectionState, type UsageSnapshotPull } from './agentClient'
+import { OutcomeUnknownError, type ConnectionState, type TerminalList, type UsageSnapshotPull } from './agentClient'
 import { splitOutputMessage } from './outputBatch'
 import type { InboundMessage, Transport } from './transport'
-import type { RuntimeSnapshot } from './types'
+import type { RuntimeSnapshot, TerminalInfo } from './types'
 import { decodeOutputFrame, decodeReplayMarker } from './wsFrame'
 
 /**
@@ -68,6 +68,14 @@ interface ShellRuntimeChanged {
   socket_epoch: number
   snapshot: RuntimeSnapshot
 }
+
+// ADR-0603: the newest terminal list, pushed and read. Canonical = `TerminalListView` (`src-tauri/src/terminals.rs`) — matched by hand like the ones above.
+interface ShellTerminalList {
+  socket_epoch: number
+  rev: number
+  terminals: TerminalInfo[]
+}
+const terminalList = ({ socket_epoch, rev, terminals }: ShellTerminalList): TerminalList => ({ socketEpoch: socket_epoch, rev, terminals })
 
 /** A reply the shell returns, with the socket marker of a `CommandReply` moved to `socketEpoch` (camelCase, as on the pushes); any other reply is passed on as is. */
 function withSocketMarker(reply: Record<string, unknown>): Record<string, unknown> {
@@ -353,6 +361,12 @@ export class TauriTransport implements Transport {
           })
         }),
       )
+      // ADR-0603: the daemon's plain terminals — the whole list, to every window.
+      registered.push(
+        await listen<ShellTerminalList>('terminal-list-updated', (e) => {
+          this.messageCb?.({ kind: 'control', event: { TerminalListUpdated: terminalList(e.payload) } })
+        }),
+      )
       // ADR-0554: bare — a phone was given another PC. The shell sends it after the old link's `down` and before anything of the new daemon.
       registered.push(
         await listen<unknown>('daemon-replaced', () => {
@@ -607,6 +621,13 @@ export class TauriTransport implements Transport {
   async getCachedPeerAgents(): Promise<PeerAgents | null> {
     if (this.unlisten.length === 0) return null
     return (await invoke<PeerAgents | null>('peer_agents_cached')) ?? null
+  }
+
+  // The same rule for `terminal-list-updated`.
+  async getCachedTerminals(): Promise<TerminalList | null> {
+    if (this.unlisten.length === 0) return null
+    const list = await invoke<ShellTerminalList | null>('terminal_list_cached')
+    return list ? terminalList(list) : null
   }
 
   // Generation guard (Fix-C ①): generation++ makes an in-flight doConnect stale. connectPromise=null lets the next ensureReady/start connect anew (closedByUser blocks it, but start resets it).

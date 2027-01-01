@@ -140,6 +140,7 @@ class ShellStandIn implements Transport {
   getUsageSnapshot = () => Promise.resolve({ socketEpoch: 0, snapshots: [] })
   getCachedPeerState = () => Promise.resolve(null)
   getCachedPeerAgents = () => Promise.resolve(null)
+  getCachedTerminals = () => Promise.resolve(null)
 
   replay(history: History): void {
     history.frames.forEach((text, seq) => this.cb!({ kind: 'output', tag: 0, agentId: AGENT, epoch: EPOCH, seq, bytes: encode(text) }))

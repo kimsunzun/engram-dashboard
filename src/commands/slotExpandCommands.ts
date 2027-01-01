@@ -34,7 +34,7 @@ register({
 })
 
 // Not on '*': only these slots can fill a tab.
-for (const target of ['empty', 'agent'] as const) {
+for (const target of ['empty', 'agent', 'terminal'] as const) {
   registerSlotMenu(target, [
     {
       commandId: ID,

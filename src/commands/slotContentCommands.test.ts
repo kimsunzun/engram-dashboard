@@ -13,6 +13,8 @@ vi.mock('../api/libraryScreenCommand', () => ({
   runLibraryScreenCommand: (...args: unknown[]) => screenMock.run(...args),
 }))
 
+import './slotCommands' // side-effect: the slot's own entries
+import './slotExpandCommands'
 import './slotContentCommands' // side-effect: register + registerSlotMenu
 import { getCommand, run } from './registry'
 import { buildSlotMenu } from './slotMenu'
@@ -69,6 +71,11 @@ describe('slot menu contributions — visibility hideOn (ADR-0067)', () => {
     expect(allIds('settings')).not.toContain('slot.assignRunningAgent')
   })
 
+  // ADR-0603: an agent there would end the program in it.
+  it('a plain terminal has the slot\'s own entries only: split, expand, pop out, empty, close', () => {
+    expect(allIds('terminal')).toEqual(['slot.split.topBottom', 'slot.split.leftRight', 'slot.toggleExpand', 'slot.popout', 'slot.empty', 'slot.close'])
+  })
+
   it('the library and agent preset slots drop it through hideOn', () => {
     expect(allIds('library')).not.toContain('slot.assignRunningAgent')
     expect(allIds('agent_presets')).not.toContain('slot.assignRunningAgent')
@@ -90,13 +97,14 @@ describe('slot.fill.referenceGraph (ADR-0428)', () => {
 })
 
 describe('spawn cleanup — "Create" removal regression (ADR-0067)', () => {
-  it('the empty "New content" submenu has only tree · usage · reference graph · Library (Create removed)', () => {
+  it('the empty "New content" submenu has only tree · usage · Terminal · reference graph · Library (Create removed)', () => {
     const container = buildSlotMenu('empty').find(i => i.id === 'container:slot.newContent')
     expect(container).toBeDefined()
     const childIds = container!.children!.map(c => c.id)
     expect(childIds).toEqual([
       'slot.fill.agentList',
       'slot.fill.usage',
+      'container:slot.newContent.terminal',
       'slot.fill.referenceGraph',
       'container:slot.newContent.library',
     ])

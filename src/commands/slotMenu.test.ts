@@ -22,6 +22,20 @@ function reg(id: string, title = id): void {
   register({ id, title: () => title, run: vi.fn() })
 }
 
+// ADR-0603
+it('`shown` is for the rows of a submenu: at the top level it is a dev error, and so it is on a container', () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  reg('top')
+  reg('row')
+  registerSlotMenu('empty', [
+    { commandId: 'top', group: 'content', order: 10, shown: () => true },
+    { id: 'box', title: () => 'box', group: 'content', order: 20, children: [{ commandId: 'row', group: 'content', order: 10, shown: () => false }] },
+    { id: 'wrong', title: () => 'wrong', group: 'content', order: 30, shown: () => true, children: [{ commandId: 'row', group: 'content', order: 10 }] },
+  ])
+  expect(buildSlotMenu('empty').map(i => i.id)).toEqual(['container:box'])
+  expect(error).toHaveBeenCalledTimes(2)
+})
+
 describe('buildSlotMenu — merge + deterministic sort', () => {
   it("merging '*' common + contentType-specific puts the content group before the slot-ops group", () => {
     reg('common.a')

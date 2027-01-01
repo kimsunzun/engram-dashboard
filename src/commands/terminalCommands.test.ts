@@ -60,7 +60,7 @@ afterEach(() => {
 })
 
 /** `app` = the app took it · `browser` = the app took it and the browser still pastes · `program` = it goes to xterm. */
-async function press(key: string, repeat = false): Promise<'app' | 'browser' | 'program'> {
+async function press(key: string, repeat = false, isComposing = false): Promise<'app' | 'browser' | 'program'> {
   const parts = key.split('+')
   const base = parts.pop()!
   const e = new KeyboardEvent('keydown', {
@@ -69,6 +69,7 @@ async function press(key: string, repeat = false): Promise<'app' | 'browser' | '
     ctrlKey: parts.includes('ctrl'),
     shiftKey: parts.includes('shift'),
     repeat,
+    isComposing,
     bubbles: true,
     cancelable: true,
   })
@@ -113,6 +114,19 @@ describe('copy', () => {
     expect(await press(key)).toBe('app')
     expect(writeText.mock.calls).toEqual([['text']])
     expect(terminal.clearSelection).not.toHaveBeenCalled()
+  })
+
+  // T-387 (1)
+  it('while a syllable is composed the keys copy as well; Ctrl+C without a selection still goes to the program', async () => {
+    expect(await press('ctrl+c', false, true)).toBe('program')
+    expect(writeText).not.toHaveBeenCalled()
+    selected = 'text'
+    expect(await press('ctrl+shift+c', false, true)).toBe('app')
+    expect(await press('ctrl+insert', false, true)).toBe('app')
+    expect(terminal.clearSelection).not.toHaveBeenCalled()
+    expect(await press('ctrl+c', false, true)).toBe('app')
+    expect(writeText.mock.calls).toEqual([['text'], ['text'], ['text']])
+    expect(await press('ctrl+c', false, true)).toBe('program')
   })
 
   it('a copy the clipboard refused keeps the selection and says so', async () => {
@@ -201,6 +215,8 @@ describe('who may do what', () => {
       )
     expect(refused?.code).toBe('CONFLICT')
     expect(refused?.message).toMatch(/GetSnapshot.*WriteStdin/)
+    // ADR-0603 decision 7
+    expect(refused?.message).toMatch(/plain terminal .* neither reads nor types/)
     expect(writeText).not.toHaveBeenCalled()
     expect(terminal.pasteByShell).not.toHaveBeenCalled()
   })

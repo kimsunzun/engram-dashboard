@@ -36,6 +36,7 @@ const h = vi.hoisted(() => {
     usageSnapshotReply: { socket_epoch: 0, snapshots: [] } as unknown,
     peerCacheReply: null as unknown,
     peerAgentsCacheReply: null as unknown,
+    terminalListReply: null as unknown,
   }
   class FakeChannel {
     onmessage: ((m: ArrayBuffer | number[]) => void) | null = null
@@ -108,6 +109,7 @@ const invokeMock = vi.fn(async (cmd: string, args?: Record<string, unknown>) => 
   if (cmd === 'get_usage_snapshot') return h.state.usageSnapshotReply
   if (cmd === 'peer_state_cached') return h.state.peerCacheReply
   if (cmd === 'peer_agents_cached') return h.state.peerAgentsCacheReply
+  if (cmd === 'terminal_list_cached') return h.state.terminalListReply
   if (cmd === 'request_replay') {
     // ADR-0046: the src-tauri single-flight assigns and returns gen (u64). The mock imitates it with a monotonic counter.
     h.state.requestReplayCalls += 1
@@ -220,6 +222,7 @@ beforeEach(() => {
   h.state.usageSnapshotReply = { socket_epoch: 0, snapshots: [] }
   h.state.peerCacheReply = null
   h.state.peerAgentsCacheReply = null
+  h.state.terminalListReply = null
   invokeMock.mockClear()
 })
 afterEach(() => {
@@ -1263,5 +1266,32 @@ describe('TauriTransport the agent rows of other PCs', () => {
     await t.init()
     emit('peer-agents-updated', { pcs: [] })
     expect(seen).toEqual([{ PeerAgentsUpdated: { agents: { pcs: [] } } }])
+  })
+})
+
+// ADR-0603: the daemon's plain terminals — pushed, and read after the listener is registered.
+describe('TauriTransport the plain terminals', () => {
+  const ofShell = { socket_epoch: 4, rev: 9, terminals: [{ id: 't1' }] }
+  const ofPage = { socketEpoch: 4, rev: 9, terminals: [{ id: 't1' }] }
+
+  it('terminal-list-updated → a TerminalListUpdated control event with the connection marker', async () => {
+    const t = new TauriTransport()
+    const seen: unknown[] = []
+    t.onMessage(m => {
+      if (m.kind === 'control') seen.push(m.event)
+    })
+    await t.init()
+    emit('terminal-list-updated', ofShell)
+    expect(seen).toEqual([{ TerminalListUpdated: ofPage }])
+  })
+
+  it('reads nothing before the listeners are registered, then the shell copy; none there = null', async () => {
+    h.state.terminalListReply = ofShell
+    const t = new TauriTransport()
+    await expect(t.getCachedTerminals()).resolves.toBeNull()
+    await t.init()
+    await expect(t.getCachedTerminals()).resolves.toEqual(ofPage)
+    h.state.terminalListReply = null
+    await expect(t.getCachedTerminals()).resolves.toBeNull()
   })
 })

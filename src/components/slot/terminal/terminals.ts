@@ -1,4 +1,4 @@
-// The terminals drawn in this window, found from an element inside them: `Terminal` lives in its slot (`TerminalSlot.tsx`), and the keymap's commands know
+// The terminals drawn in this window, found from an element inside them: `Terminal` lives in its slot (`TerminalView.tsx`), and the keymap's commands know
 //   only the element that has the focus.
 
 export interface TerminalClipboard {

@@ -34,8 +34,8 @@ describe('slot.toggleExpand', () => {
     expect(invoke).not.toHaveBeenCalled()
   })
 
-  it('stands in the slot menu of an agent and of an empty slot only, and not on a phone', () => {
-    expect(SLOT_CONTENT_TYPES.filter(type => row(type) !== undefined).sort()).toEqual(['agent', 'empty'])
+  it('stands in the slot menu of an agent, of a plain terminal and of an empty slot only, and not on a phone', () => {
+    expect(SLOT_CONTENT_TYPES.filter(type => row(type) !== undefined).sort()).toEqual(['agent', 'empty', 'terminal'])
     device.phone = true
     expect(row('agent')).toBeUndefined()
   })

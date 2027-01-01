@@ -14,7 +14,7 @@
 // - ★The same when a slot came to fill the tab, or no longer does★ (ADR-0574): what had the focus may be hidden now, and the slot that fills the tab is the
 //   focused one. After it the focus is still in that slot, so nothing is moved.
 // - ★The same when the title row went with full screen★ (ADR-0580): a button or a name field there had the focus.
-// - ★A person's choice of the agent a slot shows moves it too★ (`slotFocusRequestStore.ts`): into that slot once it shows that agent, by the rule for a
+// - ★A person's choice of the agent or plain terminal a slot shows moves it too★ (`slotFocusRequestStore.ts`): into that slot once it shows that one, by the rule for a
 //   focused slot, which it is by then. It is over when that cannot come any more (something else was put there, the agent ended, the slot closed or is
 //   hidden behind one that fills the tab) and when the person went elsewhere meanwhile, by a press, by the focus or by F6, or another tab is shown.
 // ADR-0577
@@ -28,7 +28,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { useEffect, useReducer, useRef, useSyncExternalStore, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 
-import type { LayoutNode, ViewSnapshot } from '../../api/layoutTypes'
+import type { LayoutNode, SlotContent, ViewSnapshot } from '../../api/layoutTypes'
 import { POPUP_SELECTOR, SLOT_FRAME_SELECTOR } from '../../keymap/areas'
 import { topmostOpenPopup } from '../../keymap/openPopups'
 import { useAgentStore } from '../../store/agentStore'
@@ -68,7 +68,7 @@ function enterSlot(frame: Element): boolean {
 /** Where F6 goes, until the window draws what the shell answered to it; `entered` = that slot got the focus and has been drawn since. */
 let arriving: { slotId: string; entered: boolean } | null = null
 
-/** The slot the focus is still on its way to: the one a person chose an agent for, or F6's while another one fills the tab until the shell's answer is drawn. */
+/** The slot the focus is still on its way to: the one a person chose an agent or a terminal for, or F6's while another one fills the tab until the shell's answer is drawn. */
 export function slotOnItsWay(): string | null {
   const { request } = useSlotFocusRequest.getState()
   if (request !== null) return request.slotId
@@ -130,21 +130,22 @@ function focusSlotContent(canvas: Element, view: CachedView, slotId: string | nu
     return 'done'
   }
   // An agent slot draws its terminal or chat only once the agent is known (`LayoutLeaf.tsx`).
-  return agentIn(view.layout, slotId!) === null ? 'done' : 'later'
+  return contentOf(view.layout, slotId!)?.type === 'agent' ? 'later' : 'done'
 }
 
-/** The agent slot `slotId` holds; `null` = none. */
-function agentIn(node: LayoutNode, slotId: string): string | null {
-  if (node.type === 'split') return agentIn(node.a, slotId) ?? agentIn(node.b, slotId)
-  return node.id === slotId && node.content.type === 'agent' ? node.content.agent_id : null
+function contentOf(node: LayoutNode, slotId: string): SlotContent | null {
+  if (node.type === 'split') return contentOf(node.a, slotId) ?? contentOf(node.b, slotId)
+  return node.id === slotId ? node.content : null
 }
 
-/** Slot `request.slotId` of `view` holds the agent, and no other slot fills the tab over it. */
-function shows(view: CachedView, { slotId, agentId }: SlotFocusRequest): boolean {
-  return agentIn(view.layout, slotId) === agentId && (!view.expanded || view.focusedSlotId === slotId)
+/** Slot `request.slotId` of `view` holds what was chosen, and no other slot fills the tab over it. */
+function shows(view: CachedView, { slotId, agentId, terminalId }: SlotFocusRequest): boolean {
+  const content = contentOf(view.layout, slotId)
+  const chosen = content?.type === 'agent' ? content.agent_id === agentId : content?.type === 'terminal' && content.terminal_id === terminalId
+  return chosen && (!view.expanded || view.focusedSlotId === slotId)
 }
 
-/** Whether slot `request.slotId` of the shown `view` can still come to show the agent. Before the write that puts it there a hidden slot can: that write shows all slots (ADR-0574). */
+/** Whether slot `request.slotId` of the shown `view` can still come to show what was chosen. Before the write that puts it there a hidden slot can: that write shows all slots (ADR-0574). */
 function canCome(request: SlotFocusRequest, shown: string | null, view: CachedView | null, generation: number): boolean {
   if (request.viewId !== shown || view === null || !slotIds(view.layout).includes(request.slotId)) return false
   return generation === request.generation || shows(view, request)
@@ -165,7 +166,8 @@ export default function ShownTabFocus({ shown, bar }: { shown: string | null; ba
   const [, lookAgain] = useReducer((n: number) => n + 1, 0)
   const request = useSlotFocusRequest(s => s.request)
   const generation = useViewStore(s => (request === null ? 0 : (s.slotGenerations[request.slotId] ?? 0)))
-  const agentGone = useAgentStore(s => request !== null && s.agentsLoaded && s.agents.every(({ id }) => id !== request.agentId))
+  // A terminal that is gone is seen by its slot: the shell empties it.
+  const agentGone = useAgentStore(s => request?.agentId !== undefined && s.agentsLoaded && s.agents.every(({ id }) => id !== request.agentId))
   /** The focus was lost and is not given yet. */
   const wanted = useRef(false)
   /**
@@ -279,7 +281,8 @@ export default function ShownTabFocus({ shown, bar }: { shown: string | null; ba
     const canvas = shown === null ? null : tabCanvas(shown)
     if (shown === null || canvas === null) return settled()
     if (!dialogOrPopupOpen()) {
-      const free = focusLost() || document.activeElement === pressed.current
+      const holder = document.activeElement
+      const free = focusLost() || holder === pressed.current || (request?.from != null && holder === request.from)
       if (request === null) {
         const had = lastFocused.get(shown)
         if (!free || (had !== undefined && canvas.contains(had) && giveBack(had))) return settled()
