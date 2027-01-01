@@ -437,6 +437,19 @@ describe('LeavePrompt — closed during the wait', () => {
     expect(raised()).toEqual([en.ui.commandFailed, en.ui.commandNoAnswer])
   })
 
+  it('in the moment before the question is drawn: nothing was shown, so the popup says it', async () => {
+    const { asked, fail } = await waitingFor()
+    await fail(0, refusal())
+    // React draws at the end of `act`: the question is decided by then, and not on the screen.
+    await act(async () => {
+      void fail(1, refusal())
+      for (let i = 0; i < 50; i++) await Promise.resolve()
+      askedLeave()!.settle(false)
+    })
+    expect([asked.result(), prompt()]).toEqual([false, null])
+    expect(raised()).toEqual([en.ui.commandFailed])
+  })
+
   it('what was said at its control is not said again', async () => {
     const { fail } = await waitingFor({ saidBy: 'here' })
     await fail(0, refusal())

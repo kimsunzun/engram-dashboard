@@ -68,6 +68,8 @@ vi.mock('../../api/clientFactory', () => ({
       throw new Error(`unexpected ${name}`)
     },
     onLibraryChanged: () => () => {},
+    connectionState: 'connected',
+    onConnectionStateChange: () => () => {},
   },
 }))
 

@@ -71,16 +71,20 @@ describe('what is sent', () => {
     expect(sends).toHaveLength(2)
   })
 
-  it('typed text goes on commit, once: Enter followed by the blur sends nothing more — during the send, after it and after a refusal', async () => {
+  it('typed text goes on commit, once: again during the send it sends nothing more, and after a refusal only with `again`', async () => {
     const { sender, sends, answers } = control()
     sender.type('url', ' https://a ')
     expect(sends).toEqual([])
     sender.commit()
     sender.commit()
     expect(sends).toEqual([{ url: 'https://a' }])
+    sender.commit(true)
+    expect(sends).toHaveLength(1)
     await answers[0].fail(refused())
     sender.commit()
     expect(sends).toHaveLength(1)
+    sender.commit(true)
+    expect(sends).toEqual([{ url: 'https://a' }, { url: 'https://a' }])
   })
 
   it('typed text that is what the daemon has is not sent, and the daemon\'s value shows again', () => {

@@ -35,19 +35,24 @@ function agentListTrigger(client: TriggerClient): Trigger {
   }
 }
 
+/** The shell's link to the daemon came back — not its state at the time of the call. */
+export function connectedTrigger(client: Pick<AgentClient, 'connectionState' | 'onConnectionStateChange'>): Trigger {
+  return fire => {
+    let prev = client.connectionState
+    return client.onConnectionStateChange(state => {
+      if (state === 'connected' && prev !== 'connected') fire()
+      prev = state
+    })
+  }
+}
+
 /** The causes one window hears once, whatever it shows: the library, agent list or profile list changed; the link came back. */
 export function changeTriggers(client: TriggerClient): Trigger[] {
   return [
     fire => client.onLibraryChanged(fire),
     agentListTrigger(client),
     fire => client.onProfileListUpdated(() => fire()),
-    fire => {
-      let prev = client.connectionState
-      return client.onConnectionStateChange(state => {
-        if (state === 'connected' && prev !== 'connected') fire()
-        prev = state
-      })
-    },
+    connectedTrigger(client),
   ]
 }
 

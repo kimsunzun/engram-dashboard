@@ -5,11 +5,11 @@
 //   click sets the value and closes. None and Default are buttons with their own tab stops (Shift+Tab from the search field). How it closes
 //   otherwise and where the focus goes then is every popup's (`usePopup`).
 // The value is the daemon's: read with `agent.newAgentPreset` (and again on `library-changed` — a relink, rename or delete can
-//   re-point or reset it) and written with `agent.setNewAgentPreset`, the same commands the LLM calls, by the send rules of every settings
+//   re-point or reset it — and when the connection is back) and written with `agent.setNewAgentPreset`, the same commands the LLM calls, by the send rules of every settings
 //   control (ADR-0548, `useSettingSend`): while a write is out the button stays usable — a newer choice goes next — with a spinner beside it
 //   after a second (settings-ui-conventions rule 6). A write that did not land puts the button back to the daemon's value: a refusal
 //   about the preset chosen is said in the row, every other one and no answer by the shared popup (ADR-0607). After no answer the value is read again first:
-//   when it is the one asked for, nothing is said.
+//   when it is the one asked for, nothing is said. Why a read failed is only logged.
 // It carries its own `LibraryQueryProvider`: the Settings slot is not a library screen.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
@@ -22,7 +22,8 @@ import { useLanguage } from '../../i18n/react'
 import { escapeControls } from '../../lib/launchText'
 import { lastPart, samePath } from '../../lib/libraryPath'
 import { isNoAnswer } from '../../lib/refusalCode'
-import { LibraryQueryProvider } from '../../slots/library/libraryQueries'
+import { invalidateLibrary, LibraryQueryProvider } from '../../slots/library/libraryQueries'
+import { connectedTrigger } from '../../slots/libraryTriggers'
 import { useSettingSend } from '../../slots/settings/useSettingSend'
 import { tagged, type Refusal } from '../ui/daemonWait'
 import { SelectButton } from '../ui/Field'
@@ -61,12 +62,13 @@ function isAboutThePreset(refusal: Refusal | undefined): refusal is Refusal {
   return ABOUT_THE_PRESET.has(refusal?.args?.code)
 }
 
-/** The line of a write that was refused. `failureText` reads a rejection, so the refusal is made one again. */
+/** The line of a write that was refused. `failureText` reads a rejection, so the refusal is made one again; it has no words for the last two reasons. */
 function failureLine({ code, detail, args }: Refusal): string {
+  if (args?.code === 'wrong-kind' || args?.code === 'item-path-invalid') return t('presetEditorC.pickerNotAPreset')
   return t('presetEditorC.pickerSetFailed', { why: failureText(code === undefined ? detail : new BusCommandError({ code, message: detail, args })) })
 }
 
-type Value = { status: 'loading' } | { status: 'ready'; preset: string | null } | { status: 'failed'; why: string }
+type Value = { status: 'loading' } | { status: 'ready'; preset: string | null } | { status: 'failed' }
 
 export default function NewAgentPresetPicker() {
   return (
@@ -108,8 +110,8 @@ function Picker() {
         return take(n, { status: 'ready', preset: chosen(await agentClient.busCommand('agent.newAgentPreset', {})) })
       } catch (e) {
         // A malformed answer lands here too, as a read that did not go through.
-        if (keep) console.warn(`[NewAgentPresetPicker] agent.newAgentPreset after a write failed: ${escapeControls(String(e))}`)
-        else take(n, { status: 'failed', why: failureText(e) })
+        console.warn(`[NewAgentPresetPicker] agent.newAgentPreset${keep ? ' after a write' : ''} failed: ${escapeControls(String(e))}`)
+        if (!keep) take(n, { status: 'failed' })
         return null
       }
     },
@@ -143,10 +145,12 @@ function Picker() {
 
   useEffect(() => {
     void read(false)
-    return agentClient.onLibraryChanged(() => {
+    const again = () => {
       if (writing.current) waiting.current = true
       else void read(false)
-    })
+    }
+    const releases = [agentClient.onLibraryChanged(again), connectedTrigger(agentClient)(again)]
+    return () => releases.forEach(release => release())
   }, [read])
 
   const choose = (preset: string | null) => {
@@ -165,7 +169,7 @@ function Picker() {
         error={
           isAboutThePreset(problem?.refusal)
             ? failureLine(problem.refusal)
-            : value.status === 'failed' && t('presetEditorC.pickerReadFailed', { why: value.why })
+            : value.status === 'failed' && t('presetEditorC.pickerReadFailed')
         }
         control={ids => (
           <>
@@ -204,6 +208,8 @@ function Popup({
   onChoose: (preset: string | null) => void
   onClose: () => void
 }) {
+  // A search that failed without the daemon.
+  useEffect(() => connectedTrigger(agentClient)(() => void invalidateLibrary()), [])
   const pinned = (preset: string | null) => (
     <SoftDisabledButton
       aria-pressed={preset === null ? current === null : isDefault(current)}

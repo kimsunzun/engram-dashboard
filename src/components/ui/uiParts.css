@@ -27,6 +27,9 @@
     border-radius: var(--radius-card);
     box-shadow: var(--menu-shadow);
     color: var(--text);
+    /* As on a settings page. */
+    word-break: keep-all;
+    overflow-wrap: break-word;
   }
   /* A popup takes the focus itself after a press on its text or padding. */
   .ui-popup-frame[data-engram-overlay] {
@@ -489,8 +492,9 @@
   .ui-dialog-body :is(.ui-field, .ui-checkbox) {
     color: var(--text);
   }
-  /* The facts a question is about, apart from its sentences. */
+  /* The facts a question is about, apart from its sentences. Paths and IDs: `anywhere`, so that a grid or flex row in it can be narrower than one. */
   .ui-dialog-block {
+    overflow-wrap: anywhere;
     padding: 10px 14px;
     border: 1px solid transparent;
     border-radius: var(--radius-card);

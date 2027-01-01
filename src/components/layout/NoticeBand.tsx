@@ -44,8 +44,8 @@ export default function NoticeBand({ severity, role, action, dismissLabel, onDis
       role={role}
       className={`flex shrink-0 items-start gap-3 border-b px-3 py-1.5 text-[13px] leading-5 text-foreground first:border-t ${band}`}
     >
-      {/* `wrap-anywhere` = a requirement of the covering layer (the `NoticeOverlay` doc) — a text can carry a long path. */}
-      <div className="flex min-w-0 items-start gap-2 wrap-anywhere">
+      {/* `wrap-anywhere` = a requirement of the covering layer (the `NoticeOverlay` doc) — a text can carry a long path. `break-keep` = Korean breaks at spaces. */}
+      <div className="flex min-w-0 items-start gap-2 break-keep wrap-anywhere">
         <Icon aria-hidden size={14} className={`my-[5px] shrink-0 ${icon}`} />
         <div className="min-w-0 py-0.5">{children}</div>
       </div>

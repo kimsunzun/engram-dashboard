@@ -1,15 +1,16 @@
 // What only the stylesheet of the shared parts can hold. Vitest stubs CSS imports and jsdom resolves neither layers nor `var()`, so the files are
 //   read from disk and a small cascade (layer, specificity, order, inheritance, `var()`) is worked out on the rendered parts.
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import { cloneElement, type ReactElement } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { Button, IconButton, TextLink } from './Button'
 import { Chip } from './Chip'
+import { Dialog } from './Dialog'
 import { Checkbox, SearchField, SelectButton, TextField } from './Field'
 import { PressHoldContext } from './pressHold'
 import { PopupFrame } from './PopupSurface'
-import { SettingsGroup, SettingsRow, SettingsTabs } from './SettingsParts'
+import { SettingsGroup, SettingsPage, SettingsRow, SettingsTabs } from './SettingsParts'
 import { Switch } from './Switch'
 
 // The project has no node types.
@@ -161,6 +162,32 @@ describe('uiParts.css', () => {
   it('an unavailable control has the arrow pointer (R16)', () => {
     expect(parts).not.toContain('not-allowed')
     expect(value(draw('dark', <Button disabled>Off</Button>).el, 'cursor')).toBe('default')
+  })
+})
+
+// Korean has a space to break at; without `keep-all` a line ends inside a word.
+describe('where a line breaks', () => {
+  it('between words in a popup and a dialog as on a settings page; a path in the facts of a dialog anywhere', () => {
+    const { container } = render(
+      <>
+        <SettingsPage>{null}</SettingsPage>
+        <PopupFrame />
+        <div className="ui-dialog-block" />
+      </>,
+    )
+    const breaks = [...container.children].map(el => [value(el, 'word-break'), value(el, 'overflow-wrap')])
+    expect(breaks).toEqual([
+      ['keep-all', 'break-word'],
+      ['keep-all', 'break-word'],
+      [undefined, 'anywhere'],
+    ])
+    render(
+      <Dialog testId="d" title="title" onBack="must-answer" actions={null}>
+        body
+      </Dialog>,
+    )
+    const { wordBreak, overflowWrap } = screen.getByRole('dialog').style
+    expect([wordBreak, overflowWrap]).toEqual(['keep-all', 'break-word'])
   })
 })
 

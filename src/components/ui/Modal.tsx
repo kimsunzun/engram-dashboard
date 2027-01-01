@@ -231,7 +231,9 @@ export function Modal({
           background: 'var(--surface-elevated)',
           boxShadow: 'var(--dialog-shadow)',
           color: 'var(--text)',
-          overflowWrap: 'anywhere',
+          // Korean breaks at spaces, as on a settings page (`uiParts.css`).
+          wordBreak: 'keep-all',
+          overflowWrap: 'break-word',
         }}
       >
         <ModalBoxesContext value={boxes}>

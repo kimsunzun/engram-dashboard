@@ -3,6 +3,7 @@
 import type { ReactNode } from 'react'
 
 import { TextField } from '../../../components/ui/Field'
+import { hasContent } from '../../../components/ui/hasContent'
 import type { SettingsRowField } from '../../../components/ui/SettingsParts'
 import { Spinner } from '../../../components/ui/Spinner'
 import { Switch } from '../../../components/ui/Switch'
@@ -51,7 +52,11 @@ export function valueProblem<F extends SettingFields>(control: SettingSend<F>, f
   return refusedValue(problem, field) ?? problemWords(problem)
 }
 
-/** A typed setting: Enter or leaving it sends it (ADR-0548). What is wrong with it is said by its caller ([`valueProblem`]). */
+/**
+ * A typed setting: Enter or leaving it sends what it shows, as long as the daemon does not have it (ADR-0548) — also a value that a send before lost.
+ * ★A value whose fault is said under the field goes again by Enter only★: leaving it there would be refused the same way. What is wrong with it is said by its
+ * caller ([`valueProblem`]).
+ */
 export function SentField<F extends SettingFields>({
   control,
   field,
@@ -70,16 +75,17 @@ export function SentField<F extends SettingFields>({
   'aria-labelledby'?: string
   'aria-describedby'?: string
 }) {
+  const faulty = rest.invalid === true || hasContent(rest.error)
   return (
     <TextField
       {...rest}
       spellCheck={false}
       value={String(control.shown(field) ?? '')}
       onChange={e => control.type(field, e.target.value)}
-      onBlur={() => control.commit()}
+      onBlur={() => control.commit(!faulty)}
       onKeyDown={e => {
         // An Enter that confirms IME composition (isComposing, keyCode 229 in WebView2) is not a commit — as `RichSlot`'s input.
-        if (e.key === 'Enter' && !(e.nativeEvent.isComposing || e.keyCode === 229)) control.commit()
+        if (e.key === 'Enter' && !(e.nativeEvent.isComposing || e.keyCode === 229)) control.commit(true)
       }}
     />
   )

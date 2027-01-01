@@ -227,7 +227,7 @@ beforeEach(() => {
   dialogs.requests.length = 0
   keys.paused.length = 0
   forgetNotices()
-  usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false, unreached: false })
+  usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false, down: false, unreached: false })
 })
 afterEach(() => {
   cleanup()
@@ -982,6 +982,57 @@ describe('the Connection methods (ADR-0548: no [Save] — each method is one con
       expect(registrationOf('s1')!.hasPendingEdits()).toBe(false)
       expect(value(testId)).toBe(text)
     })
+
+    it.each([
+      ['pc-relay-value', 'https://b.relay'],
+      ['pc-port-value', '47200'],
+      ['pc-lookup-value', 'https://b.lookup'],
+      ['pc-name', 'study'],
+    ])('%s: Enter and leaving the field both send it again, and the popup says each failure, until the daemon has it', async (testId, text) => {
+      const s = fresh()
+      await mount(s)
+      const reply = holdCommand(s, 'peer.setNetwork')
+      type(testId, text)
+      enterIn(testId)
+      await reply({ error: error() })
+      const first = sent('peer.setNetwork')[0]
+      for (const press of [() => enterIn(testId), () => fireEvent.blur(screen.getByTestId(testId)), () => enterIn(testId)]) {
+        act(() => forgetNotices())
+        press()
+        await reply({ error: error() })
+        expect(raised()).toEqual([why])
+      }
+      expect(sent('peer.setNetwork')).toEqual([first, first, first, first])
+      enterIn(testId)
+      await reply({ ok: {} })
+      expect(sent('peer.setNetwork')).toHaveLength(5)
+      enterIn(testId)
+      fireEvent.blur(screen.getByTestId(testId))
+      await settled()
+      expect(sent('peer.setNetwork')).toHaveLength(5)
+    })
+  })
+
+  it.each([
+    ['pc-relay-value', 'nope', 'relay'],
+    ['pc-port-value', '99999', 'port'],
+    ['pc-lookup-value', 'nope', 'address_lookup'],
+    ['pc-name', 'bad-name', 'lan_name'],
+  ])('a value refused for what it is, said under %s: Enter sends it again, leaving the field does not', async (testId, text, field) => {
+    const s = fresh()
+    await mount(s)
+    const reply = holdCommand(s, 'peer.setNetwork')
+    type(testId, text)
+    enterIn(testId)
+    await reply({ error: badValue(field) })
+    expect(screen.getByTestId(`${testId}-error`)).toBeTruthy()
+    fireEvent.blur(screen.getByTestId(testId))
+    expect(sent('peer.setNetwork')).toHaveLength(1)
+    enterIn(testId)
+    expect(sent('peer.setNetwork')).toHaveLength(2)
+    await reply({ error: badValue(field) })
+    expect(screen.getByTestId(`${testId}-error`)).toBeTruthy()
+    expect(raised()).toEqual([])
   })
 
   it('a saved URL shows in its row; cleared and left it saves default', async () => {
@@ -1223,21 +1274,6 @@ describe('this PC — the Name applies at once (ADR-0548)', () => {
     await reply({ ok: {} })
     expect(sent('peer.setNetwork')[1]).toEqual(['peer.setNetwork', { lan_name: 'studio' }])
     expect(nameField().value).toBe('studio')
-  })
-
-  it.each([
-    ['a refusal', () => new BusCommandError({ code: 'INVALID_ARGUMENT', message: 'lan_name: too long' })],
-    ['no answer', () => noAnswer('peer.setNetwork')],
-  ] as const)('Enter then a blur after %s sends nothing more', async (_name, error) => {
-    const s = named('desk-home')
-    await mount(s)
-    fireEvent.focus(nameField())
-    type('pc-name', 'study')
-    const reply = holdCommand(s, 'peer.setNetwork')
-    enter()
-    await reply({ error: error() })
-    fireEvent.blur(nameField())
-    expect(sent('peer.setNetwork')).toHaveLength(1)
   })
 
   it.each([

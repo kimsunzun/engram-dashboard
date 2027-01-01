@@ -63,7 +63,7 @@ export const daemon = {
     daemon.listed = state()
     daemon.answers = {}
     forgetNotices()
-    usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false, drops: 0, unreached: false })
+    usePeerStore.setState({ state: null, broadcasts: 0, readFailed: false, drops: 0, down: false, unreached: false })
     peerCommand.mockImplementation(async (name: string, args: Record<string, unknown>) => {
       if (name === 'peer.list') return daemon.listed
       const answer = daemon.answers[name]

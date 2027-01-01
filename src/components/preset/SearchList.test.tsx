@@ -8,6 +8,7 @@ vi.mock('../../api/clientFactory', () => ({
   agentClient: { busCommand: (name: string, args: unknown) => daemon.busCommand(name, args) },
 }))
 
+import { BusCommandError } from '../../api/agentClient'
 import type { LibraryListOk } from '../../api/busTypes'
 import { clearLibraryQueriesForTest, LibraryQueryProvider } from '../../slots/library/libraryQueries'
 import { PopupSurface } from '../ui/PopupSurface'
@@ -204,10 +205,12 @@ describe('SearchList — one search over the library', () => {
     await mount()
     await type('zzz')
     expect(screen.getByRole('status').textContent).toBe('No results for "zzz"')
-    daemon.busCommand.mockImplementation(async () => {
-      throw new Error('link down')
-    })
+    daemon.busCommand.mockRejectedValue(new BusCommandError({ code: 'CONFLICT', message: 'x', args: { code: 'library-unavailable' } }))
     await type('yyy')
-    expect(screen.getByRole('status').textContent).toBe('The search did not go through: link down')
+    expect(screen.getByRole('status').textContent).toBe('The search did not go through: its library folder cannot be read')
+    // The shell's English.
+    daemon.busCommand.mockRejectedValue(new Error('link down'))
+    await type('xxx')
+    expect(screen.getByRole('status').textContent).toBe('The search did not go through.')
   })
 })

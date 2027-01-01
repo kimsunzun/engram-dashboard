@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 const daemon = vi.hoisted(() => ({
   busCommand: vi.fn(async (_name: string, _args: unknown): Promise<unknown> => ({})),
   libraryChanged: new Set<() => void>(),
+  connection: { state: 'connected', heard: new Set<(state: string) => void>() },
 }))
 vi.mock('../../api/clientFactory', () => ({
   agentClient: {
@@ -11,6 +12,14 @@ vi.mock('../../api/clientFactory', () => ({
     onLibraryChanged: (cb: () => void) => {
       daemon.libraryChanged.add(cb)
       return () => daemon.libraryChanged.delete(cb)
+    },
+    get connectionState() {
+      return daemon.connection.state
+    },
+    onConnectionStateChange: (cb: (state: string) => void) => {
+      daemon.connection.heard.add(cb)
+      cb(daemon.connection.state)
+      return () => daemon.connection.heard.delete(cb)
     },
   },
 }))
@@ -57,6 +66,12 @@ async function advance(ms = 0) {
   })
 }
 
+async function connection(state: string) {
+  daemon.connection.state = state
+  act(() => daemon.connection.heard.forEach(cb => cb(state)))
+  await advance()
+}
+
 const slotMenu = vi.fn()
 
 async function mount() {
@@ -87,6 +102,8 @@ beforeEach(() => {
   setAnswer = args => ({ preset: args.preset, set: true })
   rows = []
   daemon.libraryChanged.clear()
+  daemon.connection.state = 'connected'
+  daemon.connection.heard.clear()
   slotMenu.mockClear()
   daemon.busCommand.mockReset()
   daemon.busCommand.mockImplementation(async (name, args) => {
@@ -243,8 +260,8 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
   // ADR-0607 decision 6
   it.each([
     ['that it is not there', 'NOT_FOUND', 'not-found', 'the preset is no longer there'],
-    ['that it is no preset', 'INVALID_ARGUMENT', 'wrong-kind', 'wrong-kind'],
-    ['that its path is none', 'INVALID_ARGUMENT', 'item-path-invalid', 'item-path-invalid'],
+    ['that it is no preset', 'INVALID_ARGUMENT', 'wrong-kind', en.presetEditorC.pickerNotAPreset],
+    ['that its path is none', 'INVALID_ARGUMENT', 'item-path-invalid', en.presetEditorC.pickerNotAPreset],
     ['that its folder cannot be read', 'CONFLICT', 'library-unavailable', 'its library folder cannot be read'],
   ])('a refusal about the preset chosen stays in the row: %s', async (_name, code, reason, why) => {
     setAnswer = () => {
@@ -479,10 +496,50 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     expect(button().textContent).toContain('moved')
   })
 
-  it('a failed read says why', async () => {
-    value = new Error('link down')
+  it.each([
+    ['no connection', new Error('no live daemon (daemon.json names pid 4)')],
+    ['a refusal', new BusCommandError({ code: 'INTERNAL', message: 'the daemon says no' })],
+  ])('a failed read says so without the words of daemon or shell, which are logged: %s', async (_name, why) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    value = why
     await mount()
-    expect(screen.getByRole('alert').textContent).toBe('The setting could not be read: link down')
+    expect(screen.getByRole('alert').textContent).toBe('The setting could not be read.')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(why.message))
+    warn.mockRestore()
+  })
+
+  it('opened while the daemon is gone, it reads the value again once the connection is back, and only then', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    daemon.connection.state = 'down'
+    value = new Error('no live daemon')
+    await mount()
+    expect(screen.getByRole('alert')).toBeTruthy()
+    value = { preset: 'team/starter.yaml', set: true }
+    await connection('reconnecting')
+    expect(calls('agent.newAgentPreset')).toHaveLength(1)
+    await connection('connected')
+    expect(calls('agent.newAgentPreset')).toHaveLength(2)
+    expect(button().textContent).toContain('starter')
+    expect(screen.queryByRole('alert')).toBeNull()
+    cleanup()
+    expect(daemon.connection.heard.size).toBe(0)
+    vi.restoreAllMocks()
+  })
+
+  it('a search that failed without the daemon says so without the shell\'s words, and goes again once the connection is back', async () => {
+    await mount()
+    const answer = daemon.busCommand.getMockImplementation()!
+    daemon.busCommand.mockRejectedValue(new Error('no live daemon'))
+    await connection('down')
+    await openAndSearch('star')
+    const line = () => within(screen.getByRole('dialog')).queryByRole('status')?.textContent
+    expect(line()).toBe('The search did not go through.')
+    daemon.busCommand.mockImplementation(answer)
+    rows = [preset('team/starter.yaml')]
+    await connection('connected')
+    await advance()
+    expect(line()).toBeUndefined()
+    expect(option('starter.yaml')).toBeTruthy()
   })
 
   it('None and Default (built-in) are buttons with tab stops; Enter on one chooses it and the focus goes back to the button', async () => {

@@ -1,4 +1,5 @@
-// ADR-0548: how a settings control sends its value — no [Save]: a switch goes when pressed, a field on Enter or when left. One sender per control;
+// ADR-0548: how a settings control sends its value — no [Save]: a switch goes when pressed, a field on Enter or when left — also one sent before that did
+//   not land. One sender per control;
 //   a control may hold several fields that go together (a connection method and its address). `useSettingSend` binds one to a component.
 // ★One send in flight★: a newer value waits and goes when the answer comes; what it replaced before being sent is dropped.
 // ★What a control shows★ = its own value while that is typed, on its way or not accepted, else the last one the daemon confirmed, else the
@@ -86,7 +87,10 @@ export class SettingSender<F extends SettingFields> {
     this.changed()
   }
 
-  /** Enter, or the field is left: sends what was typed since the last commit — with `again`, a refused or unanswered value too. */
+  /**
+   * Sends what was typed since the last commit — with `again`, a refused or unanswered value too: what a person's Enter or leaving of the field means
+   * (`SentField`). Without it for a leave of the panel, which asks about such a value instead.
+   */
   commit(again = false): void {
     this.admit(this.take(again ? ['typed', 'refused'] : ['typed']))
   }

@@ -311,11 +311,32 @@ describe('a daemon that is not reached', () => {
     expect(value('pc-name')).toBe('study')
     expect(screen.queryByTestId('pc-name-error')).toBeNull()
     expect(raised()).toEqual([en.ui.commandFailed])
+    daemon.install(client.peerCommand)
     connection(true)
     push(page())
     await act(async () => {})
     expect(sent('peer.setNetwork')).toHaveLength(1)
     expect(value('pc-name')).toBe('study')
+    fireEvent.keyDown(screen.getByTestId('pc-name'), { key: 'Enter' })
+    await act(async () => {})
+    expect(sent('peer.setNetwork')).toEqual([{ lan_name: 'study' }, { lan_name: 'study' }])
+    expect(raised()).toEqual([])
+  })
+
+  // Only this read makes the ID of a PC that has none (ADR-0389 d3).
+  it('a page opened then reads the list once the daemon is back, and not before', async () => {
+    usePeerStore.setState({ state: null })
+    await gone()
+    render(<PcConnectionTab />)
+    await act(async () => {})
+    expect(screen.getByTestId('settings-pc-connection').textContent).toBe(en.peers.readFailed)
+    expect(sent('peer.list')).toHaveLength(1)
+    daemon.install(client.peerCommand)
+    daemon.listed = page()
+    connection(true)
+    await act(async () => {})
+    expect(sent('peer.list')).toHaveLength(2)
+    expect(value('pc-name')).toBe('desk')
   })
 
   it('a refused [Ignore] is said in the popup too', async () => {

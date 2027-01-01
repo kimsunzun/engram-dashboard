@@ -77,7 +77,7 @@ describe('NoticeBand', () => {
         text
       </NoticeBand>,
     )
-    expect(classes(screen.getByRole('status').firstElementChild)).toEqual(expect.arrayContaining(['min-w-0', 'wrap-anywhere']))
+    expect(classes(screen.getByRole('status').firstElementChild)).toEqual(expect.arrayContaining(['min-w-0', 'break-keep', 'wrap-anywhere']))
     expect(screen.getAllByRole('button').map(b => classes(b).includes('shrink-0'))).toEqual([true, true])
   })
 

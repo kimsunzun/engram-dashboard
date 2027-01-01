@@ -14,6 +14,7 @@ import { Check } from 'lucide-react'
 import type { LibraryKind, LibraryListOk } from '../../api/busTypes'
 import { useRowHeight } from '../../device/pointer'
 import { t } from '../../i18n'
+import { reasonCode } from '../../lib/refusalCode'
 import { kindIcon } from '../../slots/library/kindIcon'
 import { useLibraryList } from '../../slots/library/libraryQueries'
 import { DIMMED } from '../ui/dimmed'
@@ -89,7 +90,8 @@ export default function SearchList({ kinds, label, initialQuery = '', blockedBy,
 
   let line: string | null = null
   if (term === '') line = t('presetEditorC.typeToSearch')
-  else if (list.error) line = t('presetEditorC.searchFailed', { why: failureText(list.error) })
+  // Without a code it is the shell's English: the connection band says what is wrong.
+  else if (list.error) line = reasonCode(list.error) === null ? t('presetEditorC.searchNotDone') : t('presetEditorC.searchFailed', { why: failureText(list.error) })
   else if (!searched) line = t('presetEditorC.searching')
   else if (rows.length === 0) line = t('presetEditorC.noResults', { query: term })
 

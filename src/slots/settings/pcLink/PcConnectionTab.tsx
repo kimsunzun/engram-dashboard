@@ -8,7 +8,7 @@
 // ★It only shows the daemon's peer state and calls `peer.*` and `phone.*`★ through the `humanOnly` commands of `commands/peerCommands.ts` run by
 //   `runAsHuman` — every behaviour is the daemon's (that the switch turns Local network on, too); an agent does the same through the daemon's
 //   own `peer.*`, where its trust changes become requests.
-// ★The state is `usePeerStore`'s★: this tab reads `peer.list` on mount and every `peers.*` action reads it again; the pushed state
+// ★The state is `usePeerStore`'s★: this tab reads `peer.list` on mount and when the daemon is back, and every `peers.*` action reads it again; the pushed state
 //   arrives only while the shell subscribes (`daemon_client::peer_watch`).
 // ADR-0586: ★a state that blocks the whole page is said once★ (`pageBlock.ts`), in the line at the top of This PC with the button that ends it. While that
 //   line shows, everything the daemon refuses is off with its values readable (`PageBlockContext` tells the sections and the dialogs), a setting shows the
@@ -367,6 +367,13 @@ export default function PcConnectionTab() {
   useEffect(() => {
     void usePeerStore.getState().read()
   }, [])
+  // And again once the daemon is back: no push stands in for it, as only this read makes the ID.
+  const down = usePeerStore(s => s.down)
+  const wasDown = useRef(down)
+  useEffect(() => {
+    if (wasDown.current && !down) void usePeerStore.getState().read()
+    wasDown.current = down
+  }, [down])
 
   const page = useRef<HTMLDivElement>(null)
   // The line went with the focus on its button (ui-rules R44). After the commit: a new ID brings its [Copy] with it.

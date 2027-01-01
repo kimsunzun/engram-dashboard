@@ -483,6 +483,28 @@ describe('the methods', () => {
     vi.restoreAllMocks()
   })
 
+  it('an address the shell could not save stays, and goes again by Enter and by leaving the field', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await mount()
+    const field = el('phone-relay-value')
+    type(field, 'https://r.example')
+    for (const press of [() => fireEvent.blur(field), () => fireEvent.keyDown(field, { key: 'Enter' }), () => fireEvent.blur(field)]) {
+      forgetNotices()
+      refuse('disk full')
+      press()
+      await act(async () => {})
+      expect(raised()).toEqual([en.ui.commandFailed])
+      expect((field as HTMLInputElement).value).toBe('https://r.example')
+    }
+    expect(calls('phone_link_set_methods')).toHaveLength(3)
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await act(async () => {})
+    fireEvent.blur(field)
+    await act(async () => {})
+    expect(calls('phone_link_set_methods')).toHaveLength(4)
+    vi.restoreAllMocks()
+  })
+
   // ADR-0607: the popup is for a person's press.
   it('one an LLM runs is refused to it alone: no popup', async () => {
     await mount()

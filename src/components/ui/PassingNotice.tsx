@@ -239,7 +239,7 @@ function PlacedNotice({
     >
       <div className="flex items-start gap-2">
         <Icon aria-hidden size={16} className="my-0.5 shrink-0" style={{ color }} />
-        <div className="min-w-0 flex-1 wrap-anywhere">{children}</div>
+        <div className="min-w-0 flex-1">{children}</div>
         <IconButton small label={t('ui.close')} onClick={close} className="-my-0.5">
           <X aria-hidden />
         </IconButton>

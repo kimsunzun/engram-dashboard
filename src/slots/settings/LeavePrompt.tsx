@@ -12,7 +12,7 @@
 // ★A registration that goes or is replaced closes the prompt as Cancel★, so the action never runs on slot ids resolved before the change. While
 //   a failure shows it stays, with [Leave] off: its text may be the only place the outcome shows.
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 import { Button } from '../../components/ui/Button'
 import { FAILURE_WORDS } from '../../components/ui/daemonWait'
@@ -84,7 +84,6 @@ function Prompt({ leave, label }: { leave: AskedLeave; label: string }) {
         leave.settle(true)
         return
       }
-      leave.told()
       setPhase({ kind: 'ask', failures: failures.map(run => run.outcome) })
       showTabOf(label, at)
     })
@@ -92,6 +91,11 @@ function Prompt({ leave, label }: { leave: AskedLeave; label: string }) {
       current = false
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps -- the wait runs once, for the runs the leave read
+
+  // Not as the phase is set: a leave that ends before the question is drawn has shown nothing.
+  useLayoutEffect(() => {
+    if (phase.kind === 'ask') leave.told()
+  }, [phase, leave])
 
   const cancel = () => leave.settle(false)
   const waiting = phase.kind === 'waiting'
