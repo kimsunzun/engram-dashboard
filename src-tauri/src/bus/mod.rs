@@ -106,8 +106,8 @@ pub(crate) use window_verbs::show_all_reply;
 // Generation 48: the zoom is a percentage and no level: `window.setZoom` takes `percent`, the answers of both have `percent` · `default_percent`
 //   and the `window.list` row `zoom_percent` (ADR-0596).
 // Generation 49: `terminal.open` joins; the slot kind `Terminal` joins `SlotContentKind` and the row `SlotKind`, and the row gains `terminal`; the summaries
-//   of `slot.close` · `slot.assignAgent` · `layout.setSlotContent` · `tab.close` · `window.close` · `restore.answer` say that they close a terminal, and
-//   `slot.expand` takes one (ADR-0603).
+//   of `slot.close` · `slot.assignAgent` · `layout.setSlotContent` · `tab.close` · `window.close` · `restore.answer` · `slot.openUnique` ·
+//   `libraryView.open` · `agentPresets.open` say that they close a terminal, and `slot.expand` takes one (ADR-0603).
 // ADR-0291
 // ADR-0227
 // ADR-0225
@@ -1238,6 +1238,7 @@ declare_commands! {
     /// Shows the area that already shows that content, in any window — its tab made visible, the focus on it, its window brought forward (never
     /// stealing the foreground from another app); only if none does, puts the content into the area picked (one of slot_id (+ view_id) | slot_of |
     /// at (+ window) — the words of layout.setSlotContent) or, with none, into the first empty area of main's visible tab.
+    /// A plain terminal that leaves its last area this way is closed, unasked: its program ends.
     /// Same content = same kind, and for Library the same number, for Agent · AgentPresets the same agent (agent = name or id). number only with
     /// content=Library, agent only with Agent · AgentPresets, settings_tab only with Settings. content=Empty is refused.
     /// Answer = reused (true = an existing area, nothing written) · window · window_id · view_id · slot_id · pending (its window was before its first
@@ -1301,7 +1302,8 @@ declare_commands! {
 
     // ADR-0428
     /// Opens library number (1–4) — if an area shows it, that area is shown (as slot.openUnique); else it goes into the area picked (slot_id (+ view_id) |
-    /// slot_of | at (+ window)) or the first empty area of main's visible tab, with that number's last view state.
+    /// slot_of | at (+ window)) or the first empty area of main's visible tab, with that number's last view state. A plain terminal in the picked area
+    /// that no other area shows is closed, unasked: its program ends.
     /// Answer = reused · window · window_id · view_id · slot_id · pending · state (that number's view state) · layout. Errors as slot.openUnique.
     #[effect(Write)]
     #[since(32)]
@@ -1469,7 +1471,8 @@ declare_commands! {
 
     // ADR-0428
     /// Opens one more preset area for agent (name or id) — one more even if one is open — in the area picked (slot_id (+ view_id) | slot_of | at
-    /// (+ window)) or the first empty area of main's visible tab, and shows it. To show one already open, slot.focusLast kind=AgentPresets agent=….
+    /// (+ window)) or the first empty area of main's visible tab, and shows it. A plain terminal in the picked area that no other area shows is closed,
+    /// unasked: its program ends. To show one already open, slot.focusLast kind=AgentPresets agent=….
     /// Answer = window · window_id · view_id · slot_id · pending · layout. Errors: NOT_FOUND / CONFLICT for an unknown or ambiguous agent name ·
     /// CONFLICT if no empty area is left (give an area) or no UI is open (nothing changed — window.showAll opens it) · INTERNAL if shown but its window
     /// could not be brought forward.

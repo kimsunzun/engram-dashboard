@@ -283,6 +283,8 @@ impl Shell {
                         opens: opens_terminals,
                     });
                 app.manage(terminals.clone());
+                self.restore_coordinator
+                    .attach_terminals(client.terminals().clone());
                 tauri::async_runtime::spawn({
                     let (layout, host) = (self.layout.clone(), terminals.clone());
                     let subs = crate::commands::layout::OwnedSubs {
@@ -395,6 +397,7 @@ macro_rules! invoke_handler {
             crate::commands::open_terminal,
             crate::commands::terminals_leaving,
             crate::commands::terminal_list_cached,
+            crate::commands::shown_terminals,
             crate::commands::get_view,
             crate::commands::list_tabs,
             crate::commands::list_windows,

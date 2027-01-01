@@ -39,24 +39,16 @@ pub(crate) struct DaemonTerminals {
 }
 
 impl DaemonTerminals {
-    async fn ask_to_open(
+    /// Sends `ask`, an `OpenTerminal` or a `ShowTerminal`; `refused` = what the daemon's refusal of it means.
+    async fn ask(
         &self,
-        id: TerminalId,
-        shell: ShellKind,
-        cwd: Option<String>,
+        ask: AgentCommand,
+        refused: fn(String) -> NotOpened,
     ) -> Result<TerminalInfo, NotOpened> {
         let sent = AtomicBool::new(false);
         let answer = self
             .client
-            .send_command_marked(
-                AgentCommand::OpenTerminal {
-                    id,
-                    shell,
-                    cwd,
-                    request_id: RequestId::new(),
-                },
-                || sent.store(true, Ordering::Relaxed),
-            )
+            .send_command_marked(ask, || sent.store(true, Ordering::Relaxed))
             .await;
         match answer {
             Ok((AgentEvent::TerminalOpened { rev, terminal, .. }, link)) => {
@@ -67,7 +59,7 @@ impl DaemonTerminals {
                 "unexpected answer (expected TerminalOpened): {other:?}"
             ))),
             // ADR-0279: the daemon's refusal goes through as it is.
-            Err(CommandFailure::Daemon { message, .. }) => Err(NotOpened::Refused(message)),
+            Err(CommandFailure::Daemon { message, .. }) => Err(refused(message)),
             Err(CommandFailure::Local(text)) if sent.load(Ordering::Relaxed) => {
                 Err(NotOpened::NoAnswer(text))
             }
@@ -91,25 +83,38 @@ impl TerminalHost for DaemonTerminals {
             if !self.opens {
                 return Err(NotOpened::Refused(OPENED_ON_THE_PC.to_string()));
             }
-            self.ask_to_open(id, shell, cwd).await
+            let request_id = RequestId::new();
+            let open = AgentCommand::OpenTerminal {
+                id,
+                shell,
+                cwd,
+                request_id,
+            };
+            self.ask(open, NotOpened::Refused).await
         })
     }
 
-    // `OpenTerminal` of a known id opens nothing and says that the app shows it. A phone says nothing: its subscription does.
+    // A phone says nothing (the daemon refuses it the word): its subscription does.
     fn show(
         &self,
-        listed: TerminalInfo,
+        id: TerminalId,
     ) -> Pin<Box<dyn Future<Output = Result<TerminalInfo, NotOpened>> + Send + '_>> {
         Box::pin(async move {
             if !self.opens {
-                return Ok(listed);
+                let listed = self.terminals().row(id);
+                return listed.ok_or_else(|| NotOpened::Gone("not in the PC's list".to_string()));
             }
-            self.ask_to_open(listed.id, listed.shell, None).await
+            let request_id = RequestId::new();
+            self.ask(
+                AgentCommand::ShowTerminal { id, request_id },
+                NotOpened::Gone,
+            )
+            .await
         })
     }
 
-    fn linked(&self) -> bool {
-        self.client.opened_generation().is_some()
+    fn link(&self) -> Option<u64> {
+        self.client.opened_generation()
     }
 
     fn close(
@@ -235,6 +240,13 @@ pub fn terminal_list_cached(client: State<'_, Arc<DaemonClient>>) -> Option<Term
     client.terminals().current()
 }
 
+/// The terminals some slot of this device shows, in any of its windows: a page knows only the tabs of its own window. "Open terminals…" offers the
+/// others of the list.
+#[tauri::command]
+pub fn shown_terminals(state: State<'_, LayoutState>) -> Result<Vec<Uuid>, String> {
+    apply::shown_terminals(&state)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,13 +305,152 @@ mod tests {
             opened_at: 0,
             state: engram_dashboard_protocol::TerminalState::Stored,
         };
-        assert_eq!(phone.show(row.clone()).await, Ok(row.clone()));
+        assert!(matches!(phone.show(row.id).await, Err(NotOpened::Gone(_))));
+        let listed = std::slice::from_ref(&row);
+        client.terminals().listed(1, 1, listed).expect("the first");
+        assert_eq!(phone.show(row.id).await, Ok(row.clone()));
 
         // The PC has to tell the daemon, and a command that never went out opened nothing.
         let pc = DaemonTerminals {
             client,
             opens: true,
         };
-        assert!(matches!(pc.show(row).await, Err(NotOpened::Refused(_))));
+        assert!(matches!(pc.show(row.id).await, Err(NotOpened::Refused(_))));
+    }
+
+    /// Takes every word and records it; the list and the marks are the client's own, as the layout writes wake them.
+    struct Recording {
+        client: Arc<DaemonClient>,
+        told: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl TerminalHost for Recording {
+        fn terminals(&self) -> &Terminals {
+            self.client.terminals()
+        }
+
+        fn open(
+            &self,
+            _id: TerminalId,
+            _shell: ShellKind,
+            _cwd: Option<String>,
+        ) -> Pin<Box<dyn Future<Output = Result<TerminalInfo, NotOpened>> + Send + '_>> {
+            unreachable!("nothing is opened here")
+        }
+
+        fn show(
+            &self,
+            id: TerminalId,
+        ) -> Pin<Box<dyn Future<Output = Result<TerminalInfo, NotOpened>> + Send + '_>> {
+            self.told.lock().unwrap().push(format!("show {id}"));
+            let row = self.terminals().row(id);
+            Box::pin(async move { row.ok_or_else(|| NotOpened::Gone("no row".into())) })
+        }
+
+        fn link(&self) -> Option<u64> {
+            Some(1)
+        }
+
+        fn close(
+            &self,
+            id: TerminalId,
+        ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+            self.told.lock().unwrap().push(format!("close {id}"));
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct NoEvents;
+
+    impl crate::layout::LayoutEvents for NoEvents {
+        fn layout_updated(&self, _: &crate::layout::ViewSnapshot) {}
+        fn window_tabs_updated(&self, _: &crate::layout::WindowTabsPayload) {}
+    }
+
+    /// One loop, never started again, with nothing but the wake-ups of a layout write, a list and an open that ended: each is acted on when it comes.
+    #[tokio::test(start_paused = true)]
+    async fn one_running_loop_acts_on_a_write_a_list_and_the_end_of_an_open() {
+        use crate::layout::SlotContent;
+
+        let client = Arc::new(DaemonClient::unconnected(tokio::runtime::Handle::current()));
+        let (layout, router) = (LayoutState::new(), OutputRouter::new());
+        let subs = RouterSubs {
+            router: &router,
+            client: &client,
+        };
+        let host = Recording {
+            client: client.clone(),
+            told: std::sync::Mutex::default(),
+        };
+        let (view, slot) = {
+            let mgr = layout.0.lock().unwrap();
+            let view = mgr.windows[crate::layout::MAIN_WINDOW_LABEL].active;
+            (
+                view,
+                crate::layout::tree::first_slot_id(&mgr.views[&view].layout),
+            )
+        };
+        let shell = ShellKind::Cmd;
+        let row = |id| TerminalInfo {
+            id,
+            shell,
+            cwd: "C:/".into(),
+            cols: 80,
+            rows: 24,
+            opened_at: 0,
+            state: engram_dashboard_protocol::TerminalState::Stored,
+        };
+        // A write of the apply service: the model, then the resync, in one lock.
+        let put = |content: SlotContent| {
+            let mut mgr = layout.0.lock().unwrap();
+            mgr.set_slot_content(view, slot, content).unwrap();
+            crate::layout::SubscriptionSync::resync(&subs, &mut mgr);
+        };
+        let terminal = |id| SlotContent::Terminal {
+            terminal_id: id,
+            shell,
+        };
+        // Far longer than the loop needs, and nothing here runs on a timer.
+        let rest = || tokio::time::sleep(Duration::from_secs(60));
+        let told = || std::mem::take(&mut *host.told.lock().unwrap());
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let terminals = client.terminals();
+
+        let (_opened, changes) = tokio::sync::watch::channel(());
+        let following = apply::follow_terminals(&layout, &subs, &NoEvents, &host, changes);
+        let steps = async {
+            rest().await;
+            terminals.listed(1, 1, &[row(a), row(b)]);
+            put(terminal(a));
+            rest().await;
+            assert_eq!(told(), [format!("show {a}")], "a write");
+            put(SlotContent::Empty);
+            rest().await;
+            assert_eq!(told(), [format!("close {a}")], "a write");
+
+            put(terminal(b));
+            rest().await;
+            assert_eq!(told(), [format!("show {b}")]);
+            terminals.listed(1, 2, &[]);
+            rest().await;
+            let content = layout.0.lock().unwrap().slot_content(view, slot);
+            assert_eq!(content, Ok(SlotContent::Empty), "a list");
+
+            terminals.listed(1, 3, &[row(a)]);
+            put(terminal(a));
+            rest().await;
+            told();
+            let opening = terminals.opening(a).unwrap();
+            put(SlotContent::Empty);
+            rest().await;
+            assert!(told().is_empty(), "an open is under way");
+            drop(opening);
+            rest().await;
+            assert_eq!(told(), [format!("close {a}")], "its end");
+        };
+        tokio::select! {
+            () = following => panic!("the loop ended"),
+            () = steps => {}
+        }
     }
 }

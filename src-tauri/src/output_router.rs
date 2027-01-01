@@ -148,7 +148,7 @@ impl OutputRouter {
     }
 }
 
-// Window cleanup core (Tauri-free — G1 headless required, TRD §8 stage 1): drops all tab Views of window `label` (views + view_owner + windows entry), runs `rebuild` once and returns that delta. The caller fires the returned `to_unsubscribe` (agents remaining in no window) to the daemon inside the lock (F1). It also notes the plain terminals the window took with it as closed (ADR-0603).
+// Window cleanup core (Tauri-free — G1 headless required, TRD §8 stage 1): drops all tab Views of window `label` (views + view_owner + windows entry), runs `rebuild` once and returns that delta. The caller fires the returned `to_unsubscribe` (agents remaining in no window) to the daemon inside the lock (F1). It also notes the plain terminals the window took with it as closed — on a close request; those of a window that is simply gone run on (`ViewManager::drop_window_gone`, ADR-0603).
 // Knows nothing of Tauri · DaemonClient · registry — only `ViewManager` (model) + `OutputRouter` (routing). `pc::windows::popout::drop_window_in_model` (close request · `Destroyed` cleanup) calls it inside the ViewManager lock and handles firing the delta · releasing the closing window's number in the same lock; detaching the registry (the Tauri part) is `cleanup_popup_window`'s job.
 // - `label == MAIN_WINDOW_LABEL`: not a cleanup target (invariant 4) — no-op, empty delta (defensive; the caller blocks it too).
 // - `label` not in `windows` (the normal path: close_tab · window close (`apply::close_window`) or a popout close request deleted the model first): skip close, `rebuild` once (the table is recomputed by contract); Destroyed is an OS event after that.

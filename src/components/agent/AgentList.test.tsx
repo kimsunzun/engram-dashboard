@@ -50,16 +50,23 @@ const refreshProfilesMock = vi.hoisted(() => vi.fn(async () => undefined))
 vi.mock('../../store/eventBus', () => ({ refreshProfiles: refreshProfilesMock }))
 // The shell invokes the row menu and the block-window request reach: `library_screen_command` (agentPresets.open) and `show_launch_blocked`.
 const invokeMock = vi.hoisted(() => vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => null))
-vi.mock('@tauri-apps/api/core', () => ({ invoke: (cmd: string, args?: unknown) => invokeMock(cmd, args) }))
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: (cmd: string, args?: unknown) => {
+    if (cmd !== 'assign_agent') return invokeMock(cmd, args)
+    const { viewId, slotId, agentId, keepTerminal } = args as Record<string, unknown>
+    // ADR-0603: the tree picks the slot by itself, so every one of its assigns says so.
+    expect(keepTerminal).toBe(true)
+    return assignAgentMock(viewId, slotId, agentId)
+  },
+}))
 // CP3 — the graph entry every screen calls; its own steps are measured in referenceGraphCommands.test.ts.
 const showInReferenceGraphMock = vi.hoisted(() => vi.fn(async (_target: unknown) => undefined))
 vi.mock('../../commands/referenceGraphCommands', async importOriginal => ({
   ...(await importOriginal<typeof import('../../commands/referenceGraphCommands')>()),
   showInReferenceGraph: (target: unknown) => showInReferenceGraphMock(target),
 }))
-// viewStore only references assignAgent (the open path) — accessed via getState, so the real store is shallowly stubbed.
-//   assignAgent is kept in one hoisted place so getState and selectors return the same instance (for call verification).
-const assignAgentMock = vi.hoisted(() => vi.fn(async () => undefined))
+// The shell's `assign_agent` (the open path).
+const assignAgentMock = vi.hoisted(() => vi.fn(async (_viewId: unknown, _slotId: unknown, _agentId: unknown): Promise<void> => undefined))
 // selectView returns CachedView({layout, focusedSlotId, foreignSlots}) — openInFocusedSlot picks the target slot with
 //   selectOpenTarget(layout, focusedSlotId, foreignSlots). By default the focused slot ('slot-1') is an
 //   empty content slot so the default path (assign to the focused slot) holds. The control-slot / no-empty-slot edge cases are verified by the safety-net
@@ -80,8 +87,8 @@ const tabActions = vi.hoisted(() => ({
 const currentViewIdMock = vi.hoisted(() => vi.fn(() => 'main-view' as string | null))
 vi.mock('../../store/viewStore', () => ({
   useViewStore: Object.assign(
-    (sel: (s: unknown) => unknown) => sel({ assignAgent: assignAgentMock }),
-    { getState: () => ({ assignAgent: assignAgentMock, layouts: {}, windows: {}, ...tabActions }) },
+    (sel: (s: unknown) => unknown) => sel({}),
+    { getState: () => ({ clearRenderMode: () => {}, layouts: {}, windows: {}, ...tabActions }) },
   ),
   currentViewId: () => currentViewIdMock(),
   readWindowLabelFromHash: () => 'main',
@@ -1091,7 +1098,7 @@ describe('sync in-flight guard (useRef, FIX#1)', () => {
   })
 
   it('open spam → assignAgent only once (busyRef sync block)', () => {
-    assignAgentMock.mockImplementationOnce(() => new Promise<undefined>(() => {})) // never resolves
+    assignAgentMock.mockImplementationOnce(() => new Promise<void>(() => {})) // never resolves
     useAgentStore.setState({ agents: [agent('a1', 'C:/w')] })
     render(<AgentList />)
     fireEvent.contextMenu(document.querySelector('[data-agent-row="a1"]') as HTMLElement)

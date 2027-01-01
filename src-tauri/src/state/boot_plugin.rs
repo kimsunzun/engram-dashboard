@@ -489,6 +489,8 @@ mod tests {
     use std::fs::OpenOptions;
     use std::path::PathBuf;
 
+    use futures_util::FutureExt;
+
     use super::*;
     use crate::layout::labels::{popup_label, PopupCounter};
     use crate::layout::{
@@ -1357,6 +1359,78 @@ mod tests {
             "the writer the answer started records the normal exit"
         );
         assert!(lock_is_free(&run_dir));
+    }
+
+    /// "Start new session" closes the old screen's terminals, but for one this run shows, once the discard is on disk, and wakes who tells the daemon,
+    /// before any UI build too. A discard the writer could not save closes none: the old screen can be asked about again.
+    // ADR-0603
+    #[test]
+    fn start_new_session_closes_the_old_screens_terminals_once_the_discard_is_saved() {
+        let id = uuid::Uuid::from_u128;
+        let terminal = |n| SlotContent::Terminal {
+            terminal_id: id(n),
+            shell: engram_dashboard_protocol::ShellKind::Cmd,
+        };
+        let main_slot = |mgr: &ViewManager| {
+            let view = mgr.windows[MAIN_WINDOW_LABEL].active;
+            (view, tree::first_slot_id(&mgr.views[&view].layout))
+        };
+        let mut previous = ViewManager::new();
+        let (view, slot) = main_slot(&previous);
+        let beside = previous
+            .split_slot(view, slot, crate::layout::SplitDir::LeftRight)
+            .unwrap();
+        for (slot, n) in [(slot, 1), (beside, 2)] {
+            previous.set_slot_content(view, slot, terminal(n)).unwrap();
+        }
+        let raw = codec::encode(&StateFile {
+            panels: Default::default(),
+            settings_window_size: None,
+            closed_terminals: vec![id(3)],
+            version: STATE_VERSION,
+            saved_at_ms: 1,
+            clean_exit: false,
+            resolved_crash_copy: None,
+            windows: to_persisted(&previous),
+        })
+        .unwrap();
+
+        for saved in [true, false] {
+            let (run_dir, state_dir) = (temp_dir("run"), temp_dir("state"));
+            std::fs::write(state_dir.join(STATE_FILE), &raw).unwrap();
+            let layout = LayoutState::new();
+            let (boot, session) = boot(&layout);
+            let coordinator = RestoreCoordinator::new(
+                boot.restore.clone(),
+                layout.clone(),
+                session.clone(),
+                boot.labels.clone(),
+            );
+            let terminals = Arc::new(crate::terminals::Terminals::default());
+            coordinator.attach_terminals(terminals.clone());
+            boot.run_steps(&run_dir, &state_dir);
+            session.start_saver();
+            {
+                let mut mgr = layout.0.lock().unwrap();
+                let (view, slot) = main_slot(&mgr);
+                mgr.set_slot_content(view, slot, terminal(2)).unwrap();
+                mgr.note_closed_terminals();
+            }
+            if !saved {
+                // Neither read nor replaced: the write is refused.
+                std::fs::remove_file(state_dir.join(STATE_FILE)).unwrap();
+                std::fs::create_dir(state_dir.join(STATE_FILE)).unwrap();
+            }
+
+            let reply = coordinator.answer(false).expect("declined");
+
+            assert_eq!(reply.durable, saved);
+            let closed = layout.0.lock().unwrap().closed_terminals();
+            let expected = if saved { vec![id(1), id(3)] } else { vec![] };
+            assert_eq!(closed, expected, "saved={saved}");
+            assert_eq!(terminals.woken().now_or_never().is_some(), saved);
+            session.shutdown();
+        }
     }
 
     // The file here is one a writable folder would restore and save over.

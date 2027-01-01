@@ -7069,7 +7069,8 @@ async fn the_terminal_port_tells_a_refusal_from_an_answer_that_never_came() {
         client: h.client.clone(),
         opens: true,
     });
-    assert!(host.linked());
+    assert_eq!(host.link(), h.client.opened_generation());
+    assert!(host.link().is_some());
     let id = uuid::Uuid::new_v4();
     let open = || {
         let host = host.clone();
@@ -7131,6 +7132,28 @@ async fn the_terminal_port_tells_a_refusal_from_an_answer_that_never_came() {
         );
     }
 
+    // A terminal of the list is shown, never opened: the daemon's refusal says that it is gone.
+    let task = {
+        let host = host.clone();
+        tokio::spawn(async move { host.show(id).await })
+    };
+    let AgentCommand::ShowTerminal {
+        id: asked,
+        request_id,
+    } = h.command(&endpoint).await
+    else {
+        panic!("not a show");
+    };
+    assert_eq!(asked, id);
+    endpoint.push(text(&AgentEvent::Error {
+        request_id: Some(request_id),
+        message: "terminal not found".into(),
+        launch_blocked: None,
+        created_agent_id: None,
+    }));
+    let gone = NotOpened::Gone("terminal not found".into());
+    assert_eq!(joined("show", task).await, Err(gone));
+
     for accepted in [true, false] {
         let task = close();
         let AgentCommand::CloseTerminal { request_id, .. } = h.command(&endpoint).await else {
@@ -7154,7 +7177,7 @@ async fn the_terminal_port_tells_a_refusal_from_an_answer_that_never_came() {
     endpoint.close();
     let lost = joined("the dropped open", task).await;
     assert!(matches!(lost, Err(NotOpened::NoAnswer(_))), "{lost:?}");
-    wait_for("the loss", || !host.linked()).await;
+    wait_for("the loss", || host.link().is_none()).await;
     let unsent = host.open(id, ShellKind::Cmd, None).await;
     assert!(matches!(unsent, Err(NotOpened::Refused(_))), "{unsent:?}");
 }

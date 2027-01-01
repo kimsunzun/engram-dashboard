@@ -370,7 +370,7 @@ pub fn switch_tab_if(
     )
 }
 
-// Close tab `view` of window `window` (§5-2 state machine).
+// Close tab `view` of window `window` (§5-2 state machine). `only_if_empty` = a tab that something was put into meanwhile stays, which is no failure.
 #[tauri::command]
 pub async fn close_tab(
     app: AppHandle,
@@ -380,19 +380,18 @@ pub async fn close_tab(
     host: State<'_, Arc<dyn WindowHost>>,
     window: String,
     view: Uuid,
+    only_if_empty: Option<bool>,
 ) -> Result<(), String> {
     let window = resolve_window(&state, &window)?;
-    apply::close_tab(
-        &state,
-        &RouterSubs {
-            router: &router,
-            client: &client,
-        },
-        &TauriEvents { app: &app },
-        &**host,
-        &window,
-        view,
-    )
+    let subs = RouterSubs {
+        router: &router,
+        client: &client,
+    };
+    let events = TauriEvents { app: &app };
+    if only_if_empty == Some(true) {
+        return apply::close_empty_tab(&state, &subs, &events, &**host, &window, view).map(drop);
+    }
+    apply::close_tab(&state, &subs, &events, &**host, &window, view)
 }
 
 #[tauri::command]
@@ -484,6 +483,7 @@ pub fn rename_tab(
     apply::rename_tab(&state, &TauriEvents { app: &app }, view_id, name)
 }
 
+// `keep_terminal` = the page chose the slot by itself, so a plain terminal that took it meanwhile keeps it (ADR-0603).
 #[tauri::command]
 pub fn assign_agent(
     app: AppHandle,
@@ -493,18 +493,19 @@ pub fn assign_agent(
     view_id: Uuid,
     slot_id: Uuid,
     agent_id: String,
+    keep_terminal: Option<bool>,
 ) -> Result<(), String> {
-    apply::assign_agent(
-        &state,
-        &RouterSubs {
-            router: &router,
-            client: &client,
-        },
-        &TauriEvents { app: &app },
-        view_id,
-        slot_id,
-        agent_id,
-    )
+    let assign = if keep_terminal == Some(true) {
+        apply::assign_agent_beside_terminals
+    } else {
+        apply::assign_agent
+    };
+    let subs = RouterSubs {
+        router: &router,
+        client: &client,
+    };
+    let events = TauriEvents { app: &app };
+    assign(&state, &subs, &events, view_id, slot_id, agent_id)
 }
 
 #[tauri::command]

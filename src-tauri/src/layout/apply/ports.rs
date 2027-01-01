@@ -199,13 +199,14 @@ pub trait TerminalHost: Send + Sync {
         shell: ShellKind,
         cwd: Option<String>,
     ) -> Pin<Box<dyn Future<Output = Result<TerminalInfo, NotOpened>> + Send + '_>>;
-    /// Tells the daemon that this shell shows a terminal that is in its list already.
+    /// Tells the daemon that this shell shows a terminal that is open already, whatever its state. ★Never opens one★: one that ended meanwhile is
+    /// [`NotOpened::Gone`].
     fn show(
         &self,
-        listed: TerminalInfo,
+        id: TerminalId,
     ) -> Pin<Box<dyn Future<Output = Result<TerminalInfo, NotOpened>> + Send + '_>>;
-    /// Whether a connection takes commands now.
-    fn linked(&self) -> bool;
+    /// The connection that takes commands now, by the marker its lists carry ([`crate::terminals::TerminalListView::socket_epoch`]).
+    fn link(&self) -> Option<u64>;
     /// Tells the daemon that no slot shows the terminal any more. `Ok` = it accepted that, also for an id it does not know.
     fn close(
         &self,
@@ -220,6 +221,9 @@ pub enum NotOpened {
     /// The daemon refused, or nothing was sent: it opened nothing.
     #[error("{0}")]
     Refused(String),
+    /// There is no such terminal to show ([`TerminalHost::show`]).
+    #[error("{0}")]
+    Gone(String),
     /// It was sent and no answer came: the terminal may be open.
     #[error("{0}")]
     NoAnswer(String),

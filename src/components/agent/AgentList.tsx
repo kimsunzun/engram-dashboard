@@ -73,7 +73,7 @@ import {
 } from './pcTree'
 import { rowMark } from './rosterMarks'
 import { selectOpenTarget } from './selectOpenTarget'
-import { showAgentHere } from './showAgentHere'
+import { assignToPicked, showAgentHere } from './showAgentHere'
 import { stopAsPerson } from './stopAgent'
 import { BEFORE_LAUNCH_STATUS, glyphSpins, rowGlyphColor, rowGlyphIcon, rowPhase, statusGlyphColor, statusGlyphIcon } from './statusGlyph'
 import { useRosterSummary, type RosterSummary } from './useRosterSummary'
@@ -1224,7 +1224,7 @@ export default function AgentList() {
     )
   }
 
-  // "Open" = assign this agent to the target slot of this window's active view (reuses the existing assign path — same as AgentTree).
+  // "Open" = assign this agent to the target slot of this window's active view.
   //   ★Target slot = selectOpenTarget (pure function)★: the focused slot by default; when focus is on a control slot (tree, etc.), an unknown content slot, or focus=null it falls back to the first empty slot instead of overwriting (safety net for the LayoutLeaf click-to-focus gate); with no empty slot nothing is assigned (never clobber).
   const openInFocusedSlot = (agentId: string) => {
     if (!beginInFlight(agentId)) return
@@ -1243,8 +1243,7 @@ export default function AgentList() {
       return
     }
     clearError(agentId)
-    void vs
-      .assignAgent(viewId, slotId, agentId)
+    void assignToPicked(viewId, slotId, agentId)
       .catch(e => {
         console.error('[assignAgent]', e)
         setError(agentId, { key: 'agent.openFailed', err: String(e), cause: causeOf(e) })

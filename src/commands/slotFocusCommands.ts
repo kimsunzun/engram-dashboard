@@ -46,7 +46,7 @@ registerSlotStep(
   'slot.focusNext',
   () => t('slot.focusNext'),
   1,
-  "Moves the keyboard focus to the next slot of the visible tab, in screen order (from the top down) and around at the end, in the dashboard window the call reaches. While one slot fills the tab, all are shown again. A slot with an agent and an empty one also become the focused slot. Reply = {moved}: false when the tab has no other slot or a dialog is open there (nothing changed).",
+  "Moves the keyboard focus to the next slot of the visible tab, in screen order (from the top down) and around at the end, in the dashboard window the call reaches. While one slot fills the tab, all are shown again. A slot with an agent or a plain terminal and an empty one also become the focused slot. Reply = {moved}: false when the tab has no other slot or a dialog is open there (nothing changed).",
 )
 registerSlotStep(
   'slot.focusPrevious',

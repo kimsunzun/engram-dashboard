@@ -211,7 +211,7 @@ pub(super) fn same_slot_at(
             _ => "the target",
         };
         return Err(format!(
-            "'{word}' picks a different area while spawning — {} instead of the confirmed area {}",
+            "'{word}' picks a different area now — {} instead of the confirmed area {}",
             checked.1, now.1
         ));
     }

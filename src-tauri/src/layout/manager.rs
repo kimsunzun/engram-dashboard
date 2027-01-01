@@ -98,6 +98,9 @@ pub enum LayoutError {
     // ADR-0574
     #[error("slot {0} cannot fill its tab — only an agent's, a terminal's or an empty slot can")]
     NotExpandable(Uuid),
+    // ADR-0603
+    #[error("slot {0} holds a terminal by now — an agent does not take its place, which would end the program in it")]
+    TerminalThere(Uuid),
 }
 
 /// The result of `ViewManager::set_split_ratio` — `ratio` is the value the shell holds now (just written if `Applied`, otherwise the untouched original).
@@ -1086,8 +1089,12 @@ impl ViewManager {
 
     /// Like [`Self::close_window`] but that OS window is already gone: frees the number right away. For callers where that window's `Destroyed` already passed or never comes (a boot restore popout that could not be opened · a copy window that vanished before the swap · a window still in the model at `Destroyed`). Calling it while the OS window remains gives a new window the same number before that window closes.
     // ADR-0300 — window numbers (TRD S26-window-chrome §4-1)
+    /// Nobody closed it: a person's or a command's close takes the window out before its OS window goes. So the plain terminals in it are not closed but run on.
+    // ADR-0603
     pub fn drop_window_gone(&mut self, label: &str) -> Result<Vec<ViewId>, LayoutError> {
-        self.remove_window(label, Os::Gone)
+        let dropped = self.remove_window(label, Os::Gone)?;
+        self.leave_terminals_running();
+        Ok(dropped)
     }
 
     fn remove_window(&mut self, label: &str, os: Os) -> Result<Vec<ViewId>, LayoutError> {
@@ -1356,6 +1363,45 @@ impl ViewManager {
         v.expanded &= usage_flags || (fits && v.focused_slot_id == Some(slot_id));
         self.bump_version();
         Ok(())
+    }
+
+    /// Empties a slot whose terminal ended. No person did that, so another slot that fills the tab goes on filling it; the emptied one does not.
+    // ADR-0574 · ADR-0603
+    pub(super) fn empty_ended_slot(
+        &mut self,
+        view_id: Uuid,
+        slot_id: Uuid,
+    ) -> Result<(), LayoutError> {
+        self.write_slot_content(view_id, slot_id, SlotContent::Empty)?;
+        let v = self.view_mut(view_id)?;
+        v.expanded &= v.focused_slot_id != Some(slot_id);
+        self.bump_version();
+        Ok(())
+    }
+
+    /// Puts an agent opened from the tree into the slot the page picked from its last picture, unless a plain terminal took it meanwhile.
+    // ADR-0603
+    pub fn assign_agent_beside_terminals(
+        &mut self,
+        view_id: Uuid,
+        slot_id: Uuid,
+        agent_id: String,
+    ) -> Result<(), LayoutError> {
+        if self.slot_content(view_id, slot_id)?.terminal_id().is_some() {
+            return Err(LayoutError::TerminalThere(slot_id));
+        }
+        self.assign_agent(view_id, slot_id, agent_id)
+    }
+
+    /// Whether nothing would be lost with the tab: every slot is free ([`Self::slot_is_free`]).
+    pub fn tab_is_empty(&self, view_id: ViewId) -> Result<bool, LayoutError> {
+        let v = self
+            .views
+            .get(&view_id)
+            .ok_or(LayoutError::ViewNotFound(view_id))?;
+        Ok(tree::slot_ids(&v.layout)
+            .into_iter()
+            .all(|slot| self.free_in(v, slot) == Some(true)))
     }
 
     /// Sets slot `slot_id` up as a slot holding content `raw` this version does not know: the memory content is `Empty` and the raw text is kept in the side table. The door restore (`PersistedContent::Unknown`) calls; IPC · bus commands never reach it (unknown kinds are refused in deserialization). A missing view·slot is `Err` with no change. (TRD S21-storage §6-2)

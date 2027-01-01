@@ -288,6 +288,22 @@ pub fn assign_agent(
     })
 }
 
+/// [`assign_agent`] for a slot the page picked itself from its last picture (opening an agent from the tree): refused, with nothing changed, when a
+/// plain terminal took the slot meanwhile.
+// ADR-0603
+pub fn assign_agent_beside_terminals(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    view_id: Uuid,
+    slot_id: Uuid,
+    agent_id: String,
+) -> Result<(), String> {
+    slot_write_by_id(state, subs, events, view_id, slot_id, |mgr, view, slot| {
+        mgr.assign_agent_beside_terminals(view, slot, agent_id)
+    })
+}
+
 /// The target edition of [`assign_agent`]. It does not check that the agent exists in the daemon (the caller's job). (TRD S28 §7)
 pub fn assign_agent_at(
     state: &LayoutState,

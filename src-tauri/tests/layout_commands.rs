@@ -5513,15 +5513,19 @@ impl TerminalHost for TerminalDaemon {
 
     fn show(
         &self,
-        listed: TerminalInfo,
+        id: TerminalId,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<TerminalInfo, NotOpened>> + Send + '_>,
     > {
-        Box::pin(async move { self.answer(format!("show {}", listed.id), listed) })
+        Box::pin(async move {
+            let listed = self.terminals.row(id);
+            let row = listed.ok_or_else(|| NotOpened::Gone("terminal not found".into()))?;
+            self.answer(format!("show {id}"), row)
+        })
     }
 
-    fn linked(&self) -> bool {
-        true
+    fn link(&self) -> Option<u64> {
+        Some(1)
     }
 
     fn close(

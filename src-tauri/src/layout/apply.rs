@@ -26,7 +26,7 @@
 //! `set_split_ratio` lacking `SubscriptionSync` is not an omission but an expression of routing invariance (ADR-0066), and
 //! `close_window` lacking `LayoutEvents` is the fact that that path fires nothing at the frontend.
 //!
-//! The 8 read-only ones (`get_view` · `list_tabs` · `list_windows` · `resolve_spatial` · `list_splits` · `layout_rows` · `agent_display_name` · `terminals_leaving`)
+//! The 9 read-only ones (`get_view` · `list_tabs` · `list_windows` · `resolve_spatial` · `list_splits` · `layout_rows` · `agent_display_name` · `terminals_leaving` · `shown_terminals`)
 //! have no mutation and take no port at all (the first four joined the v1 command scope by ADR-0156 decision 2
 //! · `list_splits` by ADR-0227 · `layout_rows` by TRD S28 §4-5).
 //!
@@ -59,7 +59,7 @@ pub use docking::{
     dock_tab, dock_target, DockDest, DockOutcome, DockRequest, TabBarSpot, TargetDest,
     TargetDockError, TargetDockRequest,
 };
-pub use follow_terminals::{follow_terminals, CLOSE_AGAIN_AFTER};
+pub use follow_terminals::{follow_terminals, TELL_AGAIN_AFTER};
 pub use measurements::{report_ui_metrics, report_window_canvas};
 pub(crate) use notices::announce;
 pub use ports::{
@@ -78,21 +78,21 @@ pub use show::{
 };
 pub use slot_move::{move_slot_to_window, move_slot_to_window_at, SlotMove};
 pub use slots::{
-    assign_agent, assign_agent_at, close_slot, close_slot_at, collapse_slot, collapse_slot_at,
-    expand_slot_at, focus_slot, focus_slot_at, set_slot_content, set_slot_content_at,
-    set_split_ratio, set_usage_slot, set_usage_slot_at, split_slot, split_slot_at,
-    toggle_slot_expand,
+    assign_agent, assign_agent_at, assign_agent_beside_terminals, close_slot, close_slot_at,
+    collapse_slot, collapse_slot_at, expand_slot_at, focus_slot, focus_slot_at, set_slot_content,
+    set_slot_content_at, set_split_ratio, set_usage_slot, set_usage_slot_at, split_slot,
+    split_slot_at, toggle_slot_expand,
 };
 pub use spawn::{spawn_into, spawn_into_at, spawn_into_placed, SpawnAtError};
 pub use tabs::{
-    agent_names_updated, agent_roster_answered, ask_agent_roster, close_tab, close_tab_at,
-    create_tab, language_changed, rename_tab, rename_tab_at, switch_tab, switch_tab_at,
-    switch_tab_if, sync_titles,
+    agent_names_updated, agent_roster_answered, ask_agent_roster, close_empty_tab, close_tab,
+    close_tab_at, create_tab, language_changed, rename_tab, rename_tab_at, switch_tab,
+    switch_tab_at, switch_tab_if, sync_titles,
 };
 pub use target_write::{TargetError, Wrote};
 pub use terminals::{
-    empty_gone_terminals, open_terminal, terminals_leaving, OpenTerminalError, TerminalAsk,
-    TerminalPlace,
+    empty_gone_terminals, open_terminal, shown_terminals, terminals_leaving, OpenTerminalError,
+    TerminalAsk, TerminalPlace,
 };
 pub(crate) use windows::close_window_in_model;
 pub use windows::{close_window, create_window, NewWindow};

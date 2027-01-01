@@ -1320,6 +1320,19 @@ mod tests {
     #[test]
     fn a_popout_that_fails_to_open_is_removed_from_the_model() {
         let layout = layout_with_popouts(&["slot-popup-1", "slot-popup-2"]);
+        {
+            let mut mgr = layout.0.lock().unwrap();
+            for (label, id) in [("slot-popup-1", 1), ("slot-popup-2", 2)] {
+                let view = mgr.windows[label].active;
+                let slot = crate::layout::tree::first_slot_id(&mgr.views[&view].layout);
+                let content = crate::layout::SlotContent::Terminal {
+                    terminal_id: uuid::Uuid::from_u128(id),
+                    shell: engram_dashboard_protocol::ShellKind::Cmd,
+                };
+                mgr.set_slot_content(view, slot, content).unwrap();
+            }
+            mgr.note_closed_terminals();
+        }
         let version = layout.0.lock().unwrap().version;
 
         let removed = open_restored_popouts(
@@ -1343,6 +1356,8 @@ mod tests {
             mgr.version > version,
             "the removal is a layout change, so the writer picks it up"
         );
+        // ADR-0603: the resync that follows the build closes no terminal — nobody closed the window.
+        assert!(!mgr.note_closed_terminals());
         // `Destroyed` never arrives for a window that could not be opened — the number is released right away and the next new window gets it (TRD S26-window-chrome §4-1).
         assert!(mgr.closing_numbers().is_empty());
         mgr.create_window("slot-popup-3").unwrap();

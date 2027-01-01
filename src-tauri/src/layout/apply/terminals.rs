@@ -114,14 +114,7 @@ pub async fn open_terminal(
     let made_here = matches!(ask, TerminalAsk::New { .. });
     let answer = match ask {
         TerminalAsk::New { shell, cwd } => host.open(id, shell, cwd).await,
-        TerminalAsk::Listed(id) => {
-            let row = host.terminals().row(id).ok_or_else(|| {
-                Refused(format!(
-                    "no terminal with the id {id} is open (terminal.list shows the open ones)"
-                ))
-            })?;
-            host.show(row).await
-        }
+        TerminalAsk::Listed(id) => host.show(id).await,
     };
     // What becomes of a terminal no slot shows: noted as closed when this shell made it, left alone when it was there before.
     let let_go = |mgr: &mut ViewManager| {
@@ -137,11 +130,16 @@ pub async fn open_terminal(
     let row = match answer {
         Ok(row) => row,
         Err(NotOpened::Refused(text)) => return Err(Refused(text)),
+        Err(NotOpened::Gone(text)) => {
+            return Err(Refused(format!(
+                "terminal {id} is not open any more ({text}; terminal.list shows the open ones)"
+            )))
+        }
         Err(NotOpened::NoAnswer(text)) => {
             let mut mgr = lock_for(state).map_err(|e| NotPlaced(e.to_string()))?;
             let_go(&mut mgr);
             return Err(NotPlaced(format!(
-                "no answer to opening terminal {id} ({text}) — if it is open, {fate}"
+                "no answer came about terminal {id} ({text}) — if it is open, {fate}"
             )));
         }
     };
@@ -258,6 +256,12 @@ pub fn terminals_leaving(
 ) -> Result<Vec<TerminalId>, String> {
     let mgr = state.0.lock().map_err(|e| e.to_string())?;
     mgr.terminals_leaving(scope)
+}
+
+/// The terminals some slot of this device shows, in id order.
+pub fn shown_terminals(state: &LayoutState) -> Result<Vec<TerminalId>, String> {
+    let mgr = state.0.lock().map_err(|e| e.to_string())?;
+    Ok(mgr.shown_terminals().into_iter().collect())
 }
 
 #[cfg(test)]

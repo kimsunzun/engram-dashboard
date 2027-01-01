@@ -730,6 +730,7 @@ mod close_request_tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
+    use futures_util::FutureExt;
     use tokio::runtime::Handle;
     use uuid::Uuid;
 
@@ -1586,10 +1587,11 @@ mod close_request_tests {
         }
     }
 
-    // ADR-0603: the system's close is the terminal's; Close windows keeps the pop-out, so it is none.
+    // ADR-0603: the system's close is the terminal's; Close windows keeps the pop-out, and a window that is gone without a close request was closed
+    //   by nobody.
     #[tokio::test]
-    async fn a_popouts_terminal_is_noted_as_closed_by_its_close_and_not_by_an_unload() {
-        for unloading in [false, true] {
+    async fn a_popouts_terminal_is_noted_as_closed_by_a_close_request_only() {
+        for (what, closes) in [("close request", true), ("unload", false), ("gone", false)] {
             let rig = Rig::new();
             let view = rig.add_tab(POPUP);
             let slot = rig.first_slot(view);
@@ -1601,18 +1603,28 @@ mod close_request_tests {
                     .unwrap();
                 rig.subs().resync(&mut mgr);
             }
+            let woken = || rig.client.terminals().woken().now_or_never().is_some();
+            assert!(woken(), "{what}: a layout write wakes the loop");
 
-            if unloading {
-                rig.router.clear();
-                rig.destroyed_unloading(POPUP, &mut 0);
-            } else {
-                rig.close_requested(POPUP);
-                rig.destroyed(POPUP);
+            match what {
+                "close request" => {
+                    rig.close_requested(POPUP);
+                    assert!(woken(), "{what}: so does the system's close");
+                    rig.destroyed(POPUP);
+                }
+                "unload" => {
+                    rig.router.clear();
+                    rig.destroyed_unloading(POPUP, &mut 0);
+                }
+                _ => {
+                    rig.destroyed(POPUP);
+                }
             }
 
-            let closed = rig.state.0.lock().unwrap().closed_terminals();
-            assert_eq!(closed.is_empty(), unloading, "unloading={unloading}");
-            assert!(closed.iter().all(|id| *id == terminal_id));
+            let mut mgr = rig.state.0.lock().unwrap();
+            rig.subs().resync(&mut mgr);
+            let closed: &[Uuid] = if closes { &[terminal_id] } else { &[] };
+            assert_eq!(mgr.closed_terminals(), closed, "{what}");
         }
     }
 }

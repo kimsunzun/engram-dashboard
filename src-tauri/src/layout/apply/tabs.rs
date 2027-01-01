@@ -132,6 +132,31 @@ pub fn close_tab(
         .map_err(|e| e.to_string())
 }
 
+/// [`close_tab`] only while the tab is empty, decided in the lock that closes it. `false` = something was put into it, and nothing changed.
+// ADR-0603
+pub fn close_empty_tab(
+    state: &LayoutState,
+    subs: &dyn SubscriptionSync,
+    events: &dyn LayoutEvents,
+    host: &dyn WindowHost,
+    window: &str,
+    view: Uuid,
+) -> Result<bool, String> {
+    let mut filled = false;
+    let pick = |mgr: &ViewManager| {
+        filled = !mgr.tab_is_empty(view).map_err(applied)?;
+        if filled {
+            return Err(TargetError::Apply(format!("tab {view} is not empty")));
+        }
+        Ok((window.to_string(), view, ()))
+    };
+    match close(state, subs, events, host, pick, false) {
+        Ok(_) => Ok(true),
+        Err(_) if filled => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// The target edition of [`close_tab`]; `window` as [`switch_tab_at`]. `out` = the tab now visible in that window (`None` if the window closed along with it) · `rows` = that tab's layout rows (empty if the window closed).
 pub fn close_tab_at(
     state: &LayoutState,

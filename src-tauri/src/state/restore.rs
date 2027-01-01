@@ -6,6 +6,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use engram_dashboard_base::sync;
+use engram_dashboard_protocol::TerminalId;
 use ts_rs::TS;
 
 use super::boot_plugin::{report_restore_warning, ResolveResult, StateSession};
@@ -18,6 +19,7 @@ use crate::layout::{
     LabelSource, LayoutEvents, LayoutState, SubscriptionSync, ViewManager, ViewSnapshot,
     WindowAttrs, WindowBounds, WindowTabsPayload, MAIN_WINDOW_LABEL,
 };
+use crate::terminals::Terminals;
 use crate::theme::ThemeControl;
 
 pub const EVT_RESTORE_CHANGED: &str = "restore:changed";
@@ -540,6 +542,9 @@ pub struct RestoreCoordinator {
     /// The same issuer as runtime popouts, so a new label does not collide with a window that is up (§6-3).
     labels: Arc<dyn LabelSource>,
     ports: OnceLock<RestorePorts>,
+    /// Whom a decline wakes to tell the daemon of the terminals it closed; `None` = no daemon client.
+    // ADR-0603
+    terminals: OnceLock<Arc<Terminals>>,
 }
 
 struct Prepared {
@@ -573,6 +578,17 @@ impl RestoreCoordinator {
             session,
             labels,
             ports: OnceLock::new(),
+            terminals: OnceLock::new(),
+        }
+    }
+
+    /// Called once, when the daemon client is made — before any window, unlike [`Self::attach`].
+    pub fn attach_terminals(&self, terminals: Arc<Terminals>) {
+        if self.terminals.set(terminals).is_err() {
+            tracing::warn!(
+                module = "state",
+                "the restore coordinator got the terminals twice — using the first ones"
+            );
         }
     }
 
@@ -610,6 +626,14 @@ impl RestoreCoordinator {
         }
         let ticket = self.service.begin_answer().map_err(AnswerError::Conflict)?;
         let hash = ticket.copy().hash.clone();
+        // ADR-0603: what the declined screen holds or had closed.
+        let given_up: Vec<TerminalId> = if accept {
+            Vec::new()
+        } else {
+            let file = &ticket.copy().file;
+            let closed = file.closed_terminals.iter().copied();
+            file.terminals().into_iter().chain(closed).collect()
+        };
         let restored_windows = if accept {
             let Some(ports) = ports else {
                 tracing::warn!(
@@ -634,11 +658,14 @@ impl RestoreCoordinator {
                 }
             }
         } else {
-            self.close_terminals_of(ticket.copy(), ports);
             0
         };
         self.service.finish_answer(ticket, AnswerEnd::Answered);
         let durable = self.session.resolve_crash_copy(hash.clone()) == ResolveResult::Durable;
+        // Only now is the old screen given up for good: one whose discard is not saved can be asked about again, and restored.
+        if durable {
+            self.close_terminals(given_up);
+        }
         tracing::info!(
             module = "state",
             hash = %hash,
@@ -653,26 +680,19 @@ impl RestoreCoordinator {
         })
     }
 
-    /// The old screen is given up for good, so the terminals in its slots are closed, but for the ones a slot of this run shows. In a run that does
-    /// not save it is not given up: the copy stays and is asked about again.
+    /// Notes the terminals of a screen that was given up as closed, but for the ones a slot of this run shows.
     // ADR-0603
-    fn close_terminals_of(&self, copy: &CrashCopy, ports: Option<&RestorePorts>) {
-        if !self.service.status().saves {
-            return;
-        }
-        let subs = ports.and_then(|ports| ports.subs.current());
-        let Ok(mut mgr) = self.layout.0.lock() else {
-            tracing::error!(
+    fn close_terminals(&self, given_up: Vec<TerminalId>) {
+        match self.layout.0.lock() {
+            Ok(mut mgr) => mgr.close_terminals(given_up),
+            Err(_) => tracing::error!(
                 module = "state",
                 "the layout lock is poisoned, the terminals of the declined screen run on"
-            );
-            return;
-        };
-        mgr.close_terminals(copy.file.terminals());
-        mgr.close_terminals(copy.file.closed_terminals.iter().copied());
-        // Wakes who tells the daemon; with no port yet the notes go out with the next connection.
-        if let Some(subs) = &subs {
-            subs.resync(&mut mgr);
+            ),
+        }
+        // Not through the ports: the question can be answered before the first UI build plugs them in.
+        if let Some(terminals) = self.terminals.get() {
+            terminals.wake();
         }
     }
 
@@ -1989,10 +2009,11 @@ mod tests {
     }
 
     #[test]
-    fn start_new_session_closes_the_old_screens_terminals_only_in_a_run_that_saves() {
-        // 2 stands in a slot of this run too.
-        assert_eq!(closed_after_the_answer(false, true), [1, 3, 4, 6]);
-        assert_eq!(closed_after_the_answer(false, false), [1, 6]);
+    fn start_new_session_closes_nothing_while_the_discard_is_not_saved() {
+        // No writer stands here: what the answer closes once it is saved = `boot_plugin`'s "start new session" test.
+        for saves in [true, false] {
+            assert_eq!(closed_after_the_answer(false, saves), [1, 6]);
+        }
     }
 
     #[test]

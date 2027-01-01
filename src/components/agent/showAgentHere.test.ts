@@ -70,7 +70,7 @@ describe('showAgentHere', () => {
   it('else takes the slot "Open" would take in this tab', async () => {
     tabs(['here', { type: 'split', id: 's', dir: 'left_right', ratio: 0.5, a: TREE, b: EMPTY }], ['there', agentSlot('other', 'a2')])
     await showAgentHere('a1')
-    expect(shell.calls).toEqual([['assign_agent', { viewId: 'here', slotId: 'fresh', agentId: 'a1' }]])
+    expect(shell.calls).toEqual([['assign_agent', { viewId: 'here', slotId: 'fresh', agentId: 'a1', keepTerminal: true }]])
   })
 
   it('else makes a new tab of this window that shows it', async () => {
@@ -79,17 +79,17 @@ describe('showAgentHere', () => {
     expect(shell.calls).toEqual([
       ['create_tab', { window: 'main', name: null }],
       ['get_view', { viewId: 'new' }],
-      ['assign_agent', { viewId: 'new', slotId: 'fresh', agentId: 'a1' }],
+      ['assign_agent', { viewId: 'new', slotId: 'fresh', agentId: 'a1', keepTerminal: true }],
     ])
   })
 
-  it.each(['get_view', 'assign_agent'])('a refused %s in the new tab: back to the tab before, the new one closed, the refusal passed on', async step => {
+  it.each(['get_view', 'assign_agent'])('a refused %s in the new tab: back to the tab before, the new one closed if still empty, the refusal passed on', async step => {
     tabs(['here', TREE])
     shell.answers[step] = () => Promise.reject(`${step} refused`)
     await expect(showAgentHere('a1')).rejects.toBe(`${step} refused`)
     expect(shell.calls.slice(-2)).toEqual([
       ['switch_tab_if', { window: 'main', view: 'here', expect: 'new' }],
-      ['close_tab', { window: 'main', view: 'new' }],
+      ['close_tab', { window: 'main', view: 'new', onlyIfEmpty: true }],
     ])
   })
 

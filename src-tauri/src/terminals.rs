@@ -7,7 +7,7 @@
 //! - A phone runs the same code. It cannot open one; its closes go the same way, and the daemon ends nothing the PC's app shows.
 // ADR-0603
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
 use engram_dashboard_base::sync;
@@ -23,6 +23,12 @@ pub struct TerminalListView {
     pub socket_epoch: u64,
     pub rev: u64,
     pub terminals: Vec<TerminalInfo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Word {
+    Shown,
+    Closed,
 }
 
 /// A terminal is being closed: the daemon was told and has not answered yet.
@@ -43,8 +49,10 @@ struct State {
     list: Option<TerminalListView>,
     /// Opens (and shows) under way, from before the daemon is asked until the slot holds the id.
     opening: BTreeMap<TerminalId, usize>,
-    /// Closes sent and not answered.
-    closing: BTreeSet<TerminalId>,
+    /// The word about a terminal the daemon was sent and has not answered. One at a time, so the last one sent is the last one it takes.
+    telling: BTreeMap<TerminalId, Word>,
+    /// The terminals the daemon knows this app to show, as told on that connection: a word of an earlier one may not have come through.
+    told_shown: BTreeMap<TerminalId, u64>,
     /// Terminals the daemon answered an open with, and the list that has them first: (connection, revision). Dropped once such a list is here.
     opened: BTreeMap<TerminalId, (u64, u64)>,
 }
@@ -103,6 +111,13 @@ impl Terminals {
                 return None;
             }
             state.opened.retain(|_, first| *first > (link, rev));
+            let State {
+                opened, told_shown, ..
+            } = &mut *state;
+            told_shown.retain(|id, on| {
+                *on == link
+                    && (opened.contains_key(id) || terminals.iter().any(|row| row.id == *id))
+            });
             let view = TerminalListView {
                 socket_epoch: link,
                 rev,
@@ -132,12 +147,13 @@ impl Terminals {
         let mut state = self.lock();
         state.list = None;
         state.opened.clear();
+        state.told_shown.clear();
     }
 
-    /// Marks an open of `id` as under way; until the answer is dropped its slot is not emptied and no close of it is sent.
+    /// Marks an open of `id` as under way; until the answer is dropped its slot is not emptied and no word about it is sent.
     pub fn opening(&self, id: TerminalId) -> Result<Opening<'_>, BeingClosed> {
         let mut state = self.lock();
-        if state.closing.contains(&id) {
+        if state.telling.get(&id) == Some(&Word::Closed) {
             return Err(BeingClosed);
         }
         *state.opening.entry(id).or_default() += 1;
@@ -147,9 +163,10 @@ impl Terminals {
         })
     }
 
-    /// The daemon answered an open of `id` on connection `link`; the lists from `rev` on have it.
+    /// The daemon answered an open or a show of `id` on connection `link`: it counts as shown, and the lists from `rev` on have it.
     pub fn opened(&self, id: TerminalId, link: u64, rev: u64) {
         let mut state = self.lock();
+        state.told_shown.insert(id, link);
         let held = state
             .list
             .as_ref()
@@ -171,20 +188,50 @@ impl Terminals {
             && !list.terminals.iter().any(|row| row.id == id)
     }
 
-    /// Marks a close of `id` as sent. `false` = not to be sent now: an open of it is under way, or a close was sent already.
+    /// Marks a close of `id` as sent. `false` = not now: an open of it is under way, or another word about it is.
     pub(crate) fn begin_close(&self, id: TerminalId) -> bool {
         let mut state = self.lock();
-        !state.opening.contains_key(&id) && state.closing.insert(id)
+        if state.opening.contains_key(&id) || state.telling.contains_key(&id) {
+            return false;
+        }
+        // From here on the daemon may take it as not shown, whatever the answer says.
+        state.told_shown.remove(&id);
+        state.telling.insert(id, Word::Closed);
+        true
     }
 
-    pub(crate) fn end_close(&self, id: TerminalId) {
-        self.lock().closing.remove(&id);
+    /// Marks "the app shows `id`" as sent on connection `link`. `false` = not now, as [`Self::begin_close`], or not at all: that connection was told, or
+    /// its list lacks the terminal.
+    pub(crate) fn begin_show(&self, id: TerminalId, link: u64) -> bool {
+        let mut state = self.lock();
+        let listed = state.list.as_ref().is_some_and(|list| {
+            list.socket_epoch == link && list.terminals.iter().any(|row| row.id == id)
+        });
+        let due = listed
+            && state.told_shown.get(&id) != Some(&link)
+            && !state.opening.contains_key(&id)
+            && !state.telling.contains_key(&id);
+        if due {
+            state.telling.insert(id, Word::Shown);
+        }
+        due
+    }
+
+    /// The word sent about `id` is through. `shown_on` = the connection that took "the app shows it".
+    pub(crate) fn end_word(&self, id: TerminalId, shown_on: Option<u64>) {
+        let mut state = self.lock();
+        state.telling.remove(&id);
+        if let Some(link) = shown_on {
+            state.told_shown.insert(id, link);
+        }
     }
 }
 
 // The rest of its behaviour is measured with the slots and the closes it decides on (`tests/layout_apply.rs`, "plain terminals").
 #[cfg(test)]
 mod tests {
+    use futures_util::FutureExt;
+
     use super::*;
 
     /// A phone moved to another PC: the old one's list says nothing about the new one's terminals, and its high revision blocks none of the new lists.
@@ -217,7 +264,60 @@ mod tests {
         assert!(terminals.begin_close(id));
         assert!(!terminals.begin_close(id), "sent once");
         assert_eq!(terminals.opening(id).err(), Some(BeingClosed));
-        terminals.end_close(id);
+        terminals.end_word(id, None);
         assert!(terminals.opening(id).is_ok());
+    }
+
+    /// Once per connection, only for what its list has, one word at a time, and again after a close.
+    #[test]
+    fn that_a_terminal_is_shown_is_told_once_on_each_connection_and_after_a_close() {
+        let terminals = Terminals::default();
+        let id = TerminalId::from_u128(1);
+        assert!(!terminals.begin_show(id, 1), "no list");
+        terminals.listed(1, 1, &[]);
+        assert!(!terminals.begin_show(id, 1), "the list lacks it");
+        terminals.listed(1, 2, &[row(id)]);
+        assert!(!terminals.begin_show(id, 2), "the list of another one");
+
+        assert!(terminals.begin_show(id, 1));
+        assert!(!terminals.begin_show(id, 1) && !terminals.begin_close(id));
+        assert!(terminals.opening(id).is_ok(), "no close");
+        terminals.end_word(id, None);
+        assert!(terminals.begin_show(id, 1), "the one before was not taken");
+        terminals.end_word(id, Some(1));
+        assert!(!terminals.begin_show(id, 1));
+
+        assert!(terminals.begin_close(id));
+        terminals.end_word(id, None);
+        assert!(terminals.begin_show(id, 1), "a close came in between");
+        terminals.end_word(id, Some(1));
+        terminals.listed(2, 1, &[row(id)]);
+        assert!(terminals.begin_show(id, 2));
+    }
+
+    #[test]
+    fn a_list_and_the_end_of_an_open_wake_the_loop() {
+        let terminals = Terminals::default();
+        let woken = || terminals.woken().now_or_never().is_some();
+        let id = TerminalId::from_u128(1);
+        terminals.listed(1, 1, &[]);
+        assert!(woken());
+        let opening = terminals.opening(id).unwrap();
+        assert!(!woken());
+        drop(opening);
+        assert!(woken());
+        assert!(!woken(), "once");
+    }
+
+    fn row(id: TerminalId) -> TerminalInfo {
+        TerminalInfo {
+            id,
+            shell: engram_dashboard_protocol::ShellKind::Cmd,
+            cwd: "C:/".into(),
+            cols: 80,
+            rows: 24,
+            opened_at: 0,
+            state: engram_dashboard_protocol::TerminalState::Stored,
+        }
     }
 }

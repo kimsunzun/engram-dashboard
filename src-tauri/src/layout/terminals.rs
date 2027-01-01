@@ -6,6 +6,9 @@
 //! - a slot on its way into a new window stands in a view that no window owns yet;
 //! - Close windows empties the router, and a start into the tray never fills it.
 //!
+//! A window that is simply not there is no close either: a pop-out that could not be opened, or went without a close request, takes its slots along
+//! and its terminals run on (`ViewManager::drop_window_gone`, the one way such a window leaves the model).
+//!
 //! What is no write to the views is no close: hiding to the tray, Close windows, quitting, a crash, and a default screen shown because the
 //! saved one was not read (a new model starts with what it shows itself).
 //! The notes are saved with the screen until the daemon has accepted each one, so a close outlives a lost link and a restart of the app.
@@ -18,7 +21,7 @@ use uuid::Uuid;
 
 use super::manager::{ViewId, ViewManager, MAIN_WINDOW_LABEL};
 use super::tree;
-use super::types::{LayoutNode, SlotContent};
+use super::types::LayoutNode;
 
 #[derive(Debug, Default)]
 pub(super) struct TerminalNotes {
@@ -108,6 +111,11 @@ impl ViewManager {
         !self.terminals.closed.is_empty()
     }
 
+    /// Slots went without anybody closing them: the next comparison starts from what is left, and their terminals run on.
+    pub(super) fn leave_terminals_running(&mut self) {
+        self.terminals.shown = self.shown_terminals();
+    }
+
     /// Notes these as closed, but for the ones a view shows.
     pub fn close_terminals(&mut self, ids: impl IntoIterator<Item = TerminalId>) {
         let shown = self.shown_terminals();
@@ -163,7 +171,7 @@ impl ViewManager {
         }
         let mut changed: Vec<ViewId> = Vec::new();
         for (view, slot, id) in found {
-            match self.set_slot_content(view, slot, SlotContent::Empty) {
+            match self.empty_ended_slot(view, slot) {
                 Ok(()) => {
                     self.terminals.shown.remove(&id);
                     if !changed.contains(&view) {
