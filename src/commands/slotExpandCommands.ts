@@ -19,7 +19,7 @@ register({
   oncePerPress: true,
   help: {
     summary:
-      "Lets that slot fill its tab, or shows all slots of the tab again when it does already. Reply = {expanded}: whether it fills the tab now; false too, with nothing changed, for a slot that cannot (only one with an agent or an empty one can, and not the tab's only slot).",
+      "Lets that slot fill its tab, or shows all slots of the tab again when it does already. Reply = {expanded}: whether it fills the tab now; false too, with nothing changed, for a slot that cannot (only one with an agent, a terminal or nothing can, and not the tab's only slot).",
     effect: 'write',
     args: {
       viewId: { type: 'string', description: 'Tab id (UUID) — given by tab.list.' },

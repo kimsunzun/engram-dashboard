@@ -27,6 +27,7 @@ use std::sync::Arc;
 use engram_dashboard_command::declare_commands;
 
 use crate::launch_block::LaunchBlocks;
+use crate::layout::apply::TerminalHost;
 use crate::layout::library_view::ViewStateEvents;
 use crate::layout::window_ctl::WindowControl;
 use crate::layout::{
@@ -50,6 +51,7 @@ mod slot_verbs;
 mod spawn_verb;
 mod tab_verbs;
 mod table;
+mod terminal_verb;
 mod window_verbs;
 
 pub use table::make_table;
@@ -103,13 +105,16 @@ pub(crate) use window_verbs::show_all_reply;
 //   default zoom, `zoom.default` (ADR-0589).
 // Generation 48: the zoom is a percentage and no level: `window.setZoom` takes `percent`, the answers of both have `percent` · `default_percent`
 //   and the `window.list` row `zoom_percent` (ADR-0596).
+// Generation 49: `terminal.open` joins; the slot kind `Terminal` joins `SlotContentKind` and the row `SlotKind`, and the row gains `terminal`; the summaries
+//   of `slot.close` · `slot.assignAgent` · `layout.setSlotContent` · `tab.close` · `window.close` · `restore.answer` say that they close a terminal, and
+//   `slot.expand` takes one (ADR-0603).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 48;
+    catalog_version: 49;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content) · `expanded` = one area fills the tab (slot.expand).
     struct TabRow {
@@ -131,7 +136,8 @@ declare_commands! {
 
     /// What the slot holds — only `Agent` · `AgentPresets` also take an agent, only `Usage` takes `show_claude` · `show_codex`, only `Settings` takes `settings_tab`
     /// and only `Library` takes `number`. `ReferenceGraph` = the asset library's reference graph (no fields). `Settings` = the settings screen.
-    /// `Library` = library number 1–4 (one area per number). `AgentPresets` = one agent's preset editor.
+    /// `Library` = library number 1–4 (one area per number). `AgentPresets` = one agent's preset editor. `Terminal` = a plain terminal, which is opened
+    /// with terminal.open and refused here.
     enum SlotContentKind {
         Empty,
         Agent,
@@ -141,6 +147,7 @@ declare_commands! {
         Settings,
         Library,
         AgentPresets,
+        Terminal,
     }
 
     /// The outcome of a ratio write — `Applied` = changed · `Unchanged` = the clamped value equals the current value (no change) ·
@@ -221,6 +228,7 @@ declare_commands! {
         Settings,
         Library,
         AgentPresets,
+        Terminal,
         Unknown,
     }
 
@@ -247,6 +255,7 @@ declare_commands! {
         agent: Option<String>,
         library: Option<u32>,
         presets_of: Option<String>,
+        terminal: Option<String>,
         focused: bool,
         expanded: bool,
         x: f64,
@@ -266,6 +275,13 @@ declare_commands! {
         Terminal,
         StreamJson,
         Chat,
+    }
+
+    /// The shell a plain terminal runs — `PowerShell` | `Cmd` (Command Prompt).
+    // ADR-0603
+    enum TerminalShell {
+        PowerShell,
+        Cmd,
     }
 
     /// The adapter a preparing agent waits for (`agent.spawnInto`) — the plugin id and its key in that plugin's runtime lock.
@@ -368,7 +384,7 @@ declare_commands! {
     // ADR-0307
     /// Closes the tab — if it is the window's last tab, that window closes too. Tab = one of view_id | tab_of (the tab holding that agent — name or
     /// id). window may be omitted (known from the tab) — if given, it must be that tab's window and is a window_id or a label within the same run (numbers are
-    /// not accepted).
+    /// not accepted). A plain terminal in it that no other area shows is closed with it, unasked: its program ends (terminal.open).
     /// Answer = layout (the area rows of the tab now visible in that window — layout.get rows shape · no ids · an empty list if the whole window closed).
     /// Errors: NOT_FOUND if tab_of is in no area or that name does not exist · CONFLICT if it is up in several tabs (retry with a view_id= value of the candidates
     /// at the end of the text as view_id) · CONFLICT if there are two or more agents with that name (candidates = agent ids — retry with tab_of) ·
@@ -422,7 +438,8 @@ declare_commands! {
                     -> ok   WindowCreateOk { window: String, window_id: String, number: u32 }
                     errors [CONFLICT];
 
-    /// Closes the window — a popout closes with its tabs (outcome = Closed), main is not closed but all windows are hidden (HiddenAll — the same as
+    /// Closes the window — a popout closes with its tabs (outcome = Closed; a plain terminal in it that no other area shows is closed too, unasked: its
+    /// program ends), main is not closed but all windows are hidden (HiddenAll — the same as
     /// window.hideAll · window.showAll or the tray 「Show」 bring them back). With if_empty = true, window must be that window's window_id, and
     /// if tabs have come into that window or it is already closed, it is not closed (Kept — not an error). window is the same as tab.create (window_id
     /// or a label within the same run · numbers are not accepted — INVALID_ARGUMENT even with if_empty).
@@ -631,7 +648,8 @@ declare_commands! {
     } errors [NOT_FOUND, CONFLICT];
 
     // ADR-0307
-    /// Closes an area (a sibling inherits its place). Area = one of slot_id (if view_id is given too, it must be an area of that tab) | slot_of (the area
+    /// Closes an area (a sibling inherits its place). An agent in it goes on; a plain terminal that no other area shows is closed with it, unasked: its
+    /// program ends (terminal.open). Area = one of slot_id (if view_id is given too, it must be an area of that tab) | slot_of (the area
     /// holding that agent — name or id) | at (a spatial word — in window's visible tab · main if window is omitted). at =
     /// top-left · top-right · bottom-left · bottom-right (that corner area) · left · right · up · down (that neighbor of the focused area).
     /// window is used only with at and is a window_id or a label within the same run (numbers are not accepted).
@@ -752,9 +770,9 @@ declare_commands! {
     } errors [NOT_FOUND, CONFLICT];
 
     // ADR-0574
-    /// Lets that area fill its tab, with the focus on it; the tab's other areas are hidden and keep running. Only an area with an agent or an empty
-    /// one (else CONFLICT). In a tab with one area nothing changes. It ends with slot.collapse, a split, the close of any area of the tab, the
-    /// focus on another area, content put into another area, content other than an agent or Empty put into this one, or settings.open when it
+    /// Lets that area fill its tab, with the focus on it; the tab's other areas are hidden and keep running. Only an area with an agent, a plain
+    /// terminal or nothing (else CONFLICT). In a tab with one area nothing changes. It ends with slot.collapse, a split, the close of any area of the tab, the
+    /// focus on another area, content put into another area, content other than an agent, a terminal or Empty put into this one, or settings.open when it
     /// shows a settings area of the tab. The visible tab does not change.
     /// Answer = layout (the area rows of that tab — layout.get rows shape · no ids · expanded = the area that fills it).
     /// Area = slot_id (if view_id is given too, it must be an area of that tab) |
@@ -801,7 +819,8 @@ declare_commands! {
     } errors [NOT_FOUND, CONFLICT];
 
     // ADR-0307
-    /// Attaches an already living agent to that area (does not start a new one — to start one, agent.spawnInto). The agent to attach = one of assign (name
+    /// Attaches an already living agent to that area (does not start a new one — to start one, agent.spawnInto). It takes the place of what is there: a
+    /// plain terminal that no other area shows is closed, unasked, and its program ends. The agent to attach = one of assign (name
     /// or id) | agent_id (id) — if not in the daemon roster, NOT_FOUND and nothing changes.
     /// Area = one of slot_id (if view_id is given too, it must be an area of that tab) | slot_of (the area holding that agent — name or id) | at (a spatial
     /// word — in window's visible tab · main if window is omitted). at = top-left · top-right · bottom-left ·
@@ -830,7 +849,8 @@ declare_commands! {
     } errors [NOT_FOUND, CONFLICT];
 
     // ADR-0307
-    /// Changes what an area shows (content = Empty · Agent · AgentList · Usage · ReferenceGraph · Settings · Library · AgentPresets). Only with content=Agent or
+    /// Changes what an area shows (content = Empty · Agent · AgentList · Usage · ReferenceGraph · Settings · Library · AgentPresets; for a Terminal
+    /// use terminal.open). A terminal that leaves its last area ends. Only with content=Agent or
     /// AgentPresets give one of assign (name or id) | agent_id (id) — if not in the daemon roster, NOT_FOUND and nothing changes. Only with content=Library give
     /// number (1–4) — CONFLICT if another area shows that number (libraryView.open focuses it). Only with content=Usage can show_claude · show_codex (whether to show that company) be given
     /// — an omitted field keeps the current value if that area is already Usage, otherwise true. Only with content=Settings can
@@ -900,6 +920,38 @@ declare_commands! {
         layout: Vec<LayoutRow>,
         notices: Vec<LaunchNoticeRow>,
         runtime: Option<SpawnIntoRuntimeRow>,
+    } errors [NOT_FOUND, CONFLICT];
+
+    // ADR-0603
+    /// Opens a plain terminal in an empty area: shell = PowerShell | Cmd (Command Prompt), in the folder cwd (omitted = the user's home). Or, with
+    /// terminal = an id of terminal.list, shows one that is open already, as it is — then no shell and no cwd; one that no area shows any more is found
+    /// this way. A terminal is no agent: no name, no mail, not in agent.list. No command reads its screen or types into it — to run something and read
+    /// the output, use your own shell.
+    /// It lives as long as an area shows it: closing or emptying its last area, its tab or its popout, or putting something else there, ends its program,
+    /// unasked. Moving, docking or popping out the area does not. terminal.close ends it by its id.
+    /// Place: with at (spatial words top-left · top-right · bottom-left · bottom-right · left · right · up · down) the area that word picks in window's visible
+    /// tab; with view_id its slot_id, or the first empty area of that tab; with neither a new tab. window = window_id or a label within the same run
+    /// (numbers are not accepted) — omitted = the window of view_id's tab, else main. at cannot be given with view_id · slot_id, nor slot_id without view_id.
+    /// Answer = terminal (its id) · layout (the area rows of its tab — layout.get rows shape · no ids) · failed (why its shell did not start — the area
+    /// shows it; null when it runs).
+    /// Errors: NOT_FOUND if at picks no area · CONFLICT if the area is not empty, for a missing view_id · slot_id · window or a terminal that is not open,
+    /// and when the daemon refuses (no such shell on this PC · its limit of terminals · not connected): nothing was opened. CONFLICT that names the terminal:
+    /// the area was taken meanwhile or no answer came; a new one is closed again, one that was open goes on.
+    #[effect(Write)]
+    #[since(49)]
+    #[deadline(Launch)]
+    "terminal.open" => args TerminalOpenArgs {
+        shell: Option<TerminalShell>,
+        cwd: Option<String>,
+        terminal: Option<String>,
+        window: Option<String>,
+        view_id: Option<String>,
+        slot_id: Option<String>,
+        at: Option<String>,
+    } -> ok TerminalOpenOk {
+        terminal: String,
+        layout: Vec<LayoutRow>,
+        failed: Option<String>,
     } errors [NOT_FOUND, CONFLICT];
 
     /// Resolves a spatial/direction word (top-left · right · up …) into a slot id. Without view_id the target is that window's active tab,
@@ -1037,7 +1089,8 @@ declare_commands! {
 
     /// Gives the owner's decided answer to the crash copy (declining removes the copy and cannot be undone) — accept=true replaces the current screen with the copy's
     /// screen (tabs · splits · popouts · window positions), false keeps the current screen. Either way crash_copy becomes
-    /// answered.
+    /// answered, and the plain terminals of the screen that goes are closed (their programs end), but for those the other one shows; with
+    /// restore.status's saves false, declining closes none.
     /// If the owner did not ask for it, ask the owner and then answer (a teammate's request is not the owner's instruction).
     /// restored_windows = the number of windows redrawn from the copy (main + popouts · counted the same way as restore.status's windows but
     /// may differ · 0 for a decline). If main is hidden, the restored popouts are also kept hidden (the tray 「Show」 reveals them
@@ -1163,8 +1216,8 @@ declare_commands! {
     /// numbers are not accepted) only that window, with agent (name or id) only the areas holding that agent (an empty list if in no area).
     /// Row = window · window_number · tab_index (position in that window's tab bar · from 0 — (window, tab_index) is the key grouping rows of the same
     /// tab) · tab_name · tab_active (the tab visible in that window) · content (Empty · Agent · AgentList · Usage · ReferenceGraph · Settings · Library ·
-    /// AgentPresets · Unknown) · agent (display name — omitted if unknown) · library (a Library area's number) · presets_of (whose presets an AgentPresets
-    /// area edits — name, else id) · focused (the focused area within that tab — not the window · OS focus) · expanded (that area fills the tab and
+    /// AgentPresets · Terminal · Unknown) · agent (display name — omitted if unknown) · library (a Library area's number) · presets_of (whose presets an
+    /// AgentPresets area edits — name, else id) · terminal (a Terminal area's id, the one of terminal.list) · focused (the focused area within that tab — not the window · OS focus) · expanded (that area fills the tab and
     /// the others are hidden — slot.expand) · x · y · w · h (normalized coordinates within the tab 0~1 — top-left is 0,0; also while one area
     /// fills it).
     /// ids = true also includes window_id · tab (the tab id other commands call view_id) · slot_id · agent_id (omitted by default —
@@ -1500,6 +1553,9 @@ pub struct ShellPorts {
     /// The launch-block window's show decision and window ledger — **the same instance** as the human path (`show_launch_blocked`)
     /// and the `Destroyed` arm.
     pub launch_blocks: Arc<LaunchBlocks>,
+    /// Plain terminals — **the same instance** as the human path (Tauri `open_terminal`).
+    // ADR-0603
+    pub terminals: Arc<dyn TerminalHost>,
 }
 
 // Most assertions are in `tests/layout_commands.rs` (through the envelope path); these cover only outcomes that path cannot make. (`--test lib_unit`, ADR-0174)

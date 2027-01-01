@@ -512,6 +512,7 @@ impl<S: SnapshotSource, F: StateFiles, C: SaverClock> Saver<S, F, C> {
             windows,
             panels,
             settings_window_size,
+            closed_terminals,
         } = match self.source.snapshot() {
             Ok(screen) => screen,
             Err(reason) => {
@@ -527,6 +528,7 @@ impl<S: SnapshotSource, F: StateFiles, C: SaverClock> Saver<S, F, C> {
             windows,
             panels,
             settings_window_size,
+            closed_terminals,
         };
         let text = match codec::encode(&state) {
             Ok(text) => text,
@@ -1264,6 +1266,7 @@ mod tests {
         codec::encode(&StateFile {
             panels: Default::default(),
             settings_window_size: None,
+            closed_terminals: Vec::new(),
             version: STATE_VERSION,
             saved_at_ms: 3,
             clean_exit: true,

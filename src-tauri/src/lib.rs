@@ -42,6 +42,8 @@ mod shell_surface;
 pub mod state;
 // The shell's part of tab drop — the one drop command after a drag ends (ADR-0296).
 pub mod tab_drop;
+// ADR-0603: the daemon's plain terminals as the shell last heard them.
+pub mod terminals;
 pub mod theme;
 // The parts of a UI build that do not make a window — usage marks, titles, subscription resync, restore ports.
 mod ui_build;

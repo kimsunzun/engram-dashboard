@@ -198,6 +198,10 @@ impl DaemonEvents for RecordingEvents {
         let ids: Vec<&str> = agents.pcs.iter().map(|pc| pc.id.as_str()).collect();
         self.record(format!("peer-agents:{}", ids.join(",")));
     }
+
+    fn terminal_list_updated(&self, list: &crate::terminals::TerminalListView) {
+        self.record(format!("terminals:{}:{}", list.rev, list.terminals.len()));
+    }
 }
 
 // The name-ledger port is written into the same one-line record — the order against frontend notifications is measured in one list.
@@ -481,6 +485,10 @@ pub(crate) fn bus_table(state: &LayoutState, client: &Arc<DaemonClient>) -> Comm
             Arc::new(NoBlockPorts),
             Arc::new(NoBlockPorts),
         )),
+        terminals: Arc::new(crate::commands::terminals::DaemonTerminals {
+            client: Arc::clone(client),
+            opens: true,
+        }),
     })
 }
 

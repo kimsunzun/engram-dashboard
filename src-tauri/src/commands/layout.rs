@@ -83,7 +83,10 @@ pub(crate) struct RouterSubs<'a> {
 }
 
 impl SubscriptionSync for RouterSubs<'_> {
-    fn resync(&self, mgr: &ViewManager) {
+    fn resync(&self, mgr: &mut ViewManager) {
+        // ADR-0603: also with no close noted — the write can have shown a terminal the daemon does not have any more.
+        mgr.note_closed_terminals();
+        self.client.terminals().wake();
         send_subscription_delta(self.client, self.router.rebuild(mgr));
         self.client.usage_layout_changed(mgr);
     }
@@ -189,7 +192,7 @@ pub(crate) struct OwnedSubs {
 }
 
 impl SubscriptionSync for OwnedSubs {
-    fn resync(&self, mgr: &ViewManager) {
+    fn resync(&self, mgr: &mut ViewManager) {
         RouterSubs {
             router: &self.router,
             client: &self.client,
@@ -251,6 +254,7 @@ pub fn command_ports(
     launch_blocks: Arc<crate::launch_block::LaunchBlocks>,
     windows: Arc<dyn WindowHost>,
     control: Arc<dyn WindowControl>,
+    terminals: Arc<dyn apply::TerminalHost>,
 ) -> crate::bus::ShellPorts {
     crate::bus::ShellPorts {
         state,
@@ -269,6 +273,7 @@ pub fn command_ports(
         restore,
         view_events: Arc::new(crate::commands::library_view::TauriViewEvents::new(app)),
         launch_blocks,
+        terminals,
     }
 }
 

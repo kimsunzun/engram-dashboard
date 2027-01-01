@@ -587,6 +587,7 @@ pub(crate) fn drop_window_in_model(
     for a in delta.to_unsubscribe {
         client.unsubscribe(a);
     }
+    client.terminals().wake();
     // Do not distinguish by whether the model held this window (TRD S21 usage-limit-slot §1-7 「window destruction」): the hidden mark stands apart from the model — a slot moved to a new window opens the OS window first and adds the model window later, so a window hidden and closed in that gap keeps its mark though not in the model. The label is not reused (`PopupCounter`), so unerased it leaks.
     client.usage_window_destroyed(label, &mgr);
     Some(dropped_views)
@@ -826,7 +827,7 @@ mod close_request_tests {
         fn adopt_crash_copy(&self) {
             let mut mgr = self.state.0.lock().unwrap();
             mgr.adopt_restored(ViewManager::new()).unwrap();
-            self.subs().resync(&mgr);
+            self.subs().resync(&mut mgr);
         }
 
         fn add_tab(&self, window: &str) -> Uuid {
@@ -836,7 +837,7 @@ mod close_request_tests {
             } else {
                 mgr.create_window(window).unwrap()
             };
-            self.subs().resync(&mgr);
+            self.subs().resync(&mut mgr);
             view
         }
 
@@ -852,7 +853,7 @@ mod close_request_tests {
             let slot = self.first_slot(view);
             let mut mgr = self.state.0.lock().unwrap();
             mgr.assign_agent(view, slot, agent.to_string()).unwrap();
-            self.subs().resync(&mgr);
+            self.subs().resync(&mut mgr);
         }
 
         fn routed(&self, agent: Uuid) -> Vec<String> {
@@ -1582,6 +1583,36 @@ mod close_request_tests {
                 unloading,
                 "unloading={unloading}"
             );
+        }
+    }
+
+    // ADR-0603: the system's close is the terminal's; Close windows keeps the pop-out, so it is none.
+    #[tokio::test]
+    async fn a_popouts_terminal_is_noted_as_closed_by_its_close_and_not_by_an_unload() {
+        for unloading in [false, true] {
+            let rig = Rig::new();
+            let view = rig.add_tab(POPUP);
+            let slot = rig.first_slot(view);
+            let terminal_id = Uuid::new_v4();
+            {
+                let mut mgr = rig.state.0.lock().unwrap();
+                let shell = engram_dashboard_protocol::ShellKind::Cmd;
+                mgr.set_slot_content(view, slot, SlotContent::Terminal { terminal_id, shell })
+                    .unwrap();
+                rig.subs().resync(&mut mgr);
+            }
+
+            if unloading {
+                rig.router.clear();
+                rig.destroyed_unloading(POPUP, &mut 0);
+            } else {
+                rig.close_requested(POPUP);
+                rig.destroyed(POPUP);
+            }
+
+            let closed = rig.state.0.lock().unwrap().closed_terminals();
+            assert_eq!(closed.is_empty(), unloading, "unloading={unloading}");
+            assert!(closed.iter().all(|id| *id == terminal_id));
         }
     }
 }

@@ -46,6 +46,8 @@ export const SLOT_CONTENT_KINDS: Record<SlotContentType, KindRow> = {
     readsPc: true,
   },
   agent_presets: { fieldError: requiresText('agent_presets', 'agent_id'), takesAgent: false, readsPc: true },
+  // ADR-0603: the shell refuses it as content (it is opened). An agent here would end the program in it; it keeps the view it drew, as an agent's slot.
+  terminal: { fieldError: requiresText('terminal', 'terminal_id'), takesAgent: false, readsPc: false },
 }
 
 /** Every kind, in the order and the spelling declared above. */

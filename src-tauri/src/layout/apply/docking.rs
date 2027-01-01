@@ -314,7 +314,7 @@ fn dock_in_place<E: From<DockError>>(
         let docked = mgr.dock(view, to, ask.focus, ask.mv.clone())?;
         let news = DockNews::collect(&mgr, &before, &docked, shown);
         if mgr.version != before.version {
-            subs.resync(&mgr);
+            subs.resync(&mut mgr);
         }
         let identity = NewWindow::in_model(&mgr, &docked.window);
         let rows = ask.rows(&mgr, &news.views, shown);
@@ -409,7 +409,7 @@ fn open_new_window<E: From<DockError> + Display>(
                 let rezoom = zoom.enter(&mut mgr, &label);
                 let news = DockNews::collect(&mgr, &before, &docked, view);
                 let identity = NewWindow::in_model(&mgr, &label);
-                subs.resync(&mgr);
+                subs.resync(&mut mgr);
                 let rows = ask.rows(&mgr, &news.views, view);
                 (docked, news, identity, rows, rezoom)
             })

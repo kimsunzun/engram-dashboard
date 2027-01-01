@@ -109,7 +109,7 @@ fn move_slot<T>(
         let detached = mgr
             .prepare_detached_view(view_id, slot_id)
             .map_err(applied)?;
-        subs.resync(&mgr);
+        subs.resync(&mut mgr);
         Ok((
             view_id,
             slot_id,
@@ -172,7 +172,7 @@ fn move_slot<T>(
             let elsewhere = mgr.library_holder(number, Some(slot_id));
             if !source_holds || elsewhere.is_some() {
                 mgr.drop_detached_view(tmp_view);
-                subs.resync(&mgr);
+                subs.resync(&mut mgr);
                 drop(mgr);
                 if is_new_window {
                     withdraw_new_window(host, &target_label, claim.as_ref());
@@ -191,7 +191,7 @@ fn move_slot<T>(
         if let Err(e) = inserted {
             // ★Two rollback branches★: for an existing-window target, `insert_tab_into` fails if the target vanished from the model during phase B. For a new-window target the label is monotonic so it cannot collide, but if that window closed during phase B and a tombstone stands (`ViewManager::mark_closed`), `attach_view_as_new_window` fails with `WindowClosed`; then the just-opened window is reaped (no-op if already closed; returned if it is a handed-over prewarmed window).
             mgr.drop_detached_view(tmp_view);
-            subs.resync(&mgr);
+            subs.resync(&mut mgr);
             drop(mgr);
             if is_new_window {
                 withdraw_new_window(host, &target_label, claim.as_ref());
@@ -220,7 +220,7 @@ fn move_slot<T>(
         let src_tabs = owner_tabs(&mgr, view_id);
         let tgt_tabs = tabs_payload(&mgr, &target_label);
         let src_layout = mgr.snapshot(view_id).ok();
-        subs.resync(&mgr);
+        subs.resync(&mut mgr);
         let rows = if with_rows {
             rows::rows_of_views(&mgr, &[view_id, tmp_view])
         } else {
@@ -261,5 +261,5 @@ fn rollback_detached(state: &LayoutState, subs: &dyn SubscriptionSync, tmp_view:
         return;
     };
     mgr.drop_detached_view(tmp_view);
-    subs.resync(&mgr);
+    subs.resync(&mut mgr);
 }

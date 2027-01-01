@@ -36,6 +36,11 @@ pub struct StateFile {
     // ADR-0587
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings_window_size: Option<SavedSize>,
+    /// The plain terminals this screen closed and the daemon has not accepted yet (`layout::terminals`); not written when there is none. A file
+    /// without it still reads, so `version` is not bumped (header 「Field addition rule」).
+    // ADR-0603
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub closed_terminals: Vec<Uuid>,
 }
 
 /// A logical inner window size.
@@ -57,13 +62,14 @@ impl From<SavedSize> for (f64, f64) {
     }
 }
 
-/// What a save writes besides the file header — the windows, the library screens' view state and the size of the settings window.
-/// A bare window list is a screen with the defaults of the other two.
+/// What a save writes besides the file header — the windows, the library screens' view state, the size of the settings window and the
+/// closed terminals. A bare window list is a screen with the defaults of the others.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Screen {
     pub windows: Vec<WindowEntry>,
     pub panels: SavedPanels,
     pub settings_window_size: Option<SavedSize>,
+    pub closed_terminals: Vec<Uuid>,
 }
 
 impl From<Vec<WindowEntry>> for Screen {
@@ -161,6 +167,34 @@ pub enum PersistedContent {
     Unknown(Map<String, Value>),
 }
 
+impl StateFile {
+    /// Every plain terminal a slot of the saved windows holds.
+    // ADR-0603
+    pub fn terminals(&self) -> Vec<Uuid> {
+        fn collect(node: &PersistedNode, found: &mut Vec<Uuid>) {
+            match node {
+                PersistedNode::Slot { content, .. } => {
+                    if let PersistedContent::Known(content) = content {
+                        found.extend(content.terminal_id());
+                    }
+                }
+                PersistedNode::Split { a, b, .. } => {
+                    collect(a, found);
+                    collect(b, found);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for window in &self.windows {
+            let (WindowKind::Main(strip) | WindowKind::Popout(strip)) = &window.kind;
+            for tab in &strip.tabs {
+                collect(&tab.layout, &mut found);
+            }
+        }
+        found
+    }
+}
+
 impl Serialize for PersistedContent {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -211,6 +245,7 @@ fn theme_wire<S: Serializer>(theme: &Option<UiTheme>, serializer: S) -> Result<S
 mod tests {
     use std::collections::BTreeSet;
 
+    use engram_dashboard_protocol::ShellKind;
     use serde::Deserialize;
     use serde_json::json;
     use uuid::Uuid;
@@ -266,6 +301,10 @@ mod tests {
                     SlotContent::Settings { tab: _ } => "settings",
                     SlotContent::Library { number: _ } => "library",
                     SlotContent::AgentPresets { agent_id: _ } => "agent_presets",
+                    SlotContent::Terminal {
+                        terminal_id: _,
+                        shell: _,
+                    } => "terminal",
                 });
             }
             LayoutNode::Split {
@@ -329,9 +368,16 @@ mod tests {
                             split(
                                 SplitDir::TopBottom,
                                 slot(SlotContent::Library { number: 2 }),
-                                slot(SlotContent::AgentPresets {
-                                    agent_id: "a-2".to_string(),
-                                }),
+                                split(
+                                    SplitDir::LeftRight,
+                                    slot(SlotContent::AgentPresets {
+                                        agent_id: "a-2".to_string(),
+                                    }),
+                                    slot(SlotContent::Terminal {
+                                        terminal_id: Uuid::new_v4(),
+                                        shell: ShellKind::Cmd,
+                                    }),
+                                ),
                             ),
                         ),
                     ),
@@ -370,10 +416,46 @@ mod tests {
                 "settings",
                 "library",
                 "agent_presets",
+                "terminal",
                 "left_right",
                 "top_bottom",
             ])
         );
+    }
+
+    /// A saved terminal is the wire's spelling of its shell, which the page's type writes out by hand; anything else stays unknown content.
+    // ADR-0603
+    #[test]
+    fn a_terminal_is_saved_in_the_wires_spelling_and_an_unreadable_one_is_kept_as_it_is() {
+        let id = Uuid::from_u128(1);
+        for (shell, word) in [
+            (ShellKind::PowerShell, "PowerShell"),
+            (ShellKind::Cmd, "Cmd"),
+        ] {
+            let content = SlotContent::Terminal {
+                terminal_id: id,
+                shell,
+            };
+            let saved = json!({ "type": "terminal", "terminal_id": id, "shell": word });
+            assert_eq!(serde_json::to_value(&content).unwrap(), saved);
+            assert_eq!(
+                PersistedContent::deserialize(saved).unwrap(),
+                PersistedContent::Known(content)
+            );
+        }
+        let words = <ShellKind as ts_rs::TS>::inline();
+        assert!(
+            <SlotContent as ts_rs::TS>::inline().contains(&format!("shell: {words}")),
+            "{words}"
+        );
+        for raw in [
+            json!({ "type": "terminal", "terminal_id": "7", "shell": "Cmd" }),
+            json!({ "type": "terminal", "terminal_id": id, "shell": "Bash" }),
+        ] {
+            let read = PersistedContent::deserialize(&raw).unwrap();
+            assert!(matches!(read, PersistedContent::Unknown(_)), "{raw}");
+            assert_eq!(serde_json::to_value(&read).unwrap(), raw);
+        }
     }
 
     #[test]

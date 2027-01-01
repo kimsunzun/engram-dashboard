@@ -634,6 +634,7 @@ impl RestoreCoordinator {
                 }
             }
         } else {
+            self.close_terminals_of(ticket.copy(), ports);
             0
         };
         self.service.finish_answer(ticket, AnswerEnd::Answered);
@@ -650,6 +651,29 @@ impl RestoreCoordinator {
             restored_windows,
             durable,
         })
+    }
+
+    /// The old screen is given up for good, so the terminals in its slots are closed, but for the ones a slot of this run shows. In a run that does
+    /// not save it is not given up: the copy stays and is asked about again.
+    // ADR-0603
+    fn close_terminals_of(&self, copy: &CrashCopy, ports: Option<&RestorePorts>) {
+        if !self.service.status().saves {
+            return;
+        }
+        let subs = ports.and_then(|ports| ports.subs.current());
+        let Ok(mut mgr) = self.layout.0.lock() else {
+            tracing::error!(
+                module = "state",
+                "the layout lock is poisoned, the terminals of the declined screen run on"
+            );
+            return;
+        };
+        mgr.close_terminals(copy.file.terminals());
+        mgr.close_terminals(copy.file.closed_terminals.iter().copied());
+        // Wakes who tells the daemon; with no port yet the notes go out with the next connection.
+        if let Some(subs) = &subs {
+            subs.resync(&mut mgr);
+        }
     }
 
     fn accept(&self, ports: &RestorePorts, copy: &CrashCopy) -> Result<u32, String> {
@@ -715,6 +739,8 @@ impl RestoreCoordinator {
         layout.restore_panels(copy.file.panels.clone());
         // ADR-0587
         layout.restore_settings_window_size(copy.file.settings_window_size.map(Into::into));
+        // ADR-0603: joined to this run's in the commit (`adopt_restored`).
+        layout.restore_closed_terminals(copy.file.closed_terminals.clone());
         if let Some(RestoreWarning::Internal(reason)) = warnings
             .iter()
             .find(|w| matches!(w, RestoreWarning::Internal(_)))
@@ -792,7 +818,7 @@ impl RestoreCoordinator {
             }
         }
         if let Some(subs) = &subs {
-            subs.resync(&mgr);
+            subs.resync(&mut mgr);
         }
         Ok(Committed {
             removed,
@@ -877,7 +903,7 @@ impl RestoreCoordinator {
             }
         }
         if let Some(subs) = &subs {
-            subs.resync(&mgr);
+            subs.resync(&mut mgr);
         }
     }
 }
@@ -1008,6 +1034,7 @@ mod tests {
             file: StateFile {
                 panels: Default::default(),
                 settings_window_size: None,
+                closed_terminals: Vec::new(),
                 version: STATE_VERSION,
                 saved_at_ms: 1234,
                 clean_exit: false,
@@ -1422,7 +1449,7 @@ mod tests {
 
     // ── Restore coordinator ──
 
-    use crate::layout::{tree, SlotContent, TabName, WindowPlacement};
+    use crate::layout::{tree, SlotContent, SplitDir, TabName, WindowPlacement};
     use crate::settings::SettingsService;
     use crate::state::convert::to_persisted;
     use crate::theme::{EffectiveThemes, ThemeWindows, UiSettingsPayload};
@@ -1503,6 +1530,7 @@ mod tests {
             file: StateFile {
                 panels: Default::default(),
                 settings_window_size: None,
+                closed_terminals: Vec::new(),
                 version: STATE_VERSION,
                 saved_at_ms: 1,
                 clean_exit: false,
@@ -1732,8 +1760,9 @@ mod tests {
     }
 
     impl SubscriptionSync for FakeSubs {
-        fn resync(&self, mgr: &ViewManager) {
+        fn resync(&self, mgr: &mut ViewManager) {
             self.seen.lock().unwrap().push(mgr.version);
+            mgr.note_closed_terminals();
         }
     }
 
@@ -1909,6 +1938,61 @@ mod tests {
                 .chain(self.slot.lookups_with_lock_free.lock().unwrap().iter())
                 .all(|free| *free)
         }
+    }
+
+    fn terminal_slot(id: u128) -> SlotContent {
+        SlotContent::Terminal {
+            terminal_id: Uuid::from_u128(id),
+            shell: engram_dashboard_protocol::ShellKind::Cmd,
+        }
+    }
+
+    /// The crash question over a screen with terminals 1 and 2, which had closed 3 and 4 and not told the daemon. This run shows 2 and 5 and had
+    /// closed 1 and 6. Answers with the ids noted as closed after the answer.
+    // ADR-0603
+    fn closed_after_the_answer(accept: bool, saves: bool) -> Vec<u128> {
+        let rig = Rig::new(None);
+        rig.attach();
+        let mut old = ViewManager::new();
+        let view = old.windows[MAIN_WINDOW_LABEL].active;
+        let slot = first_slot(&old, view);
+        let beside = old.split_slot(view, slot, SplitDir::LeftRight).unwrap();
+        old.set_slot_content(view, slot, terminal_slot(1)).unwrap();
+        old.set_slot_content(view, beside, terminal_slot(2))
+            .unwrap();
+        let mut copy = copy_of(to_persisted(&old));
+        copy.file.closed_terminals = [3, 4].map(Uuid::from_u128).to_vec();
+        rig.service.set_boot(Some(copy), StateFileStatus::Ok, saves);
+        {
+            let mut mgr = rig.layout.0.lock().unwrap();
+            let view = mgr.windows[MAIN_WINDOW_LABEL].active;
+            let slot = first_slot(&mgr, view);
+            let beside = mgr.split_slot(view, slot, SplitDir::LeftRight).unwrap();
+            for (slot, id) in [(slot, 1), (beside, 6), (slot, 2), (beside, 5)] {
+                mgr.set_slot_content(view, slot, terminal_slot(id)).unwrap();
+                mgr.note_closed_terminals();
+            }
+        }
+
+        rig.coordinator.answer(accept).expect("answered");
+
+        let closed = rig.layout.0.lock().unwrap().closed_terminals();
+        closed.iter().map(|id| id.as_u128()).collect()
+    }
+
+    #[test]
+    fn restore_joins_the_closed_terminals_of_both_screens_less_what_is_shown() {
+        // 1 is back in a slot; 5 stood only in the screen that went.
+        for saves in [true, false] {
+            assert_eq!(closed_after_the_answer(true, saves), [3, 4, 5, 6]);
+        }
+    }
+
+    #[test]
+    fn start_new_session_closes_the_old_screens_terminals_only_in_a_run_that_saves() {
+        // 2 stands in a slot of this run too.
+        assert_eq!(closed_after_the_answer(false, true), [1, 3, 4, 6]);
+        assert_eq!(closed_after_the_answer(false, false), [1, 6]);
     }
 
     #[test]

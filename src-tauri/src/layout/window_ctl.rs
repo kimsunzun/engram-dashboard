@@ -1875,7 +1875,7 @@ mod tests {
     struct Subs;
 
     impl SubscriptionSync for Subs {
-        fn resync(&self, _mgr: &ViewManager) {}
+        fn resync(&self, _mgr: &mut ViewManager) {}
     }
 
     fn window_id(layout: &LayoutState, label: &str) -> String {

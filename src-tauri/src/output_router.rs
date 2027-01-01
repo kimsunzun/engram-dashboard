@@ -16,7 +16,7 @@ use std::sync::{Arc, LazyLock};
 use arc_swap::ArcSwap;
 
 use crate::layout::manager::ViewManager;
-use crate::layout::types::{LayoutNode, SlotContent};
+use crate::layout::types::LayoutNode;
 
 // Cached empty routing result (returned on a miss): `Arc::from(Vec::new())` allocates an Arc header on every call, so frequent hot-path misses would accumulate cost. Built once and returned via `Arc::clone` (refcount +1, zero allocation) — a truly zero-alloc miss path (FIX-2).
 static EMPTY_TARGETS: LazyLock<Arc<[WindowLabel]>> = LazyLock::new(|| Arc::from(Vec::new()));
@@ -148,7 +148,7 @@ impl OutputRouter {
     }
 }
 
-// Window cleanup core (Tauri-free — G1 headless required, TRD §8 stage 1): drops all tab Views of window `label` (views + view_owner + windows entry), runs `rebuild` once and returns that delta. The caller fires the returned `to_unsubscribe` (agents remaining in no window) to the daemon inside the lock (F1).
+// Window cleanup core (Tauri-free — G1 headless required, TRD §8 stage 1): drops all tab Views of window `label` (views + view_owner + windows entry), runs `rebuild` once and returns that delta. The caller fires the returned `to_unsubscribe` (agents remaining in no window) to the daemon inside the lock (F1). It also notes the plain terminals the window took with it as closed (ADR-0603).
 // Knows nothing of Tauri · DaemonClient · registry — only `ViewManager` (model) + `OutputRouter` (routing). `pc::windows::popout::drop_window_in_model` (close request · `Destroyed` cleanup) calls it inside the ViewManager lock and handles firing the delta · releasing the closing window's number in the same lock; detaching the registry (the Tauri part) is `cleanup_popup_window`'s job.
 // - `label == MAIN_WINDOW_LABEL`: not a cleanup target (invariant 4) — no-op, empty delta (defensive; the caller blocks it too).
 // - `label` not in `windows` (the normal path: close_tab · window close (`apply::close_window`) or a popout close request deleted the model first): skip close, `rebuild` once (the table is recomputed by contract); Destroyed is an OS event after that.
@@ -170,6 +170,8 @@ pub fn cleanup_window_core(
             DropCause::Destroyed => mgr.drop_window_gone(label),
         };
     }
+    // ADR-0603: the caller wakes who tells the daemon (`crate::terminals`), as it sends the delta.
+    mgr.note_closed_terminals();
     router.rebuild(mgr)
 }
 
@@ -180,7 +182,7 @@ pub enum DropCause {
     Destroyed,
 }
 
-// Load-bearing routing invariant (ADR-0041/0042/0046 · ADR-0060): only an assigned slot (`SlotContent::Agent`) is a routing target — `SlotContent::Empty` is explicitly ignored. Content kind (SlotContent) and byte routing cross only here, extracting only the Agent's binding (agent_id).
+// Load-bearing routing invariant (ADR-0041/0042/0046 · ADR-0060): only a slot that shows output (an agent's, a plain terminal's — `SlotContent::output_id`) is a routing target; any other content is ignored. Content kind (SlotContent) and byte routing cross only here, extracting only the binding. A terminal's id goes the way of an agent's: the wire's stream messages carry both in `agent_id` (ADR-0603).
 fn collect_agents(
     node: &LayoutNode,
     windows: &[&str],
@@ -188,8 +190,8 @@ fn collect_agents(
 ) {
     match node {
         LayoutNode::Slot { content, .. } => {
-            if let SlotContent::Agent { agent_id } = content {
-                match agent_id.parse::<AgentKey>() {
+            if let Some(shown) = content.output_id() {
+                match shown {
                     Ok(key) => {
                         let entry = by_agent.entry(key).or_default();
                         for w in windows {
@@ -197,7 +199,7 @@ fn collect_agents(
                         }
                     }
                     // Dropped silently, debugging clues vanish (ADR-0038); rebuild is low-frequency so the debug log costs the hot path 0 (logging-conventions).
-                    Err(_) => {
+                    Err(agent_id) => {
                         tracing::debug!(agent_id = %agent_id, "rebuild: slot agent_id is not a UUID — skipping routing");
                     }
                 }
@@ -214,7 +216,7 @@ fn collect_agents(
 mod tests {
     use super::*;
     use crate::layout::manager::MAIN_WINDOW_LABEL;
-    use crate::layout::types::SplitDir;
+    use crate::layout::types::{SlotContent, SplitDir};
     use uuid::Uuid;
 
     // ── helpers ─────────────────────────────────────────────────────────────
@@ -259,6 +261,25 @@ mod tests {
         router.rebuild(&mgr);
 
         assert_eq!(targets_set(&router, aid), vec!["main".to_string()]);
+    }
+
+    // ADR-0603: without this a terminal's slot gets no output and its replay is refused.
+    #[test]
+    fn a_terminal_routes_to_the_window_that_shows_it() {
+        let mut mgr = ViewManager::new();
+        let view = main_active(&mgr);
+        let slot = first_slot(&mgr, view);
+        let terminal_id = Uuid::new_v4();
+        let shell = engram_dashboard_protocol::ShellKind::Cmd;
+        mgr.set_slot_content(view, slot, SlotContent::Terminal { terminal_id, shell })
+            .unwrap();
+        let router = OutputRouter::new();
+        router.rebuild(&mgr);
+        assert_eq!(targets_set(&router, terminal_id), [MAIN_WINDOW_LABEL]);
+
+        mgr.set_slot_content(view, slot, SlotContent::Empty)
+            .unwrap();
+        assert_eq!(router.rebuild(&mgr).to_unsubscribe, [terminal_id]);
     }
 
     // ADR-0460 decision 4: after Close windows the router is empty, and the next rebuild (the reopened windows) subscribes from nothing.

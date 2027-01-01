@@ -24,7 +24,7 @@ pub fn create_tab(
         let id = mgr.create_tab(window, name).map_err(|e| e.to_string())?;
         let layout = mgr.snapshot(id).ok();
         let tabs = tabs_payload(&mgr, window);
-        subs.resync(&mgr);
+        subs.resync(&mut mgr);
         (id, layout, tabs)
     }; // ← lock dropped
     notify(events, layout, tabs);
@@ -66,7 +66,7 @@ fn switch<P>(
         mgr.switch_tab(&window, view).map_err(applied)?;
         let layout = mgr.snapshot(view).ok();
         let tabs = tabs_payload(&mgr, &window);
-        subs.resync(&mgr);
+        subs.resync(&mut mgr);
         (picked, layout, tabs)
     };
     notify(events, layout, tabs);
@@ -111,7 +111,7 @@ pub fn switch_tab_if(
         }
         let layout = mgr.snapshot(view).ok();
         let tabs = tabs_payload(&mgr, window);
-        subs.resync(&mgr);
+        subs.resync(&mut mgr);
         (layout, tabs)
     };
     notify(events, layout, tabs);
@@ -167,7 +167,7 @@ fn close<P>(
             }
             CloseTabOutcome::WindowClosed => (None, None, None),
         };
-        subs.resync(&mgr);
+        subs.resync(&mut mgr);
         let rows = shown
             .filter(|_| with_rows)
             .map(|view| rows::rows_of_views(&mgr, &[view]))

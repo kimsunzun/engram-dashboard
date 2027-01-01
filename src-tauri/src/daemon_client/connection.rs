@@ -78,6 +78,7 @@ use super::{
 };
 use crate::output_channel::{send_to_windows, WindowChannelRegistry};
 use crate::output_router::{OutputRouter, WindowLabel};
+use crate::terminals::Terminals;
 use crate::ui_text::RefusalSite;
 
 /// Why a `connect` / `ensure` failed — its `Display` is the text callers get.
@@ -263,6 +264,8 @@ pub(crate) struct Ports {
     pub usage: SharedUsageInterest,
     /// The last relayed peer state — the `DaemonClient`'s own, which a page reads when it starts listening.
     pub peer_cache: Arc<PeerStateCache>,
+    /// The daemon's plain terminals — the `DaemonClient`'s own; the lists of the open connection go in here.
+    pub terminals: Arc<Terminals>,
     /// Gets the daemon each connection of the current handle reached ([`AttachedSink`]).
     pub attached: Arc<dyn AttachedSink>,
     /// What the runner decides about the link.
@@ -512,6 +515,7 @@ impl LinkClient {
             refusals,
             usage,
             peer_cache,
+            terminals,
             attached,
             rules:
                 LinkRules {
@@ -578,6 +582,7 @@ impl LinkClient {
             ui_language: None,
             peer_want: PeerWant::default(),
             peer_cache,
+            terminals,
             attached,
         };
         (client, driver, cmd_rx, routable_rx)
@@ -1134,6 +1139,8 @@ struct Driver {
     peer_want: PeerWant,
     /// [`Ports::peer_cache`] — written on the relay, cleared by the connection's `LinkDown`.
     peer_cache: Arc<PeerStateCache>,
+    /// [`Ports::terminals`].
+    terminals: Arc<Terminals>,
     /// [`Ports::attached`]
     attached: Arc<dyn AttachedSink>,
 }
@@ -1381,6 +1388,7 @@ impl Driver {
                 let out = self.route.forget(&self.key);
                 self.apply(out);
                 self.subs.clear();
+                self.terminals.forget();
                 self.events.daemon_replaced();
             }
             LinkChange::AskAnew => self.route.ask_anew(&self.key),
@@ -1863,6 +1871,15 @@ impl Driver {
                 // ADR-0475: to every window, stamped with the socket it came on — the store's revision restarts per daemon run.
                 AgentEvent::RuntimeChanged { snapshot } => {
                     self.events.runtime_changed(&snapshot, generation.0)
+                }
+                // ADR-0603: taken in before it is emitted, so a page's read is never older than a copy it already saw. One of a connection that is
+                //   ending is dropped: the next one starts with a list of its own.
+                AgentEvent::TerminalListUpdated { rev, terminals } => {
+                    if self.open == Some(generation) {
+                        if let Some(list) = self.terminals.listed(generation.0, rev, &terminals) {
+                            self.events.terminal_list_updated(&list);
+                        }
+                    }
                 }
                 other => tracing::debug!(
                     peer = %self.key.peer_id(),

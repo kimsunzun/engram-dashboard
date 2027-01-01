@@ -19,7 +19,7 @@ use crate::layout::{
 };
 use crate::ui_theme::UiTheme;
 
-/// The writer's change numbers — the layout `version` · `attrs_rev` (window attributes and the size of the settings window); the writer only checks equality (§6-4). Read inside the layout lock.
+/// The writer's change numbers — the layout `version` · `attrs_rev` (window attributes, the size of the settings window and the closed terminals); the writer only checks equality (§6-4). Read inside the layout lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StateRevision {
     pub layout: u64,
@@ -187,6 +187,10 @@ fn persisted_content(
         SlotContent::Library { number } => SlotContent::Library { number: *number },
         SlotContent::AgentPresets { agent_id } => SlotContent::AgentPresets {
             agent_id: agent_id.clone(),
+        },
+        SlotContent::Terminal { terminal_id, shell } => SlotContent::Terminal {
+            terminal_id: *terminal_id,
+            shell: *shell,
         },
     })
 }
@@ -790,6 +794,10 @@ fn known_content(content: SlotContent) -> SlotContent {
         // ADR-0428: a number outside 1–4 or shown twice folds later, once the whole window set is in (`fold_repeated_libraries`).
         SlotContent::Library { number } => SlotContent::Library { number },
         SlotContent::AgentPresets { agent_id } => SlotContent::AgentPresets { agent_id },
+        // ADR-0603: kept whatever became of it — a slot whose terminal is gone is emptied once the daemon's list says so.
+        SlotContent::Terminal { terminal_id, shell } => {
+            SlotContent::Terminal { terminal_id, shell }
+        }
     }
 }
 
@@ -951,6 +959,7 @@ mod tests {
         let text = codec::encode(&StateFile {
             panels: Default::default(),
             settings_window_size: None,
+            closed_terminals: Vec::new(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1085,6 +1094,7 @@ mod tests {
         let text = codec::encode(&StateFile {
             panels: Default::default(),
             settings_window_size: None,
+            closed_terminals: Vec::new(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1359,6 +1369,7 @@ mod tests {
         let text = codec::encode(&StateFile {
             panels: Default::default(),
             settings_window_size: None,
+            closed_terminals: Vec::new(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: false,
@@ -1396,6 +1407,7 @@ mod tests {
         let text = codec::encode(&StateFile {
             panels: Default::default(),
             settings_window_size: None,
+            closed_terminals: Vec::new(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1439,6 +1451,7 @@ mod tests {
         let text = codec::encode(&StateFile {
             panels: Default::default(),
             settings_window_size: None,
+            closed_terminals: Vec::new(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1479,6 +1492,7 @@ mod tests {
         let text = codec::encode(&StateFile {
             panels: mgr.saved_panels(),
             settings_window_size: None,
+            closed_terminals: Vec::new(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1586,6 +1600,7 @@ mod tests {
         let mut file = serde_json::to_value(StateFile {
             panels: Default::default(),
             settings_window_size: None,
+            closed_terminals: Vec::new(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1656,6 +1671,7 @@ mod tests {
         let mut file = serde_json::to_value(StateFile {
             panels: Default::default(),
             settings_window_size: None,
+            closed_terminals: Vec::new(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1685,6 +1701,7 @@ mod tests {
         let mut file = serde_json::to_value(StateFile {
             panels: Default::default(),
             settings_window_size: None,
+            closed_terminals: Vec::new(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -1727,6 +1744,7 @@ mod tests {
         let text = codec::encode(&StateFile {
             panels: Default::default(),
             settings_window_size: None,
+            closed_terminals: Vec::new(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,
@@ -2350,6 +2368,7 @@ mod tests {
         let text = codec::encode(&StateFile {
             panels: Default::default(),
             settings_window_size: None,
+            closed_terminals: Vec::new(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: false,

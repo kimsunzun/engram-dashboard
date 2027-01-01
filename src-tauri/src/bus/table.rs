@@ -27,6 +27,7 @@ use super::tab_verbs::{
     verb_tab_close, verb_tab_create, verb_tab_detach, verb_tab_dock, verb_tab_list, verb_tab_move,
     verb_tab_rename, verb_tab_switch,
 };
+use super::terminal_verb::OpenTerminal;
 use super::window_verbs::{
     show_all_reply, unload_all_reply, verb_window_act, verb_window_close, verb_window_create,
     verb_window_get_theme, verb_window_get_zoom, verb_window_list, verb_window_set_theme,
@@ -249,6 +250,13 @@ pub fn make_table(ports: ShellPorts) -> CommandTable {
     table.plug(
         "agent.spawnInto",
         Arc::new(SpawnInto {
+            ports: Arc::clone(&ports),
+        }),
+    );
+    // A daemon round trip, as `agent.spawnInto`.
+    table.plug(
+        "terminal.open",
+        Arc::new(OpenTerminal {
             ports: Arc::clone(&ports),
         }),
     );

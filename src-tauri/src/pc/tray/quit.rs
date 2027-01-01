@@ -1,5 +1,5 @@
 //! Quit with a confirmation — unless `app.quit` is in `confirm.hidden`, the tray's Quit opens a confirmation that the daemon
-//! and every agent it runs stop too, with a "Don't ask again" check. The dialog runs on a thread of its own, never the main thread
+//! and every agent and terminal it runs stop too, with a "Don't ask again" check. The dialog runs on a thread of its own, never the main thread
 //! (ADR-0281); a second Quit click while it is open is ignored. Confirm → if checked, `app.quit` is added to `confirm.hidden` (a
 //! failed write is logged and does not stop the quit) → [`app_exit::quit_app`] on the main thread. Cancel → nothing; the
 //! check is not saved. With `app.quit` hidden, Quit runs at once.

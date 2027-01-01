@@ -171,7 +171,7 @@ pub(crate) const fn quit_confirm_text(lang: Lang) -> QuitConfirmText {
         Lang::En => QuitConfirmText {
             title: "Engram",
             heading: "Quit Engram?",
-            body: "The daemon and every agent it runs will stop too.",
+            body: "The daemon and every agent and terminal it runs will stop too.",
             confirm: "Quit",
             cancel: "Cancel",
             check: "Don't ask again",
@@ -179,7 +179,7 @@ pub(crate) const fn quit_confirm_text(lang: Lang) -> QuitConfirmText {
         Lang::Ko => QuitConfirmText {
             title: "Engram",
             heading: "Engram을 종료할까요?", // hangul-ok: the Korean UI table
-            body: "데몬과 데몬이 실행 중인 모든 에이전트도 함께 종료됩니다.", // hangul-ok: the Korean UI table
+            body: "데몬과 데몬이 실행 중인 모든 에이전트와 터미널도 함께 종료됩니다.", // hangul-ok: the Korean UI table
             confirm: "종료",         // hangul-ok: the Korean UI table
             cancel: "취소",          // hangul-ok: the Korean UI table
             check: "다시 묻지 않기", // hangul-ok: the Korean UI table
@@ -388,7 +388,7 @@ mod tests {
             (en.heading, en.body, en.check),
             (
                 "Quit Engram?",
-                "The daemon and every agent it runs will stop too.",
+                "The daemon and every agent and terminal it runs will stop too.",
                 "Don't ask again"
             )
         );

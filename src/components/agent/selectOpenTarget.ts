@@ -3,9 +3,16 @@
 import type { LayoutNode, SlotContent } from '../../api/layoutTypes'
 
 /**
- * ★Single classifier (allowlist)★: the single source of the "content slot" definition — selectOpenTarget and LayoutLeaf's click-to-focus gate use it **together**, so a denylist duality cannot arise (a future control variant silently becoming a focus/open target). A new control variant (ADR-0060 FileTree/ControlPanel etc.) is non-focusable automatically unless this allowlist catches it.
+ * ★Allowlist★: a slot that is work and not a control — a click focuses it, it has the ring, a key command takes it, it can fill its tab. A new control variant (ADR-0060) is none of that unless it is named here. The shell's twin = `SlotContent::is_content_slot` (`src-tauri/src/layout/types.rs`).
+ * ★Not whether an agent may take its place★ — {@link agentMayReplace}.
  */
 export function isContentSlot(content: SlotContent): boolean {
+  return agentMayReplace(content) || content.type === 'terminal'
+}
+
+/** Whether an agent opened from the tree may take the place of this content when its slot has the focus. A terminal is not one: it would end the program in it. */
+// ADR-0603
+function agentMayReplace(content: SlotContent): boolean {
   return content.type === 'empty' || content.type === 'agent'
 }
 
@@ -33,7 +40,7 @@ export function selectOpenTarget(
   const foreign = new Set(foreignSlots)
   if (focusedSlotId != null && !foreign.has(focusedSlotId)) {
     const focused = findSlotById(layout, focusedSlotId)
-    if (focused != null && isContentSlot(focused.content)) return focused.id
+    if (focused != null && agentMayReplace(focused.content)) return focused.id
   }
   return firstEmptySlotId(layout, foreign)
 }

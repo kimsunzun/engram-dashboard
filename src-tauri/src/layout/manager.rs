@@ -50,6 +50,7 @@ use super::numbering;
 use super::reference_graph::GraphViewers;
 use super::settings_window::{self, SizeWatch};
 use super::tab_name::effective_tab_name;
+use super::terminals::TerminalNotes;
 use super::tree;
 use super::types::{
     LayoutNode, SlotContent, SlotGeneration, SplitDir, SplitRatioOutcome, TabName, UiMetrics, View,
@@ -95,7 +96,7 @@ pub enum LayoutError {
     #[error("Library {number} is already open in slot {slot} — focus it with libraryView.open {number} (or slot.openUnique), or close it first")]
     LibraryHeld { number: u8, slot: Uuid },
     // ADR-0574
-    #[error("slot {0} cannot fill its tab — only an agent's or an empty slot can")]
+    #[error("slot {0} cannot fill its tab — only an agent's, a terminal's or an empty slot can")]
     NotExpandable(Uuid),
 }
 
@@ -361,7 +362,7 @@ pub struct ViewManager {
     // Also the state.json writer's change number (`state::convert::StateRevision`, `state/saver.rs`) and the freshness key of title/tab notices —
     //   every persisted-visible mutation must bump it, or the save and the notice skip it.
     pub version: u64,
-    // +1 whenever window attributes (`WindowTabs::attrs`) or `settings_window_size` change; `version` is not bumped. The writer only compares both for equality, so ★never revert or reset★: a value equal to the last seen one would hide the changes in between. (TRD S21-storage §6-4)
+    // +1 whenever window attributes (`WindowTabs::attrs`) or `settings_window_size` or the closed terminals (`super::terminals`) change; `version` is not bumped. The writer only compares both for equality, so ★never revert or reset★: a value equal to the last seen one would hide the changes in between. (TRD S21-storage §6-4)
     attrs_rev: u64,
     // Raw text of slot content this version does not know (view → slot → JSON object). That slot's memory content is `Empty` and it counts as occupied while the entry exists. Not sent to the frontend (snapshots carry only slot ids, `foreign_slots`). Keyed by view first so it follows a tab moving to another window and is reaped at once when the view is removed.
     unknown_content: HashMap<ViewId, HashMap<Uuid, Map<String, Value>>>,
@@ -396,6 +397,9 @@ pub struct ViewManager {
     // The size a person last gave a settings window (logical inner), saved in `state.json` beside the windows. Rules: `super::settings_window`.
     // ADR-0587
     pub(super) settings_window_size: Option<(f64, f64)>,
+    // The plain terminals the screen shows, and the closed ones the daemon has not accepted yet (these saved in `state.json`). Rules: `super::terminals`.
+    // ADR-0603
+    pub(super) terminals: TerminalNotes,
 }
 
 impl Default for ViewManager {
@@ -464,6 +468,8 @@ impl ViewManager {
                 WindowTabs::new(window_id, number, attrs, tabs, active),
             );
         }
+        // ADR-0603: what it shows from the start, or the first close of one would not be seen.
+        mgr.terminals = TerminalNotes::of(mgr.shown_terminals());
         Ok(mgr)
     }
 
@@ -491,6 +497,7 @@ impl ViewManager {
             panels: Panels::default(),
             panels_rev: 0,
             settings_window_size: None,
+            terminals: TerminalNotes::default(),
         }
     }
 
@@ -853,7 +860,7 @@ impl ViewManager {
         }
     }
 
-    // Whether the focused slot may fill the tab: an agent's or an empty slot, and not the tab's only one.
+    // Whether the focused slot may fill the tab: one that takes the focus (`SlotContent::is_content_slot`), and not the tab's only one.
     // ADR-0574
     fn can_expand(view: &View) -> bool {
         tree::slot_ids(&view.layout).len() > 1
@@ -1242,7 +1249,7 @@ impl ViewManager {
     }
 
     /// Lets `slot_id` fill its tab, focusing it in the same write. `Unchanged` when it does already and in a tab of one slot; a slot that is
-    /// neither an agent's nor empty is `NotExpandable`.
+    /// neither an agent's nor a terminal's nor empty is `NotExpandable`.
     // ADR-0574
     pub fn expand_slot(
         &mut self,
@@ -1811,6 +1818,7 @@ impl ViewManager {
             panels,
             panels_rev: _,
             settings_window_size,
+            terminals,
         } = restored;
         let main = windows
             .remove(MAIN_WINDOW_LABEL)
@@ -1876,6 +1884,8 @@ impl ViewManager {
         }
         self.replace_panels(panels);
         self.settings_window_size = settings_window_size;
+        // ADR-0603: this run's screen is replaced as by any other write, so what it showed stays the "before" of the next comparison.
+        self.join_closed_terminals(terminals);
         self.bump_version();
         self.attrs_rev += 1;
         Ok(removed)

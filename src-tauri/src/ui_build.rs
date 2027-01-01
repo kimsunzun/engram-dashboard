@@ -45,9 +45,9 @@ pub(crate) fn resync_subscriptions(
     client: &DaemonClient,
 ) {
     match layout.0.lock() {
-        Ok(mgr) => crate::layout::SubscriptionSync::resync(
+        Ok(mut mgr) => crate::layout::SubscriptionSync::resync(
             &crate::commands::layout::RouterSubs { router, client },
-            &mgr,
+            &mut mgr,
         ),
         Err(_) => {
             tracing::error!("the layout lock is poisoned, so the post-boot subscription recompute could not run")

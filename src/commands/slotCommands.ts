@@ -64,7 +64,7 @@ register({
   category: 'slot',
   leaves: leavesSlot,
   help: {
-    summary: 'Returns that slot to an empty area (the slot itself stays — to remove it, slot.close).',
+    summary: 'Returns that slot to an empty area (the slot itself stays — to remove it, slot.close). An agent in it keeps running; a plain terminal that no other slot shows is closed, unasked when you call this: its program ends.',
     effect: 'write',
     args: {
       viewId: { type: 'string', description: 'Tab id (UUID) — given by tab.list.' },

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { selectOpenTarget } from './selectOpenTarget'
+import { isContentSlot, selectOpenTarget } from './selectOpenTarget'
 import type { LayoutNode, SlotContent } from '../../api/layoutTypes'
 
 function slot(id: string, content: SlotContent): LayoutNode {
@@ -35,12 +35,22 @@ describe('selectOpenTarget (pure)', () => {
     expect(selectOpenTarget(layout, 'usage', [])).toBeNull()
   })
 
-  // The open guard is the isContentSlot allowlist, so a new control variant is excluded without being listed.
+  // The open guard is an allowlist, so a new control variant is excluded without being listed.
   it('focused slot content=reference_graph (control) → the empty slot if one exists, otherwise null (no clobbering)', () => {
     const withEmpty = split(slot('graph', { type: 'reference_graph' }), slot('empty', { type: 'empty' }))
     expect(selectOpenTarget(withEmpty, 'graph', [])).toBe('empty')
     const full = split(slot('graph', { type: 'reference_graph' }), slot('busy', { type: 'agent', agent_id: 'y' }))
     expect(selectOpenTarget(full, 'graph', [])).toBeNull()
+  })
+
+  // ADR-0603: it takes the focus, and a double click in the tree must not end the program in it.
+  it('focused slot content=terminal → a content slot, yet the empty slot if one exists, otherwise null', () => {
+    const terminal: SlotContent = { type: 'terminal', terminal_id: 't1', shell: 'Cmd' }
+    expect(isContentSlot(terminal)).toBe(true)
+    const withEmpty = split(slot('term', terminal), slot('empty', { type: 'empty' }))
+    expect(selectOpenTarget(withEmpty, 'term', [])).toBe('empty')
+    const full = split(slot('term', terminal), slot('busy', { type: 'agent', agent_id: 'y' }))
+    expect(selectOpenTarget(full, 'term', [])).toBeNull()
   })
 
   it('focus=null + an empty slot exists → the first empty slot (a→b order)', () => {

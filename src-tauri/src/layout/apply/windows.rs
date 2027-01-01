@@ -165,7 +165,7 @@ pub fn create_window(
         .and_then(|mut mgr| {
             mgr.create_window(&label).map_err(|e| e.to_string())?;
             let rezoom = zoom.enter(&mut mgr, &label);
-            subs.resync(&mgr);
+            subs.resync(&mut mgr);
             Ok((mgr.windows.len(), tabs_payload(&mgr, &label), rezoom))
         });
     let (n_windows, tabs, rezoom) = match inserted {

@@ -74,7 +74,7 @@ pub fn open_reference_graph(
             .map_err(|e| refused(&e))?;
         let layout = mgr.snapshot(view).ok();
         let tabs = owner_tabs(&mgr, view);
-        subs.resync(&mgr);
+        subs.resync(&mut mgr);
         (
             GraphViewerOpened {
                 window: MAIN_WINDOW_LABEL.to_string(),

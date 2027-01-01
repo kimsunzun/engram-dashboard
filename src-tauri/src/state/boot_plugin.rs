@@ -120,6 +120,10 @@ impl Boot {
                 restored
                     .layout
                     .restore_settings_window_size(file.settings_window_size.map(Into::into));
+                // ADR-0603
+                restored
+                    .layout
+                    .restore_closed_terminals(file.closed_terminals.clone());
                 (restored.layout, restored.main_is_new)
             }
         };
@@ -138,6 +142,7 @@ impl Boot {
                 windows: to_persisted(&model),
                 panels: model.saved_panels(),
                 settings_window_size: model.settings_window_size().map(Into::into),
+                closed_terminals: model.closed_terminals(),
             },
             SystemClock.wall_ms(),
         );
@@ -474,6 +479,7 @@ impl saver::SnapshotSource for LiveSource {
             windows: to_persisted(&layout),
             panels: layout.saved_panels(),
             settings_window_size: layout.settings_window_size().map(Into::into),
+            closed_terminals: layout.closed_terminals(),
         })
     }
 }
@@ -485,7 +491,9 @@ mod tests {
 
     use super::*;
     use crate::layout::labels::{popup_label, PopupCounter};
-    use crate::layout::{LayoutEvents, TabName, ViewSnapshot, WindowBounds, WindowTabsPayload};
+    use crate::layout::{
+        tree, LayoutEvents, SlotContent, TabName, ViewSnapshot, WindowBounds, WindowTabsPayload,
+    };
     use crate::state::codec;
     use crate::state::landing::{Landing, MonitorArea};
     use crate::state::lock::LOCK_FILE;
@@ -582,6 +590,7 @@ mod tests {
         let text = codec::encode(&StateFile {
             panels: Default::default(),
             settings_window_size: None,
+            closed_terminals: Vec::new(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit,
@@ -709,6 +718,7 @@ mod tests {
             let text = codec::encode(&StateFile {
                 panels: Default::default(),
                 settings_window_size: None,
+                closed_terminals: Vec::new(),
                 version: STATE_VERSION,
                 saved_at_ms: 1,
                 clean_exit: true,
@@ -756,6 +766,70 @@ mod tests {
         assert!(read_state(&state_dir).clean_exit, "normal exit write");
         assert!(lock_is_free(&run_dir), "the exit releases the lock");
         session.shutdown();
+    }
+
+    /// The terminals of a saved screen are on the screen from the start, so the first write that takes one away closes it; the closes it had noted
+    /// are still to be told. A screen that is not read closes nothing.
+    // ADR-0603
+    #[test]
+    fn a_boot_model_knows_its_terminals_and_its_closed_ones_and_an_unread_screen_closes_none() {
+        let id = uuid::Uuid::from_u128;
+        let mut previous = ViewManager::new();
+        let view = previous.windows[MAIN_WINDOW_LABEL].active;
+        let slot = tree::first_slot_id(&previous.views[&view].layout);
+        let content = SlotContent::Terminal {
+            terminal_id: id(1),
+            shell: engram_dashboard_protocol::ShellKind::PowerShell,
+        };
+        previous
+            .set_slot_content(view, slot, content.clone())
+            .unwrap();
+        let text = codec::encode(&StateFile {
+            panels: Default::default(),
+            settings_window_size: None,
+            closed_terminals: vec![id(1), id(2)],
+            version: STATE_VERSION,
+            saved_at_ms: 1,
+            clean_exit: true,
+            resolved_crash_copy: None,
+            windows: to_persisted(&previous),
+        })
+        .unwrap();
+
+        for (saved, closed_first, closed_then) in [
+            (text.clone(), vec![id(2)], vec![id(1), id(2)]),
+            (
+                text.replace("\"version\": 1", "\"version\": 2"),
+                vec![],
+                vec![],
+            ),
+            ("{broken".to_owned(), vec![], vec![]),
+        ] {
+            let (run_dir, state_dir) = (temp_dir("run"), temp_dir("state"));
+            std::fs::write(state_dir.join(STATE_FILE), &saved).unwrap();
+            let layout = LayoutState::new();
+            let (boot, session) = boot(&layout);
+            boot.run_steps(&run_dir, &state_dir);
+
+            {
+                let mut mgr = layout.0.lock().unwrap();
+                assert_eq!(mgr.closed_terminals(), closed_first);
+                let view = mgr.windows[MAIN_WINDOW_LABEL].active;
+                let slot = tree::first_slot_id(&mgr.views[&view].layout);
+                let read = mgr.slot_content(view, slot).unwrap() == content;
+                assert_eq!(read, !closed_first.is_empty());
+                mgr.set_slot_content(view, slot, SlotContent::Empty)
+                    .unwrap();
+                mgr.note_closed_terminals();
+                assert_eq!(mgr.closed_terminals(), closed_then);
+            }
+            // The next start hears of what this one could not tell.
+            session.start_saver();
+            session.shutdown();
+            if boot.restore.status().saves {
+                assert_eq!(read_state(&state_dir).closed_terminals, closed_then);
+            }
+        }
     }
 
     #[test]
@@ -818,6 +892,7 @@ mod tests {
             codec::encode(&StateFile {
                 panels: Default::default(),
                 settings_window_size: None,
+                closed_terminals: Vec::new(),
                 version: STATE_VERSION,
                 saved_at_ms: 1,
                 clean_exit: true,

@@ -64,7 +64,8 @@ impl Identity {
             | SlotContent::Agent { .. }
             | SlotContent::AgentList
             | SlotContent::Usage { .. }
-            | SlotContent::Settings { .. } => None,
+            | SlotContent::Settings { .. }
+            | SlotContent::Terminal { .. } => None,
         }
     }
 

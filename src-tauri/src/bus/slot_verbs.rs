@@ -17,7 +17,7 @@ use super::{
     SplitSetRatioOk,
 };
 use crate::layout::apply;
-use crate::layout::types::check_library_number;
+use crate::layout::types::{check_library_number, TERMINAL_NEEDS_OPENING};
 use crate::layout::{SettingsTabId, SlotContent, SplitDir};
 
 // ADR-0227
@@ -388,6 +388,10 @@ pub(super) fn slot_content(
         (SlotContentKind::AgentList, None) => SlotContentWrite::Replace(SlotContent::AgentList),
         (SlotContentKind::ReferenceGraph, None) => {
             SlotContentWrite::Replace(SlotContent::ReferenceGraph)
+        }
+        // ADR-0603
+        (SlotContentKind::Terminal, None) => {
+            return Err(CommandError::invalid_argument(TERMINAL_NEEDS_OPENING))
         }
         // ADR-0462: only an openable tab is written (the refusal lists them).
         (SlotContentKind::Settings, None) => {

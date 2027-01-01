@@ -88,31 +88,41 @@ pub async fn spawn_into_placed(
     // If a tab is given, place it in that tab's window, and do not bring it up if that window is not the tab's owner (learning that afterwards would leave an agent with nowhere to be placed). The same decision in the placement lock below covers the tab moving during the spawn.
     let window = {
         let mgr = state.0.lock().map_err(|e| e.to_string())?;
-        spawn_window(&mgr, window, tab)?
+        window_for(&mgr, window, tab).map_err(|e| format!("{e}. Not spawned."))?
     };
     let window = window.as_str();
 
     spawn_then_place(state, subs, events, spawner, window, choice, cwd, |mgr| {
-        let view_id = match tab {
-            Some(v) => {
-                if mgr.owner_of(v).map(|l| l.as_str()) != Some(window) {
-                    return Err(format!("view {v} is not a tab of window {window}"));
-                }
-                v
-            }
-            // tab=None → a new tab (one empty root). slot is confirmed None by the guard above, so resolve always succeeds on that empty root; create_tab is the only failure point (window absent). (FIX 3)
-            None => mgr.create_tab(window, None).map_err(|e| e.to_string())?,
-        };
-        let target_slot = mgr
-            .resolve_spawn_slot(view_id, slot)
-            .map_err(|e| e.to_string())?;
-        Ok((view_id, target_slot))
+        free_slot_in(mgr, window, tab, slot)
     })
     .await
 }
 
-// The window to bring it up in: the owner window of `tab` if given (a given `window` must be that window), otherwise `window`, otherwise main.
-fn spawn_window(
+// The free slot to put it into, in the lock that puts it there: `slot` or the first free one of `tab`, which must be a tab of `window`; without `tab`, that of a new one. For a terminal too (`super::terminals`).
+pub(super) fn free_slot_in(
+    mgr: &mut ViewManager,
+    window: &str,
+    tab: Option<ViewId>,
+    slot: Option<Uuid>,
+) -> Result<(ViewId, Uuid), String> {
+    let view_id = match tab {
+        Some(v) => {
+            if mgr.owner_of(v).map(|l| l.as_str()) != Some(window) {
+                return Err(format!("view {v} is not a tab of window {window}"));
+            }
+            v
+        }
+        // tab=None → a new tab (one empty root). The caller refused a slot without a tab before, so resolve always succeeds on that empty root; create_tab is the only failure point (window absent). (FIX 3)
+        None => mgr.create_tab(window, None).map_err(|e| e.to_string())?,
+    };
+    let target_slot = mgr
+        .resolve_spawn_slot(view_id, slot)
+        .map_err(|e| e.to_string())?;
+    Ok((view_id, target_slot))
+}
+
+// The window to put it into: the owner window of `tab` if given (a given `window` must be that window), otherwise `window`, otherwise main. For a terminal too (`super::terminals`).
+pub(super) fn window_for(
     mgr: &ViewManager,
     window: Option<&str>,
     tab: Option<ViewId>,
@@ -122,10 +132,10 @@ fn spawn_window(
     };
     let owner = mgr
         .owner_of(view)
-        .ok_or_else(|| format!("view {view} not found. Not spawned."))?;
+        .ok_or_else(|| format!("view {view} not found"))?;
     match window {
         Some(window) if window != owner.as_str() => Err(format!(
-            "view {view} is not a tab of window {window} (that tab is in window {owner}). Not spawned."
+            "view {view} is not a tab of window {window} (that tab is in window {owner})"
         )),
         _ => Ok(owner.clone()),
     }
@@ -170,28 +180,42 @@ pub async fn spawn_into_at(
         spawn_slot_at(&mgr, &target).map_err(SpawnAtError::Unplaced)?
     };
     spawn_then_place(state, subs, events, spawner, window, choice, cwd, |mgr| {
-        let now = spawn_slot_at(mgr, &target).map_err(|e| e.to_string())?;
-        if now != checked {
-            return Err(format!(
-                "'{}' picks a different area while spawning — {} instead of the confirmed area {}",
-                at.as_str(),
-                checked.1,
-                now.1
-            ));
-        }
-        Ok(now)
+        same_slot_at(mgr, &target, checked)
     })
     .await
     .map_err(SpawnAtError::Failed)
 }
 
 // Whether the area that target `target` picks is an empty area that can host a spawn — (tab, area). Rejection texts for occupied · nonexistent areas are `resolve_spawn_slot`'s as is (`TargetError::Apply`).
-fn spawn_slot_at(mgr: &ViewManager, target: &Target) -> Result<(ViewId, Uuid), TargetError> {
+pub(super) fn spawn_slot_at(
+    mgr: &ViewManager,
+    target: &Target,
+) -> Result<(ViewId, Uuid), TargetError> {
     let (at, slot) = locate_slot(mgr, target)?;
     let slot = mgr
         .resolve_spawn_slot(at.view, Some(slot))
         .map_err(applied)?;
     Ok((at.view, slot))
+}
+
+// The area `target` picks now, which must still be the one `checked` before the round trip — a relative word follows the focus. For a terminal too (`super::terminals`).
+pub(super) fn same_slot_at(
+    mgr: &ViewManager,
+    target: &Target,
+    checked: (ViewId, Uuid),
+) -> Result<(ViewId, Uuid), String> {
+    let now = spawn_slot_at(mgr, target).map_err(|e| e.to_string())?;
+    if now != checked {
+        let word = match target {
+            Target::At { token, .. } => token.as_str(),
+            _ => "the target",
+        };
+        return Err(format!(
+            "'{word}' picks a different area while spawning — {} instead of the confirmed area {}",
+            checked.1, now.1
+        ));
+    }
+    Ok(now)
 }
 
 // Spawn (async with no lock held — a daemon round trip), then place (one critical section under the lock). `place`
@@ -240,7 +264,7 @@ async fn spawn_then_place(
 
         let layout = mgr.snapshot(view_id).ok();
         let tabs = tabs_payload(&mgr, window);
-        subs.resync(&mgr);
+        subs.resync(&mut mgr);
         let rows = rows::rows_of_views(&mgr, &[view_id]);
         (view_id, target_slot, layout, tabs, rows)
     };

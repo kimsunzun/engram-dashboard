@@ -20,6 +20,8 @@ pub mod settings_window;
 pub mod spatial;
 pub mod tab_name;
 pub mod target;
+// Which plain terminals the screen shows and which it closed (ADR-0603).
+pub mod terminals;
 pub mod tree;
 pub mod types;
 pub mod window_arg;

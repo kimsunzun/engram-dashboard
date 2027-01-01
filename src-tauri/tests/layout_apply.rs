@@ -21,6 +21,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, TryLockError};
+use std::time::Duration;
 
 use engram_dashboard_command::ErrorCode;
 use engram_dashboard_lib::layout::SpawnChoice;
@@ -29,9 +30,10 @@ use uuid::Uuid;
 use engram_dashboard_lib::commands::reference_graph::open_refusal;
 use engram_dashboard_lib::layout::apply::{
     self, AgentSpawner, DockDest, DockOutcome, DockRequest, LabelSource, LayoutEvents, MoveFailed,
-    MoveStep, NewWindow, SpareClaim, SpawnRefusal, SpawnedAgent, SubscriptionSync, TabBarSpot,
-    TargetDest, TargetDockError, TargetDockRequest, TargetError, WindowHost, WindowPlace,
-    WindowTabsPayload, ONE_WINDOW,
+    MoveStep, NewWindow, NotOpened, OpenTerminalError, SpareClaim, SpawnRefusal, SpawnedAgent,
+    SubscriptionSync, TabBarSpot, TargetDest, TargetDockError, TargetDockRequest, TargetError,
+    TerminalAsk, TerminalHost, TerminalPlace, WindowHost, WindowPlace, WindowTabsPayload,
+    CLOSE_AGAIN_AFTER, ONE_WINDOW,
 };
 use engram_dashboard_lib::layout::bands::{attach_share, PointCss, SizeCss};
 use engram_dashboard_lib::layout::dock::{DockAnchor, DockSide, DOCK_NEW_SHARE};
@@ -43,6 +45,7 @@ use engram_dashboard_lib::layout::settings_window::SETTINGS_WINDOW_SIZE;
 use engram_dashboard_lib::layout::target::{
     self as target, LocateError, Located, Target, TargetBy,
 };
+use engram_dashboard_lib::layout::terminals::CloseScope;
 use engram_dashboard_lib::layout::window_ctl::{
     self, Activation, Applied, CloseOutcome, HideOrigin, OsWindowState, ShowAll, UnloadAll,
     WindowAction, WindowControl,
@@ -53,12 +56,14 @@ use engram_dashboard_lib::layout::{
     SplitRatioOutcome, UiMetrics, ViewManager, ViewSnapshot, WindowBounds, WindowPlacement,
     MAIN_WINDOW_LABEL,
 };
-use engram_dashboard_lib::output_router::OutputRouter;
+use engram_dashboard_lib::output_router::{cleanup_window_core, DropCause, OutputRouter};
 use engram_dashboard_lib::tab_drop::plan::{
     self as drop_plan, InputNow, PhysPoint, Plan, SourceFrame, TopAt,
 };
 use engram_dashboard_lib::tab_drop::wire::{DropAnchor, DropTo, NewWindowBy, TabDrop};
+use engram_dashboard_lib::terminals::Terminals;
 use engram_dashboard_lib::ui_text::Lang;
+use engram_dashboard_protocol::{ShellKind, TerminalId, TerminalInfo, TerminalState};
 
 // ── lock position probe ───────────────────────────────────────────────────────
 
@@ -166,9 +171,10 @@ impl Subs {
 }
 
 impl SubscriptionSync for Subs {
-    fn resync(&self, mgr: &ViewManager) {
+    fn resync(&self, mgr: &mut ViewManager) {
         self.probe.assert_inside("SubscriptionSync::resync");
         self.resyncs.fetch_add(1, Ordering::Relaxed);
+        mgr.note_closed_terminals();
         let delta = self.router.rebuild(mgr);
         self.unsubscribed
             .lock()
@@ -677,7 +683,7 @@ fn poison(state: &LayoutState) {
 
 // ── verifying the probe itself ────────────────────────────────────────────────
 
-// Evidence the probe bites both ways. The "outside" probe was verified by moving service code inside the lock and watching it fail (WindowHost · LayoutEvents); for the "inside" probe no compilable counterexample exists (`resync` takes `&ViewManager`, so the type already guards it), so this proves the probe is not a dead assertion — what remains is catching the port shape changing (e.g. an owned snapshot callable without a guard).
+// Evidence the probe bites both ways. The "outside" probe was verified by moving service code inside the lock and watching it fail (WindowHost · LayoutEvents); for the "inside" probe no compilable counterexample exists (`resync` takes `&mut ViewManager`, so the type already guards it), so this proves the probe is not a dead assertion — what remains is catching the port shape changing (e.g. an owned snapshot callable without a guard).
 #[test]
 fn probe_fires_on_both_sides_of_the_lock() {
     use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -2476,7 +2482,7 @@ fn two_calls_at_once_open_one_settings_window() {
         fn window_tabs_updated(&self, _tabs: &WindowTabsPayload) {}
     }
     impl SubscriptionSync for Quiet {
-        fn resync(&self, _mgr: &ViewManager) {}
+        fn resync(&self, _mgr: &mut ViewManager) {}
     }
     impl WindowControl for Quiet {
         fn apply(&self, _label: &str, _action: WindowAction) -> Result<Applied, String> {
@@ -8863,4 +8869,785 @@ fn a_library_number_opened_elsewhere_during_a_move_into_an_existing_window_rolls
         vec![popup_slot],
         "the target tab is untouched"
     );
+}
+
+// ── plain terminals (ADR-0603) ────────────────────────────────────────────────
+// "Closed or not": what each write tells the daemon. The comparison, the notes, their sending (`follow_terminals`) and the list are the real ones;
+// only the daemon is a fake. The clock is tokio's paused one: `World::told` runs the loop until it has nothing left to do at that moment.
+
+const LINK: u64 = 1;
+
+/// The daemon as the shell reaches it, recording what it is asked.
+struct Daemon {
+    probe: Probe,
+    terminals: Terminals,
+    linked: AtomicBool,
+    rev: AtomicUsize,
+    asked: Mutex<Vec<String>>,
+    /// The next open or show ends so instead of being answered.
+    fails: Mutex<Option<NotOpened>>,
+    /// How many of the next closes are refused.
+    refuses: AtomicUsize,
+    /// Runs while the daemon is asked to open or show.
+    during: Mutex<Option<DuringOpen>>,
+    /// When each close came in, by the paused clock.
+    closed_at: Mutex<Vec<tokio::time::Instant>>,
+}
+
+fn terminal_row(id: TerminalId, shell: ShellKind) -> TerminalInfo {
+    TerminalInfo {
+        id,
+        shell,
+        cwd: "C:/work".into(),
+        cols: 80,
+        rows: 24,
+        opened_at: 0,
+        state: TerminalState::Running { epoch: 1 },
+    }
+}
+
+impl Daemon {
+    fn new(state: &LayoutState) -> Self {
+        Daemon {
+            probe: Probe::new(state),
+            terminals: Terminals::default(),
+            linked: AtomicBool::new(true),
+            rev: AtomicUsize::new(0),
+            asked: Mutex::default(),
+            fails: Mutex::default(),
+            refuses: AtomicUsize::new(0),
+            during: Mutex::default(),
+            closed_at: Mutex::default(),
+        }
+    }
+
+    fn next_rev(&self) -> u64 {
+        self.rev.fetch_add(1, Ordering::Relaxed) as u64 + 1
+    }
+
+    /// The daemon's list is these now, and the shell has heard it.
+    fn lists(&self, ids: &[TerminalId]) {
+        let rows: Vec<_> = ids
+            .iter()
+            .map(|id| terminal_row(*id, ShellKind::Cmd))
+            .collect();
+        self.terminals
+            .listed(LINK, self.next_rev(), &rows)
+            .expect("the newest list");
+    }
+
+    fn take_asked(&self) -> Vec<String> {
+        std::mem::take(&mut *self.asked.lock().unwrap())
+    }
+
+    fn answer(&self, asked: String, row: TerminalInfo) -> Result<TerminalInfo, NotOpened> {
+        self.probe.assert_outside("TerminalHost");
+        self.asked.lock().unwrap().push(asked);
+        if let Some(hook) = self.during.lock().unwrap().take() {
+            hook(&self.probe.0);
+        }
+        if let Some(failure) = self.fails.lock().unwrap().take() {
+            return Err(failure);
+        }
+        self.terminals.opened(row.id, LINK, self.next_rev());
+        Ok(row)
+    }
+}
+
+type TerminalAnswer<'a> =
+    Pin<Box<dyn Future<Output = Result<TerminalInfo, NotOpened>> + Send + 'a>>;
+
+impl TerminalHost for Daemon {
+    fn terminals(&self) -> &Terminals {
+        &self.terminals
+    }
+
+    fn open(&self, id: TerminalId, shell: ShellKind, cwd: Option<String>) -> TerminalAnswer<'_> {
+        Box::pin(async move {
+            let asked = format!("open {shell:?} {}", cwd.as_deref().unwrap_or("home"));
+            self.answer(asked, terminal_row(id, shell))
+        })
+    }
+
+    fn show(&self, listed: TerminalInfo) -> TerminalAnswer<'_> {
+        Box::pin(async move { self.answer(format!("show {}", listed.id), listed) })
+    }
+
+    fn linked(&self) -> bool {
+        self.linked.load(Ordering::Relaxed)
+    }
+
+    fn close(
+        &self,
+        id: TerminalId,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+        Box::pin(async move {
+            self.probe.assert_outside("TerminalHost::close");
+            self.asked.lock().unwrap().push(format!("close {id}"));
+            let now = tokio::time::Instant::now();
+            self.closed_at.lock().unwrap().push(now);
+            match self
+                .refuses
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            {
+                Ok(_) => Err("the lane is full".into()),
+                Err(_) => Ok(()),
+            }
+        })
+    }
+}
+
+fn close_of(id: TerminalId) -> String {
+    format!("close {id}")
+}
+
+impl World {
+    /// Runs the loop for `during` of the paused clock; `opened` = the changes of the opened connection.
+    async fn follow_for(
+        &self,
+        daemon: &Daemon,
+        opened: tokio::sync::watch::Receiver<()>,
+        during: Duration,
+    ) {
+        let following = apply::follow_terminals(&self.state, &self.subs, &self.ev, daemon, opened);
+        let _ = tokio::time::timeout(during, following).await;
+    }
+
+    /// What the daemon is told until the loop rests.
+    async fn told(&self, daemon: &Daemon) -> Vec<String> {
+        let (_opened, changes) = tokio::sync::watch::channel(());
+        self.follow_for(daemon, changes, Duration::from_millis(1))
+            .await;
+        daemon.take_asked()
+    }
+
+    /// Opens one through the service into the first empty slot of `view`, with the list that has it.
+    async fn terminal_in(&self, daemon: &Daemon, view: Uuid) -> (TerminalId, Uuid) {
+        let place = TerminalPlace::In {
+            window: None,
+            tab: Some(view),
+            slot: None,
+        };
+        let opened = self
+            .open_terminal(daemon, place, new_terminal())
+            .await
+            .unwrap();
+        let id = opened.out.id;
+        daemon.lists(&[id]);
+        assert_eq!(self.told(daemon).await, ["open Cmd home"]);
+        (id, opened.at.slot.unwrap())
+    }
+
+    async fn open_terminal(
+        &self,
+        daemon: &Daemon,
+        place: TerminalPlace<'_>,
+        ask: TerminalAsk,
+    ) -> Result<apply::Wrote<TerminalInfo>, OpenTerminalError> {
+        apply::open_terminal(&self.state, &self.subs, &self.ev, daemon, place, ask).await
+    }
+
+    fn noted(&self) -> Vec<TerminalId> {
+        self.state.0.lock().unwrap().closed_terminals()
+    }
+}
+
+fn new_terminal() -> TerminalAsk {
+    TerminalAsk::New {
+        shell: ShellKind::Cmd,
+        cwd: None,
+    }
+}
+
+fn terminal(id: TerminalId) -> SlotContent {
+    SlotContent::Terminal {
+        terminal_id: id,
+        shell: ShellKind::Cmd,
+    }
+}
+
+/// A terminal in a pop-out of two tabs, the write that takes it off the screen, and the one close that follows.
+async fn closes_after(name: &str, write: impl FnOnce(&World, &str, Uuid, Uuid)) {
+    let w = World::new();
+    let daemon = Daemon::new(&w.state);
+    let (label, tabs) = w.popup_with(2);
+    let (id, slot) = w.terminal_in(&daemon, tabs[0]).await;
+
+    write(&w, &label, tabs[0], slot);
+
+    assert_eq!(w.noted(), [id], "{name}: noted in the write's lock");
+    assert_eq!(w.told(&daemon).await, [close_of(id)], "{name}");
+    assert!(w.noted().is_empty(), "{name}: accepted");
+    assert!(w.told(&daemon).await.is_empty(), "{name}: told once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_closed_slot_tab_or_window_closes_its_terminal() {
+    closes_after("close_slot", |w, _, view, slot| {
+        apply::close_slot(&w.state, &w.subs, &w.ev, view, slot).unwrap();
+    })
+    .await;
+    closes_after("close_tab", |w, label, view, _| {
+        apply::close_tab(&w.state, &w.subs, &w.ev, &w.host, label, view).unwrap();
+    })
+    .await;
+    closes_after("close_window", |w, label, _, _| {
+        apply::close_window(&w.state, &w.subs, &w.host, label).unwrap();
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_emptied_or_filled_slot_closes_its_terminal() {
+    for content in [
+        SlotContent::Empty,
+        SlotContent::AgentList,
+        SlotContent::Library { number: 1 },
+    ] {
+        let name = format!("{content:?}");
+        closes_after(&name, |w, _, view, slot| {
+            apply::set_slot_content(&w.state, &w.subs, &w.ev, view, slot, content).unwrap();
+        })
+        .await;
+    }
+    closes_after("assign_agent", |w, _, view, slot| {
+        let agent = Uuid::new_v4().to_string();
+        apply::assign_agent(&w.state, &w.subs, &w.ev, view, slot, agent).unwrap();
+    })
+    .await;
+}
+
+/// Alt+F4 and the taskbar: the pop-out leaves the model in its close request, and its `Destroyed` finds nothing more.
+#[tokio::test(start_paused = true)]
+async fn a_window_the_system_closes_closes_its_terminal() {
+    closes_after("the system's close", |w, label, _, _| {
+        let mut mgr = w.state.0.lock().unwrap();
+        for cause in [DropCause::CloseRequested, DropCause::Destroyed] {
+            cleanup_window_core(&mut mgr, &w.subs.router, label, cause);
+        }
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_moved_popped_out_docked_or_torn_off_terminal_is_not_closed() {
+    let w = World::new();
+    let daemon = Daemon::new(&w.state);
+    let (label, tabs) = w.popup_with(2);
+    let (id, slot) = w.terminal_in(&daemon, tabs[0]).await;
+    let main = w.main_active();
+
+    // Popped out into a window of its own. While that window is being made the slot stands in a view of no window; a write in between, that also
+    //   takes the source away, must not read as the terminal's end.
+    let source = tabs[0];
+    *w.host.during_open.lock().unwrap() = Some(Box::new(move |state: &LayoutState| {
+        let mut mgr = state.0.lock().unwrap();
+        mgr.set_slot_content(source, slot, SlotContent::Empty)
+            .unwrap();
+        mgr.note_closed_terminals();
+        assert!(mgr.closed_terminals().is_empty());
+    }));
+    let popped = apply::move_slot_to_window(
+        &w.state, &w.subs, &w.ev, &w.host, &w.labels, tabs[0], slot, None,
+    )
+    .unwrap();
+    assert!(w.told(&daemon).await.is_empty(), "slot popped out");
+
+    // Its tab docked beside main's, onto a tab bar, and torn off again.
+    for to in [
+        DockDest::TabBar {
+            window: label.clone(),
+            index: Some(0),
+            after: None,
+        },
+        DockDest::NewWindow { at: AT },
+        DockDest::Seam {
+            target: main,
+            anchor: DockAnchor::Outer,
+            side: DockSide::Left,
+            share: DOCK_NEW_SHARE,
+        },
+    ] {
+        w.dock(popped.tab, to.clone(), FocusPolicy::Reveal).unwrap();
+        assert!(w.told(&daemon).await.is_empty(), "{to:?}");
+    }
+
+    // One slot out of the tab that holds more, into an existing window.
+    let slot = w
+        .slots(main)
+        .into_iter()
+        .find(|slot| w.content(main, *slot) == terminal(id))
+        .expect("docked into main's tab");
+    apply::move_slot_to_window(
+        &w.state,
+        &w.subs,
+        &w.ev,
+        &w.host,
+        &w.labels,
+        main,
+        slot,
+        Some(label),
+    )
+    .unwrap();
+    assert!(w.told(&daemon).await.is_empty(), "slot moved");
+    assert!(w.noted().is_empty());
+}
+
+/// One terminal in two slots ends with the second.
+#[tokio::test(start_paused = true)]
+async fn a_terminal_two_slots_show_is_closed_with_the_last_one() {
+    let w = World::new();
+    let daemon = Daemon::new(&w.state);
+    let view = w.main_active();
+    let (id, first) = w.terminal_in(&daemon, view).await;
+    let second =
+        apply::split_slot(&w.state, &w.subs, &w.ev, view, first, SplitDir::LeftRight).unwrap();
+    let place = TerminalPlace::In {
+        window: None,
+        tab: Some(view),
+        slot: Some(second),
+    };
+    w.open_terminal(&daemon, place, TerminalAsk::Listed(id))
+        .await
+        .unwrap();
+    assert_eq!(w.told(&daemon).await, [format!("show {id}")]);
+
+    apply::close_slot(&w.state, &w.subs, &w.ev, view, first).unwrap();
+    assert!(w.told(&daemon).await.is_empty());
+    apply::close_slot(&w.state, &w.subs, &w.ev, view, second).unwrap_or_else(|_| {
+        // The tab's only slot stays; emptied it shows nothing either.
+        apply::set_slot_content(&w.state, &w.subs, &w.ev, view, second, SlotContent::Empty)
+            .unwrap();
+    });
+    assert_eq!(w.told(&daemon).await, [close_of(id)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_close_without_a_connection_goes_out_with_the_next_one() {
+    let w = World::new();
+    let daemon = Daemon::new(&w.state);
+    let view = w.main_active();
+    let (id, slot) = w.terminal_in(&daemon, view).await;
+    daemon.linked.store(false, Ordering::Relaxed);
+    apply::set_slot_content(&w.state, &w.subs, &w.ev, view, slot, SlotContent::Empty).unwrap();
+
+    let (opened, changes) = tokio::sync::watch::channel(());
+    let hour = Duration::from_secs(3600);
+    let connects = async {
+        tokio::time::sleep(hour).await;
+        assert!(daemon.take_asked().is_empty(), "not sent into the void");
+        assert_eq!(w.noted(), [id]);
+        daemon.linked.store(true, Ordering::Relaxed);
+        opened.send(()).unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(daemon.take_asked(), [close_of(id)]);
+    };
+    tokio::join!(
+        w.follow_for(&daemon, changes, hour + Duration::from_secs(1)),
+        connects
+    );
+    assert!(w.noted().is_empty());
+}
+
+/// Closed while the link is down and picked again before it is back: the note goes with the write that shows it.
+#[tokio::test(start_paused = true)]
+async fn a_terminal_closed_and_shown_again_before_the_reconnect_is_not_closed() {
+    let w = World::new();
+    let daemon = Daemon::new(&w.state);
+    let view = w.main_active();
+    let (id, slot) = w.terminal_in(&daemon, view).await;
+    daemon.linked.store(false, Ordering::Relaxed);
+    apply::set_slot_content(&w.state, &w.subs, &w.ev, view, slot, SlotContent::Empty).unwrap();
+    assert!(w.told(&daemon).await.is_empty());
+    assert_eq!(w.noted(), [id]);
+
+    // Back, but the pick is quicker than the note: none goes out while it is under way.
+    daemon.linked.store(true, Ordering::Relaxed);
+    let place = TerminalPlace::In {
+        window: None,
+        tab: Some(view),
+        slot: Some(slot),
+    };
+    let picked = daemon.terminals.opening(id).unwrap();
+    assert!(w.told(&daemon).await.is_empty(), "a pick is under way");
+    w.open_terminal(&daemon, place, TerminalAsk::Listed(id))
+        .await
+        .unwrap();
+    drop(picked);
+
+    assert!(w.noted().is_empty());
+    assert_eq!(w.told(&daemon).await, [format!("show {id}")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_close_is_sent_again_until_it_is_accepted() {
+    let w = World::new();
+    let daemon = Daemon::new(&w.state);
+    let view = w.main_active();
+    let (id, slot) = w.terminal_in(&daemon, view).await;
+    daemon.refuses.store(2, Ordering::Relaxed);
+    apply::set_slot_content(&w.state, &w.subs, &w.ev, view, slot, SlotContent::Empty).unwrap();
+
+    let (_opened, changes) = tokio::sync::watch::channel(());
+    w.follow_for(&daemon, changes, 10 * CLOSE_AGAIN_AFTER).await;
+
+    assert_eq!(daemon.take_asked(), vec![close_of(id); 3]);
+    let at = daemon.closed_at.lock().unwrap().clone();
+    assert_eq!(
+        (at[1] - at[0], at[2] - at[1]),
+        (CLOSE_AGAIN_AFTER, CLOSE_AGAIN_AFTER)
+    );
+    assert!(w.noted().is_empty());
+}
+
+/// Shown again and closed again while the first close is on its way: the answer to the first does not take the second note.
+#[tokio::test(start_paused = true)]
+async fn an_accepted_close_leaves_a_later_note_of_the_same_terminal() {
+    let w = World::new();
+    let daemon = Daemon::new(&w.state);
+    let view = w.main_active();
+    let (id, slot) = w.terminal_in(&daemon, view).await;
+    let set = |content| {
+        let mut mgr = w.state.0.lock().unwrap();
+        mgr.set_slot_content(view, slot, content).unwrap();
+        mgr.note_closed_terminals();
+    };
+    set(SlotContent::Empty);
+    let first = w.state.0.lock().unwrap().close_note(id).expect("noted");
+    set(terminal(id));
+    assert_eq!(w.state.0.lock().unwrap().close_note(id), None);
+    set(SlotContent::Empty);
+
+    w.state.0.lock().unwrap().close_accepted(first);
+
+    assert_eq!(w.told(&daemon).await, [close_of(id)]);
+}
+
+/// The two ways of opening differ in what an answer that never comes means.
+#[tokio::test(start_paused = true)]
+async fn an_open_without_an_answer_is_closed_again_and_a_pick_without_one_is_not() {
+    let w = World::new();
+    let daemon = Daemon::new(&w.state);
+    let view = w.main_active();
+    let slot = w.empty_slot(view);
+    let place = TerminalPlace::In {
+        window: None,
+        tab: Some(view),
+        slot: Some(slot),
+    };
+    let lost = || Some(NotOpened::NoAnswer("the link was lost".into()));
+    w.forget();
+
+    *daemon.fails.lock().unwrap() = lost();
+    let error = w
+        .open_terminal(&daemon, place, new_terminal())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, OpenTerminalError::NotPlaced(_)), "{error}");
+    let [id] = w.noted()[..] else {
+        panic!("the id the shell made is noted: {:?}", w.noted());
+    };
+    assert_eq!(
+        w.told(&daemon).await,
+        ["open Cmd home".to_string(), close_of(id)]
+    );
+
+    let listed = Uuid::new_v4();
+    daemon.lists(&[listed]);
+    *daemon.fails.lock().unwrap() = lost();
+    let error = w
+        .open_terminal(&daemon, place, TerminalAsk::Listed(listed))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("goes on"), "{error}");
+    assert_eq!(w.told(&daemon).await, [format!("show {listed}")]);
+
+    assert_eq!(w.content(view, slot), SlotContent::Empty);
+    assert_eq!(w.layout_events() + w.tab_events(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_open_changes_nothing_and_an_occupied_or_missing_place_is_not_asked_for() {
+    let w = World::new();
+    let daemon = Daemon::new(&w.state);
+    let view = w.main_active();
+    let slot = w.empty_slot(view);
+    w.forget();
+    let before = w.snapshot(view);
+    let main = TerminalPlace::In {
+        window: None,
+        tab: Some(view),
+        slot: Some(slot),
+    };
+
+    *daemon.fails.lock().unwrap() = Some(NotOpened::Refused("64 terminals are open".into()));
+    let refused = w
+        .open_terminal(&daemon, main, new_terminal())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "64 terminals are open. Nothing was opened."
+    );
+    assert_eq!(w.told(&daemon).await, ["open Cmd home"], "and no close");
+
+    let unknown = w
+        .open_terminal(&daemon, main, TerminalAsk::Listed(Uuid::new_v4()))
+        .await;
+    assert!(matches!(unknown, Err(OpenTerminalError::Refused(_))));
+    assert_eq!(w.snapshot(view), before);
+
+    apply::set_slot_content(&w.state, &w.subs, &w.ev, view, slot, SlotContent::AgentList).unwrap();
+    for place in [
+        main,
+        TerminalPlace::In {
+            window: None,
+            tab: Some(view),
+            slot: None,
+        },
+        TerminalPlace::In {
+            window: None,
+            tab: Some(Uuid::new_v4()),
+            slot: None,
+        },
+        TerminalPlace::In {
+            window: None,
+            tab: None,
+            slot: Some(slot),
+        },
+        TerminalPlace::At {
+            window: MAIN_WINDOW_LABEL,
+            at: SpatialToken::TopLeft,
+        },
+    ] {
+        let refused = w.open_terminal(&daemon, place, new_terminal()).await;
+        assert!(refused.is_err(), "{place:?}");
+    }
+    assert!(w.told(&daemon).await.is_empty(), "the daemon was not asked");
+}
+
+/// The slot is filled while the daemon opens: the new terminal is closed again, and a picked one goes on.
+#[tokio::test(start_paused = true)]
+async fn a_terminal_whose_slot_was_taken_meanwhile_is_closed_only_if_it_is_new() {
+    for new in [true, false] {
+        let w = World::new();
+        let daemon = Daemon::new(&w.state);
+        let view = w.main_active();
+        let slot = w.empty_slot(view);
+        let listed = Uuid::new_v4();
+        daemon.lists(&[listed]);
+        *daemon.during.lock().unwrap() = Some(Box::new(move |state| {
+            let mut mgr = state.0.lock().unwrap();
+            mgr.set_slot_content(view, slot, SlotContent::AgentList)
+                .unwrap();
+        }));
+        let place = TerminalPlace::In {
+            window: None,
+            tab: Some(view),
+            slot: Some(slot),
+        };
+        let ask = if new {
+            new_terminal()
+        } else {
+            TerminalAsk::Listed(listed)
+        };
+
+        let error = w.open_terminal(&daemon, place, ask).await.unwrap_err();
+
+        assert!(matches!(error, OpenTerminalError::NotPlaced(_)), "{error}");
+        let told = w.told(&daemon).await;
+        assert_eq!(told.len(), if new { 2 } else { 1 }, "{told:?}");
+        assert_eq!(w.content(view, slot), SlotContent::AgentList);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_opened_terminal_is_placed_and_told_in_one_write() {
+    let w = World::new();
+    let daemon = Daemon::new(&w.state);
+    let before = apply::list_tabs(&w.state, MAIN_WINDOW_LABEL)
+        .unwrap()
+        .tabs
+        .len();
+    w.forget();
+
+    let new_tab = TerminalPlace::In {
+        window: None,
+        tab: None,
+        slot: None,
+    };
+    let opened = w
+        .open_terminal(
+            &daemon,
+            new_tab,
+            TerminalAsk::New {
+                shell: ShellKind::PowerShell,
+                cwd: Some("C:/repo".into()),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(daemon.take_asked(), ["open PowerShell C:/repo"]);
+    let tabs = apply::list_tabs(&w.state, MAIN_WINDOW_LABEL).unwrap();
+    assert_eq!(tabs.tabs.len(), before + 1);
+    assert_eq!(tabs.active, opened.at.view);
+    assert_eq!(w.last_tabs().title, "PowerShell - Engram:1");
+    assert_eq!(opened.rows.len(), 1);
+    assert_eq!(opened.rows[0].content, SlotKind::Terminal);
+    assert_eq!(opened.rows[0].terminal, Some(opened.out.id));
+    assert_eq!((w.layout_events(), w.tab_events()), (1, 1));
+    assert_eq!(
+        w.subs.router.targets(opened.out.id).as_ref(),
+        [MAIN_WINDOW_LABEL],
+        "its output goes to the window that shows it"
+    );
+}
+
+/// A list without the id empties its slots, in every window; that is no close. An older list, and none at all, says nothing.
+#[tokio::test(start_paused = true)]
+async fn a_slot_whose_terminal_the_newest_list_lacks_is_emptied() {
+    let w = World::new();
+    let daemon = Daemon::new(&w.state);
+    let view = w.main_active();
+    let (id, slot) = w.terminal_in(&daemon, view).await;
+    w.forget();
+    assert!(
+        daemon.terminals.listed(LINK, 1, &[]).is_none(),
+        "older than the one held"
+    );
+    assert!(w.told(&daemon).await.is_empty());
+    assert_eq!(w.content(view, slot), terminal(id));
+
+    // The daemon restarted: revisions start anew with the connection, and the row is there.
+    let row = terminal_row(id, ShellKind::Cmd);
+    daemon
+        .terminals
+        .listed(LINK + 1, 0, &[row])
+        .expect("the first of a new connection");
+    assert!(w.told(&daemon).await.is_empty());
+    assert_eq!(w.content(view, slot), terminal(id));
+
+    daemon.terminals.listed(LINK + 1, 1, &[]).unwrap();
+    assert!(w.told(&daemon).await.is_empty(), "gone is no close");
+    assert_eq!(w.content(view, slot), SlotContent::Empty);
+    assert!(w.noted().is_empty());
+    assert_eq!((w.layout_events(), w.tab_events()), (1, 1));
+}
+
+/// The list that came while the open was under way lacks the id, and so does the newest one until the list of the open is here.
+#[tokio::test(start_paused = true)]
+async fn a_slot_is_not_emptied_before_the_list_that_has_its_terminal() {
+    let w = World::new();
+    let daemon = Daemon::new(&w.state);
+    let view = w.main_active();
+    daemon.lists(&[]);
+    let place = TerminalPlace::In {
+        window: None,
+        tab: Some(view),
+        slot: None,
+    };
+    let opened = w
+        .open_terminal(&daemon, place, new_terminal())
+        .await
+        .unwrap();
+    let (id, slot) = (opened.out.id, opened.at.slot.unwrap());
+
+    assert_eq!(w.told(&daemon).await, ["open Cmd home"]);
+    assert_eq!(w.content(view, slot), terminal(id));
+
+    daemon.lists(&[]);
+    w.told(&daemon).await;
+    assert_eq!(
+        w.content(view, slot),
+        SlotContent::Empty,
+        "a list later than the open lacks it: it ended"
+    );
+}
+
+/// A restored slot, or any other that names a terminal the daemon has no more, is emptied without a new list.
+#[tokio::test(start_paused = true)]
+async fn a_slot_that_comes_to_show_a_gone_terminal_is_emptied() {
+    let w = World::new();
+    let daemon = Daemon::new(&w.state);
+    let view = w.main_active();
+    let slot = w.empty_slot(view);
+    let gone = Uuid::new_v4();
+    let show = || {
+        let mut mgr = w.state.0.lock().unwrap();
+        mgr.set_slot_content(view, slot, terminal(gone)).unwrap();
+        mgr.note_closed_terminals();
+    };
+    show();
+    assert!(w.told(&daemon).await.is_empty());
+    assert_eq!(w.content(view, slot), terminal(gone), "no list, no word");
+
+    daemon.lists(&[]);
+    assert!(w.told(&daemon).await.is_empty());
+    assert_eq!(w.content(view, slot), SlotContent::Empty);
+    show();
+    daemon.terminals.wake();
+    assert!(w.told(&daemon).await.is_empty());
+    assert_eq!(w.content(view, slot), SlotContent::Empty);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_question_names_what_no_other_slot_shows() {
+    let w = World::new();
+    let daemon = Daemon::new(&w.state);
+    let (label, tabs) = w.popup_with(2);
+    let (a, slot_a) = w.terminal_in(&daemon, tabs[0]).await;
+    let slot_b = apply::split_slot(
+        &w.state,
+        &w.subs,
+        &w.ev,
+        tabs[0],
+        slot_a,
+        SplitDir::LeftRight,
+    )
+    .unwrap();
+    let b = Uuid::new_v4();
+    let main = w.main_active();
+    let main_slot = w.empty_slot(main);
+    {
+        let mut mgr = w.state.0.lock().unwrap();
+        mgr.set_slot_content(tabs[0], slot_b, terminal(b)).unwrap();
+        mgr.set_slot_content(main, main_slot, terminal(b)).unwrap();
+    }
+    let leaving = |scope: CloseScope| apply::terminals_leaving(&w.state, &scope);
+    let slot = |view_id, slot_id| CloseScope::Slot { view_id, slot_id };
+
+    assert_eq!(leaving(slot(tabs[0], slot_a)), Ok(vec![a]));
+    assert_eq!(leaving(slot(tabs[0], slot_b)), Ok(vec![]), "main shows it");
+    assert_eq!(leaving(CloseScope::Tab { view_id: tabs[0] }), Ok(vec![a]));
+    assert_eq!(leaving(CloseScope::Tab { view_id: tabs[1] }), Ok(vec![]));
+    assert_eq!(leaving(CloseScope::Window { window: label }), Ok(vec![a]));
+    let main_window = CloseScope::Window {
+        window: MAIN_WINDOW_LABEL.into(),
+    };
+    assert_eq!(leaving(main_window), Ok(vec![]), "closing main hides it");
+    assert!(leaving(slot(tabs[0], Uuid::new_v4())).is_err());
+    assert!(leaving(CloseScope::Window {
+        window: "slot-popup-99".into()
+    })
+    .is_err());
+}
+
+// ADR-0574
+#[tokio::test(start_paused = true)]
+async fn a_terminal_can_fill_its_tab_and_is_written_only_by_opening_one() {
+    let w = World::new();
+    let daemon = Daemon::new(&w.state);
+    let view = w.main_active();
+    let (id, slot) = w.terminal_in(&daemon, view).await;
+    let other =
+        apply::split_slot(&w.state, &w.subs, &w.ev, view, slot, SplitDir::LeftRight).unwrap();
+    assert_eq!(
+        apply::toggle_slot_expand(&w.state, &w.ev, view, slot),
+        Ok(true)
+    );
+
+    let refused =
+        apply::set_slot_content(&w.state, &w.subs, &w.ev, view, other, terminal(id)).unwrap_err();
+    assert!(refused.contains("terminal.open"), "{refused}");
 }

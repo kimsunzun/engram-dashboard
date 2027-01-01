@@ -4,13 +4,13 @@
 //!
 //! ★0 Tauri dependencies★: all are free functions with `AppHandle` · `State<..>` taken out of the arguments — because standalone calls ·
 //! tests must work without a window (TRD S20 §7 「shell apply service」). It reaches the outside world (frontend notices · OS windows · daemon round trips ·
-//! subscription tables) only through the 5 ports of `ports.rs` — and the paths that bring a window forward ([`open_settings`] and the unique-slot writes of `show.rs`) through the window state port (`window_ctl::WindowControl`), the latter also through `library_view::ViewStateEvents`; both are called outside the lock. The `#[tauri::command]` wrapper is `commands/layout.rs`.
+//! subscription tables) only through the 6 ports of `ports.rs` — and the paths that bring a window forward ([`open_settings`] and the unique-slot writes of `show.rs`) through the window state port (`window_ctl::WindowControl`), the latter also through `library_view::ViewStateEvents`; both are called outside the lock. The `#[tauri::command]` wrapper is `commands/layout.rs`.
 //!
 //! ## ★Lock discipline★
 //! Write functions take the ViewManager lock **briefly to mutate + copy the needed data (snapshots · tab lists)** and notify **after
 //! dropping the lock**. The lock drop is enforced by scope (`{ ... }`). The only port called while holding the lock is
-//! `SubscriptionSync` (synchronous · non-blocking contract), and the other four (`LayoutEvents` · `WindowHost` · `LabelSource` ·
-//! `AgentSpawner`) are always outside the lock. **The two rules have different grounds:**
+//! `SubscriptionSync` (synchronous · non-blocking contract), and the other five (`LayoutEvents` · `WindowHost` · `LabelSource` ·
+//! `AgentSpawner` · `TerminalHost`) are always outside the lock. **The two rules have different grounds:**
 //! - **0 external calls while holding the lock** (notices · OS windows · daemon round trips · await) = ADR-0006's principle ("no external calls while holding a
 //!   lock") applied to this lock. ★That ADR's body only covers the core's sessions/status locks — do not look there for the layout lock or
 //!   subscription delta clauses.★
@@ -19,14 +19,14 @@
 //!
 //! invalid view_id/slot_id/window → no-op + Err (no panic · no partial change). Errors are strings, except where the caller must tell
 //! the kind apart; those have a type of their own: `DockError` · `TargetDockError` (docking), `TargetError` (target-version area · tab writes),
-//! `SpawnAtError` · `SpawnRefusal` (spawn), `OpenSettingsError`, `OpenGraphError`, `ShowSlotError`.
+//! `SpawnAtError` · `SpawnRefusal` (spawn), `OpenTerminalError`, `OpenSettingsError`, `OpenGraphError`, `ShowSlotError`.
 //!
 //! ## The ports a function receives = what that command touches
 //! A port absent from the arguments **means that path does not touch it** — `focus_slot` · `rename_tab` ·
 //! `set_split_ratio` lacking `SubscriptionSync` is not an omission but an expression of routing invariance (ADR-0066), and
 //! `close_window` lacking `LayoutEvents` is the fact that that path fires nothing at the frontend.
 //!
-//! The 7 read-only ones (`get_view` · `list_tabs` · `list_windows` · `resolve_spatial` · `list_splits` · `layout_rows` · `agent_display_name`)
+//! The 8 read-only ones (`get_view` · `list_tabs` · `list_windows` · `resolve_spatial` · `list_splits` · `layout_rows` · `agent_display_name` · `terminals_leaving`)
 //! have no mutation and take no port at all (the first four joined the v1 command scope by ADR-0156 decision 2
 //! · `list_splits` by ADR-0227 · `layout_rows` by TRD S28 §4-5).
 //!
@@ -40,6 +40,7 @@
 //! Mouse · web · drop commands call the id versions. The two versions of a write in `slots.rs` · `tabs.rs` are thin wrappers over one body and differ only in `pick`, which that body runs inside its lock (ids as given · target resolved), and in the rows, which only the target version takes. The lock · port discipline of the two versions is the same.
 
 mod docking;
+mod follow_terminals;
 mod measurements;
 mod notices;
 mod ports;
@@ -51,18 +52,20 @@ mod slots;
 mod spawn;
 mod tabs;
 mod target_write;
+mod terminals;
 mod windows;
 
 pub use docking::{
     dock_tab, dock_target, DockDest, DockOutcome, DockRequest, TabBarSpot, TargetDest,
     TargetDockError, TargetDockRequest,
 };
+pub use follow_terminals::{follow_terminals, CLOSE_AGAIN_AFTER};
 pub use measurements::{report_ui_metrics, report_window_canvas};
 pub(crate) use notices::announce;
 pub use ports::{
-    AgentSpawner, LabelSource, LayoutEvents, MoveFailed, MoveStep, SpareClaim, SpawnChoice,
-    SpawnRefusal, SpawnedAgent, SubscriptionSync, WindowHost, WindowPlace, WindowTabsPayload,
-    ONE_WINDOW,
+    AgentSpawner, LabelSource, LayoutEvents, MoveFailed, MoveStep, NotOpened, SpareClaim,
+    SpawnChoice, SpawnRefusal, SpawnedAgent, SubscriptionSync, TerminalHost, WindowHost,
+    WindowPlace, WindowTabsPayload, ONE_WINDOW,
 };
 pub use queries::{
     agent_display_name, get_view, layout_rows, list_splits, list_tabs, list_windows,
@@ -87,5 +90,9 @@ pub use tabs::{
     switch_tab_if, sync_titles,
 };
 pub use target_write::{TargetError, Wrote};
+pub use terminals::{
+    empty_gone_terminals, open_terminal, terminals_leaving, OpenTerminalError, TerminalAsk,
+    TerminalPlace,
+};
 pub(crate) use windows::close_window_in_model;
 pub use windows::{close_window, create_window, NewWindow};

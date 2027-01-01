@@ -117,7 +117,7 @@ pub(super) const SETTINGS: &[SettingDef] = &[
             "terminal-paste",
         ]),
         default: "",
-        desc: "confirmations hidden by \"Do not ask me again\": a comma-separated list of confirmation ids — agent-stop (a person stopping an agent that works) · app.quit (the tray's Quit, which stops the daemon and every agent it runs too) · detach-default (detaching built-in/presets/default.yaml from an agent) · mount-remove (removing a mount on the library screen) · terminal-paste (pasting several lines into a terminal whose program does not take a paste as one); \"\" = none hidden; settings.reset brings every one back",
+        desc: "confirmations hidden by \"Do not ask me again\": a comma-separated list of confirmation ids — agent-stop (a person stopping an agent that works) · app.quit (the tray's Quit, which stops the daemon and every agent and terminal it runs too) · detach-default (detaching built-in/presets/default.yaml from an agent) · mount-remove (removing a mount on the library screen) · terminal-paste (pasting several lines into a terminal whose program does not take a paste as one); \"\" = none hidden; settings.reset brings every one back",
     },
     spacing(
         "chat.style.railRowPt",

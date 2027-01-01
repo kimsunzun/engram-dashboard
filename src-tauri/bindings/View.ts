@@ -11,7 +11,7 @@ export type View = { id: string, name: TabName, layout: LayoutNode,
  */
 focused_slot_id: string | null, 
 /**
- * The focused slot fills the tab and the others are hidden. Only while that slot is an agent's or an empty one and the tab has more.
+ * The focused slot fills the tab and the others are hidden. Only while that slot takes the focus ([`SlotContent::is_content_slot`]) and the tab has more.
  * A new write to a tab's slots or focus says whether it ends this (`layout/manager.rs`).
  */
 expanded: boolean, };

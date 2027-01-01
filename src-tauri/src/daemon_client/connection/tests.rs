@@ -973,6 +973,7 @@ impl Bench {
                 refusals: Arc::new(RefusalAlerts::new(Arc::new(RecordingRefusals::new()))),
                 usage: SharedUsageInterest::default(),
                 peer_cache: Arc::new(crate::daemon_client::peer_cache::PeerStateCache::default()),
+                terminals: Arc::new(crate::terminals::Terminals::default()),
                 attached: Arc::new(NoAttached),
                 rules,
             },
@@ -2516,6 +2517,7 @@ impl crate::daemon_client::events::DaemonEvents for CacheAtEmit {
         let now = self.cache.current_agents().map(|a| a.pcs[0].id.clone());
         self.seen.lock().unwrap().push(now);
     }
+    fn terminal_list_updated(&self, _: &crate::terminals::TerminalListView) {}
 }
 
 // ADR-0468: a peer state from a connection that is not the open one is neither emitted nor cached — the cache never misses a copy a
@@ -7002,6 +7004,159 @@ async fn two_asks_in_flight_keep_their_numbers_when_answered_in_reverse_order() 
         .filter(|line| line.starts_with("ask:"))
         .collect();
     assert_eq!(asks, ["ask:1:true", "ask:2:false"]);
+}
+
+/// Each list goes to every window with the marker of its connection and is what a page reads; one that is overtaken is dropped, and a new
+/// connection starts anew.
+// ADR-0603
+#[tokio::test]
+async fn a_terminal_list_reaches_the_windows_unless_a_newer_one_was_here() {
+    let h = Harness::new(live());
+    let _ = relayout(h.client.usage_interest(), true, false);
+    let endpoint = h.connected().await;
+    assert_eq!(label(&h.command(&endpoint).await), "usage[Claude]");
+    let socket = usage_socket(&h.client);
+    assert_eq!(h.client.terminals().current(), None);
+    let id = uuid::Uuid::new_v4();
+    let list = |rev, rows: usize| {
+        let row = engram_dashboard_protocol::TerminalInfo {
+            id,
+            shell: engram_dashboard_protocol::ShellKind::Cmd,
+            cwd: "C:/".into(),
+            cols: 80,
+            rows: 24,
+            opened_at: 0,
+            state: engram_dashboard_protocol::TerminalState::Stored,
+        };
+        text(&AgentEvent::TerminalListUpdated {
+            rev,
+            terminals: vec![row; rows],
+        })
+    };
+
+    for (rev, rows) in [(4, 1), (3, 0), (4, 2)] {
+        endpoint.push(list(rev, rows));
+    }
+    let seen = || -> Vec<String> {
+        let lines = h.events.seen().into_iter();
+        lines
+            .filter(|line| line.starts_with("terminals:"))
+            .collect()
+    };
+    wait_for("the lists", || seen().len() >= 2).await;
+
+    assert_eq!(seen(), ["terminals:4:1", "terminals:4:2"]);
+    let held = h.client.terminals().current().expect("held for a page");
+    assert_eq!(
+        (held.socket_epoch, held.rev, held.terminals.len()),
+        (socket, 4, 2)
+    );
+    assert!(!h.client.terminals().is_gone(id));
+}
+
+/// The terminal port over a real link: what the daemon refused opened nothing, what it never answered may be open, what it answered is in the lists from
+/// that revision on; a close is accepted by an `Ack` only.
+// ADR-0603
+#[tokio::test]
+async fn the_terminal_port_tells_a_refusal_from_an_answer_that_never_came() {
+    use crate::commands::terminals::DaemonTerminals;
+    use crate::layout::apply::{NotOpened, TerminalHost};
+    use engram_dashboard_protocol::{ShellKind, TerminalInfo, TerminalState};
+
+    let h = Harness::new(live());
+    let endpoint = h.connected().await;
+    let host = Arc::new(DaemonTerminals {
+        client: h.client.clone(),
+        opens: true,
+    });
+    assert!(host.linked());
+    let id = uuid::Uuid::new_v4();
+    let open = || {
+        let host = host.clone();
+        tokio::spawn(async move { host.open(id, ShellKind::Cmd, Some("C:/".into())).await })
+    };
+    let close = || {
+        let host = host.clone();
+        tokio::spawn(async move { host.close(id).await })
+    };
+
+    for refused in [false, true] {
+        let task = open();
+        let AgentCommand::OpenTerminal {
+            id: asked,
+            cwd,
+            request_id,
+            ..
+        } = h.command(&endpoint).await
+        else {
+            panic!("not an open");
+        };
+        assert_eq!((asked, cwd.as_deref()), (id, Some("C:/")));
+        let row = TerminalInfo {
+            id,
+            shell: ShellKind::Cmd,
+            cwd: "C:/".into(),
+            cols: 80,
+            rows: 24,
+            opened_at: 0,
+            state: TerminalState::Running { epoch: 1 },
+        };
+        endpoint.push(text(&if refused {
+            AgentEvent::Error {
+                request_id: Some(request_id),
+                message: "64 terminals are open".into(),
+                launch_blocked: None,
+                created_agent_id: None,
+            }
+        } else {
+            AgentEvent::TerminalListUpdated {
+                rev: 2,
+                terminals: vec![],
+            }
+        }));
+        if refused {
+            let text = "64 terminals are open".to_string();
+            assert_eq!(joined("open", task).await, Err(NotOpened::Refused(text)));
+            continue;
+        }
+        endpoint.push(text(&AgentEvent::TerminalOpened {
+            request_id,
+            rev: 3,
+            terminal: row.clone(),
+        }));
+        assert_eq!(joined("open", task).await, Ok(row));
+        assert!(
+            !h.client.terminals().is_gone(id),
+            "the list before it does not count against it"
+        );
+    }
+
+    for accepted in [true, false] {
+        let task = close();
+        let AgentCommand::CloseTerminal { request_id, .. } = h.command(&endpoint).await else {
+            panic!("not a close");
+        };
+        endpoint.push(text(&if accepted {
+            AgentEvent::Ack { request_id }
+        } else {
+            AgentEvent::Error {
+                request_id: Some(request_id),
+                message: "the lane is full".into(),
+                launch_blocked: None,
+                created_agent_id: None,
+            }
+        }));
+        assert_eq!(joined("close", task).await.is_ok(), accepted);
+    }
+
+    let task = open();
+    let _ = h.command(&endpoint).await;
+    endpoint.close();
+    let lost = joined("the dropped open", task).await;
+    assert!(matches!(lost, Err(NotOpened::NoAnswer(_))), "{lost:?}");
+    wait_for("the loss", || !host.linked()).await;
+    let unsent = host.open(id, ShellKind::Cmd, None).await;
+    assert!(matches!(unsent, Err(NotOpened::Refused(_))), "{unsent:?}");
 }
 
 /// ADR-0475: the runtime push reaches every window as `runtime-changed`, stamped with the marker of the socket it came on — the

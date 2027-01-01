@@ -583,7 +583,7 @@ mod tests {
     }
 
     impl SubscriptionSync for Rig {
-        fn resync(&self, _mgr: &ViewManager) {
+        fn resync(&self, _mgr: &mut ViewManager) {
             self.note("resync".into());
         }
     }

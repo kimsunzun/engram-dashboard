@@ -24,7 +24,7 @@ fn slot_write<P, T>(
         let out = act(&mut mgr, view, slot).map_err(applied)?;
         let layout = mgr.snapshot(view).ok();
         let tabs = owner_tabs(&mgr, view);
-        subs.resync(&mgr);
+        subs.resync(&mut mgr);
         let rows = tab_rows(&mgr, view, with_rows);
         ((picked, out, rows), layout, tabs)
     };
@@ -216,7 +216,7 @@ pub fn collapse_slot(
 }
 
 /// The key and the slot menu: the slot fills its tab, or all slots show again when it does so already. Answers whether it fills the tab
-/// now — `false` too for a slot that cannot (neither an agent's nor empty, or the tab's only one), and nothing changed then. Decided
+/// now — `false` too for a slot that cannot (neither an agent's nor a terminal's nor empty, or the tab's only one), and nothing changed then. Decided
 /// under the lock: the page's own picture is one notice behind.
 // ADR-0574
 pub fn toggle_slot_expand(

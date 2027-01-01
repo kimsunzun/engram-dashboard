@@ -61,6 +61,7 @@ use usage_interest::{InterestAction, UsageInterest};
 use crate::layout::ViewManager;
 use crate::output_channel::WindowChannelRegistry;
 use crate::output_router::OutputRouter;
+use crate::terminals::Terminals;
 
 /// The connection's lifetime state. On the link driver, routing (`link/route.rs`) is its only emitter. ★Its serialized
 /// words (`connected` · `reconnecting` · `down`) are the frontend contract★ (`src/api/tauriTransport.ts`).
@@ -259,6 +260,9 @@ pub struct DaemonClient {
     peer: Arc<Mutex<PeerWatch>>,
     /// The last relayed peer state and agent rows — the driver writes them, a page's read takes a copy ([`peer_cache`]).
     peer_cache: Arc<PeerStateCache>,
+    /// The daemon's plain terminals — the driver takes the lists in, the shell reads them.
+    // ADR-0603
+    terminals: Arc<Terminals>,
     /// The driver on the transport crate (`connection`): connect, ensure, close, command round trips, fire-and-forget sends, unsubscribe, replay requests and usage nudges go there; `status_rx` is its watch.
     pub(crate) link: connection::LinkClient,
 }
@@ -392,6 +396,7 @@ impl DaemonClient {
         let inbound = Arc::new(InboundSlot::new());
         let usage = SharedUsageInterest::default();
         let peer_cache = Arc::new(PeerStateCache::default());
+        let terminals = Arc::new(Terminals::default());
         let link = start(
             &rt,
             connection::Ports {
@@ -403,6 +408,7 @@ impl DaemonClient {
                 refusals: refusals.clone(),
                 usage: usage.clone(),
                 peer_cache: peer_cache.clone(),
+                terminals: terminals.clone(),
                 attached,
                 rules,
             },
@@ -420,6 +426,7 @@ impl DaemonClient {
             usage,
             peer: Arc::new(Mutex::new(PeerWatch::new())),
             peer_cache,
+            terminals,
             link,
         }
     }
@@ -666,6 +673,12 @@ impl DaemonClient {
     /// The last agent rows of the other PCs relayed on the open connection, if any ([`peer_cache`]) — no daemon round trip.
     pub(crate) fn peer_agents_cached(&self) -> Option<engram_dashboard_protocol::PeerAgents> {
         self.peer_cache.current_agents()
+    }
+
+    /// The daemon's plain terminals as last heard, with the opens and closes under way.
+    // ADR-0603
+    pub fn terminals(&self) -> &Arc<Terminals> {
+        &self.terminals
     }
 
     /// The UI phase changed (ADR-0468) — what the daemon is told may change too ([`peer_watch`]). Never blocks. The want is queued under

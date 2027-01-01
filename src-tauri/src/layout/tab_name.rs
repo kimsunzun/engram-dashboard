@@ -1,6 +1,8 @@
 //! Pure computation of tab and window names (TRD S26-window-chrome §4-2 · §4-4 · PRD R3 · R4) — the effective tab name (`effective_tab_name`), the slot display name (`slot_label`) and the OS window title (`window_title`). It does not know Tauri and only reads the model (`effective_tab_name` reads the `View`, and the name ledger, unknown-content side table and language of the `ViewManager`). The words live in `crate::ui_text` in both UI languages; the language is passed explicitly — the layout's language is the `ViewManager` field, there is no process-global one.
 //! D17 — keep `slot_label` a column-0 function whose body holds a single `match` over `SlotContent`: every arm starts with a `SlotContent::<variant>` path pattern (arms joined by `|` too — no wildcard · name binding · `x @ …` · `crate::…` path), guards stay short and never use `||` (a guard rustfmt moves to the next line trips ②), one arm per line, and no other `=>` in the body (a nested `match` etc.). Keep no attribute in this file that makes rustfmt skip anything (② relies on the rustfmt shape — the gate looks for that name in the whole file). The gate (CI `shell gate 2`) reads that body (from the column-0 `pub fn slot_label` line to the first column-0 `}`, outside comments) and checks ① every variant of `types.rs` appears as `SlotContent::<variant>` and ② the arm lines have the shape above — CI does not run clippy, so the lint attribute alone does not hold it. Moving the `match` into another function hides it from the gate.
 
+use engram_dashboard_protocol::ShellKind;
+
 use super::manager::ViewManager;
 use super::tree;
 use super::types::{SlotContent, TabName, View};
@@ -62,6 +64,18 @@ pub fn slot_label<'n>(
         SlotContent::Settings { tab: _ } => tab_word(lang, TabWord::Settings).to_owned(),
         SlotContent::Library { number } => format!("{} {number}", tab_word(lang, TabWord::Library)),
         SlotContent::AgentPresets { agent_id } => presets_label(lang, agent(agent_id)),
+        SlotContent::Terminal {
+            terminal_id: _,
+            shell,
+        } => tab_word(lang, shell_word(*shell)).to_owned(),
+    }
+}
+
+// ADR-0603
+fn shell_word(shell: ShellKind) -> TabWord {
+    match shell {
+        ShellKind::PowerShell => TabWord::PowerShell,
+        ShellKind::Cmd => TabWord::CommandPrompt,
     }
 }
 

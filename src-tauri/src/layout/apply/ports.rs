@@ -1,13 +1,14 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use engram_dashboard_protocol::AgentOutputFormat;
+use engram_dashboard_protocol::{AgentOutputFormat, ShellKind, TerminalId, TerminalInfo};
 use uuid::Uuid;
 
 use crate::layout::manager::{ViewManager, WindowBounds, WindowLabel, WindowTabsSnapshot};
 use crate::layout::tab_name::window_title;
 use crate::layout::types::{ViewMeta, ViewSnapshot};
 use crate::layout::zoom::Zoom;
+use crate::terminals::Terminals;
 
 /// Per-window tab bar notice payload (ADR-0057). The frontend reacts only when `label` matches its own window (§7-1) and discards stale notices by `version`. Field names are the wire contract; the frontend reads by these names.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -49,8 +50,11 @@ impl From<WindowTabsSnapshot> for WindowTabsPayload {
 /// ★Call convention★: the apply service calls it **while holding the ViewManager lock**; the recompute and the firing must be in one critical section for "compute order = firing order" to hold, or a stale unsubscribe kills an agent re-added in the gap (F1/F2). The ground is the call contract of `output_router::rebuild` (RMW serialization), canonical in that function's comment, not an ADR clause (ADR-0006 has no subscription delta clause). The implementation must be synchronous and non-blocking (no await · network).
 ///
 /// ★The recompute of the usage interest derived from the layout happens here too★: the writes receiving this port are exactly the writes that change slot content · tabs · windows, so every place the interest can change comes here. What that recompute does (in-memory computation · non-blocking nudge · starting a timer task) is within the contract above. (TRD S21 usage-limit-slot §1-7)
+///
+/// ★So is the comparison that tells a closed terminal★ ([`ViewManager::note_closed_terminals`], which is why the model comes in mutable): every place a terminal can leave the screen comes here too. An implementation calls it and wakes who tells the daemon.
+// ADR-0603
 pub trait SubscriptionSync: Send + Sync {
-    fn resync(&self, mgr: &ViewManager);
+    fn resync(&self, mgr: &mut ViewManager);
 }
 
 /// The frontend notice port — the production implementation also applies the tab list's `title` to the OS window (`crate::pc::chrome`). ★Called only while not holding the lock★ (ADR-0006). The implementation swallows failures: a lost notice is no reason to revert a layout mutation (the frontend recovers by a read-only pull; the OS title is fixed by that window's next tab notice). (TRD S26-window-chrome §4-4)
@@ -180,6 +184,45 @@ pub trait AgentSpawner: Send + Sync {
         cwd: String,
         choice: Option<SpawnChoice>,
     ) -> Pin<Box<dyn Future<Output = Result<SpawnedAgent, SpawnRefusal>> + Send + 'a>>;
+}
+
+/// The daemon's part of plain terminals in slots. ★Awaited with no lock held★ (a daemon round trip).
+// ADR-0603
+pub trait TerminalHost: Send + Sync {
+    /// The daemon's terminals as this shell last heard them, with the opens under way.
+    fn terminals(&self) -> &Terminals;
+    /// Opens a new terminal under `id`, which the caller made. `cwd` absent = the user's home. `Ok` also when its shell did not start: the row
+    /// then says so.
+    fn open(
+        &self,
+        id: TerminalId,
+        shell: ShellKind,
+        cwd: Option<String>,
+    ) -> Pin<Box<dyn Future<Output = Result<TerminalInfo, NotOpened>> + Send + '_>>;
+    /// Tells the daemon that this shell shows a terminal that is in its list already.
+    fn show(
+        &self,
+        listed: TerminalInfo,
+    ) -> Pin<Box<dyn Future<Output = Result<TerminalInfo, NotOpened>> + Send + '_>>;
+    /// Whether a connection takes commands now.
+    fn linked(&self) -> bool;
+    /// Tells the daemon that no slot shows the terminal any more. `Ok` = it accepted that, also for an id it does not know.
+    fn close(
+        &self,
+        id: TerminalId,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>>;
+}
+
+/// Why [`TerminalHost`] has no terminal to place.
+// ADR-0603
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotOpened {
+    /// The daemon refused, or nothing was sent: it opened nothing.
+    #[error("{0}")]
+    Refused(String),
+    /// It was sent and no answer came: the terminal may be open.
+    #[error("{0}")]
+    NoAnswer(String),
 }
 
 /// What a by-cwd spawn starts: the harness id as typed and its mode (`None` = the harness's default).

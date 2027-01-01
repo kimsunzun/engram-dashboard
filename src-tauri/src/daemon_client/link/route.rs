@@ -1003,6 +1003,7 @@ fn for_driver(event: &AgentEvent) -> bool {
             | AgentEvent::CommandReply { .. }
             | AgentEvent::UsageLimitsUpdated { .. }
             | AgentEvent::RuntimeChanged { .. }
+            | AgentEvent::TerminalListUpdated { .. }
     )
 }
 
@@ -1097,6 +1098,7 @@ pub(crate) fn emit_broadcast(
         | AgentEvent::CommandReply { .. }
         | AgentEvent::UsageLimitsUpdated { .. }
         | AgentEvent::RuntimeChanged { .. }
+        | AgentEvent::TerminalListUpdated { .. }
         // The answer to one request (`protocol_state::event_reply_request_id`): the transport hands it to its caller, so it does not come
         //   here. With nobody waiting it is reported as unmatched, but a late one to a retired request goes without a trace (ADR-0181).
         | AgentEvent::Ack { .. }
@@ -1120,10 +1122,7 @@ pub(crate) fn emit_broadcast(
         // The daemon never sends it: live output comes as binary frames.
         | AgentEvent::Output { .. }
         // A real broadcast, and no window shows who holds an agent's input.
-        | AgentEvent::InputLeaseChanged { .. }
-        // A real broadcast, and no slot shows a plain terminal yet.
-        // ADR-0603
-        | AgentEvent::TerminalListUpdated { .. } => {}
+        | AgentEvent::InputLeaseChanged { .. } => {}
     }
 }
 
@@ -2515,6 +2514,9 @@ mod tests {
         }
         fn peer_agents_updated(&self, _agents: &engram_dashboard_protocol::PeerAgents) {
             self.push("peer-agents".into());
+        }
+        fn terminal_list_updated(&self, _list: &crate::terminals::TerminalListView) {
+            self.push("terminals".into());
         }
         fn output_lost(&self, agent_id: &AgentId) {
             self.push(format!("output-lost:{agent_id}"));

@@ -26,10 +26,14 @@ const LIB_NAME: &str = "engram_dashboard_lib";
 const LIB: &str = "lib.rs";
 
 /// The top-level modules `layout` may import, each with its reason. It holds the window, tab and slot model that the rest of the shell builds on, so a new entry must know nothing of the rest either.
-const LAYOUT_IMPORTS: [(&str, &str); 3] = [
+const LAYOUT_IMPORTS: [(&str, &str); 4] = [
     (
         "library_path",
         "the library screens' state holds library paths",
+    ),
+    (
+        "terminals",
+        "which of the daemon's terminals are gone decides which slots are emptied and which closes are told",
     ),
     (
         "ui_text",

@@ -209,7 +209,7 @@ fn control(
 struct NoSubs;
 
 impl SubscriptionSync for NoSubs {
-    fn resync(&self, _mgr: &ViewManager) {
+    fn resync(&self, _mgr: &mut ViewManager) {
         tracing::warn!(
             module = "window_ctl",
             "subscription recount was called on a main · if_empty close — the daemon subscriptions were not recounted"

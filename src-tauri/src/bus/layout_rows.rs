@@ -33,7 +33,7 @@ pub(super) fn layout_of(rows: Vec<rows::LayoutRow>) -> Vec<LayoutRow> {
     rows.into_iter().map(|row| row_of(row, false)).collect()
 }
 
-// With ids = false the four ids are emptied and left out of the answer ([`without_nulls`]).
+// With ids = false the four layout ids are emptied and left out of the answer ([`without_nulls`]).
 fn row_of(row: rows::LayoutRow, ids: bool) -> LayoutRow {
     LayoutRow {
         window: row.window,
@@ -50,11 +50,13 @@ fn row_of(row: rows::LayoutRow, ids: bool) -> LayoutRow {
             rows::SlotKind::Settings => SlotKind::Settings,
             rows::SlotKind::Library => SlotKind::Library,
             rows::SlotKind::AgentPresets => SlotKind::AgentPresets,
+            rows::SlotKind::Terminal => SlotKind::Terminal,
             rows::SlotKind::Unknown => SlotKind::Unknown,
         },
         agent: row.agent,
         library: row.library,
         presets_of: row.presets_of,
+        terminal: row.terminal.map(|id| id.to_string()),
         focused: row.focused,
         expanded: row.expanded,
         x: row.x,

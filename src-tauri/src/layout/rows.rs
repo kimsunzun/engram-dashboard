@@ -1,6 +1,7 @@
 //! Layout rows (TRD S28 §4-5) — flattens the model's layout into one row per area, carried by the answers of `layout.get` and of commands that change the layout (rule §1-4). The command bus macro cannot carry recursive types, so rows are flat instead of a tree, and left-right · top-bottom · share travel as normalized coordinates. It only reads the model (`ViewManager`) and knows no locks — the apply service takes the lock (query = `apply::layout_rows`; for a command that changed the layout `apply::dock_target` puts the rows in the outcome inside the very lock that changes it). Row order = window number order (`window.list`) → tab row order → tree preorder; coordinates = `geometry::compute`, the single source of geometry inside the shell (ADR-0227).
 // ADR-0307
 
+use engram_dashboard_protocol::TerminalId;
 use uuid::Uuid;
 
 use super::geometry;
@@ -21,6 +22,7 @@ pub enum SlotKind {
     Settings,
     Library,
     AgentPresets,
+    Terminal,
     Unknown,
 }
 
@@ -42,6 +44,9 @@ pub struct LayoutRow {
     pub library: Option<u32>,
     /// Whose presets an `AgentPresets` area edits — the display name, else the agent id (not in the shell roster).
     pub presets_of: Option<String>,
+    /// The id of a `Terminal` area's terminal — a terminal has no name.
+    // ADR-0603
+    pub terminal: Option<TerminalId>,
     pub focused: bool,
     /// This area fills the tab and the tab's others are hidden; `x` · `y` · `w` · `h` stay those of the real layout.
     // ADR-0574
@@ -122,6 +127,7 @@ fn all_rows(mgr: &ViewManager, keep_tab: impl Fn(&WindowLabel, ViewId) -> bool) 
                         ),
                         _ => None,
                     },
+                    terminal: content.terminal_id(),
                     focused: view.focused_slot_id == Some(slot),
                     expanded: view.expanded && view.focused_slot_id == Some(slot),
                     x: round2(rect.x0),
@@ -145,6 +151,7 @@ fn kind(content: &SlotContent) -> SlotKind {
         SlotContent::Settings { .. } => SlotKind::Settings,
         SlotContent::Library { .. } => SlotKind::Library,
         SlotContent::AgentPresets { .. } => SlotKind::AgentPresets,
+        SlotContent::Terminal { .. } => SlotKind::Terminal,
     }
 }
 

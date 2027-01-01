@@ -80,6 +80,9 @@ pub(crate) struct ConnectParts<L> {
     pub(crate) window_control: Arc<dyn WindowControl>,
     pub(crate) block_windows: Arc<dyn BlockWindowHost>,
     pub(crate) held_quit: HeldQuit,
+    /// Whether this device opens plain terminals; one that does not only shows open ones.
+    // ADR-0603
+    pub(crate) opens_terminals: bool,
 }
 
 /// What [`Shell::connect`] made that the runner goes on with.
@@ -193,6 +196,7 @@ impl Shell {
             window_control,
             block_windows,
             held_quit,
+            opens_terminals,
         } = parts;
 
         // ── Boot stage ⑦: start the writer (not started under a guard — §6-5 ③) ─────────────────────
@@ -272,6 +276,29 @@ impl Shell {
                 tauri::async_runtime::spawn(
                     crate::commands::preset_drafts::follow_daemon_identity(drafts, client.clone()),
                 );
+                // ADR-0603: the plain terminals — one port for the page's invoke and the bus, and the loop that empties slots and tells of closes.
+                let terminals: Arc<dyn crate::layout::apply::TerminalHost> =
+                    Arc::new(crate::commands::terminals::DaemonTerminals {
+                        client: client.clone(),
+                        opens: opens_terminals,
+                    });
+                app.manage(terminals.clone());
+                tauri::async_runtime::spawn({
+                    let (layout, host) = (self.layout.clone(), terminals.clone());
+                    let subs = crate::commands::layout::OwnedSubs {
+                        router: router.clone(),
+                        client: client.clone(),
+                    };
+                    let events = crate::commands::layout::OwnedEvents { app: app.clone() };
+                    let opened = client.subscribe_opened();
+                    async move {
+                        let host = host.as_ref();
+                        crate::layout::apply::follow_terminals(
+                            &layout, &subs, &events, host, opened,
+                        )
+                        .await;
+                    }
+                });
                 // ── Plug the command table into that client (ADR-0155 decisions 4·5) ──
                 // ★The order is the contract★: the table's spawn port holds this client, so the client must be up first; and the connection is not up yet, so the table is plugged in before the first envelope. If missed, commands the daemon delivered come back with a "no table" error.
                 // ★Passes the **same** state · router · issuer as human clicks★, or a window an LLM created would not be in the list a person sees (ADR-0035).
@@ -289,6 +316,7 @@ impl Shell {
                             launch_blocks,
                             windows,
                             window_control,
+                            terminals,
                         )),
                         crate::bus::CATALOG_VERSION,
                         view_commands,
@@ -363,6 +391,10 @@ macro_rules! invoke_handler {
             // The ⚙ button — the same apply function as the bus `settings.open` (ADR-0462).
             crate::commands::open_settings,
             crate::commands::spawn_into,
+            // ADR-0603
+            crate::commands::open_terminal,
+            crate::commands::terminals_leaving,
+            crate::commands::terminal_list_cached,
             crate::commands::get_view,
             crate::commands::list_tabs,
             crate::commands::list_windows,

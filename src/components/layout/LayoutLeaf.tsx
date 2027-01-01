@@ -107,8 +107,8 @@ function LayoutLeaf({
       // ADR-0066: click-to-focus — clicking the slot pane focuses this slot. viewStore.focusSlot → invoke(focus_slot) → emit(layout:updated), a single control surface (human click = LLM = slot.focus, §5).
       //   ★No optimistic update★: the ring is updated only by the backend emit snapshot (authority = src-tauri, ADR-0035).
       //   ★Bubbling allowed (no stopPropagation/preventDefault)★: do not intercept inner interactions (terminal focus, AgentList buttons, etc.).
-      //   ★Control-slot focus excluded — allowlist (ADR-0066 refinement)★: focusSlot is called only for content slots (empty/agent); the tree (agent_list) and later control variants are non-focusable.
-      //   The gate is the single classifier isContentSlot (allowlist) shared with selectOpenTarget, so the "open" target choice and this gate cannot diverge.
+      //   ★Control-slot focus excluded — allowlist (ADR-0066 refinement)★: focusSlot is called only for content slots (`isContentSlot`); the tree (agent_list) and later control variants are non-focusable.
+      //   The gate is the classifier isContentSlot (allowlist); what "open" may replace is a part of it, in the same file (`selectOpenTarget.ts`).
       //   Without it a left-click on a tree node bubbles to the tree slot pane and focuses the tree slot, and the right-click "open" would overwrite the tree with an agent terminal.
       //   If targetViewId is not yet known (tab state not arrived right after boot) it is a no-op (prevents focus leaking to a wrong view).
       // ADR-0144: a left-click on an empty slot does not open the menu (focus only); the menu is right-click only (onContextMenu below).
@@ -455,6 +455,9 @@ function filledSlot(
           title={t('slot.presetsTitle', { agent: presetsAgentName(content.agent_id, at.agents, at.profiles) })}
         />
       )
+    case 'terminal':
+      // ADR-0603: a placeholder; the terminal's own slot is drawn by a later step.
+      return <div data-slot-terminal={content.terminal_id} className="size-full" />
     default: {
       const unhandled: never = content
       void unhandled

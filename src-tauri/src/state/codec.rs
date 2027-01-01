@@ -3,7 +3,7 @@
 //! - Unusable as a whole ([`Unusable`]) — corrupt (`not JSON` · `not a JSON object` · `` `version` is not an integer of 1 or more `` · the head (`saved_at_ms` · `clean_exit` · `resolved_crash_copy` · the `windows` array) unreadable · `exceeded the {cap} byte cap` · not UTF-8) or a `version` newer than this shell. Without `version` it is version 1.
 //! - Skip only that window — unknown `kind` · an unreadable window field (tab fields included).
 //! - Skip only that tab — an unreadable tab (unknown node kind · slot content that is not an object, etc.).
-//! A window's `theme` unknown or `number` not an integer in `1..=MAX_SAVED_NUMBER` keeps the window and folds only that field to `None` (global theme · no number). `bounds` · `number` absent or `null` are `None` (a window whose position was never seen · a file that wrote no numbers) — not a warning; restore does not look at main's `number` (D3), so a missing one warns not at all. `zoom_percent` absent or `null` is 100, anything that is no zoom step 100 with a warning (ADR-0596). `settings_window_size` absent or `null` is `None`, one that is not two numbers above 0 too, with a warning (ADR-0587). A tab's `expanded` is read the same way (`None` = no slot fills it, ADR-0574). A tab's `named` absent or not a bool keeps the tab and reads `None` (auto name) — not a warning either (TRD S26-window-chrome §3-3; decided by the serde of `schema::TabEntry`). What was skipped and folded is returned as [`DecodeWarning`] — the caller emits the logs.
+//! A window's `theme` unknown or `number` not an integer in `1..=MAX_SAVED_NUMBER` keeps the window and folds only that field to `None` (global theme · no number). `bounds` · `number` absent or `null` are `None` (a window whose position was never seen · a file that wrote no numbers) — not a warning; restore does not look at main's `number` (D3), so a missing one warns not at all. `zoom_percent` absent or `null` is 100, anything that is no zoom step 100 with a warning (ADR-0596). `settings_window_size` absent or `null` is `None`, one that is not two numbers above 0 too, with a warning (ADR-0587). A tab's `expanded` is read the same way (`None` = no slot fills it, ADR-0574). A tab's `named` absent or not a bool keeps the tab and reads `None` (auto name) — not a warning either (TRD S26-window-chrome §3-3; decided by the serde of `schema::TabEntry`). `closed_terminals` absent or `null` is empty, and an entry that is no id is left out with a warning (ADR-0603). What was skipped and folded is returned as [`DecodeWarning`] — the caller emits the logs.
 
 use std::fmt;
 
@@ -91,6 +91,11 @@ pub enum DecodeWarning {
         entry: Option<String>,
         reason: String,
     },
+    /// An entry of `closed_terminals` is no id.
+    // ADR-0603
+    ClosedTerminalDropped {
+        raw: String,
+    },
     /// The size of the settings window is not two numbers above 0 — a new one opens at the default size. Absent · `null` do not raise this warning.
     // ADR-0587
     SettingsSizeDropped {
@@ -143,6 +148,9 @@ impl fmt::Display for DecodeWarning {
                 f,
                 "settings window size {raw} is unusable — using the default"
             ),
+            DecodeWarning::ClosedTerminalDropped { raw } => {
+                write!(f, "closed terminal {raw} is no id — leaving it out")
+            }
         }
     }
 }
@@ -182,6 +190,7 @@ pub fn decode_parsed(parsed: Parsed) -> Result<(StateFile, Vec<DecodeWarning>), 
         windows,
         panels,
         settings_window_size: decode_settings_size(&head.settings_window_size, &mut warnings),
+        closed_terminals: decode_closed_terminals(&head.closed_terminals, &mut warnings),
     };
     Ok((state, warnings))
 }
@@ -238,6 +247,28 @@ struct Head {
     agent_presets_collapse: Value,
     #[serde(default)]
     settings_window_size: Value,
+    #[serde(default)]
+    closed_terminals: Value,
+}
+
+/// An id that does not read is left out: that terminal runs on, and is found among the open ones.
+// ADR-0603
+fn decode_closed_terminals(raw: &Value, warnings: &mut Vec<DecodeWarning>) -> Vec<Uuid> {
+    let entries = match raw {
+        Value::Null => return Vec::new(),
+        Value::Array(entries) => entries.as_slice(),
+        other => std::slice::from_ref(other),
+    };
+    let mut ids = Vec::new();
+    for entry in entries {
+        match entry.as_str().and_then(|id| Uuid::parse_str(id).ok()) {
+            Some(id) => ids.push(id),
+            None => warnings.push(DecodeWarning::ClosedTerminalDropped {
+                raw: raw_for_warning(entry),
+            }),
+        }
+    }
+    ids
 }
 
 // ADR-0587
@@ -572,6 +603,7 @@ mod tests {
         StateFile {
             panels: Default::default(),
             settings_window_size: None,
+            closed_terminals: Vec::new(),
             version: STATE_VERSION,
             saved_at_ms: 1_759_400_000_000,
             clean_exit: false,
@@ -1234,6 +1266,33 @@ mod tests {
         assert_eq!(decode_value(&doc).1, vec![]);
     }
 
+    // ── the closed terminals (ADR-0603) ──
+
+    #[test]
+    fn the_closed_terminals_round_trip_and_what_is_no_id_is_left_out() {
+        let mut state = full_state();
+        assert!(json_of(&state).get("closed_terminals").is_none());
+        state.closed_terminals = vec![Uuid::from_u128(1), Uuid::from_u128(2)];
+        assert_eq!(decode_value(&json_of(&state)), (state.clone(), vec![]));
+
+        for (raw, ids, dropped) in [
+            (Value::Null, vec![], 0),
+            (
+                json!([Uuid::from_u128(1), "cmd", 7]),
+                vec![Uuid::from_u128(1)],
+                2,
+            ),
+            (json!("cmd"), vec![], 1),
+        ] {
+            let mut doc = json_of(&state);
+            doc["closed_terminals"] = raw.clone();
+            let (back, warnings) = decode_value(&doc);
+            assert_eq!(back.closed_terminals, ids, "{raw}");
+            assert_eq!(back.windows, state.windows, "{raw}");
+            assert_eq!(warnings.len(), dropped, "{raw}: {warnings:?}");
+        }
+    }
+
     // ── files unusable as a whole ──
 
     #[test]
@@ -1372,6 +1431,7 @@ mod tests {
         StateFile {
             panels: Default::default(),
             settings_window_size: None,
+            closed_terminals: Vec::new(),
             version: STATE_VERSION,
             saved_at_ms: 1,
             clean_exit: true,

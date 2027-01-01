@@ -95,6 +95,10 @@ pub enum TabWord {
     Library,
     /// An agent preset slot — the tab name adds the agent ("Presets - <agent>", PRD SD42: content first).
     Presets,
+    /// A plain terminal's slot — the names Windows gives the two shells.
+    // ADR-0603
+    PowerShell,
+    CommandPrompt,
     /// A slot holding content this build does not know — not a `SlotContent` variant (the in-memory content is `Empty`, the
     /// raw value sits in a side table).
     Foreign,
@@ -102,7 +106,7 @@ pub enum TabWord {
 
 impl TabWord {
     // Add a new variant here too — a word missing from this list passes `tab_name::is_word` and is seeded as an agent name.
-    pub const ALL: [TabWord; 9] = [
+    pub const ALL: [TabWord; 11] = [
         TabWord::EmptySlot,
         TabWord::AgentUnknown,
         TabWord::AgentTree,
@@ -111,6 +115,8 @@ impl TabWord {
         TabWord::Settings,
         TabWord::Library,
         TabWord::Presets,
+        TabWord::PowerShell,
+        TabWord::CommandPrompt,
         TabWord::Foreign,
     ];
 }
@@ -127,6 +133,8 @@ pub const fn tab_word(lang: Lang, word: TabWord) -> &'static str {
         (Lang::En, TabWord::Settings) => "Settings",
         (Lang::En, TabWord::Library) => "Library",
         (Lang::En, TabWord::Presets) => "Presets",
+        (_, TabWord::PowerShell) => "PowerShell",
+        (Lang::En, TabWord::CommandPrompt) => "Command Prompt",
         (Lang::En, TabWord::Foreign) => "Unknown content",
         (Lang::Ko, TabWord::EmptySlot) => "빈 칸",
         (Lang::Ko, TabWord::AgentUnknown) => "에이전트",
@@ -136,6 +144,7 @@ pub const fn tab_word(lang: Lang, word: TabWord) -> &'static str {
         (Lang::Ko, TabWord::Settings) => "설정",
         (Lang::Ko, TabWord::Library) => "라이브러리",
         (Lang::Ko, TabWord::Presets) => "프리셋",
+        (Lang::Ko, TabWord::CommandPrompt) => "명령 프롬프트",
         (Lang::Ko, TabWord::Foreign) => "알 수 없는 내용",
     }
 }
@@ -187,7 +196,8 @@ pub(crate) mod tests {
         for lang in Lang::ALL {
             let words: Vec<&str> = TabWord::ALL.iter().map(|&w| tab_word(lang, w)).collect();
             assert_distinct_and_filled(&words, &format!("{lang:?} tab words"));
-            all.extend(words);
+            // A product name, the same in both.
+            all.extend(words.into_iter().filter(|word| *word != "PowerShell"));
         }
         assert_distinct_and_filled(&all, "both languages");
     }

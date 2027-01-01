@@ -99,6 +99,8 @@ fn start(
                 go_on: Arc::new(|| {}),
                 rearm: Arc::new(|| {}),
             },
+            // ADR-0603: it picks one of the PC's; the daemon refuses it a new one.
+            opens_terminals: false,
         },
     );
     if let Some(client) = &connected.client {

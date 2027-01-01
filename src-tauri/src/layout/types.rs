@@ -1,5 +1,6 @@
 //! S14 layout types (wire mirror) — layout authority = src-tauri (ADR-0035). Defined and exported only inside src-tauri, never in the protocol/daemon crate (the daemon is UI-agnostic and knows nothing of View — ADR-0035); mirrored to the frontend (`src/api/layoutTypes.ts`) with ts-rs, a channel separate from the daemon wire contract (the protocol crate).
 
+use engram_dashboard_protocol::{ShellKind, TerminalId};
 use ts_rs::TS;
 use uuid::Uuid;
 
@@ -36,7 +37,8 @@ pub enum SplitDir {
 //   - the summaries of `layout.setSlotContent` · `layout.get` · `slot.openUnique` · `SlotContentKind` with `catalog_version` (`bus/mod.rs`), and what
 //     `prompts/engram-help.md` says of the kind beyond its word;
 //   - the page's `slot.fill.*` command and its "New content" entry (`slotContentCommands.ts`), for a kind a person places from the menu;
-//   - `isContentSlot` (`selectOpenTarget.ts`), for a kind that opening an agent may replace — any other is left alone.
+//   - [`SlotContent::is_content_slot`] and its twin on the page, `isContentSlot` (`selectOpenTarget.ts`), for a kind that takes the focus and can
+//     fill its tab; `agentMayReplace` there, for a kind that opening an agent from the tree may replace — any other is left alone.
 // ADR-0428
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -72,7 +74,23 @@ pub enum SlotContent {
     /// no subscription ([`SlotContent::agent_id`] answers `None`).
     // ADR-0428
     AgentPresets { agent_id: String },
+    /// A plain terminal, no agent: only its id and which shell it runs, for the tab's name — its row is in the daemon's terminal list and its
+    /// output is routed by the id, as an agent's. When the last slot that holds the id goes, the terminal is closed (`ViewManager::note_closed_terminals`).
+    /// Written by `terminal.open` alone ([`SlotContent::check_write`]).
+    // ★`shell` is persisted in the wire's spelling★ (`ShellKind`); an id or a shell that does not read makes the slot unknown content, which closes nothing.
+    // ADR-0603
+    Terminal {
+        #[ts(type = "string")]
+        terminal_id: TerminalId,
+        #[ts(type = "\"PowerShell\" | \"Cmd\"")]
+        shell: ShellKind,
+    },
 }
+
+/// What a content write answers for a plain terminal: it would show an id nobody opened.
+// ADR-0603
+pub const TERMINAL_NEEDS_OPENING: &str =
+    "a terminal cannot be put into an area as content — open one there with terminal.open, or show an open one again with terminal.open and its id (terminal)";
 
 /// The library numbers a `SlotContent::Library` slot may hold — a write takes only these; restore folds any other to an empty slot.
 pub const LIBRARY_NUMBERS: std::ops::RangeInclusive<u8> = 1..=4;
@@ -146,24 +164,52 @@ impl SlotContent {
             | SlotContent::ReferenceGraph
             | SlotContent::Settings { .. }
             | SlotContent::Library { .. }
-            | SlotContent::AgentPresets { .. } => None,
+            | SlotContent::AgentPresets { .. }
+            | SlotContent::Terminal { .. } => None,
         }
     }
 
-    /// Whether a slot holding this can fill its tab: an agent's or an empty one. The page's twin = `isContentSlot` (`src/components/agent/selectOpenTarget.ts`).
-    // ADR-0574
-    pub fn is_content_slot(&self) -> bool {
-        matches!(self, SlotContent::Empty | SlotContent::Agent { .. })
+    pub fn terminal_id(&self) -> Option<TerminalId> {
+        match self {
+            SlotContent::Terminal { terminal_id, .. } => Some(*terminal_id),
+            _ => None,
+        }
     }
 
-    /// Whether a write (bus or Tauri) may put this content — `Err` = the refusal text. A settings tab must be openable and a
-    /// library number one of [`LIBRARY_NUMBERS`]. Restore does not ask: a saved settings id loads as written (a saved library
+    /// The id whose output a slot holding this shows — an agent's or a plain terminal's. An agent id that is no UUID is `Err` with its text.
+    // ADR-0603
+    pub fn output_id(&self) -> Option<Result<Uuid, &str>> {
+        match self {
+            SlotContent::Agent { agent_id } => {
+                Some(agent_id.parse().map_err(|_| agent_id.as_str()))
+            }
+            SlotContent::Terminal { terminal_id, .. } => Some(Ok(*terminal_id)),
+            _ => None,
+        }
+    }
+
+    /// Whether a slot holding this takes the focus, a key's command and can fill its tab: an agent's, a plain terminal's or an empty one. The page's
+    /// twin = `isContentSlot` (`src/components/agent/selectOpenTarget.ts`). ★Not whether an agent may take its place★ — that is `agentMayReplace` there,
+    /// which a terminal is not in: it would end the program in it.
+    // ADR-0574
+    // ADR-0603
+    pub fn is_content_slot(&self) -> bool {
+        matches!(
+            self,
+            SlotContent::Empty | SlotContent::Agent { .. } | SlotContent::Terminal { .. }
+        )
+    }
+
+    /// Whether a write (bus or Tauri) may put this content — `Err` = the refusal text. A settings tab must be openable, a
+    /// library number one of [`LIBRARY_NUMBERS`], and a terminal is opened, not written. Restore does not ask: a saved settings id loads as written (a saved library
     /// number outside the range folds to an empty slot — `state::convert`).
     // ADR-0462
     pub fn check_write(&self) -> Result<(), String> {
         match self {
             SlotContent::Settings { tab } => SettingsTabId::parse(tab).map(|_| ()),
             SlotContent::Library { number } => check_library_number(u32::from(*number)).map(|_| ()),
+            // ADR-0603
+            SlotContent::Terminal { .. } => Err(TERMINAL_NEEDS_OPENING.to_string()),
             _ => Ok(()),
         }
     }
@@ -230,7 +276,7 @@ pub struct View {
     /// If the slot it pointed to disappears, falls back to the first slot of the tree.
     #[ts(type = "string | null")]
     pub focused_slot_id: Option<Uuid>,
-    /// The focused slot fills the tab and the others are hidden. Only while that slot is an agent's or an empty one and the tab has more.
+    /// The focused slot fills the tab and the others are hidden. Only while that slot takes the focus ([`SlotContent::is_content_slot`]) and the tab has more.
     /// A new write to a tab's slots or focus says whether it ends this (`layout/manager.rs`).
     // ADR-0574
     pub expanded: bool,

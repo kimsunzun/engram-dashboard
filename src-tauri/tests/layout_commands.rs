@@ -20,7 +20,9 @@ use engram_dashboard_command::{
     CommandFuture, CommandHandler, CommandReply, CommandTable, Effect, ErrorCode, InboundCommands,
     OwnerToken, ReplySink, RequestId, Roster, TableError,
 };
-use engram_dashboard_protocol::{AgentCommand, AgentEvent};
+use engram_dashboard_protocol::{
+    AgentCommand, AgentEvent, ShellKind, TerminalId, TerminalInfo, TerminalState,
+};
 use engram_dashboard_transport::testing::{
     settle_until, ImmediateHandshake, ManualClock, MemoryEndpoint, MemoryNetwork,
 };
@@ -31,10 +33,10 @@ use engram_dashboard_lib::bus::{
     RestoreAnswerArgs, RestoreStatusArgs, SettingsGetArgs, SettingsOpenArgs, SettingsResetArgs,
     SettingsSchemaArgs, SettingsSetArgs, ShellPorts, SlotCollapseArgs, SlotExpandArgs,
     SlotPopoutArgs, SplitListArgs, SplitSetRatioArgs, TabDetachArgs, TabDockArgs, TabMoveArgs,
-    WindowCloseArgs, WindowEnterFullScreenArgs, WindowExitFullScreenArgs, WindowGetThemeArgs,
-    WindowGetZoomArgs, WindowHideAllArgs, WindowListArgs, WindowMaximizeArgs, WindowMinimizeArgs,
-    WindowRaiseArgs, WindowSetThemeArgs, WindowSetZoomArgs, WindowShowAllArgs, WindowUnloadAllArgs,
-    WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
+    TerminalOpenArgs, WindowCloseArgs, WindowEnterFullScreenArgs, WindowExitFullScreenArgs,
+    WindowGetThemeArgs, WindowGetZoomArgs, WindowHideAllArgs, WindowListArgs, WindowMaximizeArgs,
+    WindowMinimizeArgs, WindowRaiseArgs, WindowSetThemeArgs, WindowSetZoomArgs, WindowShowAllArgs,
+    WindowUnloadAllArgs, WindowUnmaximizeArgs, CATALOG_VERSION, COMMAND_SPECS,
 };
 use engram_dashboard_lib::daemon_client::inbound::{
     registration_command, BoxedTask, InboundReceiver, InboundSlot, RuntimeSpawner, TaskSpawner,
@@ -49,7 +51,7 @@ use engram_dashboard_lib::launch_block::{
     Attachments, BlockView, BlockWindowHost, BlockedSource, DryRun, LaunchBlockedReasons,
     LaunchBlocks, LaunchSeen, OpenBlockWindow, PortFuture, SourceRefusal,
 };
-use engram_dashboard_lib::layout::apply;
+use engram_dashboard_lib::layout::apply::{self, NotOpened, TerminalHost};
 use engram_dashboard_lib::layout::geometry::Insets;
 use engram_dashboard_lib::layout::labels::{popup_label, PopupCounter};
 use engram_dashboard_lib::layout::library_view::{
@@ -80,6 +82,7 @@ use engram_dashboard_lib::state::restore::{
     StateFileStatus, SubscriptionSource,
 };
 use engram_dashboard_lib::state::schema::{StateFile, STATE_VERSION};
+use engram_dashboard_lib::terminals::Terminals;
 use engram_dashboard_lib::theme::{
     global_theme, EffectiveThemes, ThemeControl, ThemeWindows, UiSettingsPayload, DEFAULT_THEME,
 };
@@ -130,7 +133,7 @@ impl LayoutEvents for HookedEvents {
 struct Subs;
 
 impl SubscriptionSync for Subs {
-    fn resync(&self, _mgr: &ViewManager) {}
+    fn resync(&self, _mgr: &mut ViewManager) {}
 }
 
 struct Windows {
@@ -766,6 +769,7 @@ struct World {
     _config: ConfigDir,
     mail: Mailbox,
     spawn_requests: mpsc::UnboundedReceiver<SpawnRequest>,
+    terminals: Arc<TerminalDaemon>,
     /// The restore service of the coordinator the table holds — the test imitates boot step ⑥ (`set_boot`).
     restore_service: Arc<RestoreService>,
     restore: Arc<RestoreCoordinator>,
@@ -808,6 +812,7 @@ impl World {
         let view_events = Arc::new(RecordingViewEvents::default());
         let blocks = Arc::new(BlockPorts::new(Arc::clone(&windows)));
         let launch_reasons = Arc::new(LaunchBlockedReasons::default());
+        let terminals = Arc::new(TerminalDaemon::default());
         let ports = ShellPorts {
             state: state.clone(),
             subs: Arc::new(Subs),
@@ -826,6 +831,7 @@ impl World {
                 Arc::clone(&blocks) as Arc<dyn BlockedSource>,
                 Arc::clone(&blocks) as Arc<dyn BlockWindowHost>,
             )),
+            terminals: Arc::clone(&terminals) as Arc<dyn TerminalHost>,
         };
         (
             World {
@@ -839,6 +845,7 @@ impl World {
                 _config: config,
                 mail: Mailbox::default(),
                 spawn_requests,
+                terminals,
                 restore_service,
                 restore,
                 labels,
@@ -981,6 +988,7 @@ fn the_table_holds_exactly_the_declared_commands() {
             "tab.move",
             "tab.rename",
             "tab.switch",
+            "terminal.open",
             "window.close",
             "window.create",
             "window.enterFullScreen",
@@ -1101,8 +1109,10 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     // 46: `window.enterFullScreen` · `window.exitFullScreen` · `fullscreen` in the `window.list` row (ADR-0580).
     // 47: `default_level` in the `window.getZoom` · `window.setZoom` answers (ADR-0589).
     // 48: percentages in place of the zoom levels (ADR-0596).
-    assert_eq!(CATALOG_VERSION, 48);
-    assert_eq!(COMMAND_SPECS.len(), 59);
+    // 49: `terminal.open` · the `Terminal` content kind · `terminal` in the area row · the summaries of what closes a terminal (ADR-0603).
+    assert_eq!(CATALOG_VERSION, 49);
+    assert_eq!(COMMAND_SPECS.len(), 60);
+    assert_eq!(TerminalOpenArgs::SPEC.since, 49);
     // ADR-0580
     assert_eq!(WindowEnterFullScreenArgs::SPEC.since, 46);
     assert_eq!(WindowExitFullScreenArgs::SPEC.since, 46);
@@ -4677,6 +4687,7 @@ impl World {
                 file: StateFile {
                     panels: Default::default(),
                     settings_window_size: None,
+                    closed_terminals: Vec::new(),
                     version: STATE_VERSION,
                     saved_at_ms: 1_700_000_000_000,
                     clean_exit: false,
@@ -5440,6 +5451,213 @@ async fn on_command_returns_before_the_handler_runs() {
     run(&queue).await;
     assert!(world.main_tabs().version > before);
     assert!(world.mail.only().outcome.is_ok());
+}
+
+// ── terminal.open (ADR-0603) ─────────────────────────────────────────────────────
+
+/// Opens at once and records what it was asked; `answer` changes the row it gives, or refuses.
+#[derive(Default)]
+struct TerminalDaemon {
+    terminals: Terminals,
+    asked: Mutex<Vec<String>>,
+    state: Mutex<Option<TerminalState>>,
+    refusal: Mutex<Option<String>>,
+}
+
+impl TerminalDaemon {
+    fn answer(&self, asked: String, mut row: TerminalInfo) -> Result<TerminalInfo, NotOpened> {
+        self.asked.lock().unwrap().push(asked);
+        if let Some(text) = self.refusal.lock().unwrap().take() {
+            return Err(NotOpened::Refused(text));
+        }
+        if let Some(state) = self.state.lock().unwrap().take() {
+            row.state = state;
+        }
+        Ok(row)
+    }
+}
+
+fn terminal_row(id: TerminalId, shell: ShellKind, cwd: &str) -> TerminalInfo {
+    TerminalInfo {
+        id,
+        shell,
+        cwd: cwd.into(),
+        cols: 80,
+        rows: 24,
+        opened_at: 0,
+        state: TerminalState::Running { epoch: 1 },
+    }
+}
+
+impl TerminalHost for TerminalDaemon {
+    fn terminals(&self) -> &Terminals {
+        &self.terminals
+    }
+
+    fn open(
+        &self,
+        id: TerminalId,
+        shell: ShellKind,
+        cwd: Option<String>,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<TerminalInfo, NotOpened>> + Send + '_>,
+    > {
+        Box::pin(async move {
+            let cwd = cwd.unwrap_or_else(|| "~".into());
+            self.answer(
+                format!("open {shell:?} {cwd}"),
+                terminal_row(id, shell, &cwd),
+            )
+        })
+    }
+
+    fn show(
+        &self,
+        listed: TerminalInfo,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<TerminalInfo, NotOpened>> + Send + '_>,
+    > {
+        Box::pin(async move { self.answer(format!("show {}", listed.id), listed) })
+    }
+
+    fn linked(&self) -> bool {
+        true
+    }
+
+    fn close(
+        &self,
+        _id: TerminalId,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        unreachable!("no loop runs here")
+    }
+}
+
+#[tokio::test]
+async fn terminal_open_answers_the_id_and_the_rows_that_name_it() {
+    let (world, queue, receiver) = queued();
+    let ok = call(
+        &receiver,
+        &queue,
+        &world.mail,
+        "terminal.open",
+        json!({ "shell": "PowerShell", "at": "top-left" }),
+    )
+    .await
+    .outcome
+    .expect("opened");
+
+    assert_eq!(
+        *world.terminals.asked.lock().unwrap(),
+        ["open PowerShell ~"]
+    );
+    let id = ok["terminal"].as_str().expect("an id").to_owned();
+    assert_eq!(ok["failed"], serde_json::Value::Null);
+    let row = &ok["layout"][0];
+    assert_eq!(row["content"], "Terminal");
+    assert_eq!(row["terminal"], json!(id));
+    assert_eq!(row["tab_name"], "PowerShell");
+    assert_eq!(row.get("agent"), None);
+    let read = call(
+        &receiver,
+        &queue,
+        &Mailbox::default(),
+        "layout.get",
+        json!({}),
+    )
+    .await
+    .outcome
+    .unwrap();
+    assert_eq!(read["rows"][0], *row, "without ids too: it has no name");
+}
+
+#[tokio::test]
+async fn terminal_open_shows_a_listed_one_and_says_why_a_shell_did_not_start() {
+    let (world, queue, receiver) = queued();
+    let id = uuid::Uuid::new_v4();
+    let rows = [terminal_row(id, ShellKind::Cmd, "C:/work")];
+    world.terminals.terminals.listed(1, 1, &rows).unwrap();
+    let args = json!({ "terminal": id.to_string() });
+    let ok = call(&receiver, &queue, &world.mail, "terminal.open", args)
+        .await
+        .outcome
+        .expect("shown");
+    assert_eq!(ok["terminal"], json!(id.to_string()));
+
+    *world.terminals.state.lock().unwrap() = Some(TerminalState::Failed {
+        reason: "the folder is gone".into(),
+    });
+    let args = json!({ "shell": "Cmd", "cwd": "C:\\gone" });
+    let ok = call(
+        &receiver,
+        &queue,
+        &Mailbox::default(),
+        "terminal.open",
+        args,
+    )
+    .await
+    .outcome
+    .expect("placed all the same");
+    assert_eq!(ok["failed"], "the folder is gone");
+    assert_eq!(world.terminals.asked.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn terminal_open_refuses_a_wrong_mix_and_a_place_it_cannot_have() {
+    let (world, queue, receiver) = queued();
+    let (view, slot) = world.filled_slot();
+    let id = uuid::Uuid::new_v4().to_string();
+    let before = world.main_tabs().version;
+    for (args, code) in [
+        (json!({}), ErrorCode::InvalidArgument),
+        (
+            json!({ "shell": "Cmd", "terminal": id }),
+            ErrorCode::InvalidArgument,
+        ),
+        (
+            json!({ "terminal": id, "cwd": "C:/" }),
+            ErrorCode::InvalidArgument,
+        ),
+        (json!({ "terminal": "cmd" }), ErrorCode::InvalidArgument),
+        (
+            json!({ "shell": "Cmd", "at": "top-left", "view_id": view }),
+            ErrorCode::InvalidArgument,
+        ),
+        (json!({ "terminal": id }), ErrorCode::Conflict),
+        (
+            json!({ "shell": "Cmd", "view_id": view, "slot_id": slot }),
+            ErrorCode::Conflict,
+        ),
+        (
+            json!({ "shell": "Cmd", "at": "right" }),
+            ErrorCode::NotFound,
+        ),
+    ] {
+        let mail = Mailbox::default();
+        let shown = args.to_string();
+        let err = error_of(call(&receiver, &queue, &mail, "terminal.open", args).await);
+        assert_eq!(err.code(), code, "{shown}: {}", err.message());
+    }
+    assert!(world.terminals.asked.lock().unwrap().is_empty());
+
+    *world.terminals.refusal.lock().unwrap() = Some("64 terminals are open".into());
+    let args = json!({ "shell": "Cmd" });
+    let err = error_of(call(&receiver, &queue, &world.mail, "terminal.open", args).await);
+    assert_eq!(err.code(), ErrorCode::Conflict);
+    assert!(err.message().contains("64 terminals"), "{}", err.message());
+    assert_eq!(world.main_tabs().version, before);
+}
+
+#[tokio::test]
+async fn a_terminal_is_no_content_to_be_set() {
+    let (world, queue, receiver) = queued();
+    for name in ["layout.setSlotContent", "slot.openUnique"] {
+        let args = json!({ "at": "top-left", "content": "Terminal" });
+        let mail = Mailbox::default();
+        let err = error_of(call(&receiver, &queue, &mail, name, args).await);
+        assert_eq!(err.code(), ErrorCode::InvalidArgument, "{name}");
+        assert!(err.message().contains("terminal.open"), "{name}");
+    }
+    assert_eq!(world.main_tabs().version, 0);
 }
 
 /// Self-deadlock regression (ADR-0081 · ADR-0155 decision 4). A synthetic command's spawn finishes only when the caller task services it — here the caller reads the spawn request channel and answers (in reality the connection loop reading the daemon reply). If `on_command` waited inline, both would wait for each other; the timeout below turns that into a failure instead of a hang.

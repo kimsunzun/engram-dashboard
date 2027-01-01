@@ -373,7 +373,7 @@ export const en = {
     count: '{count}',
     accept: 'Restore session',
     reject: 'Start new session',
-    rejectWarning: 'Choosing "Start new session" deletes the saved session. This cannot be undone.',
+    rejectWarning: 'Choosing "Start new session" deletes the saved session and closes the terminals running in it. This cannot be undone.',
     // `durable:false` — this run saves nothing, so rejecting cannot delete the copy. There are several causes (`state.json`
     //   unreadable · a `state.json` saved by a newer version · the copy could not be made), so no file name is given.
     rejectWarningNotSaving:

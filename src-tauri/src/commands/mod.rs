@@ -18,6 +18,8 @@ pub mod settings;
 pub mod state;
 // The focus and the result notice of a tab drop (ADR-0296).
 pub mod tab_drop;
+// ADR-0603: opening a plain terminal in a slot, what a close would end, the daemon's list, and the ports behind them.
+pub mod terminals;
 pub mod usage;
 // ADR-0155: reports of webview-owned commands · outcome retrieval (TRD §6 Step 4).
 pub mod view_bus;
@@ -33,5 +35,6 @@ pub use peer_state::*;
 pub use reference_graph::*;
 pub use settings::*;
 pub use state::*;
+pub use terminals::*;
 pub use usage::*;
 pub use view_bus::*;

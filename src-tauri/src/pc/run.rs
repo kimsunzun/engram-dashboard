@@ -229,6 +229,7 @@ pub(crate) fn run() {
                         },
                     ),
                     held_quit: crate::pc::app_exit::held_quit(app.handle()),
+                    opens_terminals: true,
                 },
             );
             // The start and stop of this machine's daemon around that client (`LocalDaemon`, ADR-0551), whose boot hold is on before any window exists. The launch start (or attach) runs after the tray below.
