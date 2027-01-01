@@ -100,6 +100,39 @@ import { isMenuKey } from '../../lib/contextMenuKey'
 import { MINIMAP_SIZE } from './anchor'
 import ReferenceGraphSlot from './ReferenceGraphSlot'
 
+/** The frames asked for and not yet run. */
+const due = new Set<number>()
+const frames = vi.fn((cb: FrameRequestCallback) => {
+  const id = Number(
+    setTimeout(() => {
+      due.delete(id)
+      cb(performance.now() + 1000)
+    }, 0),
+  )
+  due.add(id)
+  return id
+})
+
+/** jsdom's frame times are not on the clock of `performance.now()`. With this every frame the slot asks for comes at once and after the end of the move. */
+function useEndFrames() {
+  due.clear()
+  vi.stubGlobal('requestAnimationFrame', frames)
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+    due.delete(id)
+    clearTimeout(id)
+  })
+}
+
+/** jsdom has no canvas: every character is 0.6 of the font's size wide. */
+function fakeCanvas() {
+  return {
+    font: '',
+    measureText(text: string) {
+      return { width: text.length * 0.6 * parseFloat(this.font.split(' ')[1]) }
+    },
+  }
+}
+
 class FakeObserver {
   observe() {}
   unobserve() {}
@@ -117,6 +150,7 @@ beforeEach(() => {
       constructor(_t?: string) {}
     },
   )
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => fakeCanvas()) as never)
   fake.busCommand.mockReset()
   fake.library.clear()
   channel.state.requests.clear()
@@ -871,6 +905,571 @@ describe('ReferenceGraphSlot — keys typed elsewhere in the window', () => {
       expect(fireEvent.keyDown(input, space), nth).toBe(true)
       fireEvent.keyUp(input, space)
     }
+  })
+})
+
+// ADR-0609. With `fakeCanvas` a name needs 7.5 px for each character and 28.1 px around it.
+describe('ReferenceGraphSlot — the widths of the columns', () => {
+  beforeEach(useEndFrames)
+
+  const wrapper = (id: string) => nodeEl(id)!.closest('.react-flow__node') as HTMLElement
+  const widthOf = (id: string) => parseFloat(wrapper(id).style.width)
+  const xOf = (id: string) => parseFloat(/translate\(([-\d.]+)px/.exec(wrapper(id).style.transform)![1])
+  const renamed = (id: string, name: string) => {
+    const reply = sampleReply()
+    reply.nodes = reply.nodes.map(n => (n.id === id ? { ...n, name } : n))
+    return reply
+  }
+  const show = async (reply: LibraryReferenceGraphOk) => {
+    graphOnce(reply)
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')).not.toBeNull())
+  }
+  const update = async (reply: LibraryReferenceGraphOk) => {
+    graphOnce(reply)
+    await act(async () => fake.emitLibraryChanged())
+  }
+
+  it('draws every node of a column as wide as the widest text in it', async () => {
+    await show(renamed('lib/p2.preset.yaml', 'x'.repeat(20)))
+    expect([widthOf('lib/p1.preset.yaml'), widthOf('lib/p2.preset.yaml')]).toEqual([179, 179])
+    expect([widthOf('agent:alpha'), widthOf('agent:beta')]).toEqual([96, 96])
+    expect(xOf('lib/nested.preset.yaml') - xOf('lib/p1.preset.yaml')).toBeCloseTo(179 + 80)
+  })
+
+  it('a hidden node still counts: the Unused toggle moves and resizes nothing', async () => {
+    const reply = sampleReply()
+    reply.nodes.push(node('lib/u.preset.yaml', 'Preset', { name: 'u'.repeat(20), used: null }))
+    reply.edges.push({ from: 'agent:alpha', to: 'lib/u.preset.yaml', via: 'attach' })
+    await show(reply)
+    expect(widthOf('lib/p1.preset.yaml')).toBe(179)
+    const before = [wrapper('lib/p1.preset.yaml').style.width, wrapper('lib/skills/s1').style.transform]
+    fireEvent.click(document.querySelector('[data-unused-toggle]')!)
+    await waitFor(() => expect(nodeEl('lib/u.preset.yaml')).toBeNull())
+    expect([wrapper('lib/p1.preset.yaml').style.width, wrapper('lib/skills/s1').style.transform]).toEqual(before)
+    // An update that lays the graph out while the node is hidden.
+    await update({ ...reply, nodes: reply.nodes.map(n => (n.id === 'agent:beta' ? { ...n, name: 'b'.repeat(20) } : n)) })
+    await waitFor(() => expect(widthOf('agent:alpha')).toBe(179))
+    expect(nodeEl('lib/u.preset.yaml')).toBeNull()
+    expect(widthOf('lib/p1.preset.yaml')).toBe(179)
+  })
+
+  it('a mount that can no longer be read widens the columns of its nodes', async () => {
+    await show(sampleReply())
+    expect(widthOf('lib/p1.preset.yaml')).toBe(96)
+    const reply = sampleReply()
+    const problem = { code: 'library-unavailable', args: {} }
+    reply.nodes = reply.nodes.map(n => (n.id === 'lib/p2.preset.yaml' ? { ...n, problem } : n))
+    reply.unavailable = [{ mount: 'lib', state: 'missing', why: 'gone' }]
+    await update(reply)
+    // PRESET with its letter-spacing, the gap, Mount missing, and what is around them.
+    await waitFor(() => expect(widthOf('lib/p1.preset.yaml')).toBe(Math.ceil(6 * 6.6 + 6 + 13 * 6 + 28.1)))
+    expect(nodeEl('lib/p2.preset.yaml')!.textContent).toContain('Mount missing')
+  })
+
+  it('a node that got a longer name widens its column, and the columns right of it move; a name that fits moves nothing', async () => {
+    await show(sampleReply())
+    expect(widthOf('lib/p1.preset.yaml')).toBe(96)
+    const x = xOf('lib/nested.preset.yaml')
+    await update(renamed('lib/p2.preset.yaml', 'x'.repeat(20)))
+    await waitFor(() => expect(widthOf('lib/p1.preset.yaml')).toBe(179))
+    expect(xOf('lib/nested.preset.yaml')).toBeCloseTo(x + 179 - 96)
+    expect(nodeEl('lib/p2.preset.yaml')!.querySelector('[data-flash]')).not.toBeNull()
+
+    frames.mockClear()
+    const fits = renamed('lib/p2.preset.yaml', 'x'.repeat(20))
+    await update({ ...fits, nodes: fits.nodes.map(n => (n.id === 'lib/p1.preset.yaml' ? { ...n, name: 'p1b' } : n)) })
+    await waitFor(() => expect(nodeEl('lib/p1.preset.yaml')!.textContent).toContain('p1b'))
+    expect(frames).not.toHaveBeenCalled()
+    expect(widthOf('lib/p1.preset.yaml')).toBe(179)
+  })
+
+  it('a switch of the language lays the graph out with the widths of its words, and a fitted view fits again', async () => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600))
+    // A short name for `settings.json`, so the word INSTRUCTIONS is the widest text of its column.
+    await show(renamed('lib/settings.json', 'cfg'))
+    const view = () => document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform
+    // INSTRUCTIONS: 12 letters of 6 px and 0.6 px of spacing. The Korean word is under the lower limit.
+    expect(widthOf('lib/CLAUDE.md')).toBe(108)
+    const before = view()
+    fireEvent.click(nodeEl('lib/p1.preset.yaml')!)
+    try {
+      act(() => setLanguage('ko'))
+      await waitFor(() => expect(widthOf('lib/CLAUDE.md')).toBe(96))
+      expect(nodeEl('lib/CLAUDE.md')!.textContent).toContain(t('referenceGraph.kindInstruction'))
+      await waitFor(() => expect(view()).not.toBe(before))
+      expect(nodeEl('lib/p1.preset.yaml')!.dataset.selected).toBe('true')
+    } finally {
+      act(() => setLanguage('en'))
+    }
+    await waitFor(() => expect(widthOf('lib/CLAUDE.md')).toBe(108))
+    await waitFor(() => expect(view()).toBe(before))
+  })
+
+  it('without a canvas the graph is drawn all the same, its columns at the upper limit', async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await show(sampleReply())
+    expect([widthOf('agent:alpha'), widthOf('lib/CLAUDE.md')]).toEqual([240, 240])
+  })
+})
+
+// ADR-0609: nothing came or went, so the user keeps the view they have.
+describe('ReferenceGraphSlot — the view when only the widths of the columns change', () => {
+  interface View {
+    x: number
+    y: number
+    zoom: number
+  }
+  const observers = new Set<{ cb: ResizeObserverCallback; seen: Set<Element> }>()
+  let size = { width: 0, height: 0 }
+
+  beforeEach(() => {
+    useEndFrames()
+    observers.clear()
+    size = { width: 800, height: 600 }
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        own = { cb: (() => {}) as ResizeObserverCallback, seen: new Set<Element>() }
+        constructor(cb: ResizeObserverCallback) {
+          this.own.cb = cb
+          observers.add(this.own)
+        }
+        observe(el: Element) {
+          this.own.seen.add(el)
+        }
+        unobserve(el: Element) {
+          this.own.seen.delete(el)
+        }
+        disconnect() {
+          observers.delete(this.own)
+        }
+      },
+    )
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, size.width, size.height))
+  })
+
+  /** The canvas gets this size; 0 = the slot is not drawn. What watches it (the slot, React Flow's zoom) hears of it, the nodes are left out. */
+  const resize = (width: number, height: number) =>
+    act(async () => {
+      size = { width, height }
+      for (const { cb, seen } of [...observers])
+        for (const target of seen)
+          if (!target.classList.contains('react-flow__node')) cb([{ target, contentRect: new DOMRect(0, 0, width, height) } as unknown as ResizeObserverEntry], {} as ResizeObserver)
+    })
+  const hide = () => resize(0, 0)
+  const unhide = () => resize(800, 600)
+
+  const canvas = () => document.querySelector<HTMLElement>('.react-flow__renderer')!
+  /** The viewport as d3 holds it, which also shows a NaN that the style attribute would refuse. */
+  const view = (): View => {
+    const { x, y, k } = (canvas() as unknown as { __zoom: { x: number; y: number; k: number } }).__zoom
+    return { x, y, zoom: k }
+  }
+  /** The nodes and the viewport have arrived: no frame is due, and d3 has dropped the transition it keeps on the element. */
+  const settled = () =>
+    waitFor(() => {
+      expect(due.size).toBe(0)
+      expect((canvas() as unknown as { __transition?: unknown }).__transition).toBeUndefined()
+    })
+  const wrapper = (id: string) => nodeEl(id)?.closest('.react-flow__node') as HTMLElement | undefined
+  const placeOf = (id: string) => {
+    const [, x, y] = /translate\(([-\d.]+)px, ?([-\d.]+)px/.exec(wrapper(id)!.style.transform)!
+    return { x: Number(x), y: Number(y) }
+  }
+  /** Where a node stands on the screen in the view `v`. */
+  const onScreen = (id: string, v = view()) => {
+    const at = placeOf(id)
+    return { x: at.x * v.zoom + v.x, y: at.y * v.zoom + v.y, zoom: v.zoom }
+  }
+  /** The node nearest the middle of the canvas, and where it stands. Every node is 96 px wide then. */
+  const nearMiddle = () => {
+    const off = ({ x, y, zoom }: View) => Math.hypot(x + 48 * zoom - size.width / 2, y + 23 * zoom - size.height / 2)
+    return sampleReply()
+      .nodes.map(({ id }) => ({ id, at: onScreen(id) }))
+      .reduce((best, n) => (off(n.at) < off(best.at) ? n : best))
+  }
+  const expectAt = (is: View, was: View) => {
+    expect(is.x).toBeCloseTo(was.x, 3)
+    expect(is.y).toBeCloseTo(was.y, 3)
+    expect(is.zoom).toBeCloseTo(was.zoom, 6)
+  }
+
+  /** The user zooms with the wheel, and d3's own wait for the end of it passes. */
+  const zoomByWheel = (clientX = 300, clientY = 200) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const before = view()
+      act(() => {
+        fireEvent.wheel(document.querySelector('.react-flow__pane')!, { deltaY: -200, clientX, clientY })
+        vi.advanceTimersByTime(500)
+      })
+      expect(view().zoom).not.toBe(before.zoom)
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+  const search = (query: string) => fireEvent.change(screen.getByRole('searchbox', { name: 'Search by name' }), { target: { value: query } })
+
+  const open = async () => {
+    graphOnce(sampleReply())
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(nodeEl('lib/skills/s1')).not.toBeNull())
+    await unhide()
+    await settled()
+  }
+  const update = async (reply: LibraryReferenceGraphOk) => {
+    graphOnce(reply)
+    await act(async () => fake.emitLibraryChanged())
+  }
+  /** A longer name for p2: the column of the presets goes from 96 to 179 px, and what is right of it moves. */
+  const widen = async () => {
+    const x = placeOf('lib/nested.preset.yaml').x
+    await update({ ...sampleReply(), nodes: sampleReply().nodes.map(n => (n.id === 'lib/p2.preset.yaml' ? { ...n, name: 'x'.repeat(20) } : n)) })
+    await waitFor(() => expect(placeOf('lib/nested.preset.yaml').x).toBeCloseTo(x + 83))
+    await settled()
+  }
+  const ask = async (request: unknown) => {
+    channel.state.queued.push(request)
+    await act(async () => channel.state.requests.get('slot-1')!())
+    await settled()
+  }
+  /** Fits what is drawn, as the button does; the view before equals the one after = it was that fit. */
+  const pressFit = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Fit' }))
+    await settled()
+  }
+
+  it.each(['drawn', 'hidden'])('the user zoomed: the selected node stays where it is on the screen (%s)', async how => {
+    await open()
+    fireEvent.click(nodeEl('lib/nested.preset.yaml')!)
+    zoomByWheel()
+    const was = onScreen('lib/nested.preset.yaml')
+    if (how === 'hidden') await hide()
+    await widen()
+    if (how === 'hidden') await unhide()
+    await settled()
+    expectAt(onScreen('lib/nested.preset.yaml'), was)
+  })
+
+  it.each(['drawn', 'hidden'])('the user zoomed in focus mode: no fit to the chain (%s)', async how => {
+    await open()
+    fireEvent.doubleClick(nodeEl('lib/nested.preset.yaml')!)
+    await waitFor(() => expect(nodeEl('lib/hooks/h1')).toBeNull())
+    await settled()
+    zoomByWheel()
+    const was = onScreen('lib/nested.preset.yaml')
+    if (how === 'hidden') await hide()
+    await widen()
+    if (how === 'hidden') await unhide()
+    await settled()
+    expectAt(onScreen('lib/nested.preset.yaml'), was)
+  })
+
+  it.each(['drawn', 'hidden'])('the user zoomed during a search: no fit to the matches, and clearing it goes back to the view before it (%s)', async how => {
+    await open()
+    zoomByWheel(790, 300)
+    zoomByWheel(790, 300)
+    const before = nearMiddle()
+    search('nested')
+    await settled()
+    fireEvent.click(nodeEl('lib/nested.preset.yaml')!)
+    zoomByWheel()
+    const was = onScreen('lib/nested.preset.yaml')
+    if (how === 'hidden') await hide()
+    await widen()
+    if (how === 'hidden') await unhide()
+    await settled()
+    expectAt(onScreen('lib/nested.preset.yaml'), was)
+
+    search('')
+    await settled()
+    expectAt(onScreen(before.id), before.at)
+  })
+
+  it('a view that is still a fit is fitted again, to the same nodes: the whole graph, a chain, the whole graph during a search', async () => {
+    await open()
+    await widen()
+    let was = view()
+    await pressFit()
+    expectAt(view(), was)
+
+    await update(sampleReply())
+    await settled()
+    fireEvent.doubleClick(nodeEl('lib/nested.preset.yaml')!)
+    await settled()
+    await widen()
+    was = view()
+    await pressFit()
+    expectAt(view(), was)
+    fireEvent.click(document.querySelector('[data-focus-chip]')!)
+
+    await update(sampleReply())
+    search('nested')
+    await settled()
+    await pressFit()
+    await widen()
+    was = view()
+    await pressFit()
+    expectAt(view(), was)
+  })
+
+  it('hidden while still a fit: fitted when it is drawn again, at the size it gets then', async () => {
+    await open()
+    search('nested')
+    await settled()
+    await pressFit()
+    await hide()
+    await widen()
+    await resize(500, 400)
+    // At once, not by an animation.
+    const was = view()
+    await pressFit()
+    expectAt(view(), was)
+  })
+
+  const pressFitAndLook = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Fit' }))
+    const from = view()
+    await waitFor(() => expect(view()).not.toEqual(from))
+  }
+
+  const FITS: Record<string, () => Promise<void>> = {
+    Fit: async () => {
+      search('nested')
+      await settled()
+      await pressFit()
+    },
+    'leaving focus mode': async () => {
+      search('nested')
+      await settled()
+      fireEvent.doubleClick(nodeEl('lib/nested.preset.yaml')!)
+      await settled()
+      fireEvent.click(document.querySelector('[data-focus-chip]')!)
+      await settled()
+    },
+    'a show request': () => ask({ target: null, search: 'nested', fit: true }),
+  }
+  describe.each(Object.keys(FITS))('the whole graph fitted during a search by %s', by => {
+    it.each(['before', 'after'])('is not the view from before the search, which stays the user\'s: other widths %s the search is cleared', async when => {
+      await open()
+      zoomByWheel(790, 300)
+      zoomByWheel(790, 300)
+      const before = nearMiddle()
+      await FITS[by]()
+      if (when === 'before') await widen()
+      search('')
+      await settled()
+      if (when === 'after') await widen()
+      expectAt(onScreen(before.id), before.at)
+    })
+  })
+
+  it('other widths that cut a fit short are no pan: an update with another node fits the whole graph again', async () => {
+    await open()
+    zoomByWheel()
+    await pressFitAndLook()
+    await widen()
+    await update({ ...sampleReply(), nodes: [...sampleReply().nodes, node('agent:new', 'Agent')] })
+    await waitFor(() => expect(nodeEl('agent:new')).not.toBeNull())
+    await settled()
+    const was = view()
+    await pressFit()
+    expectAt(view(), was)
+  })
+
+  it('a right-click during the animation of a fit stops nothing: it is still that fit', async () => {
+    await open()
+    zoomByWheel()
+    await pressFitAndLook()
+    const pane = document.querySelector('.react-flow__pane')!
+    fireEvent.pointerDown(pane, { button: 2 })
+    fireEvent.mouseDown(pane, { button: 2 })
+    fireEvent.contextMenu(pane, { button: 2 })
+    await widen()
+    const was = view()
+    await pressFit()
+    expectAt(view(), was)
+  })
+
+  it('other widths while the view is on its way back from a search: it arrives there', async () => {
+    await open()
+    zoomByWheel()
+    const before = nearMiddle()
+    search('s1')
+    await settled()
+    const from = view()
+    search('')
+    await waitFor(() => expect(view()).not.toEqual(from))
+    await widen()
+    expectAt(onScreen(before.id), before.at)
+  })
+
+  it('a turn of the wheel during the animation of a fit is the user\'s: the view is kept from there', async () => {
+    await open()
+    fireEvent.click(nodeEl('lib/nested.preset.yaml')!)
+    zoomByWheel()
+    await pressFitAndLook()
+    zoomByWheel()
+    // React Flow's promise of the stopped move resolves some microtasks later, still before any other event or message.
+    await act(async () => {})
+    const was = onScreen('lib/nested.preset.yaml')
+    await widen()
+    expectAt(onScreen('lib/nested.preset.yaml'), was)
+  })
+
+  it('two updates while hidden and no frame runs: the view follows both', async () => {
+    await open()
+    fireEvent.click(nodeEl('lib/nested.preset.yaml')!)
+    zoomByWheel()
+    const was = onScreen('lib/nested.preset.yaml')
+    await hide()
+    vi.stubGlobal('requestAnimationFrame', () => 1)
+    await widen()
+    await update(sampleReply())
+    await unhide()
+    await settled()
+    expect(parseFloat(wrapper('lib/p1.preset.yaml')!.style.width)).toBe(96)
+    expectAt(onScreen('lib/nested.preset.yaml'), was)
+  })
+
+  it('a request that asks for a fit while hidden gets it after other widths too, though the user had zoomed', async () => {
+    await open()
+    zoomByWheel()
+    await hide()
+    await ask({ target: null, search: 'nested', fit: false })
+    await widen()
+    await unhide()
+    await settled()
+    const was = view()
+    // The same search asks for the same fit.
+    await ask({ target: null, search: 'neste', fit: false })
+    expectAt(view(), was)
+  })
+
+  it('a way back from a search while hidden takes the place of the fit that was due', async () => {
+    await open()
+    zoomByWheel()
+    const before = nearMiddle()
+    search('s1')
+    await settled()
+    await hide()
+    await ask({ target: null, search: 'nested', fit: false })
+    await ask({ target: null, search: '', fit: false })
+    await update({ ...sampleReply(), nodes: [...sampleReply().nodes, node('lib/new.md', 'Instruction', { used: null })] })
+    await waitFor(() => expect(nodeEl('lib/new.md')).not.toBeNull())
+    await unhide()
+    await settled()
+    expectAt(onScreen(before.id), before.at)
+  })
+
+  const openHidden = async (reply = sampleReply(), first = 'lib/skills/s1') => {
+    size = { width: 0, height: 0 }
+    graphOnce(reply)
+    render(<ReferenceGraphSlot slotId="slot-1" />)
+    await waitFor(() => expect(nodeEl(first)).not.toBeNull())
+  }
+
+  it('a graph nobody has seen yet is fitted after an update that came while nothing else asked for a fit', async () => {
+    await openHidden()
+    await ask({ target: { node: 'lib/p1.preset.yaml', mode: 'focus' }, search: null, fit: false })
+    await ask({ target: { node: 'lib/hooks/h1', mode: 'select' }, search: null, fit: false })
+    await update({ ...sampleReply(), nodes: [...sampleReply().nodes, node('agent:new', 'Agent')] })
+    await waitFor(() => expect(nodeEl('agent:new')).not.toBeNull())
+    await unhide()
+    await settled()
+    const was = view()
+    await pressFit()
+    expectAt(view(), was)
+  })
+
+  it('a fit of no nodes is over once the canvas is drawn: a search after it goes back to the view before', async () => {
+    const reply = { ...sampleReply(), nodes: ['a', 'b'].map(n => node(`lib/${n}.md`, 'Instruction', { used: null })), edges: [] }
+    await openHidden(reply, 'lib/a.md')
+    fireEvent.click(document.querySelector('[data-unused-toggle]')!)
+    await waitFor(() => expect(nodeEl('lib/a.md')).toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: 'Fit' }))
+    await unhide()
+    fireEvent.click(document.querySelector('[data-unused-toggle]')!)
+    await waitFor(() => expect(nodeEl('lib/a.md')).not.toBeNull())
+    zoomByWheel()
+    const was = view()
+    search('a')
+    await settled()
+    search('')
+    await settled()
+    expectAt(view(), was)
+  })
+
+  it('a graph nobody has seen yet is fitted when it is first drawn, after a search and its end too', async () => {
+    await openHidden()
+    await ask({ target: null, search: 'nested', fit: false })
+    await ask({ target: null, search: '', fit: false })
+    await unhide()
+    await settled()
+    const was = view()
+    await pressFit()
+    expectAt(view(), was)
+  })
+
+  it('a hidden item that a request reveals belongs to the fit of a graph nobody has seen yet', async () => {
+    await openHidden()
+    fireEvent.click(document.querySelector('[data-unused-toggle]')!)
+    await waitFor(() => expect(nodeEl('lib/old.md')).toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: 'Fit' }))
+    await ask({ target: { node: 'lib/old.md', mode: 'select' }, search: null, fit: false })
+    await waitFor(() => expect(nodeEl('lib/old.md')).not.toBeNull())
+    await unhide()
+    await settled()
+    const was = view()
+    await pressFit()
+    expectAt(view(), was)
+  })
+
+  it('no NaN reaches the viewport, whatever moves it while the slot is hidden', async () => {
+    await open()
+    zoomByWheel()
+    const bad: View[] = []
+    const watch = setInterval(() => {
+      if (Object.values(view()).some(Number.isNaN)) bad.push(view())
+    }, 1)
+    try {
+      await hide()
+      await widen()
+      search('nested')
+      search('')
+      await settled()
+      await ask({ target: null, search: 'nested', fit: false })
+      await ask({ target: null, search: '', fit: false })
+      await update({ ...sampleReply(), nodes: [...sampleReply().nodes, node('lib/new.md', 'Instruction')] })
+      await settled()
+      // Drawn again, and a fit is asked for before the browser has reported the size.
+      size = { width: 800, height: 600 }
+      await pressFit()
+      await unhide()
+      await settled()
+    } finally {
+      clearInterval(watch)
+    }
+    expect(bad).toEqual([])
+    expect(Object.values(view()).every(Number.isFinite)).toBe(true)
+  })
+
+  it('a structural update while hidden keeps a view the user zoomed', async () => {
+    await open()
+    fireEvent.click(nodeEl('lib/nested.preset.yaml')!)
+    zoomByWheel()
+    const was = onScreen('lib/nested.preset.yaml')
+    await hide()
+    const reply = sampleReply()
+    reply.nodes.push(node('agent:aaa', 'Agent', { name: 'a'.repeat(20) }))
+    reply.edges.push({ from: 'agent:aaa', to: 'lib/p1.preset.yaml', via: 'attach' })
+    await update(reply)
+    await waitFor(() => expect(nodeEl('agent:aaa')).not.toBeNull())
+    await unhide()
+    await settled()
+    expectAt(onScreen('lib/nested.preset.yaml'), was)
   })
 })
 

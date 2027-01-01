@@ -1,12 +1,14 @@
-// Where the viewport goes when a new graph changes the node or edge set — so the part the user was looking at stays put.
-// Order: focus mode fits the new chain; a search fits the new matches; a fitted view fits again; otherwise the anchor node
-//   (the clicked one, else the one nearest the view centre) keeps its screen position and the zoom stays. An anchor that is gone
+// Where the viewport goes when the nodes get a new layout (another node or edge set, other column widths) — so the part the user was looking at stays put.
+// Another node or edge set, in order (`planViewport`): focus mode fits the new chain; a search fits the new matches; a fitted view fits again; otherwise the
+//   anchor node (the clicked one, else the one nearest the view centre) keeps its screen position and the zoom stays (`keepViewport`). An anchor that is gone
 //   hands over to its nearest surviving neighbour (by graph distance, then by old position).
+// Only other column widths: a view that is still a fit fits the same nodes again, any other keeps its anchor, in focus mode and in a search too.
 
 import { getViewportForBounds, type Viewport } from '@xyflow/react'
 
 import { chain, matchingIds, type GraphIndex } from './graphModel'
-import { NODE_HEIGHT, NODE_WIDTH, type Positions, type XY } from './layout'
+import { NODE_HEIGHT, type NodeBox, type Positions, type XY } from './layout'
+import type { ShowMove } from './viewState'
 
 export const MIN_ZOOM = 0.1
 export const MAX_ZOOM = 2
@@ -60,7 +62,7 @@ export function fitViewport(ids: Iterable<string>, positions: Positions, size: S
     if (!p) continue
     minX = Math.min(minX, p.x)
     minY = Math.min(minY, p.y)
-    maxX = Math.max(maxX, p.x + NODE_WIDTH)
+    maxX = Math.max(maxX, p.x + p.width)
     maxY = Math.max(maxY, p.y + NODE_HEIGHT)
   }
   if (minX === Infinity) return null
@@ -87,8 +89,8 @@ export function sameViewport(a: Viewport, b: Viewport | null): boolean {
   return b !== null && Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5 && Math.abs(a.zoom - b.zoom) < 1e-3
 }
 
-function centre(p: XY): XY {
-  return { x: p.x + NODE_WIDTH / 2, y: p.y + NODE_HEIGHT / 2 }
+function centre(p: NodeBox): XY {
+  return { x: p.x + p.width / 2, y: p.y + NODE_HEIGHT / 2 }
 }
 
 function distance(a: XY, b: XY): number {
@@ -149,22 +151,27 @@ export function survivor(id: string, oldG: GraphIndex, newG: GraphIndex, oldPosi
   )
 }
 
-export interface PlanInput {
-  /** Focus after the update (already handed over by `survivor`). */
-  focus: string | null
-  query: string
-  fitted: boolean
+export interface KeepInput {
   /** The clicked node before the update. */
   selected: string | null
   oldGraph: GraphIndex
   newGraph: GraphIndex
   oldPositions: Positions
   newPositions: Positions
-  /** Nodes visible before / after the update. */
+  /** Nodes visible before the update. */
   oldVisible: ReadonlySet<string>
-  newVisible: ReadonlySet<string>
+  /** Where the canvas stands over `oldPositions`. */
   viewport: Viewport
   size: Size
+}
+
+export interface PlanInput extends KeepInput {
+  /** Focus after the update (already handed over by `survivor`). */
+  focus: string | null
+  query: string
+  fitted: boolean
+  /** Nodes visible after the update. */
+  newVisible: ReadonlySet<string>
 }
 
 /**
@@ -176,17 +183,22 @@ export function fitTargetIds(g: GraphIndex, query: string, visible: ReadonlySet<
   return matches.length > 0 ? matches : [...visible]
 }
 
-/** The viewport after a structural update; null = leave it. */
-export function planViewport(p: PlanInput): Viewport | null {
+/** Where the view goes after an update with another node or edge set; null = leave it. */
+export function planViewport(p: PlanInput): ShowMove {
   if (p.focus !== null && p.newGraph.nodes.has(p.focus)) {
-    const ids = [...chain(p.newGraph, p.focus)].filter(id => p.newVisible.has(id))
-    return fitViewport(ids, p.newPositions, p.size)
+    return { kind: 'fit', ids: new Set([...chain(p.newGraph, p.focus)].filter(id => p.newVisible.has(id))) }
   }
   if (p.query.trim() !== '') {
-    const ids = [...matchingIds(p.newGraph, p.query)].filter(id => p.newVisible.has(id))
-    if (ids.length > 0) return fitViewport(ids, p.newPositions, p.size)
+    const ids = new Set([...matchingIds(p.newGraph, p.query)].filter(id => p.newVisible.has(id)))
+    if (ids.size > 0) return { kind: 'fit', ids }
   }
-  if (p.fitted) return fitViewport(p.newVisible, p.newPositions, p.size)
+  if (p.fitted) return { kind: 'fit', ids: new Set(p.newVisible) }
+  const viewport = keepViewport(p)
+  return viewport === null ? null : { kind: 'viewport', viewport }
+}
+
+/** The viewport in which the anchor node stands where it stood on the screen, at the same zoom; null = there is none. */
+export function keepViewport(p: KeepInput): Viewport | null {
   const anchor =
     p.selected !== null && p.oldPositions.has(p.selected)
       ? p.selected

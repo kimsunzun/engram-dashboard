@@ -1,0 +1,11 @@
+Merge v0.5.0/feat/graph-node-width (S104): graph columns fit their text, light windows without a title icon
+
+- Reference graph: all nodes of a column are as wide as the widest text in it, 96 to 240 px, instead of 190 for all; the block of unused items does the same per column (ADR-0609)
+- A new name, mount state or language can change a width: the graph is laid out again, and a view the user moved stays, also in a hidden slot, in focus mode and around a search
+- The presets and launch-blocked windows have no icon before the title; the graph's own title keeps it (ADR-0610, amends ADR-0599)
+- UI rules R46 and R60, conventions C83 and C84, two research reports
+- Older faults found, not fixed: T-406, T-407 (all lines can vanish after quick successive updates)
+
+Review: code full, three passes, last PASS - single family, no cross-family check (user setting). QA 2027-01-02 in the app: passed; mutations 2 of 2 caught. Full CI run 53159672485.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>

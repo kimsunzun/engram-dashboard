@@ -2,8 +2,8 @@
 //   the tab windows' boot: no command bridge (the shell must not count it as a window that answers webview commands), no keybindings, no event bus. It boots
 //   what every kind reads through — the UI settings, the daemon link (`attachDaemonAtBoot`, attach only — ADR-0442) and the library read cache with its re-fetch
 //   causes (ADR-0426) — and answers the shell's request to close (`components/window/lightWindow.ts`).
-// Which kind it is comes from the shell for the calling window (`light_window_view`), never from the label or the URL. A kind draws `LightWindowFrame` with its icon, its title
-//   and its content, and reports the first paint (`reportFirstPaint`) once it has something to show: the shell shows the window then.
+// Which kind it is comes from the shell for the calling window (`light_window_view`), never from the label or the URL. A kind draws `LightWindowFrame` with its title and its
+//   content, and reports the first paint (`reportFirstPaint`) once it has something to show: the shell shows the window then.
 // ADR-0591
 
 import { useEffect, useRef, useState } from 'react'
@@ -113,7 +113,7 @@ function NoKind({ failed }: { failed: boolean }) {
     if (failed) reportFirstPaint(null)
   }, [failed])
   return (
-    <LightWindowFrame icon={null} title="Engram" contentRef={contentRef} className="p-[12px]">
+    <LightWindowFrame title="Engram" contentRef={contentRef} className="p-[12px]">
       {failed && <div role="alert">{t('lightWindow.readFailed')}</div>}
     </LightWindowFrame>
   )
