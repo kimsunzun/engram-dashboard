@@ -1,6 +1,6 @@
 # ADR-0609: The nodes of a reference graph column are as wide as the widest text in it
 
-- Status: Accepted (2027-01-01, basis: user decision of 2027-01-01 for one width per column, quoted below; the limits 96 and 240 are main (Claude) decisions, shown to the user; not yet built when this was written)
+- Status: Accepted (2027-01-01, basis: user decision of 2027-01-01 for one width per column, quoted below; the limits 96 and 240 are main (Claude) decisions, shown to the user)
 - Related: ADR-0427 (coordinates are a screen fact) · `docs/conventions/ui-rules.md` R46 · `docs/research/graph-node-size-2027-01-01.md` · `docs/process/S104-graph-node-width/node-width.html`
 
 ## Context

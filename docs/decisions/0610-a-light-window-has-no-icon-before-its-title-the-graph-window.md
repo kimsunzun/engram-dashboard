@@ -1,6 +1,6 @@
 # ADR-0610: A light window has no icon before its title, the graph window keeps its own
 
-- Status: Accepted (2027-01-01, basis: user decision of 2027-01-01 on a recommendation of main (Claude), quoted below; not yet built when this was written)
+- Status: Accepted (2027-01-01, basis: user decision of 2027-01-01 on a recommendation of main (Claude), quoted below)
 - Related: Amends ADR-0599 (decision 3, the icon) · ADR-0591 (light windows) · ADR-0594 (the graph window docks) · `docs/conventions/ui-rules.md` R60 · `docs/research/small-window-title-icon-2027-01-01.md`
 
 ## Context
