@@ -180,12 +180,11 @@ describe('viewStore tab/window actions → invoke (tab ownership model, ADR-0057
     const s = useViewStore.getState()
     await s.closeSlot('v1', 's2')
     expect(invokeMock).toHaveBeenCalledWith('close_slot', { viewId: 'v1', slotId: 's2' })
-    await s.assignAgent('v1', 's1', 'agent-9')
-    expect(invokeMock).toHaveBeenCalledWith('assign_agent', {
-      viewId: 'v1',
-      slotId: 's1',
-      agentId: 'agent-9',
-    })
+    // ADR-0603: a terminal the caller did not let go keeps the slot.
+    for (const letGo of [null, 't1']) {
+      await s.assignAgent('v1', 's1', 'agent-9', letGo)
+      expect(invokeMock).toHaveBeenLastCalledWith('assign_agent', { viewId: 'v1', slotId: 's1', agentId: 'agent-9', keepTerminal: true, letGo })
+    }
   })
 
   it('setSlotContent → set_slot_content invoke(viewId/slotId/content) (ADR-0063 generic placement)', async () => {
@@ -581,12 +580,14 @@ describe('renderModeOverride override + lifecycle cleanup (§5)', () => {
   it("assignAgent clears that slot's override (so the previous agent's override does not leak into the new agent, FIX-1)", async () => {
     useViewStore.getState().setRenderMode('s-assign', 'rich')
     expect(useViewStore.getState().renderModeOverride['s-assign']).toBe('rich')
-    await useViewStore.getState().assignAgent('v1', 's-assign', 'agent-new')
+    await useViewStore.getState().assignAgent('v1', 's-assign', 'agent-new', null)
     expect(useViewStore.getState().renderModeOverride['s-assign']).toBeUndefined()
     expect(invokeMock).toHaveBeenCalledWith('assign_agent', {
       viewId: 'v1',
       slotId: 's-assign',
       agentId: 'agent-new',
+      keepTerminal: true,
+      letGo: null,
     })
   })
 

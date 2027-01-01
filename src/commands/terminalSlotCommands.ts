@@ -1,5 +1,5 @@
 // Plain terminals (PowerShell, Command Prompt) in the slot menu: New content ▸ Terminal ▸ a new one of either, or one of the open ones that no slot shows. On a
-//   phone New content ▸ Terminal… alone, the picker of all the open ones: it opens none, and the PC's shell and daemon refuse it one (ADR-0603 decision 6).
+//   phone New content ▸ Terminal… alone, the picker of all the open ones: it opens none, and the phone's own shell and the PC's daemon refuse it one (ADR-0603 decision 7).
 // The way of an agent is the bus's `terminal.open` (`src-tauri/src/bus/`), so none of these has `help`.
 // ★No `leaves` and no question★: the shell opens a terminal in an empty slot only and refuses any other, so nothing is taken off the page.
 // ADR-0603

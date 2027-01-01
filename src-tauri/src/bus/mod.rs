@@ -384,7 +384,8 @@ declare_commands! {
     // ADR-0307
     /// Closes the tab — if it is the window's last tab, that window closes too. Tab = one of view_id | tab_of (the tab holding that agent — name or
     /// id). window may be omitted (known from the tab) — if given, it must be that tab's window and is a window_id or a label within the same run (numbers are
-    /// not accepted). A plain terminal in it that no other area shows is closed with it, unasked: its program ends (terminal.open).
+    /// not accepted). A plain terminal in it that no other area shows is closed with it, unasked: its program ends unless a connected phone
+    /// shows it (terminal.open).
     /// Answer = layout (the area rows of the tab now visible in that window — layout.get rows shape · no ids · an empty list if the whole window closed).
     /// Errors: NOT_FOUND if tab_of is in no area or that name does not exist · CONFLICT if it is up in several tabs (retry with a view_id= value of the candidates
     /// at the end of the text as view_id) · CONFLICT if there are two or more agents with that name (candidates = agent ids — retry with tab_of) ·
@@ -439,7 +440,7 @@ declare_commands! {
                     errors [CONFLICT];
 
     /// Closes the window — a popout closes with its tabs (outcome = Closed; a plain terminal in it that no other area shows is closed too, unasked: its
-    /// program ends), main is not closed but all windows are hidden (HiddenAll — the same as
+    /// program ends unless a connected phone shows it), main is not closed but all windows are hidden (HiddenAll — the same as
     /// window.hideAll · window.showAll or the tray 「Show」 bring them back). With if_empty = true, window must be that window's window_id, and
     /// if tabs have come into that window or it is already closed, it is not closed (Kept — not an error). window is the same as tab.create (window_id
     /// or a label within the same run · numbers are not accepted — INVALID_ARGUMENT even with if_empty).
@@ -820,7 +821,7 @@ declare_commands! {
 
     // ADR-0307
     /// Attaches an already living agent to that area (does not start a new one — to start one, agent.spawnInto). It takes the place of what is there: a
-    /// plain terminal that no other area shows is closed, unasked, and its program ends. The agent to attach = one of assign (name
+    /// plain terminal that no other area shows is closed, unasked, and its program ends unless a connected phone shows it. The agent to attach = one of assign (name
     /// or id) | agent_id (id) — if not in the daemon roster, NOT_FOUND and nothing changes.
     /// Area = one of slot_id (if view_id is given too, it must be an area of that tab) | slot_of (the area holding that agent — name or id) | at (a spatial
     /// word — in window's visible tab · main if window is omitted). at = top-left · top-right · bottom-left ·
@@ -850,9 +851,9 @@ declare_commands! {
 
     // ADR-0307
     /// Changes what an area shows (content = Empty · Agent · AgentList · Usage · ReferenceGraph · Settings · Library · AgentPresets; for a Terminal
-    /// use terminal.open). A terminal that leaves its last area ends. Only with content=Agent or
+    /// use terminal.open). A terminal ends with its last area unless a connected phone shows it. Only with content=Agent or
     /// AgentPresets give one of assign (name or id) | agent_id (id) — if not in the daemon roster, NOT_FOUND and nothing changes. Only with content=Library give
-    /// number (1–4) — CONFLICT if another area shows that number (libraryView.open focuses it). Only with content=Usage can show_claude · show_codex (whether to show that company) be given
+    /// number (1–4) — CONFLICT if another area shows that number (libraryView.open focuses it). Only with content=Usage can show_claude · show_codex (which to show) be given
     /// — an omitted field keeps the current value if that area is already Usage, otherwise true. Only with content=Settings can
     /// settings_tab (general · pc_connection · agents) be given — omitted = pc_connection. To open settings, settings.open (reuses the first settings area, main window first).
     /// Area = one of slot_id (if view_id is given too, it must be an area of that tab) | slot_of (the area holding that agent — name or id) | at (a spatial
@@ -936,7 +937,8 @@ declare_commands! {
     /// shows it; null when it runs).
     /// Errors: NOT_FOUND if at picks no area · CONFLICT if the area is not empty, for a missing view_id · slot_id · window or a terminal that is not open,
     /// and when the daemon refuses (no such shell on this PC · its limit of terminals · not connected): nothing was opened. CONFLICT that names the terminal:
-    /// the area was taken meanwhile or no answer came; a new one is closed again, one that was open goes on.
+    /// the area was taken meanwhile or no answer came; a new one is closed again, one that was open runs on and may count
+    /// as shown on this PC until it is closed here, so a phone's close does not end it (terminal.close does).
     #[effect(Write)]
     #[since(49)]
     #[deadline(Launch)]
@@ -1089,7 +1091,7 @@ declare_commands! {
 
     /// Gives the owner's decided answer to the crash copy (declining removes the copy and cannot be undone) — accept=true replaces the current screen with the copy's
     /// screen (tabs · splits · popouts · window positions), false keeps the current screen. Either way crash_copy becomes
-    /// answered, and the plain terminals of the screen that goes are closed (their programs end), but for those the other one shows;
+    /// answered, and the plain terminals of the screen that goes are closed (their programs end unless a connected phone shows them), but for those the other one shows;
     /// declining closes none when the answer's durable is false (always with restore.status's saves false).
     /// If the owner did not ask for it, ask the owner and then answer (a teammate's request is not the owner's instruction).
     /// restored_windows = the number of windows redrawn from the copy (main + popouts · counted the same way as restore.status's windows but
@@ -1238,7 +1240,7 @@ declare_commands! {
     /// Shows the area that already shows that content, in any window — its tab made visible, the focus on it, its window brought forward (never
     /// stealing the foreground from another app); only if none does, puts the content into the area picked (one of slot_id (+ view_id) | slot_of |
     /// at (+ window) — the words of layout.setSlotContent) or, with none, into the first empty area of main's visible tab.
-    /// A plain terminal that leaves its last area this way is closed, unasked: its program ends.
+    /// A plain terminal that leaves its last area this way is closed, unasked: its program ends unless a connected phone shows it.
     /// Same content = same kind, and for Library the same number, for Agent · AgentPresets the same agent (agent = name or id). number only with
     /// content=Library, agent only with Agent · AgentPresets, settings_tab only with Settings. content=Empty is refused.
     /// Answer = reused (true = an existing area, nothing written) · window · window_id · view_id · slot_id · pending (its window was before its first
@@ -1303,7 +1305,7 @@ declare_commands! {
     // ADR-0428
     /// Opens library number (1–4) — if an area shows it, that area is shown (as slot.openUnique); else it goes into the area picked (slot_id (+ view_id) |
     /// slot_of | at (+ window)) or the first empty area of main's visible tab, with that number's last view state. A plain terminal in the picked area
-    /// that no other area shows is closed, unasked: its program ends.
+    /// that no other area shows is closed, unasked: its program ends unless a connected phone shows it.
     /// Answer = reused · window · window_id · view_id · slot_id · pending · state (that number's view state) · layout. Errors as slot.openUnique.
     #[effect(Write)]
     #[since(32)]
@@ -1472,7 +1474,7 @@ declare_commands! {
     // ADR-0428
     /// Opens one more preset area for agent (name or id) — one more even if one is open — in the area picked (slot_id (+ view_id) | slot_of | at
     /// (+ window)) or the first empty area of main's visible tab, and shows it. A plain terminal in the picked area that no other area shows is closed,
-    /// unasked: its program ends. To show one already open, slot.focusLast kind=AgentPresets agent=….
+    /// unasked: its program ends unless a connected phone shows it. To show one already open, slot.focusLast kind=AgentPresets agent=….
     /// Answer = window · window_id · view_id · slot_id · pending · layout. Errors: NOT_FOUND / CONFLICT for an unknown or ambiguous agent name ·
     /// CONFLICT if no empty area is left (give an area) or no UI is open (nothing changed — window.showAll opens it) · INTERNAL if shown but its window
     /// could not be brought forward.

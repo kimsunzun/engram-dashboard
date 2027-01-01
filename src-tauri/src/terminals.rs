@@ -1,11 +1,12 @@
 //! The daemon's plain terminals (PowerShell, Command Prompt opened in a slot) as this shell last heard them, and what it has under way with single ones.
 //! Pure: no layout, no Tauri, no wire.
-//! - The daemon owns the terminals. The shell owns which slot shows which (`layout::terminals` notes a close). It tells the daemon each one it shows, once
-//!   on every connection, and each one it closed. Only a close can end one: a shell that is silent, starts with an empty screen or cannot read its state
+//! - The daemon owns the terminals. The shell owns which slot shows which (`layout::terminals` notes a close). The PC's tells the daemon each one it shows,
+//!   once on every connection; every shell tells each one it closed. Only a close can end one: a shell that is silent, starts with an empty screen or cannot read its state
 //!   ends nothing.
 //! - The daemon link writes the lists in (`daemon_client::connection`); opening, emptying slots and telling of closes are `layout::apply`'s, over its
 //!   `TerminalHost` port, whose Tauri side is `commands::terminals`.
-//! - A phone runs the same code. It cannot open one; its closes go the same way, and the daemon ends nothing the PC's app shows.
+//! - A phone runs the same code. It cannot open one and never says what it shows, which its subscriptions tell; its closes go the same way, and the daemon
+//!   ends nothing the PC's app shows.
 // ADR-0603
 
 use std::collections::BTreeMap;

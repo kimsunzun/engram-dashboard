@@ -73,7 +73,7 @@ import {
 } from './pcTree'
 import { rowMark } from './rosterMarks'
 import { selectOpenTarget } from './selectOpenTarget'
-import { assignToPicked, showAgentHere } from './showAgentHere'
+import { showAgentHere } from './showAgentHere'
 import { stopAsPerson } from './stopAgent'
 import { BEFORE_LAUNCH_STATUS, glyphSpins, rowGlyphColor, rowGlyphIcon, rowPhase, statusGlyphColor, statusGlyphIcon } from './statusGlyph'
 import { useRosterSummary, type RosterSummary } from './useRosterSummary'
@@ -1243,7 +1243,9 @@ export default function AgentList() {
       return
     }
     clearError(agentId)
-    void assignToPicked(viewId, slotId, agentId)
+    // The pick is never a terminal's slot, so one that took it since keeps it (ADR-0603).
+    void vs
+      .assignAgent(viewId, slotId, agentId, null)
       .catch(e => {
         console.error('[assignAgent]', e)
         setError(agentId, { key: 'agent.openFailed', err: String(e), cause: causeOf(e) })

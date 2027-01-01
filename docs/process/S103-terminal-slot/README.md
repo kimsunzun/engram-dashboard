@@ -22,7 +22,7 @@ Names (`TerminalManager`, `Session`, `ShellKind`, `SlotContent::Terminal`) are w
 
 ## Settled in the TRD, to be told to the user
 - "The same folder" after a restart is the one the terminal was opened in, not the one reached by `cd`.
-- A phone counts as a viewer only while it is connected; a terminal only a phone shows is gone after a daemon restart.
+- A phone counts as a viewer only while it is connected (a locked one until its link ends); a terminal only a phone shows is gone after a daemon restart.
 - A pop-out closed by the system (Alt+F4, taskbar) closes its terminals without the question, as it does with preset drafts.
 - Window programs started from a terminal live on after it (ADR-0604).
 - A terminal nobody shows any more runs on; "Open terminals…" in the menu brings it back.

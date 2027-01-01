@@ -9430,7 +9430,7 @@ async fn an_open_without_an_answer_is_closed_again_and_a_pick_without_one_is_not
         .open_terminal(&daemon, place, TerminalAsk::Listed(listed))
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("goes on"), "{error}");
+    assert!(error.to_string().contains("runs on"), "{error}");
     assert_eq!(w.told(&daemon).await, [show_of(listed)]);
 
     assert_eq!(w.content(view, slot), SlotContent::Empty);

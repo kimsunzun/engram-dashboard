@@ -1892,7 +1892,7 @@ describe('an agent chosen in the monitoring picker', () => {
   it('an assignment by a command moves nothing, though nothing has the focus', async () => {
     await open([tab('v1', beside(agent('t1'), empty('e1')))], 'term-t1')
     act(() => at('term-t1').blur())
-    await act(() => useViewStore.getState().assignAgent('v1', 'e1', 'agent-t2'))
+    await act(() => useViewStore.getState().assignAgent('v1', 'e1', 'agent-t2', null))
     await settled()
     expect(document.getElementById('term-e1')).not.toBeNull()
     expect([focused(), tabs()[0].focused, asked()]).toEqual(['BODY', 't1', null])
@@ -1904,10 +1904,10 @@ describe('an agent chosen in the monitoring picker', () => {
     holdAssignment()
     await pick('e1', 'agent-t2')
     shell.assignment = undefined
-    await act(() => useViewStore.getState().assignAgent('v1', 'e1', 'agent-c1'))
+    await act(() => useViewStore.getState().assignAgent('v1', 'e1', 'agent-c1', null))
     await settled()
     expect(asked()).toBeNull()
-    await act(() => useViewStore.getState().assignAgent('v1', 'e1', 'agent-t2'))
+    await act(() => useViewStore.getState().assignAgent('v1', 'e1', 'agent-t2', null))
     await settled()
     expect([focused(), tabs()[0].focused]).toEqual(['BODY', 't1'])
   })
@@ -1918,7 +1918,7 @@ describe('an agent chosen in the monitoring picker', () => {
     await pick('e1', 'agent-t2')
     const held = shell.assignment
     shell.assignment = undefined
-    await act(() => useViewStore.getState().assignAgent('v1', 'e2', 'agent-c1'))
+    await act(() => useViewStore.getState().assignAgent('v1', 'e2', 'agent-c1', null))
     shell.assignment = held
     await end()
     expect([focused(), tabs()[0].focused]).toEqual(['term-e1', 'e1'])
@@ -1950,7 +1950,7 @@ describe('an agent chosen in the monitoring picker', () => {
     expect(asked()).toBeNull()
     shell.assignment = undefined
     expect(focused()).toBe('BODY')
-    await act(() => useViewStore.getState().assignAgent('v1', 'e1', 'agent-t2'))
+    await act(() => useViewStore.getState().assignAgent('v1', 'e1', 'agent-t2', null))
     await settled()
     expect(document.getElementById('term-e1')).not.toBeNull()
     expect([focused(), tabs()[0].focused]).toEqual(['BODY', 't1'])

@@ -207,7 +207,7 @@ fn find(entries: &mut [Entry], id: TerminalId) -> Option<&mut Entry> {
     entries.iter_mut().find(|entry| entry.id == id)
 }
 
-/// `Some` = the terminal stays for that somebody; the asker's own slot does not count.
+/// Whether the terminal stays because somebody but the asker shows it.
 fn stays_open(entry: &Entry, asker: Asker, others_show_it: impl FnOnce() -> bool) -> bool {
     (asker == Asker::Other && entry.app_shows) || others_show_it()
 }

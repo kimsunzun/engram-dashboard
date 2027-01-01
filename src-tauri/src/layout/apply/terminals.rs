@@ -1,7 +1,8 @@
 //! Plain terminals in slots: opening one (or showing an open one again), emptying the slots of the ones that are gone, and what a close would take.
 //!
 //! ★A terminal this shell opened and could not place, or got no answer for, is noted as closed★ — unlike an agent (`spawn.rs`), which goes on and is
-//! found in the tree, a terminal belongs to its slot. One that was open before and is only shown again goes on as it was.
+//! found in the tree, a terminal belongs to its slot. One that was open before runs on. On the PC the daemon was told
+//! that the app shows it, and nobody takes that back: it counts as shown there until it is closed there, and a phone's close alone does not end it.
 // ADR-0603
 
 use engram_dashboard_protocol::{ShellKind, TerminalId, TerminalInfo};
@@ -116,7 +117,7 @@ pub async fn open_terminal(
         TerminalAsk::New { shell, cwd } => host.open(id, shell, cwd).await,
         TerminalAsk::Listed(id) => host.show(id).await,
     };
-    // What becomes of a terminal no slot shows: noted as closed when this shell made it, left alone when it was there before.
+    // What becomes of a terminal no slot shows: noted as closed when this shell made it, left running when it was there before (head).
     let let_go = |mgr: &mut ViewManager| {
         if made_here {
             mgr.close_terminals([id]);
@@ -125,7 +126,8 @@ pub async fn open_terminal(
     let fate = if made_here {
         "it is closed again"
     } else {
-        "it goes on as it was"
+        // "may": without an answer nobody knows, and on a phone the daemon was told nothing.
+        "it runs on and may count as shown on the PC until it is closed there"
     };
     let row = match answer {
         Ok(row) => row,

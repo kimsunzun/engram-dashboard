@@ -70,7 +70,7 @@ describe('showAgentHere', () => {
   it('else takes the slot "Open" would take in this tab', async () => {
     tabs(['here', { type: 'split', id: 's', dir: 'left_right', ratio: 0.5, a: TREE, b: EMPTY }], ['there', agentSlot('other', 'a2')])
     await showAgentHere('a1')
-    expect(shell.calls).toEqual([['assign_agent', { viewId: 'here', slotId: 'fresh', agentId: 'a1', keepTerminal: true }]])
+    expect(shell.calls).toEqual([['assign_agent', { viewId: 'here', slotId: 'fresh', agentId: 'a1', keepTerminal: true, letGo: null }]])
   })
 
   it('else makes a new tab of this window that shows it', async () => {
@@ -79,7 +79,7 @@ describe('showAgentHere', () => {
     expect(shell.calls).toEqual([
       ['create_tab', { window: 'main', name: null }],
       ['get_view', { viewId: 'new' }],
-      ['assign_agent', { viewId: 'new', slotId: 'fresh', agentId: 'a1', keepTerminal: true }],
+      ['assign_agent', { viewId: 'new', slotId: 'fresh', agentId: 'a1', keepTerminal: true, letGo: null }],
     ])
   })
 

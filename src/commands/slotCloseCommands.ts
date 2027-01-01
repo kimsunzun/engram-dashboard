@@ -47,7 +47,7 @@ register({
   quietKeyFailures: isAlreadyClosed,
   help: {
     summary:
-      "Closes that slot, or its tab when it is the tab's only slot (a pop-out window closes with its last tab). An agent in it keeps running; a plain terminal that no other slot shows is closed with it, unasked when you call this: its program ends. Reply = {target}: slot or tab — which close was used.",
+      "Closes that slot, or its tab when it is the tab's only slot (a pop-out window closes with its last tab). An agent in it keeps running; a plain terminal that no other slot shows is closed with it, unasked when you call this: its program ends unless a connected phone shows it. Reply = {target}: slot or tab — which close was used.",
     effect: 'write',
     args: {
       viewId: { type: 'string', description: 'Tab id (UUID) — given by tab.list.' },

@@ -189,7 +189,7 @@ describe('where it is asked', () => {
   it('an agent that comes after a wait takes the place of the terminal that stood there when it was asked for, and of no other', async () => {
     const assigned = () => shell.calls.filter(([cmd]) => cmd === 'assign_agent').map(([, args]) => args)
     await runAsHuman('slot.createAgentHere', { viewId: 'v1', slotId: 's2' })
-    expect(assigned()).toEqual([{ viewId: 'v1', slotId: 's2', agentId: 'a1', keepTerminal: true }])
+    expect(assigned()).toEqual([{ viewId: 'v1', slotId: 's2', agentId: 'a1', keepTerminal: true, letGo: null }])
     shell.calls = []
     await runAsHuman('slot.createAgentHere', AT)
     await run('slot.createAgentHere', AT)
@@ -201,7 +201,7 @@ describe('where it is asked', () => {
     act(() => useMonitoringPickerStore.getState().open('v1', 's2'))
     fireEvent.click(document.querySelector('[data-monitoring-candidate="a1"]')!)
     await settled()
-    expect(assigned()).toEqual([{ viewId: 'v1', slotId: 's2', agentId: 'a1', keepTerminal: true }])
+    expect(assigned()).toEqual([{ viewId: 'v1', slotId: 's2', agentId: 'a1', keepTerminal: true, letGo: null }])
   })
 
   it('a Library that some slot has already is only shown there, so the shell is told the number and nobody is asked', async () => {
