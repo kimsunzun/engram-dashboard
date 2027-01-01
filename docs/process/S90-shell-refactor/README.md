@@ -34,6 +34,8 @@ Added on 2026-12-28 from `../../refactoring/page-survey-2026-12-28/` (the page, 
 
 Open: how a tab shows that one slot fills it - the user finds the button beside the × odd (2026-12-30 「이거 뭔가 이상한데 관행 맞는지 확인해보고」); offered: a sign before the name without a button (Windows Terminal, recommended), a button in the slot's corner (VS Code, Zed, Konsole), as now (Orca alone); sources in `../../research/pane-fill-fullscreen-zoom-2026-12-29.md` 2; the colour of a failed action (red or amber, colour F4); the page's library data layer and the criterion of the frontend split (T-148, logic F1).
 
+Next after the work in hand (user 2027-01-02, passed on by the tracking session: 「3번 공용툴팁은 리펙토링한테 다음 작업으로 기억하라고 넘겨」): one shared tooltip for the whole app, T-391. Confirm the start with the user first. Proposed order: how known apps do it and mocks, then the shared part (`src/components/ui/PopupSurface.tsx` has a tooltip mode) with the agent tree's row first, then the rest; the touch part waits for the phone's screens.
+
 ## Documents
 
 - Item 1 has no TRD: no behaviour changes and no open decision (ADR-0081 decision 3 already asks for one path).
