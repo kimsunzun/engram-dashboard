@@ -643,3 +643,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0594](0594-the-reference-graph-opens-in-an-ordinary-window-that-docks.md) | The reference graph opens in an ordinary window that docks, with a compact title row while it is alone | Accepted (partly replaced by ADR-0599: decision 2, an icon before the title, and the consequence that the row keeps the usual height) |
 | [0599](0599-the-small-windows-share-one-thin-title-row-in-the-colour-of.md) | The small windows share one thin title row in the colour of the tab row | Accepted |
 | [0605](0605-the-coder-runs-only-the-tests-of-what-it-changed-ci-runs-all.md) | The coder runs only the tests of what it changed, CI runs all of them before a master merge, and qa repeats neither | Accepted |
+| [0609](0609-the-nodes-of-a-reference-graph-column-are-as-wide-as-the.md) | The nodes of a reference graph column are as wide as the widest text in it | Accepted |
