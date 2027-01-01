@@ -641,7 +641,7 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0593](0593-a-listed-pc-can-be-edited-while-the-pc-link-is-off.md) | A listed PC can be edited while the PC link is off | Accepted |
 | [0595](0595-the-zoom-box-works-as-chromes-minus-plus-and-reset-beside.md) | The zoom box works as Chrome's: minus, plus and Reset beside the percentage, held while the pointer is on it | Accepted (partly replaced by ADR-0601: decision 4 and the first consequence: where the box stands) |
 | [0596](0596-a-windows-zoom-is-one-of-chromes-17-percentages-and-the-zoom.md) | A window's zoom is one of Chrome's 17 percentages, and the zoom box always shows the zoom its window has | Accepted |
-| [0597](0597-a-terminal-reproduces-the-original-copy-and-paste-are-keys.md) | A terminal reproduces the original: copy and paste are keys only, and its menu holds only what Engram adds | Accepted |
+| [0597](0597-a-terminal-reproduces-the-original-copy-and-paste-are-keys.md) | A terminal reproduces the original: copy and paste are keys only, and its menu holds only what Engram adds | Accepted (partly replaced by ADR-0603: decision 5) |
 | [0598](0598-a-switch-or-choice-of-the-settings-that-could-not-be-saved.md) | A switch or choice of the settings that could not be saved is said in the notice band for 15 s, not under its row | Accepted |
 | [0601](0601-the-zoom-box-takes-its-place-when-it-comes-up-and-keeps-it.md) | The zoom box takes its place when it comes up and keeps it on the screen until it goes, also over a notice band | Accepted |
 | [0602](0602-a-pane-shows-its-scroll-bar-only-while-it-scrolls-a-box-cut.md) | A pane shows its scroll bar only while it scrolls, a box cut to a height keeps it in view | Accepted |
