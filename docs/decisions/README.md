@@ -644,3 +644,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0599](0599-the-small-windows-share-one-thin-title-row-in-the-colour-of.md) | The small windows share one thin title row in the colour of the tab row | Accepted |
 | [0600](0600-the-pc-connection-page-claims-nothing-it-cannot-know-no-link.md) | The PC connection page claims nothing it cannot know: no link while the daemon is gone, the end of a link as its last time | Accepted |
 | [0605](0605-the-coder-runs-only-the-tests-of-what-it-changed-ci-runs-all.md) | The coder runs only the tests of what it changed, CI runs all of them before a master merge, and qa repeats neither | Accepted |
+| [0606](0606-a-settings-row-has-a-least-height-and-grows-with-its-text-no.md) | A settings row has a least height and grows with its text; no room is kept for a longer one | Accepted |
