@@ -4,7 +4,7 @@
 //   another screen only — the shell's `libraryView.reveal` or the agent-link rule (`nodeMenu.ts`); what it could not do shows in
 //   the note line under the toolbar.
 // ADR-0427: every fact (problems, unused, mount state) comes from the daemon; this folder computes only screen state —
-//   coordinates (layout.ts), selection / focus / search / filters (viewState.ts), the anchor rule (anchor.ts) and what changed (diff.ts).
+//   coordinates and widths (layout.ts, from the texts of nodeText.ts measured by nodeWidth.ts), selection / focus / search / filters (viewState.ts), the anchor rule (anchor.ts) and what changed (diff.ts).
 // Wiring: graphSource.ts re-fetches on the triggers of `../libraryTriggers.ts` and hands every reply to `applyReply` below.
 // LLM path (`referenceGraph.show`): each mounted viewer registers a random instance id for its slot, reports pointer-down and
 //   wheel touches, and takes the request the shell holds for its slot (showChannel.ts) — on the shell's event and right after
@@ -41,7 +41,7 @@ import {
 } from '@xyflow/react'
 import { Maximize, RefreshCw, X } from 'lucide-react'
 
-import type { GraphNodeKind, LibraryReferenceGraphOk } from '../../api/busTypes'
+import type { LibraryReferenceGraphOk } from '../../api/busTypes'
 import type { HeldGraphRequest } from '../../api/layoutTypes'
 import { agentClient } from '../../api/clientFactory'
 import { showAgentLink } from '../../commands/agentLinks'
@@ -50,13 +50,13 @@ import { Button, IconButton } from '../../components/ui/Button'
 import { Chip } from '../../components/ui/Chip'
 import ContextMenu, { type ContextMenuPlace } from '../../components/ui/ContextMenu'
 import { SearchField } from '../../components/ui/Field'
-import { t, type StringKey } from '../../i18n'
+import { t } from '../../i18n'
 import { useLanguage } from '../../i18n/react'
 import { provideWidgetHandler } from '../../keymap/widgetHandlers'
 import { isMenuKey } from '../../lib/contextMenuKey'
 import { escapeControls } from '../../lib/launchText'
 import { failureWhy } from '../library/detail/detailWords'
-import { fitTargetIds, fitViewport, MAX_ZOOM, MIN_ZOOM, MINIMAP_SIZE, planViewport, sameViewport, survivor, type Size } from './anchor'
+import { fitTargetIds, fitViewport, keepViewport, MAX_ZOOM, MIN_ZOOM, MINIMAP_SIZE, planViewport, sameViewport, survivor, type Size } from './anchor'
 import { diffGraph } from './diff'
 import GraphNodeView, { kindColour, type GraphFlowNode } from './GraphNode'
 import {
@@ -70,8 +70,10 @@ import {
   type GraphIndex,
 } from './graphModel'
 import { startGraphSource } from './graphSource'
-import { layoutGraph, lerpPositions, lerpRoutes, NODE_HEIGHT, NODE_WIDTH, type Layout } from './layout'
+import { layoutGraph, lerpPositions, lerpRoutes, MIN_NODE_WIDTH, NODE_HEIGHT, sameWidths, type Layout, type NodeBox } from './layout'
 import { nodeLocation, revealInLibrary, type NodeLocation } from './nodeMenu'
+import { kindText, mountStateText, nodeText, sameTexts } from './nodeText'
+import { canvasTextWidth, fullNodeWidth } from './nodeWidth'
 import Popup from './Popup'
 import RoutedEdgeView, { type RoutedFlowEdge } from './RoutedEdge'
 import { createTouchReporter, createViewReporter, graphShowChannel, showSteps } from './showChannel'
@@ -99,27 +101,8 @@ const EDGE_TYPES = { routed: RoutedEdgeView }
 const ANIMATE_MS = 300
 const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2)
 
-const KIND_TEXT = {
-  Agent: 'referenceGraph.kindAgent',
-  Preset: 'referenceGraph.kindPreset',
-  Instruction: 'referenceGraph.kindInstruction',
-  Skill: 'referenceGraph.kindSkill',
-  Hook: 'referenceGraph.kindHook',
-  Settings: 'referenceGraph.kindSettings',
-  Folder: 'referenceGraph.kindFolder',
-  Missing: 'referenceGraph.kindMissing',
-  Unknown: 'referenceGraph.kindUnknown',
-} as const satisfies Record<GraphNodeKind, StringKey>
-
-function kindText(kind: GraphNodeKind): string {
-  return t(KIND_TEXT[kind])
-}
-
-function mountStateText(state: string | undefined): string {
-  if (state === 'missing') return t('referenceGraph.mountMissing')
-  if (state === 'unreadable') return t('referenceGraph.mountUnreadable')
-  return t('referenceGraph.mountUnavailable')
-}
+/** A node of a new graph until the first frame of the move to its layout. */
+const UNPLACED: NodeBox = { x: 0, y: 0, width: MIN_NODE_WIDTH }
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -191,7 +174,9 @@ function GraphView({ slotId }: { slotId: string }) {
   /** What the last "Go to location" could not do. */
   const [note, setNote] = useState<string | null>(null)
   const animRef = useRef<number | null>(null)
-  /** A fit was due while the canvas had no size (a hidden tab) — done when it gets one. */
+  /** The nodes of the last move when it was a fit, else null; see `fittedIds`. */
+  const fitRef = useRef<ReadonlySet<string> | null>(null)
+  /** That fit was due while the canvas had no size (a hidden tab) — done when it gets one. */
   const pendingFitRef = useRef(false)
   /** This mounted viewer's id with the shell — drawn anew by every registration, so a reload, a remount or a StrictMode
    *  re-run is a new instance and the previous one's late unregister or touch cannot hit it. */
@@ -205,10 +190,18 @@ function GraphView({ slotId }: { slotId: string }) {
   /** The layout being animated to — fits aim at where nodes end up, not at a frame of the move. */
   const targetLayoutRef = useRef<Layout>(layout)
 
-  const canvasSize = (): Size => {
+  /** The last size above zero the canvas had. */
+  const drawnSizeRef = useRef<Size>({ width: 0, height: 0 })
+  /** The canvas's size now; null while it is not drawn (another tab, behind an expanded slot). */
+  const canvasSize = (): Size | null => {
     const box = canvasRef.current?.getBoundingClientRect()
-    return { width: box?.width ?? 0, height: box?.height ?? 0 }
+    if (box === undefined || box.width === 0 || box.height === 0) return null
+    return (drawnSizeRef.current = { width: box.width, height: box.height })
   }
+  /** The size to plan a view for: while the canvas is not drawn, the last one it had. */
+  const drawnSize = (): Size => canvasSize() ?? drawnSizeRef.current
+  /** The canvas had a size when the browser last reported one; React Flow reads its own extent from the same reports. */
+  const reportedRef = useRef(false)
 
   const showLayout = (l: Layout) => {
     layoutRef.current = l
@@ -217,19 +210,37 @@ function GraphView({ slotId }: { slotId: string }) {
 
   /** The viewport this component last asked for — a move that ends anywhere else was the user's (minimap included). */
   const expectedViewportRef = useRef<Viewport | null>(null)
+  /** The same while its animation runs; React Flow's promise also resolves when something cuts it short. */
+  const flightRef = useRef<Viewport | null>(null)
   const moveTo = (vp: Viewport | null, animate: boolean) => {
     if (vp === null) return
     expectedViewportRef.current = vp
-    void rf.setViewport(vp, animate ? { duration: ANIMATE_MS, ease } : undefined)
+    // ★No animation over a canvas without a size★: d3's zoom interpolation divides by its extent, and a move cut short leaves its NaN as the viewport.
+    const animated = animate && reportedRef.current
+    flightRef.current = animated ? vp : null
+    void rf.setViewport(vp, animated ? { duration: ANIMATE_MS, ease } : undefined).then(() => {
+      if (flightRef.current === vp) flightRef.current = null
+    })
   }
 
   const fitIds = (ids: Iterable<string>, animate: boolean) => {
+    fitRef.current = new Set(ids)
     const size = canvasSize()
-    if (size.width === 0 || size.height === 0) {
-      pendingFitRef.current = true
-      return
-    }
-    moveTo(fitViewport(ids, targetLayoutRef.current.positions, size), animate)
+    pendingFitRef.current = size === null
+    if (size !== null) moveTo(fitViewport(fitRef.current, targetLayoutRef.current.positions, size), animate)
+  }
+
+  /** To a viewport that is no fit. */
+  const goToViewport = (vp: Viewport | null) => {
+    fitRef.current = null
+    pendingFitRef.current = false
+    moveTo(vp, true)
+  }
+
+  /** The nodes the view is a fit of; null when it is none, or the user has panned or zoomed since (looked up, not awaited from `onMoveEnd`, which comes late). */
+  const fittedIds = (): ReadonlySet<string> | null => {
+    const untouched = pendingFitRef.current || flightRef.current !== null || sameViewport(rf.getViewport(), expectedViewportRef.current)
+    return untouched ? fitRef.current : null
   }
 
   const fitVisible = (state: ViewState, animate: boolean) => {
@@ -260,6 +271,32 @@ function GraphView({ slotId }: { slotId: string }) {
     animRef.current = requestAnimationFrame(step)
   }
 
+  const placeNodes = (to: Layout) => {
+    const from = layoutRef.current
+    targetLayoutRef.current = to
+    if (canvasSize() !== null) {
+      animate(from, to)
+      return
+    }
+    // Nobody sees it, and the next update while hidden needs nodes and viewport of the same layout.
+    if (animRef.current !== null) cancelAnimationFrame(animRef.current)
+    animRef.current = null
+    showLayout(to)
+  }
+
+  /** The view to keep and the positions it stands over: where a running move ends, else what is on the screen. */
+  const currentView = () =>
+    flightRef.current !== null
+      ? { viewport: flightRef.current, oldPositions: targetLayoutRef.current.positions }
+      : { viewport: rf.getViewport(), oldPositions: layoutRef.current.positions }
+
+  /** Measures the texts as they are now: in the current UI language and font. */
+  const layOut = (g: GraphIndex): Layout => {
+    const several = severalMounts(g)
+    const textWidth = canvasTextWidth(rootRef.current!)
+    return layoutGraph(g, row => fullNodeWidth(nodeText(g, row, several), textWidth))
+  }
+
   const applyReply = (reply: LibraryReferenceGraphOk) => {
     const next = indexGraph(reply)
     const prev = graphRef.current
@@ -268,7 +305,7 @@ function GraphView({ slotId }: { slotId: string }) {
     if (prev === null) {
       graphRef.current = next
       setGraph(next)
-      const first = layoutGraph(next)
+      const first = layOut(next)
       targetLayoutRef.current = first
       showLayout(first)
       // A query typed while loading frames its matches, as an update during a search does.
@@ -282,21 +319,21 @@ function GraphView({ slotId }: { slotId: string }) {
         const seq = ++flashSeq.current
         setFlash(new Map(diff.changed.map(id => [id, seq])))
       }
+      // A renamed node or another mount state can need another width while the nodes and edges stay.
+      if (!sameTexts(prev, next)) resizeColumns(next)
       return
     }
     const state = viewRef.current
-    const oldLayout = layoutRef.current
-    const newLayout = layoutGraph(next)
-    targetLayoutRef.current = newLayout
-    const oldPositions = oldLayout.positions
+    const newLayout = layOut(next)
+    const { viewport, oldPositions } = currentView()
     const newPositions = newLayout.positions
     const focus = state.focus === null ? null : survivor(state.focus, prev, next, oldPositions)
     const selected = state.selected !== null && next.nodes.has(state.selected) ? state.selected : null
-    const size = canvasSize()
-    const plan = planViewport({
+    const move = planViewport({
       focus,
       query: state.query,
-      fitted: state.fitted,
+      // A view nobody has seen yet is none to keep.
+      fitted: state.fitted || pendingFitRef.current,
       selected: state.selected,
       oldGraph: prev,
       newGraph: next,
@@ -304,18 +341,47 @@ function GraphView({ slotId }: { slotId: string }) {
       newPositions,
       oldVisible: visibleIds(prev, state),
       newVisible: visibleIds(next, { ...state, focus, selected }),
-      viewport: rf.getViewport(),
-      size,
+      viewport,
+      size: drawnSize(),
     })
     dispatch({ type: 'graphChanged', selected, focus })
     graphRef.current = next
     setGraph(next)
-    animate(oldLayout, newLayout)
-    if (size.width === 0 || size.height === 0) pendingFitRef.current = true
-    else moveTo(plan, true)
+    placeNodes(newLayout)
+    if (move?.kind === 'fit') fitIds(move.ids, true)
+    else if (move?.kind === 'viewport') goToViewport(move.viewport)
+  }
+
+  /**
+   * Lays the graph out again when its texts need other column widths. ★The user keeps the view they have★: nothing came or went, so it is fitted again only
+   * while it is still a fit, whatever the focus and the search.
+   */
+  // ADR-0609
+  const resizeColumns = (g: GraphIndex) => {
+    const newLayout = layOut(g)
+    const target = targetLayoutRef.current.positions
+    if (sameWidths(newLayout.positions, target)) return
+    const state = viewRef.current
+    const fit = fittedIds()
+    const { viewport, oldPositions } = currentView()
+    const same = { oldGraph: g, newGraph: g, newPositions: newLayout.positions, oldVisible: visibleIds(g, state), size: drawnSize() }
+    if (state.preSearchViewport !== null) {
+      const preSearchViewport = keepViewport({ ...same, selected: null, viewport: state.preSearchViewport, oldPositions: target })
+      dispatch({ type: 'columnsResized', preSearchViewport })
+    }
+    placeNodes(newLayout)
+    if (fit !== null) fitIds(fit, true)
+    else goToViewport(keepViewport({ ...same, selected: state.selected, viewport, oldPositions }))
   }
   const applyRef = useRef(applyReply)
   applyRef.current = applyReply
+
+  const resizeRef = useRef(resizeColumns)
+  resizeRef.current = resizeColumns
+  // ADR-0609: the kinds and the mount states are words of the UI language, so a switch changes the widths.
+  useEffect(() => {
+    if (graphRef.current !== null) resizeRef.current(graphRef.current)
+  }, [lang])
 
   useEffect(() => {
     const stop = startGraphSource({
@@ -409,16 +475,14 @@ function GraphView({ slotId }: { slotId: string }) {
   )
   useEffect(() => () => touches.dispose(), [touches])
 
-  const fitDefaultRef = useRef(fitDefault)
-  fitDefaultRef.current = fitDefault
+  const onCanvasResize = () => {
+    reportedRef.current = canvasSize() !== null
+    if (pendingFitRef.current) fitIds(fitRef.current!, false)
+  }
+  const onCanvasResizeRef = useRef(onCanvasResize)
+  onCanvasResizeRef.current = onCanvasResize
   useEffect(() => {
-    const ro = new ResizeObserver(() => {
-      if (!pendingFitRef.current) return
-      const size = canvasSize()
-      if (size.width === 0 || size.height === 0) return
-      pendingFitRef.current = false
-      fitDefaultRef.current(viewRef.current, false)
-    })
+    const ro = new ResizeObserver(() => onCanvasResizeRef.current())
     ro.observe(canvasRef.current!)
     return () => ro.disconnect()
   }, [])
@@ -446,19 +510,14 @@ function GraphView({ slotId }: { slotId: string }) {
     if (graph === null || visuals === null) return []
     return [...graph.nodes.values()].map(row => {
       const v = visuals.nodes.get(row.id)!
-      const kindLabel = kindText(row.kind)
-      const mountDown = inUnusableMount(row)
+      const { kindLabel, extra, mountDown } = nodeText(graph, row, several)
       const badge = holdsProblem(graph, row.id)
-      const extra = mountDown
-        ? mountStateText(row.mount ? graph.mountState.get(row.mount) : undefined)
-        : several && row.mount
-          ? row.mount
-          : null
+      const box = layout.positions.get(row.id) ?? UNPLACED
       return {
         id: row.id,
         type: 'graphNode' as const,
-        position: layout.positions.get(row.id) ?? { x: 0, y: 0 },
-        width: NODE_WIDTH,
+        position: { x: box.x, y: box.y },
+        width: box.width,
         height: NODE_HEIGHT,
         hidden: v.hidden,
         ariaRole: 'button',
@@ -516,10 +575,12 @@ function GraphView({ slotId }: { slotId: string }) {
     })
   }, [graph, visuals, layout.routes])
 
+  /** The viewport a search goes back to. Before the first graph is laid out, or while a fit is still due, the canvas stands nowhere: none is kept. */
+  const viewportToKeep = () => (graphRef.current === null || pendingFitRef.current ? null : currentView().viewport)
+
   const onSearch = (query: string) => {
     const prev = viewRef.current
-    // Before the first graph is laid out the viewport means nothing, so none is kept.
-    const action = { type: 'search' as const, query, viewport: graphRef.current === null ? null : rf.getViewport() }
+    const action = { type: 'search' as const, query, viewport: viewportToKeep() }
     const next = viewReducer(prev, action)
     dispatch(action)
     const cleared = searchClearPlan(prev, next)
@@ -529,7 +590,7 @@ function GraphView({ slotId }: { slotId: string }) {
       return
     }
     if (cleared !== null) {
-      moveTo(cleared, true)
+      goToViewport(cleared)
       return
     }
     const g = graphRef.current
@@ -567,7 +628,7 @@ function GraphView({ slotId }: { slotId: string }) {
       heldShowRef.current = { show, retried: false }
       return
     }
-    const plan = planShow(g, viewRef.current, showSteps(show.request), rf.getViewport())
+    const plan = planShow(g, viewRef.current, showSteps(show.request), viewportToKeep())
     if (plan === null) {
       if (retried) {
         heldShowRef.current = null
@@ -580,7 +641,9 @@ function GraphView({ slotId }: { slotId: string }) {
     views.applied(show.id)
     for (const action of plan.actions) dispatch(action)
     if (plan.move?.kind === 'fit') fitIds(plan.move.ids, true)
-    else if (plan.move?.kind === 'viewport') moveTo(plan.move.viewport, true)
+    else if (plan.move?.kind === 'viewport') goToViewport(plan.move.viewport)
+    // What the request revealed belongs to a fit that is still due.
+    else if (pendingFitRef.current) fitDefault(plan.next, false)
   }
   const applyShowRef = useRef(applyShow)
   applyShowRef.current = applyShow
@@ -783,7 +846,9 @@ function GraphView({ slotId }: { slotId: string }) {
             event.stopPropagation()
           }}
           onPaneClick={() => dispatch({ type: 'paneClick' })}
-          onMoveEnd={(_, viewport) => {
+          onMoveEnd={(event, viewport) => {
+            // The end of a move of ours that the running one cut short.
+            if (event === null && flightRef.current !== null) return
             // A minimap pan carries no input event, so the end point decides: anywhere but where we asked = the user moved it.
             if (!sameViewport(viewport, expectedViewportRef.current)) dispatch({ type: 'fitted', value: false })
           }}

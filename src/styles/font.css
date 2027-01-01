@@ -3,7 +3,9 @@
      they would read like "terminal output" and Hangul letter-spacing would loosen (user decision 2026-08-23, compared with Orca).
      ★Every font in this stack is built into Windows so it actually applies★ — the old 'JetBrains Mono' is not installed on this PC so
      it was being drawn with the generic monospace fallback (measured canvas width). Latin = Segoe UI, Hangul = Malgun Gothic
-     automatic fallback (Windows default behavior as is). */
+     automatic fallback (Windows default behavior as is).
+     The reference graph measures its column widths in --font-ui only when it lays out (nodeWidth.ts, ADR-0609): a value that changes at run time or a font that
+     loads late would leave them stale. */
   --font-ui:           'Segoe UI Variable Text', 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif;
   --font-terminal:     'Cascadia Code', monospace;
   --font-code:         'Fira Code', monospace;

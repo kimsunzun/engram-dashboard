@@ -1,17 +1,14 @@
 // One node of the reference graph: type tag, name, and — when it matters — its mount name or its mount's state; a badge when it
-//   holds a problem; a short ring flash when an update changed its data. Its accessible name is set on the React Flow node (ariaLabel).
+//   holds a problem; a short ring flash when an update changed its data. Its texts are those of nodeText.ts, which the layout measures: another one goes there too. Its accessible name is set on the React Flow node (ariaLabel).
 
 import { memo, type CSSProperties } from 'react'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 
 import type { GraphNodeRow } from '../../api/busTypes'
+import type { NodeText } from './nodeText'
 
-export interface GraphNodeData extends Record<string, unknown> {
+export interface GraphNodeData extends Record<string, unknown>, Omit<NodeText, 'name'> {
   row: GraphNodeRow
-  kindLabel: string
-  /** The mount's state when the mount cannot be read, else the mount name when several mounts are shown, else null. */
-  extra: string | null
-  mountDown: boolean
   badge: boolean
   dimmed: boolean
   selected: boolean

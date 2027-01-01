@@ -212,8 +212,8 @@ describe('LaunchBlockedPage — boot', () => {
     expect(calls('agent.presets')).toEqual([['agent.presets', { target: AGENT }]])
     expect(calls('agent.launchBlocks')).toEqual([['agent.launchBlocks', { target: AGENT }]])
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Launch blocked - reviewer')
-    // The symbol of a refused start in the agent tree.
-    expect(screen.getByTestId('compact-title-icon').classList).toContain('lucide-ban')
+    // ADR-0610
+    expect(screen.queryByTestId('compact-title-icon')).toBeNull()
   })
 
   it('says so when its view cannot be read, shows no editor and still reports its first paint', async () => {

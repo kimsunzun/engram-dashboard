@@ -1,7 +1,7 @@
 # ADR-0599: The small windows share one thin title row in the colour of the tab row
 
-- Status: Accepted (2027-01-01, basis: user decisions of 2027-01-01 for one shared row, a thinner one and the coloured band, quoted below; the exact values are main (Claude) decisions; not yet built when this was written)
-- Related: Amends ADR-0594 (decision 2, an icon before the title, and the consequence that the row keeps the usual height) · Amends ADR-0591 (decision 2, the look of the title row) · ADR-0546 (one look for the whole app) · `docs/conventions/ui-rules.md` R27 · R30 · `docs/process/S102-light-windows/trd.md` D18 · `docs/process/S102-light-windows/title-row-look.html` · `docs/research/small-window-title-bar-look-2027-01-01.md`
+- Status: Accepted (2027-01-01, basis: user decisions of 2027-01-01 for one shared row, a thinner one and the coloured band, quoted below; the exact values are main (Claude) decisions; not yet built when this was written) · partly replaced by ADR-0610 (decision 3, the icon)
+- Related: Amends ADR-0594 (decision 2, an icon before the title, and the consequence that the row keeps the usual height) · Amends ADR-0591 (decision 2, the look of the title row) · ADR-0546 (one look for the whole app) · `docs/conventions/ui-rules.md` R27 · R30 · `docs/process/S102-light-windows/trd.md` D18 · `docs/process/S102-light-windows/title-row-look.html` · `docs/research/small-window-title-bar-look-2027-01-01.md` · Amended by ADR-0610 (decision 3, the icon)
 
 ## Context
 The presets window, the launch-blocked window and the reference graph while it is alone were built with a grey band that held only text, and their heights and text positions differed. The user found them plain and thick: 「뭔가 좀 이뻐야 되지 않을까? 기능은 그대로 가져가고」, 「뭔가 뚱뚱해서 맘에 안들었는데」.

@@ -42,7 +42,7 @@ export type StatusGlyphIcon = {
  * ★Fill is `none`★: filled, the slash inside the circle is buried and the silhouette overlaps Running (filled circle) — when color is
  *   neutralized in e-ink there is nothing left to tell the two apart (ADR-0062 「shape is the primary signal」 — shape is the primary signal).
  */
-export const BLOCKED_GLYPH: StatusGlyphIcon = { Icon: Ban, fill: 'none', shape: 'blocked' }
+const BLOCKED_GLYPH: StatusGlyphIcon = { Icon: Ban, fill: 'none', shape: 'blocked' }
 
 /**
  * Does the last failure take this row's symbol now — **a single decision that the symbol · color · hover all follow**.

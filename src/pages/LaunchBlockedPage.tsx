@@ -12,7 +12,6 @@ import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 import type { BlockView } from '../../src-tauri/bindings/BlockView'
-import { BLOCKED_GLYPH } from '../components/agent/statusGlyph'
 import { BlockedAgent, ShellReasons } from '../components/launch/BlockedAgent'
 import { WHOLE_REASONS } from '../components/preset/ProblemList'
 import LightWindowFrame from '../components/window/LightWindowFrame'
@@ -86,7 +85,6 @@ export default function LaunchBlockedPage({ attached }: LightWindowKindProps) {
 
   return (
     <LightWindowFrame
-      icon={BLOCKED_GLYPH.Icon}
       title={view === null ? t('launchBlocked.title') : t('launchBlocked.windowTitle', { agent: read?.name ?? view.agent_name })}
       contentRef={rootRef}
       className={`launch-blocked p-[12px] gap-[8px] ${WHOLE_REASONS}`}
