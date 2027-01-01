@@ -148,7 +148,7 @@ export function RemovalNotice({ what }: { what: Removal }) {
 
 /**
  * The confirm of one entry's Remove, opened from its row — one dialog at a time (settings-ui rule 11). While it is open it shows the
- * Remove's outcome: removed (saved or not) closes it; a refusal or no answer shows in it with its buttons on again, so [Remove] can be
+ * Remove's outcome: removed (saved or not) or not listed any more closes it; a refusal or no answer shows in it with its buttons on again, so [Remove] can be
  * pressed again (settings-ui rule 6 — T-222).
  * ★Once its entry has left the list it never acts on a listed one again★ — the command names only the ID, so it would remove an entry
  * added again meanwhile. It closes, sending nothing, when its entry is not listed and no Remove it sent may have removed it (none sent, or
@@ -240,7 +240,7 @@ function RemoveConfirm({
 
 /** What a Remove came to, as the remove confirm open for that entry is told. */
 type RemoveOutcome =
-  /** Removed (saved or not): the confirm closes — a warning shows in the section. */
+  /** Removed (saved or not), or not listed any more: the confirm closes — a warning shows in the section. */
   | { close: true }
   /** Refused, or no answer in time. */
   | { notice: Notice; noAnswer: boolean }

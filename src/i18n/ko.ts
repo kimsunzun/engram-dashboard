@@ -584,7 +584,7 @@ export const ko = {
     reaskedNotAsked: '바뀐 것은 없습니다 — 이 요청이 이제 다른 일을 하게 되었지만 다시 묻지 못했습니다.',
     questionChanged: '답변이 도착하기 전에 질문이 바뀌어 아무것도 하지 않았습니다. 다시 읽어 보세요.',
     refusalLinkOff: '「다른 PC와 연결」을 켜거나, 이미 켜져 있으면 연결 방법을 하나 켠 뒤 다시 시도하세요.',
-    badServer: 'https://relay.example.com이나 http://192.168.0.10:3340 같은 서버 주소를 입력하세요. 비워 두면 공개 서버를 씁니다.',
+    badServer: 'https://relay.example.com이나 http://192.168.0.10:3340 같은 서버 주소를 입력하세요.',
     badPort: '1에서 65535 사이의 포트 번호를 입력하세요.',
     badAddress: 'IP 주소와 포트를 입력하세요. 예: 203.0.113.5:47120',
     nameTaken: '목록에 같은 이름의 PC가 있습니다.',

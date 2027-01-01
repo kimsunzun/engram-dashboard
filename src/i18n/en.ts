@@ -659,7 +659,7 @@ export const en = {
     questionChanged: 'The question changed before your answer arrived, so nothing was done. Read it again.',
     refusalLinkOff: 'Turn on “Connect with other PCs”, or a connection method if it is on, then try again.',
     // ADR-0586 decision 4: refusals whose reason the daemon types, in the page's own words.
-    badServer: 'Enter a server address such as https://relay.example.com or http://192.168.0.10:3340, or leave it empty to use the public server.',
+    badServer: 'Enter a server address such as https://relay.example.com or http://192.168.0.10:3340.',
     badPort: 'Enter a port number from 1 to 65535.',
     badAddress: 'Enter an IP address and port, for example 203.0.113.5:47120.',
     nameTaken: 'Another PC in the list has this name.',

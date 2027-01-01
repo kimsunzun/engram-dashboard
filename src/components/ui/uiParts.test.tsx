@@ -234,6 +234,13 @@ describe('the least height of a settings row', () => {
   })
 
   // jsdom lays nothing out: what keeps the two on one line at every width.
+  it('a field takes the rest of its line, or the width it is given', () => {
+    const box = (width?: number) => render(<SettingsRow name="Name" field={{ ...field, width }} />).container.querySelector<HTMLElement>('.ui-settings-field-input')!
+    const [wide, short] = [box(), box(120)]
+    expect([value(wide, 'flex'), wide.style.flex]).toEqual(['1 1 200px', ''])
+    expect(short.style.flex).toBe('0 1 120px')
+  })
+
   it('in a row with a field the control stands on the first line of the name, which never wraps it under and is theirs alone', () => {
     const { container } = render(<SettingsRow name="Name" description="On other networks" error="Not set" control={<Switch checked aria-label="a" onChange={() => {}} />} field={field} />)
     const at = (selector: string) => container.querySelector(selector)!

@@ -14,7 +14,8 @@
 // ★Text from outside is data★: PC names, agent names, IDs, the daemon's lines and errors are React text nodes only (no HTML), each in a
 //   `<bdi>` so a right-to-left or control character cannot reorder the sentence around it.
 // ★Notices are kept as data and translated at render★ (ADR-0373) — a language switch re-words them.
-// ADR-0519: ★every peer command is called through [`peerCall`]★, which tags its rejection with the operation ([`PeerOp`]), for its log line.
+// ADR-0519: ★every peer command is called through [`peerCall`]★, which tags its rejection with the operation ([`PeerOp`]), for its log line — and, for a
+//   Remove and an Ignore, takes an entry that is not there any more for done ([`GONE_IS_DONE`]).
 // ADR-0607 decisions 4 · 6: ★this page words only what a person can do something about, or what did happen★ ([`reasonWords`], by the reason the daemon
 //   types — ADR-0586 decision 4), where it stands: a value at its field ([`refusedAt`], [`refusedValue`]), a switch held back in its row, the rest in the
 //   dialog. Every other refusal, and no answer, is one of the app's two sentences: in an open dialog its line, else the shared popup (`daemonWait.tsx`).
@@ -474,10 +475,25 @@ export function NotLinkingText({ state }: { state: PeerState }) {
   }
 }
 
-/** Calls one peer command as operation `op`: its rejection carries `tag` = `op` ([`tagged`]). */
+/**
+ * The operations that want an entry off its list: when the daemon finds none, that holds. Not `addCancel`, which takes back the one entry its dialog added,
+ * nor an answer or a change of an entry: those did not happen.
+ */
+// ADR-0607: no failure, so nothing is said
+const GONE_IS_DONE: ReadonlySet<PeerOp> = new Set<PeerOp>(['remove', 'phoneRemove', 'ignore', 'phoneIgnore'])
+
+/** Calls one peer command as operation `op`: its rejection carries `tag` = `op` ([`tagged`]). `undefined` = done without an answer ([`GONE_IS_DONE`]). */
 // ADR-0519
-export function peerCall<T>(op: PeerOp, call: () => T): Promise<Awaited<T>> {
-  return tagged(op, call)
+export async function peerCall<T>(op: PeerOp, call: () => T): Promise<Awaited<T> | undefined> {
+  try {
+    return await tagged(op, call)
+  } catch (e) {
+    if (!GONE_IS_DONE.has(op) || !(e instanceof BusCommandError) || e.code !== 'NOT_FOUND') throw e
+    console.info(`[${op}] not there any more:`, JSON.stringify(e.message))
+    // The list on the screen is older than this answer, and a command that is refused reads nothing again.
+    void usePeerStore.getState().read()
+    return undefined
+  }
 }
 
 /**

@@ -39,6 +39,7 @@ import '../../../commands/peerCommands' // side-effect: peers.* registration
 import { en } from '../../../i18n/en'
 import { registerPhoneLinkCommands } from '../../../commands/phoneLinkCommands'
 import { run } from '../../../commands/registry'
+import { BusCommandError } from '../../../api/agentClient'
 import { SHOW_AFTER_MS } from '../../../components/ui/daemonWait'
 import { MODAL_GUARD_MS } from '../../../components/ui/Modal'
 import { forgetNotices, raised } from '../../../components/ui/testing/notices'
@@ -537,6 +538,23 @@ describe('the other PCs of the PC', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(screen.queryByTestId('pc-more')).toBeNull()
     expect(document.activeElement).toBe(el('phone-pc-more'))
+  })
+
+  it('Remove… of one that the PC does not list any more ends as one that worked', async () => {
+    daemon.listed = state({ pcs: [pc('online')] })
+    await mount()
+    await act(async () => {})
+    await click(el('pc-more'))
+    await click(document.querySelector<HTMLElement>('[data-pc-menu-item="remove"]')!)
+    await advance(MODAL_GUARD_MS)
+    daemon.listed = state()
+    daemon.answers['peer.remove'] = () => {
+      throw new BusCommandError({ code: 'NOT_FOUND', message: 'nothing there' })
+    }
+    await click(el('pc-remove-confirm'))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(document.querySelector('[data-pc]')).toBeNull()
+    expect(raised()).toEqual([])
   })
 
   it('a list that could not be read says so, not "Loading…" for good; one read before says it may be old', async () => {

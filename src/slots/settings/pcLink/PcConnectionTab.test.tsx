@@ -178,6 +178,7 @@ const knockOf = (id: string) => document.querySelector(`[data-knock="${id}"]`) a
 const sent = (name: string) => client.peerCommand.mock.calls.filter(([n]) => n === name)
 const noAnswer = (name: string) => new CommandDeadlineError(name, 10_000)
 const notFound = () => new BusCommandError({ code: 'NOT_FOUND', message: 'nothing there' })
+const notSaved = () => new BusCommandError({ code: 'INTERNAL', message: 'not saved' })
 const badValue = (field: string) => new BusCommandError({ code: 'INVALID_ARGUMENT', message: `${field}: no`, args: { reason: 'bad_value', field } })
 /** The app's two sentences, in the popup or in a dialog. */
 const { commandFailed: FAILED, commandNoAnswer: NO_ANSWER } = en.ui
@@ -864,6 +865,21 @@ describe('the switch', () => {
     act(() => within(screen.getByTestId('phone-access-line')).getByRole('button', { name: t('pcLink.details') }).focus())
     expect(focusCalls(() => push(failed({ reason: 'port_in_use', port: 47120 })))).toEqual(WITHOUT_SCROLL)
     expect(document.activeElement).toBe(screen.getByTestId('phone-access'))
+  })
+
+  it('the page goes with the focus on Details: no error, and no scroll', async () => {
+    await mount(state({ endpoint: 'error', endpoint_error: HOSTILE }))
+    const details = within(screen.getByTestId('pc-switch-section')).getByRole('button', { name: t('pcLink.details') })
+    act(() => details.focus())
+    expect(document.activeElement).toBe(details)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect(focusCalls(() => cleanup())).toEqual(WITHOUT_SCROLL)
+      expect(error.mock.calls).toEqual([])
+    } finally {
+      error.mockRestore()
+    }
+    expect(document.activeElement).toBe(document.body)
   })
 
   it('a failure that ends takes no focus from elsewhere', async () => {
@@ -1863,7 +1879,7 @@ describe('waiting for the daemon — one lock group per control (settings-ui rul
 
   it.each([
     ['no answer', () => noAnswer('peer.ignore'), NO_ANSWER],
-    ['a PC that asks no more', notFound, FAILED],
+    ['a refusal', notSaved, FAILED],
   ])('[Ignore] with %s: the popup says it, its button is on again, and the section goes with the row', async (_name, error, words) => {
     const s = state({ knocks: [knock(PC_ID)] })
     await mount(s)
@@ -2442,6 +2458,44 @@ describe('the leave prompt over this panel', () => {
 
 })
 
+// ADR-0607: what the person asked for holds already.
+describe('an entry that another window or the daemon took off its list, on a page that still shows it', () => {
+  const PHONE = 'e'.repeat(64)
+  const phone = { id: PHONE, name: 'pixel', connected: false, last_connected_ms: null }
+  const removePhone = async () => {
+    await click(screen.getByTestId('phone-more'))
+    await click(document.querySelector<HTMLElement>('[data-phone-menu-item="remove"]')!)
+    await advance(MODAL_GUARD_MS)
+    await click(screen.getByTestId('phone-remove-confirm'))
+  }
+  const removePc = async () => {
+    await rowAction('remove')
+    await advance(MODAL_GUARD_MS)
+    await click(screen.getByTestId('pc-remove-confirm'))
+  }
+  it.each<[string, string, PeerState, string, () => Promise<void>]>([
+    ['Remove of a PC', 'peer.remove', state({ pcs: [pc('online')] }), '[data-pc]', removePc],
+    ['Remove of a phone', 'phone.remove', state({ phones: [phone] }), '[data-phone]', removePhone],
+    ['Ignore of a PC', 'peer.ignore', state({ knocks: [knock(PC_ID)] }), '[data-knock]', () => click(screen.getByTestId('pc-knock-ignore'))],
+    ['Ignore of a phone', 'phone.ignore', state({ knocks: [knock(PHONE, { kind: 'phone' })] }), '[data-knock]', () => click(screen.getByTestId('phone-knock-ignore'))],
+  ])('%s ends as one that worked: no popup, no line, no question left, and the row goes', async (_name, command, shown, row, press) => {
+    await mount(shown)
+    client.peerCommand.mockImplementation(async (name: string) => {
+      if (name === command) throw notFound()
+      return name === 'peer.list' ? state() : {}
+    })
+    expect(document.querySelectorAll(row)).toHaveLength(1)
+    await press()
+    expect(sent(command)).toHaveLength(1)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    // No push comes: the list is read again.
+    await advance(HOLD_MS)
+    expect(document.querySelectorAll(row)).toHaveLength(0)
+    expect(raised()).toEqual([])
+    expect([...screen.queryAllByRole('status'), ...screen.queryAllByRole('alert')]).toEqual([])
+  })
+})
+
 describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", () => {
   const rowOf = (id: string) => document.querySelector(`[data-pc="${id}"]`) as HTMLElement
   /** The row's ⋮, which the focus comes back to. */
@@ -2534,7 +2588,10 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
     expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 
-  it('no answer after a push took the row: the confirm keeps its [Remove], and a refusal then closes it, said in the popup', async () => {
+  it.each([
+    ['a refusal then closes it, said in the popup', notSaved, [FAILED]],
+    ['pressed again it closes without a word once the daemon does not list the PC either', notFound, []],
+  ])('no answer after a push took the row: the confirm keeps its [Remove], and %s', async (_name, error, said) => {
     const s = state({ pcs: [pc('online')] })
     await mount(s)
     let reply = holdCommand(s, 'peer.remove')
@@ -2546,10 +2603,10 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
     reply = holdCommand(state(), 'peer.remove')
     await click(confirmButton())
     expect(sent('peer.remove')).toHaveLength(2)
-    await reply({ error: notFound() })
+    await reply({ error: error() })
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(line()).toBe('')
-    expect(raised()).toEqual([FAILED])
+    expect(raised()).toEqual(said)
   })
 
   it('a push dropping the PC takes away a confirm that has sent nothing in that same commit — nothing is sent, and it does not come back when the ID is listed again', async () => {
@@ -2801,14 +2858,17 @@ describe("a PC's Remove — the row's Remove… and its confirm (ADR-0518 d2)", 
     warn.mockRestore()
   })
 
-  it('a refused Remove settles in the scope as failed', async () => {
+  it.each([
+    ['refused', 'failed', notSaved],
+    ['of a PC that is not listed any more', 'ok', notFound],
+  ])('a Remove %s settles in the scope as %s', async (_name, outcome, error) => {
     const s = state({ pcs: [pc('online')] })
     await mount(s)
     const reply = holdCommand(s, 'peer.remove')
     await removeFromRow()
     const open = registrationOf('s1')!.inFlight()
-    await reply({ error: notFound() })
-    await expect(open[0]).resolves.toBe('failed')
+    await reply({ error: error() })
+    await expect(open[0]).resolves.toBe(outcome)
   })
 
   it('a press on the backdrop does nothing — the confirm stays with the focus on Cancel, nothing is sent (settings-ui rule 12)', async () => {

@@ -596,14 +596,15 @@ describe('refusals in the page\'s own words (ADR-0586 decision 4)', () => {
   const bad = (field: string) => refuses('INVALID_ARGUMENT', { reason: 'bad_value', field })
 
   it.each([
-    ['pc-relay-value', 'relay', 'ftp://x', en.pcLink.badServer],
-    ['pc-lookup-value', 'address_lookup', 'ftp://x', en.pcLink.badServer],
-    ['pc-port-value', 'port', '99999', en.pcLink.badPort],
-  ])('%s: what the value has to be stands under it, its help line above, and no popup; the text and the width stay', async (testId, field, text, words) => {
+    // '' = no width of its own: it takes the rest of its line (`uiParts.test.tsx`).
+    ['pc-relay-value', 'relay', 'ftp://x', en.pcLink.badServer, ''],
+    ['pc-lookup-value', 'address_lookup', 'ftp://x', en.pcLink.badServer, ''],
+    ['pc-port-value', 'port', '99999', en.pcLink.badPort, '0 1 120px'],
+  ])('%s: what the value has to be stands under it, its help line above, and no popup; the text and the width stay', async (testId, field, text, words, flex) => {
     daemon.answers['peer.setNetwork'] = bad(field)
     await mount(page())
     const width = () => screen.getByTestId(testId).closest<HTMLElement>('.ui-settings-field-input')!.style.flex
-    const before = width()
+    expect(width()).toBe(flex)
     type(screen.getByTestId(testId), text)
     fireEvent.blur(screen.getByTestId(testId))
     await act(async () => {})
@@ -612,7 +613,7 @@ describe('refusals in the page\'s own words (ADR-0586 decision 4)', () => {
     const input = screen.getByTestId(testId)
     expect(alert.textContent).toBe(words)
     expect(raised()).toEqual([])
-    expect([value(testId), input.getAttribute('aria-invalid'), width()]).toEqual([text, 'true', before])
+    expect([value(testId), input.getAttribute('aria-invalid'), width()]).toEqual([text, 'true', flex])
     expect(input.getAttribute('aria-describedby')!.split(' ')).toEqual([help.id, alert.id])
     expect([help, alert].map(el => (input.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING ? 'above' : 'under'))).toEqual(['above', 'under'])
     type(input, '')

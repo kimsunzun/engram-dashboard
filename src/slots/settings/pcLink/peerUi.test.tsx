@@ -291,7 +291,7 @@ describe('what a refusal says', () => {
   it.each<[string, { code?: string; args?: Record<string, unknown>; tag?: PeerOp }]>([
     ['no code, as without a connection', {}],
     ['a failure of the daemon', { code: 'INTERNAL', tag: 'remove' }],
-    ['an entry that is not there', { code: 'NOT_FOUND', tag: 'remove' }],
+    ['an entry that is not there', { code: 'NOT_FOUND', tag: 'rename' }],
     ['a value refused without a reason', { code: 'INVALID_ARGUMENT', tag: 'methods' }],
     ['the link is down', { code: 'CONFLICT', args: { reason: 'link_down' }, tag: 'redial' }],
     ['the link is busy', { code: 'CONFLICT', args: { reason: 'link_busy' }, tag: 'redial' }],
@@ -348,6 +348,23 @@ describe('peerCall (ADR-0519)', () => {
     expect(caught).toBe(refused)
     expect(caught).toBeInstanceOf(BusCommandError)
     expect(caught).toMatchObject({ code: 'NOT_FOUND', message: 'NOT_FOUND: gone', args: { reason: 'applied_failed' }, tag: 'answer' })
+  })
+
+  const gone = () => new BusCommandError({ code: 'NOT_FOUND', message: 'nothing there' })
+
+  // ADR-0607: what the person asked for holds.
+  it.each<PeerOp>(['remove', 'phoneRemove', 'ignore', 'phoneIgnore'])('%s of what is not there any more is done; any other refusal of it is one', async op => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    await expect(peerCall(op, () => Promise.reject(gone()))).resolves.toBeUndefined()
+    expect(info).toHaveBeenCalledWith(`[${op}] not there any more:`, JSON.stringify('NOT_FOUND: nothing there'))
+    info.mockRestore()
+    const refused = new BusCommandError({ code: 'CONFLICT', message: 'no' })
+    await expect(peerCall(op, () => Promise.reject(refused))).rejects.toBe(refused)
+  })
+
+  it.each<PeerOp>(['addCancel', 'redial', 'rename', 'setAddress', 'setAddressAfterRename', 'answer', 'phoneRename'])('%s that finds nothing did not happen', async op => {
+    const refused = gone()
+    await expect(peerCall(op, () => Promise.reject(refused))).rejects.toBe(refused)
   })
 
   it('a call that throws at once is tagged the same way', async () => {
