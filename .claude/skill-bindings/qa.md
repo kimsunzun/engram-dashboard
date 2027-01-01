@@ -34,7 +34,7 @@ Main finds the row for each changed file. If several rows match, use the bigger 
 - Scope definitions:
   - **Changed part** = the tests of what the change added or edited (ADR-0605): the edited test files, and the tests of each edited file's own module. The coder runs them before hand-over by split run. qa takes that result over (qa flow §0) and runs them only when it does not hold. What the change breaks elsewhere shows in the full CI run.
     - Frontend: `npx vitest run <test files or folders>` · `npx tsc --noEmit`.
-    - Rust: the crate's line of "Per-module commands" narrowed by a name — `--lib <module path>` · `--test <target> <name>` · `--bins <name>` (cli · tray-launch) — keeping what that line has after `--`. Shell package: `--test <target> <name>`, never `--lib` (ADR-0174).
+    - Rust: the crate's line of "Per-module commands" narrowed to the module path, not to single test names — `--lib <module path>` · `--test <target>` for an edited test file · `--bins` (cli · tray-launch) — keeping what that line has after `--`. Shell package: `--test <target> <module path>`, never `--lib` (ADR-0174).
     - `node scripts/affected-tests.mjs` prints a wider set (whole crates and their dependents). It is for a wider local run the user asks for, not for this flow.
   - **Full CI run** = the seven jobs of `ci.yml` with the verdict job `full suite`, started by hand (`node scripts/integrate.mjs start` — `docs/workflow/branch-commit.md` "Integration"). It tests the pushed commit, not the working tree. Start it together with the task's last qa (a master merge needs its pass), or when the user asks. If CI cannot be used, qa-verify "The CI jobs run locally" finds the same failures, but a local run never authorizes a master merge — ask the user.
 - Local order = changed part (only when qa has to run it) → (if broken) triage the broken tests → local lanes → (if a lane breaks) triage that failure → mutation check → GUI measurement. Do not run local stages in parallel with each other.
@@ -133,7 +133,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Co
 
 ### claude · codex lanes (costly — tokens · usage limits)
 
-- A lane turns on under either of two conditions: ① a changed file matches that lane's paths ② the installed CLI version differs from that lane's last PASS version in the record file (no record = differs).
+- A lane turns on under either of two conditions: ① a changed file matches that lane's paths (a file with comment-only changes does not count) ② the installed CLI version differs from that lane's last PASS version in the record file (no record = differs).
 - Version = `claude --version` · `codex --version` (uses no tokens).
 - Record file = `$LOCALAPPDATA/engram-qa/lanes.tsv` (per PC · outside the repository). A line = `<lane>` · `<CLI version>` · `<SHA>` tab-separated. `<SHA>` = the base HEAD that run measured — if the working tree had uncommitted changes, append ` +uncommitted` after it. If a lane is PASS, overwrite that lane's line with the one-liner below; if FAIL, leave it as is. Git Bash `grep` does not read `\t` as a tab — do not delete with `grep`:
   ```bash

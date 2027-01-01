@@ -903,7 +903,8 @@ struct MessagesRequest {
     id: Option<String>,
 }
 
-/// Empty body allowed: `pending` (the no-argument query) has no field. A missing or unparsable body folds into a no-argument query — a query has no side effects so leniency is safe, and a 400 would keep the CLI from telling "no argument" from "request broken" (send is the opposite: required fields and side effects → 400).
+/// `pending` is the query without `id`: an empty object, or a request without a `Content-Type` header (its body is not read — harmless, a query has no side effects).
+/// With that header the body must be JSON of this shape, or the extractor refuses the request (non-2xx) before this handler runs.
 async fn control_messages_handler(
     axum::extract::State(state): axum::extract::State<ControlSendState>,
     identity: Option<axum::Extension<BoundIdentity>>,
@@ -934,7 +935,7 @@ struct ControlAgentState {
     commands: Arc<CommandTableSlot>,
 }
 
-/// Always 200 + JSON body (success and bounce alike) — the same contract as `/control/messages`, so the CLI's query decider applies as is.
+/// Always 200 + JSON body (success and bounce alike) — the same contract as `/control/messages`.
 ///
 /// The identity is the typed caller of the table ("me" does not appear in control verbs; it makes the call an agent's — ADR-0394), and its existence is required — a call without a token must not reach here (defensive 401).
 /// Blocking boundary: `handle_agent` is blocking (resume polling ~3 s + profile disk save); calling it from an async handler would tie up a tokio worker and block other requests on that thread (same reason send moved the child stdin write to the blocking pool).

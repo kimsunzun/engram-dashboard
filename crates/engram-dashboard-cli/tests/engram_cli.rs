@@ -287,10 +287,36 @@ fn engram_mail_pending_posts_to_the_messages_route_and_exits_zero() {
     assert_eq!(v["me"], "alice");
 }
 
+/// Both queries share one route and only the `id` in the request body tells them apart, so the other verb's answer is a wrong answer
+///   too. Measured in the real exe because which shape a verb is held to is decided in `run_legacy`.
+#[test]
+fn engram_mail_query_answers_in_a_wrong_shape_exit_two_not_zero() {
+    const MESSAGE: &str = r#"{"id":"m-1","from":"a","awaiting_reply":false,"may_be_truncated":false,"rows":[{"to":"b","status":"delivered","age_secs":1,"updated_secs_ago":1}]}"#;
+    const OPEN_ITEMS: &str = r#"{"me":"alice","open":[]}"#;
+    let status: &[&str] = &["mail", "status", "m-1"];
+    let pending: &[&str] = &["mail", "pending"];
+    for (args, body, want) in [
+        (status, "{}", 2),
+        (status, OPEN_ITEMS, 2),
+        (status, MESSAGE, 0),
+        (pending, "{}", 2),
+        (pending, MESSAGE, 2),
+        (pending, OPEN_ITEMS, 0),
+    ] {
+        let (host, port, stub) = spawn_capturing_stub(ok_response(body));
+        let url = format!("http://{host}:{port}");
+        let (stdout, code) = run_cli(&url, args, None);
+        let _ = stub.join().expect("stub join");
+        assert_eq!(code, want, "{args:?} answered {body}");
+        assert_eq!(stdout.trim(), body, "the body is printed as is ({args:?})");
+    }
+}
+
 #[test]
 fn engram_mail_query_verbs_hit_their_routes_and_group_is_gone() {
-    let response =
-        ok_response(r#"{"id":"m-7f3k9q2d","from":"a","awaiting_reply":false,"rows":[]}"#);
+    let response = ok_response(
+        r#"{"id":"m-7f3k9q2d","from":"a","awaiting_reply":false,"may_be_truncated":false,"rows":[{"to":"b","status":"delivered","age_secs":1,"updated_secs_ago":1}]}"#,
+    );
     let (host, port, stub) = spawn_capturing_stub(response);
     let url = format!("http://{host}:{port}");
     let (_stdout, code) = run_cli(&url, &["mail", "status", "m-7f3k9q2d"], None);
@@ -514,8 +540,8 @@ fn engram_agent_spawn_prints_launch_blocks_and_notices_as_received() {
     }
 }
 
-/// ★A 2xx without evidence of the change is not success★: with the mail query decider even `{}` was exit 0 and the caller believed
-///   something was created. Pins at the process level that it is a report target (2), not a retry target (1).
+/// ★A 2xx without evidence of the change is not success★: read as success, the caller believes something was created. Pins at the
+///   process level that it is a report target (2), not a retry target (1).
 #[test]
 fn engram_agent_hollow_success_bodies_exit_two_not_zero() {
     for (args, body) in [
