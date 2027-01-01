@@ -646,3 +646,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0605](0605-the-coder-runs-only-the-tests-of-what-it-changed-ci-runs-all.md) | The coder runs only the tests of what it changed, CI runs all of them before a master merge, and qa repeats neither | Accepted |
 | [0606](0606-a-settings-row-has-a-least-height-and-grows-with-its-text-no.md) | A settings row has a least height and grows with its text; no room is kept for a longer one | Accepted |
 | [0607](0607-a-daemon-that-is-not-reached-greys-nothing-and-a-failed.md) | A daemon that is not reached greys nothing, and a failed action says one of two sentences in one shared popup | Accepted |
+| [0608](0608-every-time-on-the-screen-is-worded-by-one-shared-function.md) | Every time on the screen is worded by one shared function, after the types of Chrome's TimeFormat | Accepted |
