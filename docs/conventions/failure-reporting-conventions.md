@@ -8,7 +8,7 @@ How a failure is surfaced, decided by who initiated the action. Out of scope (st
 
 | # | Who initiated | Where the failure shows |
 |---|---|---|
-| a | A person who acted and is waiting (tray click, menu item, button, launching the app) | At that spot; in a row of the agent tree a mark stands there and the reason is in the row's tooltip, for a finger the reason as text (`ui-rules.md` R50). No UI exists → a native OS box. UI exists → a band (`NoticeOverlay`) in the window in use. |
+| a | A person who acted and is waiting (tray click, menu item, button, launching the app) | At that spot; in a row of the agent tree a mark stands there and the reason is in the row's tooltip, for a finger the reason as text (`ui-rules.md` R50). No UI exists → a native OS box. UI exists → by what it is (`ui-rules.md` R61): a passing failure of a command in the shared popup at the bottom right, a state that lasts in a band (`NoticeOverlay`), a wrong value at its field. |
 | b | An LLM or bus caller (`__engramCmd`, daemon bus, `engram` CLI) | An error reply to that caller + a log line. Never a box; never steals focus. |
 | c | Nobody waits — background or unattended (boot, sign-in autostart, reconnects) | A log line + a lasting signal (tray icon state, band) + the reason shown when the person next opens the UI. No box. |
 | d | Any | A modal or box only when the state never recovers without the user acting. Necessary, not sufficient: when a window exists, such a state still goes on the band, with its action button there (ADR-0342, ADR-0345). |

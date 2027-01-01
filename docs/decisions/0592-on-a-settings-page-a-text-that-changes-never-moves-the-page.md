@@ -1,7 +1,7 @@
 # ADR-0592: A text that changes by itself never moves the page it is on, an entry that comes or goes may
 
-- Status: Accepted (2026-12-30, basis: user 2026-12-30 on the S100 result page 「내가 얘기한건 텍스트가 길어지면 그냥 밑으로 내려야지 레이아웃을 왜 변경하냐고」, 「뭔가 항목이 추가되면 스크롤이 변경되는건 맞지. 텍스트가 한줄에서 두줄됐는데 스크롤이 바뀌는건 이상하잖아」; for the whole app 「그거 기준으로 앱 전체 적용하면 될듯. 구글 룰 잘 따르면 될것같아. 모르는거 있으면 물어보고.」)
-- Related: Amends ADR-0586 (decision 9 on entries that come and go, and the dialog of those that ask in its rationale and consequences) · `docs/conventions/ui-rules.md` R31, R56, R57 · `docs/research/still-pages-and-active-pane-2026-12-30.md` 1 · web.dev, Optimize CLS (https://web.dev/articles/optimize-cls, last updated 2025-02-07, opened 2026-12-31)
+- Status: Accepted (2026-12-30, basis: user 2026-12-30 on the S100 result page 「내가 얘기한건 텍스트가 길어지면 그냥 밑으로 내려야지 레이아웃을 왜 변경하냐고」, 「뭔가 항목이 추가되면 스크롤이 변경되는건 맞지. 텍스트가 한줄에서 두줄됐는데 스크롤이 바뀌는건 이상하잖아」; for the whole app 「그거 기준으로 앱 전체 적용하면 될듯. 구글 룰 잘 따르면 될것같아. 모르는거 있으면 물어보고.」) · partly replaced by ADR-0606 (decisions 1, 3 and 5 on texts that change by themselves)
+- Related: Amends ADR-0586 (decision 9 on entries that come and go, and the dialog of those that ask in its rationale and consequences) · `docs/conventions/ui-rules.md` R31, R56, R57 · `docs/research/still-pages-and-active-pane-2026-12-30.md` 1 · web.dev, Optimize CLS (https://web.dev/articles/optimize-cls, last updated 2025-02-07, opened 2026-12-31) · Amended by ADR-0606 (decisions 1, 3 and 5 on texts that change by themselves)
 
 ## Context
 The user reported that the PC connection page grew and shrank when another PC connected or dropped, because a line of text came and went. Claude read the rule 「애초에 두줄이든 한줄이든 스크롤이 늘어나면 안되잖아」 as covering every change that comes by itself, and put the PCs and phones that ask behind one row with a dialog and the PCs nearby into a box of fixed height. The user meant texts only.

@@ -1,7 +1,7 @@
 # ADR-0573: The PC connection page says how to connect, each field with a label and a help line; Korean leaves out 이 PC
 
-- Status: Accepted (2026-12-29, basis: user decisions 2026-12-29 on a drawing of the whole page and a table of its texts; the English lines are Claude's, after named apps)
-- Related: Amends ADR-0548 (decision 6 what the master switch's description says) · ADR-0549 (the approval question) · ADR-0509 (Korean particles) · ADR-0372 (English source, Korean translation) · `docs/process/S92-stop-asks/ui-feedback-2026-12-29.md` (items 2 - 9) · `docs/process/S92-stop-asks/pc-connection-wording.html` · `docs/conventions/ui-rules.md` R34, R47, R48 · `docs/conventions/ui-conventions.md` C55, C56
+- Status: Accepted (2026-12-29, basis: user decisions 2026-12-29 on a drawing of the whole page and a table of its texts; the English lines are Claude's, after named apps) · partly replaced by ADR-0606 (the help line under a field)
+- Related: Amends ADR-0548 (decision 6 what the master switch's description says) · ADR-0549 (the approval question) · ADR-0509 (Korean particles) · ADR-0372 (English source, Korean translation) · `docs/process/S92-stop-asks/ui-feedback-2026-12-29.md` (items 2 - 9) · `docs/process/S92-stop-asks/pc-connection-wording.html` · `docs/conventions/ui-rules.md` R34, R47, R48 · `docs/conventions/ui-conventions.md` C55, C56 · Amended by ADR-0606 (the help line under a field)
 
 ## Context
 The user read the PC connection page and could not tell what to type where. The server address fields had no name, "the router must open the port" did not say what to do, and the master switch read as if it worked on the local network only (「저렇게 써놓으면 로컬 네트워크 전용 온오프로 보일것같은데?」). The Korean "이 PC" read as translated word for word (「이 피씨는 뭔가 미국 직번역 느낌인데?」).
