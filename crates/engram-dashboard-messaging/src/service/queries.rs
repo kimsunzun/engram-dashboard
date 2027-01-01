@@ -281,7 +281,8 @@ fn secs_since(then: Instant, now: Instant) -> u64 {
     now.saturating_duration_since(then).as_secs()
 }
 
-/// Ledger state → wire vocabulary (spec §5). Must be **the same vocabulary** as the send response `results[].status`, so the sending LLM reads both by one rule.
+/// Ledger state → wire vocabulary (spec §5) — wider than the send response's `results[].status`; the spec §6 table maps the two.
+/// The CLI refuses a word it does not know (exit 2): change `MESSAGE_ROW_STATUSES` in `engram.rs` together.
 fn status_label(s: DeliveryStatus) -> &'static str {
     match s {
         DeliveryStatus::Pending => "pending",
@@ -338,6 +339,7 @@ pub enum Direction {
 
 impl Direction {
     /// The wire token (stable contract — the receiving LLM branches on it).
+    /// The CLI refuses a word it does not know (exit 2): change `OPEN_ITEM_DIRECTIONS` in `engram.rs` together.
     pub fn as_str(self) -> &'static str {
         match self {
             Direction::OutboundPending => "outbound_pending",

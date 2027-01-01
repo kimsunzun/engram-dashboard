@@ -481,7 +481,9 @@ impl ControlQueryResult {
 
 /// `messages { id? }` common handler (D · spec §6) — read-only: it only queries the ledger.
 ///
-/// Response shape (contract, the same on both entrances):
+/// Response shape (contract, the same on both entrances). The CLI checks the slots that are always there and the `status`·`direction` words
+/// (`message_state_ok`·`open_items_ok` in `engram.rs`): a slot changed here, or a word changed in the messaging crate (`status_label`·`Direction::as_str`),
+/// without that check ends the CLI with exit 2 on a normal answer.
 ///
 /// `id` given = that message's delivery ledger. A multi-recipient or `@all` send is one row per recipient (1 msg_id : N delivery records):
 /// ```json
