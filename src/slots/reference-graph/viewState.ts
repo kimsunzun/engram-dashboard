@@ -23,7 +23,7 @@ export interface ViewState {
   /** Kinds toggled off in the toolbar — drawn dimmed, not hidden. */
   dimmedKinds: ReadonlySet<ToggleKind>
   showUnused: boolean
-  /** The whole graph was fitted to the view and the user has not panned or zoomed since — an update that lays the graph out again fits again. */
+  /** The whole graph was fitted to the view and the user has not panned or zoomed since — an update with other nodes or edges fits again. */
   fitted: boolean
   /**
    * The viewport when the search began, taken only once a graph was laid out; clearing the search goes back to it. It follows its nodes
