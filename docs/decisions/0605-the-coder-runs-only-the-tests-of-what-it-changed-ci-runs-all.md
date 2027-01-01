@@ -11,7 +11,7 @@ One task ran the same tests up to three times: the coder ran the whole changed c
 2. **The reviewer only reads.** [User]
 3. **The qa agent does not run those tests again.** It takes the coder's commands and output over and runs them only when that result does not hold (no run, or the files' content hashes differ). Its own work is the app, the tests CI cannot run ("Local lanes"), the mutation check and the result page. [User; the exceptions are Claude's]
 4. **The full CI run stays once before every master merge.** It starts together with the task's last qa, so main commits and pushes before that qa. [User: before every merge; starting it with qa is Claude's]
-5. **Main does not wait for the CI run.** It goes on with the next ordered work, in another worktree while qa is using this one, and comes back to fix, or to merge once both the run and the task's qa have passed. Nothing that CI looks at is pushed to that branch while the run is going, because a push cancels it. [User; the conditions are Claude's]
+5. **Main does not wait for the CI run.** It goes on with the next ordered work, in another worktree while qa is using this one, and comes back to fix, or to merge once the run has passed and the task's qa is closed (`/engram-implement` flow §4). Nothing that CI looks at is pushed to that branch while the run is going, because a push cancels it. [User; the conditions are Claude's]
 
 ## Rejected alternatives
 - **The coder runs the whole changed crates once** — everything outside its own change is covered by the full CI run on the same branch anyway. Grounds: user decision.

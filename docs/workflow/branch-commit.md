@@ -35,7 +35,7 @@ An ordinary push runs only the gates and the frontend checks. The full suite run
      i=0; while node scripts/integrate.mjs status <run id>; rc=$?; [ $rc -eq 2 ] && [ $i -lt 60 ]; do i=$((i+1)); sleep 30; done; echo "rc=$rc"
      ```
    - Meanwhile go on with the next ordered work on another branch — in another worktree while qa is using this one. On this branch push nothing that CI looks at: it cancels the run, and `merge` refuses files changed after the tested commit.
-   - **Merge when the run has passed and the task's qa has passed** — the script checks only the run. `merge` touches no working tree, so call it from wherever you are.
+   - **Merge when the run has passed and the task's qa is closed (`/engram-implement` flow §4)** — the script checks only the run. `merge` touches no working tree, so call it from wherever you are.
 3. `node scripts/integrate.mjs status <run id>` — exit 0 = passed · 1 = failed · 2 = still running, or it cannot tell (an API error is never a verdict).
 4. `node scripts/integrate.mjs merge <branch> --run <run id> --message <file>` — merges and pushes master. With `--dry-run` it stops before master moves. If it was interrupted or cannot tell, run the same command again.
 
