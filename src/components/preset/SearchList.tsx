@@ -17,6 +17,7 @@ import { t } from '../../i18n'
 import { reasonCode } from '../../lib/refusalCode'
 import { kindIcon } from '../../slots/library/kindIcon'
 import { useLibraryList } from '../../slots/library/libraryQueries'
+import type { Trigger } from '../../slots/libraryTriggers'
 import { DIMMED } from '../ui/dimmed'
 import { SearchField } from '../ui/Field'
 import { failureText } from './presetWords'
@@ -43,10 +44,12 @@ export interface SearchListProps {
   hide?: (row: SearchRow) => boolean
   /** At most this many result rows are drawn. */
   cap?: number
+  /** Searches the term again; absent = the screen around it does (`useLibraryTriggers`). One that stays the same between renders. */
+  rereadOn?: Trigger
   onPick: (row: SearchRow) => void
 }
 
-export default function SearchList({ kinds, label, initialQuery = '', blockedBy, checked, hide, cap, onPick }: SearchListProps) {
+export default function SearchList({ kinds, label, initialQuery = '', blockedBy, checked, hide, cap, rereadOn, onPick }: SearchListProps) {
   const [text, setText] = useState(initialQuery)
   const [term, setTerm] = useState(initialQuery.trim())
   useEffect(() => {
@@ -55,6 +58,9 @@ export default function SearchList({ kinds, label, initialQuery = '', blockedBy,
   }, [text])
   // The daemon refuses a blank term: no read until there is one.
   const list = useLibraryList(null, term === '' ? null : term, kinds, term !== '')
+  const reread = useRef(list.reread)
+  reread.current = list.reread
+  useEffect(() => rereadOn?.(() => reread.current()), [rereadOn])
   const pending = text.trim() !== term
   const searched = term !== '' && list.data !== undefined && !list.isPlaceholderData
   let rows: SearchRow[] = searched ? list.data!.rows.filter(row => !hide?.(row)) : []

@@ -2,12 +2,14 @@
 
 import type { ReactNode } from 'react'
 
+import { BOTTOM_RIGHT_COLUMN_ATTR } from '../../../components/ui/BottomRightColumn'
 import { TextField } from '../../../components/ui/Field'
-import { hasContent } from '../../../components/ui/hasContent'
+import { isUnderModal } from '../../../components/ui/modalStack'
 import type { SettingsRowField } from '../../../components/ui/SettingsParts'
 import { Spinner } from '../../../components/ui/Spinner'
 import { Switch } from '../../../components/ui/Switch'
 import { t } from '../../../i18n'
+import { POPUP_SELECTOR } from '../../../keymap/areas'
 import type { SettingFields } from '../settingSender'
 import type { SettingSend } from '../useSettingSend'
 import { problemWords, refusedValue } from './peerUi'
@@ -52,10 +54,19 @@ export function valueProblem<F extends SettingFields>(control: SettingSend<F>, f
   return refusedValue(problem, field) ?? problemWords(problem)
 }
 
+/** What a field's blur goes to that gives the focus back: the window's popups, a menu over the field. */
+const BESIDE_THE_FIELD = `[${BOTTOM_RIGHT_COLUMN_ATTR}], ${POPUP_SELECTOR}`
+
+/** Whether the blur of `field` towards `to` is the person leaving it: not when its window lost the focus, nor for a dialog, a popup or a menu. */
+function isLeft(field: Element, to: EventTarget | null): boolean {
+  if (document.activeElement === field || isUnderModal(field)) return false
+  return !(to instanceof Element && to.closest(BESIDE_THE_FIELD) !== null)
+}
+
 /**
- * A typed setting: Enter or leaving it sends what it shows, as long as the daemon does not have it (ADR-0548) — also a value that a send before lost.
- * ★A value whose fault is said under the field goes again by Enter only★: leaving it there would be refused the same way. What is wrong with it is said by its
- * caller ([`valueProblem`]).
+ * A typed setting: Enter or leaving it sends what it shows, as long as the daemon does not have it (ADR-0548) — also a value that a send before lost, which
+ * goes again only when the field was really left ([`isLeft`]). ★A value refused for what it is goes again by Enter only★: leaving it there would be refused
+ * the same way. What is wrong with it is said by its caller ([`valueProblem`]).
  */
 export function SentField<F extends SettingFields>({
   control,
@@ -75,17 +86,17 @@ export function SentField<F extends SettingFields>({
   'aria-labelledby'?: string
   'aria-describedby'?: string
 }) {
-  const faulty = rest.invalid === true || hasContent(rest.error)
   return (
     <TextField
       {...rest}
       spellCheck={false}
       value={String(control.shown(field) ?? '')}
       onChange={e => control.type(field, e.target.value)}
-      onBlur={() => control.commit(!faulty)}
+      // A value the page itself refuses (`Host.refuses`) is never sent.
+      onBlur={e => control.commit(refusedValue(control.problem, field) === null && isLeft(e.currentTarget, e.relatedTarget))}
       onKeyDown={e => {
-        // An Enter that confirms IME composition (isComposing, keyCode 229 in WebView2) is not a commit — as `RichSlot`'s input.
-        if (e.key === 'Enter' && !(e.nativeEvent.isComposing || e.keyCode === 229)) control.commit(true)
+        // An Enter that confirms IME composition (isComposing, keyCode 229 in WebView2) is not a commit — as `RichSlot`'s input. Nor is a held one again.
+        if (e.key === 'Enter' && !e.repeat && !(e.nativeEvent.isComposing || e.keyCode === 229)) control.commit(true)
       }}
     />
   )

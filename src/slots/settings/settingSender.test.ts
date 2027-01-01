@@ -171,7 +171,7 @@ describe('what it shows', () => {
 })
 
 describe('a send that does not land', () => {
-  it('refused: a typed value stays with the problem until it is typed in again; a switch goes back', async () => {
+  it('refused: a typed value stays with the problem until it is typed in again; a switch goes back, and its problem stays', async () => {
     const { sender, answers } = control()
     sender.set({ on: true, url: 'nope' })
     await answers[0].fail(refused())
@@ -180,7 +180,7 @@ describe('a send that does not land', () => {
     expect(sender.problem).toMatchObject({ fields: ['on', 'url'], refusal: { code: 'INVALID_ARGUMENT', detail: 'not a URL' } })
     expect(sender.pending()).toBe(true)
     sender.type('url', 'nope2')
-    expect(sender.problem).toBeNull()
+    expect(sender.problem).toEqual({ fields: ['on'] })
   })
 
   it('no answer: the state is read again first — found there it has landed, no problem', async () => {
@@ -272,6 +272,37 @@ describe('a send that does not land', () => {
     expect([sender.shown('on'), sender.pending()]).toEqual([false, false])
     push({ on: true, url: '' })
     expect(sender.problem).toBeNull()
+  })
+
+  // ADR-0548 decision 3
+  it('the value sent again alone leaves the problem of the on that did not land, whatever becomes of the value', async () => {
+    const { sender, sends, answers, push } = control()
+    sender.set({ on: true, url: 'https://a' })
+    await answers[0].fail(refused())
+    const { problem } = sender
+    sender.commit(true)
+    expect(sends[1]).toEqual({ url: 'https://a' })
+    // The same one, for who has taken it as read; why is open again.
+    expect(sender.problem).toBe(problem)
+    expect(sender.problem).toEqual({ fields: ['on'] })
+    await answers[1].fail(refused())
+    expect(sender.problem).toMatchObject({ fields: ['on', 'url'], refusal: { code: 'INVALID_ARGUMENT' } })
+    sender.commit(true)
+    await answers[2].ok()
+    expect(sender.problem).toEqual({ fields: ['on'] })
+    push({ on: true, url: 'https://a' })
+    expect(sender.problem).toBeNull()
+  })
+
+  it('a switch sent alone leaves the problem of its refused value, with what is wrong with it', async () => {
+    const { sender, answers, push } = control()
+    sender.set({ on: true, url: 'nope' })
+    await answers[0].fail(refused())
+    push({ on: true, url: '' })
+    sender.set({ on: false })
+    expect(sender.problem).toMatchObject({ fields: ['url'], refusal: { code: 'INVALID_ARGUMENT' } })
+    await answers[1].ok()
+    expect([sender.problem?.fields, sender.shown('url')]).toEqual([['url'], 'nope'])
   })
 
   it('no answer to a value alone: ends once the state holds it, not before', async () => {

@@ -586,6 +586,28 @@ describe('the switch', () => {
       expect(enabling()).toEqual([['peer.setNetwork', ONLY_THE_SWITCH]])
     })
 
+    it.each([
+      ['sent again alone, lands', 'https://b.relay', { ok: true as const }],
+      ['sent again alone, fails too', 'https://b.relay', { error: notSaved() }],
+      ['typed anew, lands', 'https://c.relay', { ok: true as const }],
+    ])('the address of a method whose turning on failed, %s: the method still holds the switch, until the press after the line', async (_name, text, outcome) => {
+      await mount(fresh())
+      const answer = holdEach(fresh())
+      type('pc-relay-value', 'https://b.relay')
+      await click(method('relay'))
+      await answer(0, { error: notSaved() })
+      type('pc-relay-value', text)
+      enterIn('pc-relay-value')
+      expect(sent('peer.setNetwork')[1][1]).toEqual({ relay: text })
+      await answer(1, outcome)
+      await press()
+      expect(enabling()).toEqual([])
+      expect(line()).toBe(t('pcLink.switchNotConfirmed', { field: t('pcLink.methodRelay') }))
+      await advance(HOLD_MS)
+      await press()
+      expect(enabling()).toEqual([['peer.setNetwork', ONLY_THE_SWITCH]])
+    })
+
     it('a method whose turning on is refused for its value has it to correct, however often the switch is pressed', async () => {
       await mount(fresh())
       const answer = holdEach(fresh())

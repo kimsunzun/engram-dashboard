@@ -23,7 +23,7 @@ export type SettingFields = Record<string, SettingValue>
 /** Why the last send of `fields` did not land, kept as data for its reader to word at render (ADR-0373). */
 export interface SettingProblem {
   fields: string[]
-  /** Absent = no answer in time: it may have landed. */
+  /** Absent = no answer in time: it may have landed; or a typed value it was about has been replaced or sent again. */
   refusal?: Refusal
 }
 
@@ -55,11 +55,11 @@ export interface Host<F extends SettingFields> {
 type Own = { value: SettingValue; state: 'typed' | 'sent' | 'refused' }
 
 export class SettingSender<F extends SettingFields> {
-  /** What came of the last send that did not land, until a newer value of the same field. */
+  /** What came of the last send that did not land, for each of its fields until a newer value of it. */
   problem: SettingProblem | null = null
   private readonly own = new Map<string, Own>()
   private readonly confirmed = new Map<string, SettingValue>()
-  /** The values of the send `problem` is about. */
+  /** The values last sent of the fields `problem` is about. */
   private asked: SettingFields = {}
   private inFlight: SettingFields | null = null
   /** The daemon's values as this send went out, and its fields the state has held as sent since. */
@@ -83,13 +83,14 @@ export class SettingSender<F extends SettingFields> {
   /** The person typed `value`; the next `commit` sends it. */
   type(field: keyof F & string, value: string): void {
     this.own.set(field, { value, state: 'typed' })
-    if (this.problem?.fields.includes(field)) this.problem = null
+    this.replaced([field])
     this.changed()
   }
 
   /**
    * Sends what was typed since the last commit — with `again`, a refused or unanswered value too: what a person's Enter or leaving of the field means
-   * (`SentField`). Without it for a leave of the panel, which asks about such a value instead.
+   * (`SentField`). Without it for a leave of the panel, which asks about such a value instead — but for the field it takes the focus from first
+   * (`confirmLeave`): that one is left.
    */
   commit(again = false): void {
     this.admit(this.take(again ? ['typed', 'refused'] : ['typed']))
@@ -201,11 +202,30 @@ export class SettingSender<F extends SettingFields> {
     return patch
   }
 
+  /** The fields of `problem` other than `fields` that the daemon still does not have as they were sent. */
+  private stillLost(fields: readonly string[]): string[] {
+    return (this.problem?.fields ?? []).filter(field => !fields.includes(field) && !this.same(field, this.asked[field], this.known(field)))
+  }
+
+  /** A newer value of `fields` came, typed or to be sent: `problem` is over for them. */
+  // ADR-0548 decision 3: not for an on or off that did not land, which holds the link switch also once its value is corrected or sent alone.
+  private replaced(fields: readonly string[]): void {
+    if (!this.problem?.fields.some(field => fields.includes(field))) return
+    const lost = this.stillLost(fields)
+    if (lost.length === 0) {
+      this.problem = null
+      return
+    }
+    // The same object: a person may have accepted it (`PcConnectionTab`).
+    this.problem.fields = lost
+    if (fields.some(field => this.host().typed.includes(field))) delete this.problem.refusal
+  }
+
   private admit(patch: SettingFields): void {
     const fields = Object.keys(patch)
     if (fields.length > 0) {
       for (const field of fields) this.own.set(field, { value: patch[field], state: 'sent' })
-      if (this.problem?.fields.some(field => fields.includes(field))) this.problem = null
+      this.replaced(fields)
       this.next = { ...this.next, ...patch }
       this.stopReading?.()
       if (this.draining === null) this.draining = this.drain()
@@ -306,8 +326,10 @@ export class SettingSender<F extends SettingFields> {
       else this.own.delete(field)
     }
     if (about.length === 0 || held) return held
-    this.asked = patch
-    this.problem = isNoAnswer(sent.error) ? { fields: about } : { fields: about, refusal: refusalOf(sent.error) }
+    // A typed value says so itself (`own`).
+    const fields = [...this.stillLost(about).filter(field => !typed.includes(field)), ...about]
+    this.asked = { ...this.asked, ...patch }
+    this.problem = isNoAnswer(sent.error) ? { fields } : { fields, refusal: refusalOf(sent.error) }
     return false
   }
 }

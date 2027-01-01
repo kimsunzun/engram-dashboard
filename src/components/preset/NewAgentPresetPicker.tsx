@@ -22,8 +22,8 @@ import { useLanguage } from '../../i18n/react'
 import { escapeControls } from '../../lib/launchText'
 import { lastPart, samePath } from '../../lib/libraryPath'
 import { isNoAnswer } from '../../lib/refusalCode'
-import { invalidateLibrary, LibraryQueryProvider } from '../../slots/library/libraryQueries'
-import { connectedTrigger } from '../../slots/libraryTriggers'
+import { LibraryQueryProvider } from '../../slots/library/libraryQueries'
+import { connectedTrigger, type Trigger } from '../../slots/libraryTriggers'
 import { useSettingSend } from '../../slots/settings/useSettingSend'
 import { tagged, type Refusal } from '../ui/daemonWait'
 import { SelectButton } from '../ui/Field'
@@ -208,8 +208,6 @@ function Popup({
   onChoose: (preset: string | null) => void
   onClose: () => void
 }) {
-  // A search that failed without the daemon.
-  useEffect(() => connectedTrigger(agentClient)(() => void invalidateLibrary()), [])
   const pinned = (preset: string | null) => (
     <SoftDisabledButton
       aria-pressed={preset === null ? current === null : isDefault(current)}
@@ -241,10 +239,14 @@ function Popup({
         label={t('presetEditorC.searchPresets')}
         hide={row => isDefault(row.path)}
         cap={PICKER_RESULT_CAP}
+        // A search that failed without the daemon.
+        rereadOn={backConnected}
         onPick={row => onChoose(row.path)}
       />
     </PopupSurface>
   )
 }
+
+const backConnected: Trigger = fire => connectedTrigger(agentClient)(fire)
 
 const POPUP: CSSProperties = { width: 320, padding: 8 }

@@ -111,6 +111,8 @@ export function useLibraryList(
 ): LibraryQuery<LibraryListOk> & {
   /** `data` is the last answer of another search or filter in this folder, kept while this one loads. */
   isPlaceholderData: boolean
+  /** Reads this list alone again, unless it is being read. */
+  reread(): void
 } {
   const q = useQuery({
     queryKey: [ROOT, 'list', folder, query, kinds],
@@ -120,7 +122,13 @@ export function useLibraryList(
     //   another folder starts empty rather than showing the folder left.
     placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[2] === folder ? previous : undefined),
   })
-  return { ...view(q), isPlaceholderData: q.isPlaceholderData }
+  return {
+    ...view(q),
+    isPlaceholderData: q.isPlaceholderData,
+    reread: () => {
+      if (enabled) void q.refetch({ cancelRefetch: false })
+    },
+  }
 }
 
 /** `library.read {path, text: true}` — one item with its references and its file text; `null` = nothing to read (no fetch). */

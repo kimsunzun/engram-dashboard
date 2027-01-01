@@ -26,7 +26,7 @@ vi.mock('../../api/clientFactory', () => ({
 
 import { BusCommandError, OutcomeUnknownError } from '../../api/agentClient'
 import type { LibraryListOk } from '../../api/busTypes'
-import { clearLibraryQueriesForTest } from '../../slots/library/libraryQueries'
+import { clearLibraryQueriesForTest, invalidateLibrary, LibraryQueryProvider, useLibraryStatus } from '../../slots/library/libraryQueries'
 import { askedLeave, confirmLeave, registrationOf } from '../../slots/settings/leaveCheck'
 import LeavePrompt from '../../slots/settings/LeavePrompt'
 import { SettingsPanelHost } from '../../slots/settings/SettingsPanelHost'
@@ -540,6 +540,30 @@ describe('NewAgentPresetPicker — "Preset attached to new agents"', () => {
     await advance()
     expect(line()).toBeUndefined()
     expect(option('starter.yaml')).toBeTruthy()
+  })
+
+  it.each([
+    ['no library screen is there: only the search is read again', false],
+    ['a library screen has read everything again already: nothing is read twice', true],
+  ])('the connection is back, and %s', async (_name, triggers) => {
+    const answer = daemon.busCommand.getMockImplementation()!
+    daemon.busCommand.mockImplementation(async (name, args) => (name === 'library.status' ? {} : answer(name, args)))
+    // As `useLibraryTriggers` of a library slot, which was there first.
+    if (triggers) daemon.connection.heard.add(state => void (state === 'connected' && invalidateLibrary()))
+    const Reader = () => <>{useLibraryStatus().isPending}</>
+    render(
+      <LibraryQueryProvider>
+        <Reader />
+      </LibraryQueryProvider>,
+    )
+    await mount()
+    await openAndSearch('star')
+    const reads = () => [calls('library.status').length, calls('library.list').length]
+    expect(reads()).toEqual([1, 1])
+    await connection('down')
+    await connection('connected')
+    await advance()
+    expect(reads()).toEqual([triggers ? 2 : 1, 2])
   })
 
   it('None and Default (built-in) are buttons with tab stops; Enter on one chooses it and the focus goes back to the button', async () => {
