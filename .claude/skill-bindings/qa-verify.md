@@ -64,7 +64,7 @@ The license gate reads `node_modules` (CI runs `npm ci` in this job · `skip` be
 - Make that copy by changing `$QA_TMP/wt` to `$QA_TMP/npm` in the block of `qa.md` "Mutation check" › "Isolated copy", and leave it for `qa.md` "Cleanup" — `$QA_TMP/wt` belongs to the mutation check, so do not use it.
 - If `npm ci` dies with `EUSAGE` (`package.json` · `package-lock.json` mismatch), it is FAIL whether in the user's tree or the copy — it is a repository defect where CI also dies at the same place.
 
-Then extract the bash steps of `ci.yml` and run each as it is in its own `bash -eo pipefail`, as CI does (`BASH_ENV` passes in the harness's `rg`, which is a shell function), with the fingerprint index of `qa.md` "Affected set = local, everything = CI" — a gate that lists files through git does not see new untracked files otherwise:
+Then extract the bash steps of `ci.yml` and run each as it is in its own `bash -eo pipefail`, as CI does (`BASH_ENV` passes in the harness's `rg`, which is a shell function), with the fingerprint index of `qa.md` "Changed part = local, everything = CI" — a gate that lists files through git does not see new untracked files otherwise:
 
 ```bash
 G="$(mktemp -d "$QA_TMP/gates-XXXX")"

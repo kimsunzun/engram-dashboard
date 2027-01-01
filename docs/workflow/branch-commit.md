@@ -30,6 +30,7 @@ An ordinary push runs only the gates and the frontend checks. The full suite run
 
 1. Merge origin/master into the branch if it is not in there. Push.
 2. `node scripts/integrate.mjs start` — starts the full run of the branch and prints its run id. It can wait a little over two minutes for the push run first.
+   - **Do not wait for the run.** Go on with the next ordered work on another branch, or commit here without pushing — a push to this branch cancels the run. `merge` touches no working tree, so call it from wherever you are when the run has passed.
 3. `node scripts/integrate.mjs status <run id>` — exit 0 = passed · 1 = failed · 2 = still running, or it cannot tell (an API error is never a verdict).
 4. `node scripts/integrate.mjs merge <branch> --run <run id> --message <file>` — merges and pushes master. With `--dry-run` it stops before master moves. If it was interrupted or cannot tell, run the same command again.
 

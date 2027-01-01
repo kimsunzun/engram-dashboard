@@ -12,17 +12,16 @@ Main finds the row for each changed file. If several rows match, use the bigger 
 |---|---|---|
 | Docs only — `docs/**` · root `*.md` · `.claude/**` (except `qa.md`) | none | off |
 | Source with comment-only changes (see "Comment-only verdict" below) | none | off |
-| `.claude/skill-bindings/qa.md` | affected set | off |
-| Test files only — `*.test.ts(x)` · `crates/*/tests/**` · `src-tauri/tests/**` | affected set | off |
-| Rust source · `Cargo.toml` · `Cargo.lock` | affected set | off |
-| Frontend — `src/**` · `public/**` · `index.html` · `package*.json` · `vite.config.*` · `src-tauri/tauri.conf.json` | affected set | on · GUI |
-| Shell change that alters a Tauri command · IPC response format | affected set | on · GUI |
-| Agent lifetime · output path (launch · stop · output pump · event bus · transport · epoch · replay→live) | affected set | on · GUI |
-| claude · codex lane paths ("Local lanes") | affected set + that lane | per row |
-| `src-tauri/src/pc/discovery/**` · `src-tauri/src/data_layout.rs` · `src-tauri/src/pc/daemon/shutdown.rs` · `src-tauri/src/pc/daemon/link_stop.rs` · `src-tauri/src/pc/daemon/start.rs` · `src-tauri/src/pc/daemon/local.rs` · `src-tauri/src/pc/daemon/control.rs` · `src-tauri/src/pc/app_exit.rs` | affected set + shell real-daemon lane | per row |
-| `crates/engram-dashboard-agent/src/runtime/**` · root `runtime.lock.toml` · `plugins/builtin-agent-harnesses/runtime.lock.toml` · `plugins/builtin-agent-harnesses/runtime/**` | affected set + real host runtime lane | off |
-| Anything else | affected set | off |
-| Cannot decide what a change reaches | affected set + full CI run | per row |
+| `.claude/skill-bindings/qa.md` | changed part | off |
+| Test files only — `*.test.ts(x)` · `crates/*/tests/**` · `src-tauri/tests/**` | changed part | off |
+| Rust source · `Cargo.toml` · `Cargo.lock` | changed part | off |
+| Frontend — `src/**` · `public/**` · `index.html` · `package*.json` · `vite.config.*` · `src-tauri/tauri.conf.json` | changed part | on · GUI |
+| Shell change that alters a Tauri command · IPC response format | changed part | on · GUI |
+| Agent lifetime · output path (launch · stop · output pump · event bus · transport · epoch · replay→live) | changed part | on · GUI |
+| claude · codex lane paths ("Local lanes") | changed part + that lane | per row |
+| `src-tauri/src/pc/discovery/**` · `src-tauri/src/data_layout.rs` · `src-tauri/src/pc/daemon/shutdown.rs` · `src-tauri/src/pc/daemon/link_stop.rs` · `src-tauri/src/pc/daemon/start.rs` · `src-tauri/src/pc/daemon/local.rs` · `src-tauri/src/pc/daemon/control.rs` · `src-tauri/src/pc/app_exit.rs` | changed part + shell real-daemon lane | per row |
+| `crates/engram-dashboard-agent/src/runtime/**` · root `runtime.lock.toml` · `plugins/builtin-agent-harnesses/runtime.lock.toml` · `plugins/builtin-agent-harnesses/runtime/**` | changed part + real host runtime lane | off |
+| Anything else | changed part | off |
 
 - If a doc · binding diff changed a command, run only the changed command once, literally.
 - Comment-only verdict — it is comment-only if both lines below output 0 lines and there is no new untracked `.rs` · `.ts` · `.tsx`:
@@ -33,22 +32,25 @@ Main finds the row for each changed file. If several rows match, use the bigger 
 - In `.rs`, a line starting with `*` is not a comment — it is a dereference assignment (`*x.lock().unwrap() = …`).
 - If a changed file contains `ts(export`, it is the "Rust source" row even when comment-only — that doc comment flows into the generated files (`bindings/*.ts`) and breaks the sync gate.
 - Scope definitions:
-  - **Affected set** = what `node scripts/affected-tests.mjs` prints for the current change (ADR-0544): the tests of the changed crates and of those that read a changed file, a compile check of the crates that depend on them, the frontend checks. Run every printed line by split run, and put the script's output in the report. A line `cannot tell what reads …` = the last row of the table: also start a full CI run. It takes the whole branch since master; `--base <commit>` narrows it to what changed after a commit that already passed.
-  - **Full CI run** = the seven jobs of `ci.yml` with the verdict job `full suite`, started by hand (`node scripts/integrate.mjs start` — `docs/workflow/branch-commit.md` "Integration"). It tests the pushed commit, not the working tree. Start one when: main cannot decide what the change reaches · the user asks · before a master merge. If CI cannot be used, qa-verify "The CI jobs run locally" finds the same failures, but a local run never authorizes a master merge — ask the user.
-- Local order = affected set → (if broken) triage the broken tests → local lanes → (if a lane breaks) triage that failure → mutation check → GUI measurement. Do not run local stages in parallel with each other.
+  - **Changed part** = the tests of what the change added or edited (ADR-0605): the edited test files, and the tests of each edited file's own module. The coder runs them before hand-over by split run. qa takes that result over (qa flow §0) and runs them only when it does not hold. What the change breaks elsewhere shows in the full CI run.
+    - Frontend: `npx vitest run <test files or folders>` · `npx tsc --noEmit`.
+    - Rust: the crate's line of "Per-module commands" narrowed by a name — `--lib <module path>` · `--test <target> <name>` · `--bins <name>` (cli · tray-launch) — keeping what that line has after `--`. Shell package: `--test <target> <name>`, never `--lib` (ADR-0174).
+    - `node scripts/affected-tests.mjs` prints a wider set (whole crates and their dependents). It is for a wider local run the user asks for, not for this flow.
+  - **Full CI run** = the seven jobs of `ci.yml` with the verdict job `full suite`, started by hand (`node scripts/integrate.mjs start` — `docs/workflow/branch-commit.md` "Integration"). It tests the pushed commit, not the working tree. Start it together with the task's last qa (a master merge needs its pass), or when the user asks. If CI cannot be used, qa-verify "The CI jobs run locally" finds the same failures, but a local run never authorizes a master merge — ask the user.
+- Local order = changed part (only when qa has to run it) → (if broken) triage the broken tests → local lanes → (if a lane breaks) triage that failure → mutation check → GUI measurement. Do not run local stages in parallel with each other.
 - If an unlabeled failure remains after triage, stop there — do not run the token lanes (claude · codex).
 
-## Affected set = local, everything = CI
+## Changed part = local, everything = CI
 
-- qa measures the working tree — it does not wait for commit · push. Main commits after qa.
+- qa measures the working tree. For the task's last qa main commits and pushes first and starts the full CI run at the same time; an earlier qa needs no commit or push.
 - At start, qa writes the tree it measured as a fingerprint and puts it in the report — the tree id made by adding only the payload's changed-file list onto a copy of the index, plus HEAD (the real index is not touched). Only the list is added, so untracked folders unrelated to the change do not mix in. Write the list to `$QA_TMP/changed.txt` first, one path per line — given as arguments, a list of about a thousand files fails with `Argument list too long`. Make it with `git -c core.quotePath=false diff --no-renames --name-only <baseline>` and `git -c core.quotePath=false ls-files --others --exclude-standard`, minus what is not part of the change. By default git hides the old path of a rename, so a deleted file stays in the tree, and quotes a non-ASCII path (`"\355\225…"`), which matches no file — the command stops on such a line. Paths that exist in neither the working tree nor the index (the old path of a staged rename) are filtered out by `ls-files`:
   ```bash
   ( set -o pipefail; ! grep -n '^"' "$QA_TMP/changed.txt" && cp "$(git rev-parse --git-path index)" "$QA_TMP/fp.idx" &&
   tr -d '\r' < "$QA_TMP/changed.txt" | tr '\n' '\0' | xargs -0 -r git ls-files -z -c -o --exclude-standard -- | GIT_INDEX_FILE="$QA_TMP/fp.idx" xargs -0 -r git add -A -- && T="$(GIT_INDEX_FILE="$QA_TMP/fp.idx" git write-tree)" && echo "HEAD=$(git rev-parse HEAD) TREE=$T" || { rm -f "$QA_TMP/fp.idx"; false; } )
   ```
 - If no `HEAD=` line is printed, the fingerprint failed — put the printed error in the report. Do not discard the error output.
-- After staging what to commit, main compares `git rev-parse HEAD` · `git write-tree` against those two values — if they differ, rerun qa or commit the measured tree as is.
-- The CI verdict does not enter the qa verdict. A test that breaks in a crate that was only compiled locally shows in the full CI run.
+- If the tree was not committed before qa: after staging what to commit, main compares `git rev-parse HEAD` · `git write-tree` against those two values — if they differ, rerun qa or commit the measured tree as is.
+- CI runs all tests before a master merge. Its verdict does not enter the qa verdict, and qa does not wait for it.
 - What CI cannot run = GUI measurement · real claude tests (CI `--skip` list) · `#[ignore]` tests → "Local lanes" · "GUI measurement".
 - The differences between local and CI command lines are intended — do not align them: `--locked` only in CI (exception: the built-in plugin row below has it in both) · the shell's target names only in CI · `--skip` of real claude tests only in CI · `-- --test-threads=4` only local · split runs only local.
 
@@ -425,4 +427,4 @@ git worktree prune; fi
 - robocopy exit codes 0–7 are success. At 8 or above, `$QA_TMP` remains — read `robocopy.log` and report.
 - robocopy output goes to a log — even with `/NFL` it prints one line per deleted file.
 
-Former section names (cited elsewhere): qa binding — engram-dashboard = 「qa 바인딩 — engram-dashboard」, Run table = 「돌릴 것 표」, Affected set = local, everything = CI = 「전체 회귀 = 로컬」 (Full regression = local), Local commands = 「로컬 명령」, Temp folder = 「임시 폴더」, Split runs = 「분리 실행」, Rust test verdict = 「Rust 테스트 판정」, Per-module commands = 「모듈별 명령」, Local lanes — tests CI cannot run = 「로컬 레인 — CI 가 못 도는 시험」, claude · codex lanes (costly — tokens · usage limits) = 「claude · codex 레인 (비용 있음 — 토큰 · 사용 한도)」, Free `#[ignore]` lanes = 「비용 없는 `#[ignore]` 레인」, Known failures = 「알려진 실패 목록」, Where tracking records go = 「추적 기록 위치」, User checklist — checks not run = 「사용자 체크리스트 — 못 돈 확인」, Baseline copy (costly) = 「기준점 사본 (비용 있음)」, Mutation check = 「변이 확인」, Which tree breaks = 「어느 트리에서 깨나」, Isolated copy = 「격리 사본」, GUI measurement = 「GUI 실측」, Pre-launch check = 「띄우기 전 점검」, Build — include this change = 「빌드 — 이번 변경을 담는다」, Launch — daemon first, isolated data folder = 「띄우기 — 데몬 먼저, 격리 데이터 폴더」, GUI cleanup = 「GUI 뒷정리」, Costly checks (announce and proceed) = 「비용 있는 검사 (알리고 진행)」, Cleanup = 「뒷정리」.
+Former section names (cited elsewhere): qa binding — engram-dashboard = 「qa 바인딩 — engram-dashboard」, Run table = 「돌릴 것 표」, Changed part = local, everything = CI = 「전체 회귀 = 로컬」 (Full regression = local) and "Affected set = local, everything = CI", Local commands = 「로컬 명령」, Temp folder = 「임시 폴더」, Split runs = 「분리 실행」, Rust test verdict = 「Rust 테스트 판정」, Per-module commands = 「모듈별 명령」, Local lanes — tests CI cannot run = 「로컬 레인 — CI 가 못 도는 시험」, claude · codex lanes (costly — tokens · usage limits) = 「claude · codex 레인 (비용 있음 — 토큰 · 사용 한도)」, Free `#[ignore]` lanes = 「비용 없는 `#[ignore]` 레인」, Known failures = 「알려진 실패 목록」, Where tracking records go = 「추적 기록 위치」, User checklist — checks not run = 「사용자 체크리스트 — 못 돈 확인」, Baseline copy (costly) = 「기준점 사본 (비용 있음)」, Mutation check = 「변이 확인」, Which tree breaks = 「어느 트리에서 깨나」, Isolated copy = 「격리 사본」, GUI measurement = 「GUI 실측」, Pre-launch check = 「띄우기 전 점검」, Build — include this change = 「빌드 — 이번 변경을 담는다」, Launch — daemon first, isolated data folder = 「띄우기 — 데몬 먼저, 격리 데이터 폴더」, GUI cleanup = 「GUI 뒷정리」, Costly checks (announce and proceed) = 「비용 있는 검사 (알리고 진행)」, Cleanup = 「뒷정리」.
