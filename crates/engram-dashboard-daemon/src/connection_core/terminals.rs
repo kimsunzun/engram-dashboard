@@ -26,11 +26,13 @@ fn opened(request_id: RequestId, answer: Answer) -> AgentEvent {
 }
 
 impl ConnectionCore {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_open_terminal(
         &self,
         id: TerminalId,
         shell: ShellKind,
         cwd: Option<String>,
+        start: bool,
         request_id: RequestId,
         session: &ConnectionSession,
         sink: &dyn OutboundSink,
@@ -42,7 +44,12 @@ impl ConnectionCore {
             if agents.agent_snapshot(id.0).is_some() || agents.agent_epoch(id.0).is_some() {
                 return Err(format!("the id {id} belongs to an agent"));
             }
-            let answer = place.open(shell_kind_from_wire(shell), cwd.as_deref());
+            let (shell, cwd) = (shell_kind_from_wire(shell), cwd.as_deref());
+            let answer = if start {
+                place.open(shell, cwd)
+            } else {
+                place.open_unstarted(shell, cwd)
+            };
             answer
                 .map(|answer| opened(request_id, answer))
                 .map_err(|e| e.to_string())

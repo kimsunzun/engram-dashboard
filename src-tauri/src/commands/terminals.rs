@@ -1,6 +1,7 @@
 //! Plain terminals on the Tauri side: the invokes of the page, and the adapters of the shell's terminal ports over the daemon link.
 //! - A page opens a terminal, or shows an open one again, through [`open_terminal`] only: the shell makes the id, keeps the slot from being emptied
-//!   meanwhile and tells the daemon who shows what. Starting a stored or ended one (`StartTerminal`) is the page's, over `forward_daemon_command`.
+//!   meanwhile and tells the daemon who shows what. Starting one that does not run (`StartTerminal`), also the one just opened, is the page's, over
+//!   `forward_daemon_command`: its slot knows the size.
 //! - No close is asked for here. A layout write that takes a terminal off the screen is the close (`layout::terminals`).
 // ADR-0603
 
@@ -74,6 +75,7 @@ impl TerminalHost for DaemonTerminals {
         id: TerminalId,
         shell: ShellKind,
         cwd: Option<String>,
+        start: bool,
     ) -> Pin<Box<dyn Future<Output = Result<TerminalInfo, NotOpened>> + Send + '_>> {
         Box::pin(async move {
             if !self.opens {
@@ -84,6 +86,7 @@ impl TerminalHost for DaemonTerminals {
                 id,
                 shell,
                 cwd,
+                start,
                 request_id,
             };
             self.ask(open).await
@@ -132,8 +135,8 @@ impl TerminalHost for DaemonTerminals {
 // ── Invokes ───────────────────────────────────────────────────────────────────
 
 /// Opens a terminal in the empty slot `slot_id` of tab `view_id`: a new one of `shell` (in `cwd`, absent = the user's home), or the open one
-/// `terminal_id` again. The answer is its row as the daemon gives it — look at its `state`, a shell that did not start is placed too. Refused =
-/// the slot is as it was.
+/// `terminal_id` again. The answer is its row as the daemon gives it; a new one is not started yet, its slot does that and says so when its shell
+/// does not start. Refused = the slot is as it was.
 #[tauri::command]
 pub async fn open_terminal(
     app: AppHandle,
@@ -147,7 +150,7 @@ pub async fn open_terminal(
     cwd: Option<String>,
     terminal_id: Option<Uuid>,
 ) -> Result<TerminalInfo, String> {
-    let ask = TerminalAsk::of(shell, cwd, terminal_id)?;
+    let ask = TerminalAsk::of(shell, cwd, terminal_id, false)?;
     apply::open_terminal(
         &state,
         &RouterSubs {
@@ -288,7 +291,9 @@ mod tests {
             client: client.clone(),
             opens: false,
         };
-        let refused = phone.open(Uuid::new_v4(), ShellKind::Cmd, None).await;
+        let refused = phone
+            .open(Uuid::new_v4(), ShellKind::Cmd, None, false)
+            .await;
         assert_eq!(refused, Err(NotOpened::Refused(OPENED_ON_THE_PC.into())));
         let row = TerminalInfo {
             id: Uuid::from_u128(1),
@@ -361,6 +366,7 @@ mod tests {
         let new = TerminalAsk::New {
             shell: ShellKind::Cmd,
             cwd: None,
+            start: false,
         };
         let refused = open(new).await.unwrap_err().to_string();
         assert!(refused.starts_with(OPENED_ON_THE_PC), "{refused}");
@@ -390,6 +396,7 @@ mod tests {
             _id: TerminalId,
             _shell: ShellKind,
             _cwd: Option<String>,
+            _start: bool,
         ) -> Pin<Box<dyn Future<Output = Result<TerminalInfo, NotOpened>> + Send + '_>> {
             unreachable!("nothing is opened here")
         }

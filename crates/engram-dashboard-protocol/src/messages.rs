@@ -417,10 +417,10 @@ pub enum AgentCommand {
     // Open, show, start and close of one terminal take effect in the order they were sent, whichever connection they come on, and each is answered
     //   once it is through: a later command of the same connection can be answered first. Their output, input and size go by the five stream
     //   messages.
-    /// Opens a terminal and starts its shell; the sender makes the `id`. The same open sent twice opens one: the second is answered with its row.
+    /// Opens a terminal; the sender makes the `id`. The same open sent twice opens one: the second is answered with its row.
     /// The app shows it from now on ([`Self::CloseTerminal`]). ★Not for a terminal of the list★: one that is just ending would be opened anew,
     /// in the home folder — [`Self::ShowTerminal`]. Answer = [`AgentEvent::TerminalOpened`], also when the shell did not start —
-    /// the row then says so; `Error` = nothing was opened. Refused from a phone.
+    /// the row then says so; `Error` = nothing was opened (no such shell, the limit, the daemon is stopping). Refused from a phone.
     OpenTerminal {
         #[ts(type = "string")]
         id: TerminalId,
@@ -429,6 +429,9 @@ pub enum AgentCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         cwd: Option<String>,
+        /// `true` = its shell is started now, at a default size. `false` = it is `Stored`, and who shows it sends [`Self::StartTerminal`], after its
+        /// size ([`Self::Resize`], which a terminal that does not run keeps for its start).
+        start: bool,
         request_id: RequestId,
     },
     /// A slot of the app shows a terminal that is there — picked from the list, or back with a restored screen — so the app shows it again from
@@ -2317,23 +2320,24 @@ mod tests {
     fn the_terminal_commands_json_golden_and_roundtrip() {
         const NIL: &str = "00000000-0000-0000-0000-000000000000";
         let (id, request_id) = (TerminalId::nil(), RequestId(uuid::Uuid::nil()));
-        let open = |shell, cwd| AgentCommand::OpenTerminal {
+        let open = |shell, cwd, start| AgentCommand::OpenTerminal {
             id,
             shell,
             cwd,
+            start,
             request_id,
         };
         for (command, wire) in [
             (
-                open(ShellKind::PowerShell, None),
+                open(ShellKind::PowerShell, None, false),
                 format!(
-                    r#"{{"OpenTerminal":{{"id":"{NIL}","shell":"PowerShell","request_id":"{NIL}"}}}}"#
+                    r#"{{"OpenTerminal":{{"id":"{NIL}","shell":"PowerShell","start":false,"request_id":"{NIL}"}}}}"#
                 ),
             ),
             (
-                open(ShellKind::Cmd, Some("C:/work".into())),
+                open(ShellKind::Cmd, Some("C:/work".into()), true),
                 format!(
-                    r#"{{"OpenTerminal":{{"id":"{NIL}","shell":"Cmd","cwd":"C:/work","request_id":"{NIL}"}}}}"#
+                    r#"{{"OpenTerminal":{{"id":"{NIL}","shell":"Cmd","cwd":"C:/work","start":true,"request_id":"{NIL}"}}}}"#
                 ),
             ),
             (

@@ -162,6 +162,10 @@ impl FakeShells {
 struct Launcher(Arc<FakeShells>);
 
 impl TerminalLauncher for Launcher {
+    fn has(&self, _shell: ShellKind) -> bool {
+        !matches!(*self.0.answers.lock().unwrap(), Answers::HasNoShell)
+    }
+
     fn launch(
         &self,
         shell: ShellKind,
@@ -377,6 +381,54 @@ fn an_open_starts_the_shell_in_its_folder_and_a_second_one_answers_its_row() {
     );
     let session = rig.manager.get(id).expect("the stream calls find it");
     assert_eq!((session.id(), session.epoch()), (id.0, rig.running(id)));
+}
+
+/// Opened for a slot that has yet to say its size: it is there and in the file, and its shell gets the size that was sent before the start, no other.
+// ADR-0603
+#[test]
+fn an_open_without_a_start_waits_for_its_size_and_starts_at_it() {
+    let rig = rig();
+    let id = new_id();
+    let open = || {
+        let place = rig.manager.place(id);
+        place.open_unstarted(ShellKind::Cmd, Some("C:/work"))
+    };
+    let answer = open().expect("opened");
+    assert_eq!(answer.row.state, TerminalState::Stored);
+    assert_eq!(
+        rig.journal.take(),
+        [
+            Step::Written(vec![kept(id, true)]),
+            Step::Told(rig.manager.list())
+        ]
+    );
+    assert_eq!(open().expect("there already"), answer);
+    assert_eq!(rig.shells.launches(), []);
+
+    assert!(rig.manager.resize(id, 40, 25).expect("kept"));
+    rig.start(id, None);
+    rig.running(id);
+
+    let launched = Launch {
+        shell: ShellKind::Cmd,
+        cwd: "C:/work".into(),
+        size: (40, 25),
+    };
+    assert_eq!(rig.shells.launches(), [launched]);
+    assert_eq!(rig.shells.program(0).sizes(), [], "told no other size");
+}
+
+/// A folder that is gone is no reason to refuse the open: the start says it, where the slot shows it.
+#[test]
+fn what_keeps_an_unstarted_terminal_from_starting_shows_at_its_start() {
+    let rig = rig();
+    rig.shells.answer(Answers::Fails);
+    let id = new_id();
+    let place = rig.manager.place(id);
+    let answer = place.open_unstarted(ShellKind::Cmd, Some("C:/gone"));
+    assert_eq!(answer.expect("opened").row.state, TerminalState::Stored);
+    let reason = "no such folder".to_owned();
+    assert_eq!(rig.start(id, None), TerminalState::Failed { reason });
 }
 
 #[test]
@@ -905,14 +957,14 @@ fn a_shell_that_does_not_start_says_why_and_can_be_started_again() {
 fn a_system_without_the_shell_refuses_the_open_and_keeps_nothing() {
     let rig = rig();
     rig.shells.answer(Answers::HasNoShell);
-    let refused = rig
-        .manager
-        .place(new_id())
-        .open(ShellKind::PowerShell, None);
-    assert_eq!(
-        refused,
-        Err(TerminalRefused::NotAvailable(ShellKind::PowerShell))
-    );
+    let place = || rig.manager.place(new_id());
+    for refused in [
+        place().open(ShellKind::PowerShell, None),
+        place().open_unstarted(ShellKind::PowerShell, None),
+    ] {
+        let shell = ShellKind::PowerShell;
+        assert_eq!(refused, Err(TerminalRefused::NotAvailable(shell)));
+    }
     assert_eq!(rig.manager.list().terminals, []);
     assert_eq!(rig.journal.take(), []);
 }
@@ -937,6 +989,8 @@ fn over_the_limit_an_open_is_refused_also_while_the_last_one_still_starts() {
         opening.join().unwrap();
     });
     assert_eq!(try_open(new_id()), refused);
+    let unstarted = rig.manager.place(new_id());
+    assert_eq!(unstarted.open_unstarted(ShellKind::Cmd, None), refused);
     assert!(try_open(last).is_ok(), "one that is there");
     rig.close(last, Asker::App, false);
     assert!(try_open(new_id()).is_ok());
@@ -1010,6 +1064,9 @@ fn an_end_after_the_stop_was_said_keeps_the_entry() {
     rig.manager.begin_stop();
     assert!(!rig.shells.program(0).was_shut_down(), "it ends nothing");
     rig.shells.program(0).exits(0);
+    let unstarted = rig.manager.place(new_id());
+    let unstarted = unstarted.open_unstarted(ShellKind::Cmd, None);
+    assert_eq!(unstarted, Err(TerminalRefused::Stopping));
     let open = rig.manager.place(new_id()).open(ShellKind::Cmd, None);
     assert_eq!(open, Err(TerminalRefused::Stopping));
     let journal = rig.journal.clone();

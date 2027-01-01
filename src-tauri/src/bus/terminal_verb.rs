@@ -50,7 +50,8 @@ async fn verb_terminal_open(
     let terminal = optional_text("terminal", args.terminal.as_deref())?
         .map(|raw| uuid_arg_from("terminal", raw, "terminal.list"))
         .transpose()?;
-    let ask = TerminalAsk::of(shell, cwd, terminal).map_err(CommandError::invalid_argument)?;
+    let ask =
+        TerminalAsk::of(shell, cwd, terminal, true).map_err(CommandError::invalid_argument)?;
     let layout_id = |field: &str, given: Option<&str>| {
         given
             .map(|raw| uuid_arg_from(field, raw, LAYOUT_IDS))

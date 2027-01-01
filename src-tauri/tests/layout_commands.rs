@@ -5499,13 +5499,17 @@ impl TerminalHost for TerminalDaemon {
         id: TerminalId,
         shell: ShellKind,
         cwd: Option<String>,
+        start: bool,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<TerminalInfo, NotOpened>> + Send + '_>,
     > {
         Box::pin(async move {
             let cwd = cwd.unwrap_or_else(|| "~".into());
             self.answer(
-                format!("open {shell:?} {cwd}"),
+                format!(
+                    "open {shell:?} {cwd}{}",
+                    if start { " started" } else { "" }
+                ),
                 terminal_row(id, shell, &cwd),
             )
         })
@@ -5552,7 +5556,8 @@ async fn terminal_open_answers_the_id_and_the_rows_that_name_it() {
 
     assert_eq!(
         *world.terminals.asked.lock().unwrap(),
-        ["open PowerShell ~"]
+        ["open PowerShell ~ started"],
+        "an agent's: no window may show its slot"
     );
     let id = ok["terminal"].as_str().expect("an id").to_owned();
     assert_eq!(ok["failed"], serde_json::Value::Null);

@@ -191,13 +191,14 @@ pub trait AgentSpawner: Send + Sync {
 pub trait TerminalHost: Send + Sync {
     /// The daemon's terminals as this shell last heard them, with the opens under way.
     fn terminals(&self) -> &Terminals;
-    /// Opens a new terminal under `id`, which the caller made. `cwd` absent = the user's home. `Ok` also when its shell did not start: the row
-    /// then says so.
+    /// Opens a new terminal under `id`, which the caller made. `cwd` absent = the user's home. `start` = its shell is started now, and `Ok` also when
+    /// that failed: the row then says so; without it the slot that shows it starts it.
     fn open(
         &self,
         id: TerminalId,
         shell: ShellKind,
         cwd: Option<String>,
+        start: bool,
     ) -> Pin<Box<dyn Future<Output = Result<TerminalInfo, NotOpened>> + Send + '_>>;
     /// Tells the daemon that this shell shows a terminal that is open already, whatever its state. ★Never opens one★: one that ended meanwhile is
     /// refused. Whether it is gone is the newest list's to say, not the refusal's.

@@ -39,20 +39,24 @@ pub enum TerminalAsk {
     New {
         shell: ShellKind,
         cwd: Option<String>,
+        /// `true` = its shell is started now: for an agent, whose slot may be in no window that is built. `false` = the slot starts it once it has its size
+        /// (`ShellTerminalSlot.tsx`).
+        start: bool,
     },
     /// One of the daemon's list.
     Listed(TerminalId),
 }
 
 impl TerminalAsk {
-    /// Exactly one of the two: a shell to open, or the id of an open terminal, which has a folder already.
+    /// Exactly one of the two: a shell to open, or the id of an open terminal, which has a folder already. `start` is for the first only.
     pub fn of(
         shell: Option<ShellKind>,
         cwd: Option<String>,
         terminal: Option<TerminalId>,
+        start: bool,
     ) -> Result<Self, String> {
         match (shell, terminal) {
-            (Some(shell), None) => Ok(Self::New { shell, cwd }),
+            (Some(shell), None) => Ok(Self::New { shell, cwd, start }),
             (None, Some(_)) if cwd.is_some() => {
                 Err("cwd only goes with shell: an open terminal has its folder".into())
             }
@@ -114,7 +118,7 @@ pub async fn open_terminal(
 
     let made_here = matches!(ask, TerminalAsk::New { .. });
     let answer = match ask {
-        TerminalAsk::New { shell, cwd } => host.open(id, shell, cwd).await,
+        TerminalAsk::New { shell, cwd, start } => host.open(id, shell, cwd, start).await,
         TerminalAsk::Listed(id) => host.show(id).await,
     };
     // What becomes of a terminal no slot shows: noted as closed when this shell made it, left running when it was there before (head).
@@ -277,12 +281,18 @@ mod tests {
     fn a_terminal_is_asked_for_by_a_shell_or_by_an_id_and_a_folder_goes_with_the_shell() {
         let (shell, id) = (ShellKind::Cmd, Uuid::from_u128(1));
         let cwd = || Some("C:/work".to_string());
+        for start in [true, false] {
+            assert_eq!(
+                TerminalAsk::of(Some(shell), cwd(), None, start),
+                Ok(TerminalAsk::New {
+                    shell,
+                    cwd: cwd(),
+                    start
+                })
+            );
+        }
         assert_eq!(
-            TerminalAsk::of(Some(shell), cwd(), None),
-            Ok(TerminalAsk::New { shell, cwd: cwd() })
-        );
-        assert_eq!(
-            TerminalAsk::of(None, None, Some(id)),
+            TerminalAsk::of(None, None, Some(id), true),
             Ok(TerminalAsk::Listed(id))
         );
         for (shell, cwd, id) in [
@@ -290,7 +300,7 @@ mod tests {
             (Some(shell), None, Some(id)),
             (None, None, None),
         ] {
-            assert!(TerminalAsk::of(shell, cwd, id).is_err());
+            assert!(TerminalAsk::of(shell, cwd, id, true).is_err());
         }
     }
 }

@@ -23,6 +23,7 @@ import { modalOpen } from '../../../components/ui/modalStack'
 import { focusOnBody, returnFocus } from '../../../components/ui/returnFocus'
 import { onScrollbar } from '../../../components/ui/scrollbarPress'
 import { useTabShown } from '../../../components/ui/tabShown'
+import { useDelayedFlag } from '../../../components/ui/useDelayedFlag'
 import ContextMenu, { type ContextMenuItem, type ContextMenuPlace } from '../../../components/ui/ContextMenu'
 import { SearchField } from '../../../components/ui/Field'
 import { FIELD_ERROR_BOX_ATTR } from '../../../components/ui/FieldErrorBox'
@@ -107,20 +108,6 @@ function sortColumnOf(raw: string | null): LibrarySortColumn | null {
 
 function sameSet(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && b.every(p => a.includes(p))
-}
-
-/** `active` once it has held for `ms` — false again the moment it ends. */
-function useDelayedFlag(active: boolean, ms: number): boolean {
-  const [shown, setShown] = useState(false)
-  useEffect(() => {
-    if (!active) {
-      setShown(false)
-      return
-    }
-    const timer = setTimeout(() => setShown(true), ms)
-    return () => clearTimeout(timer)
-  }, [active, ms])
-  return shown
 }
 
 /** `value` once it has stayed for `ms`; `null` (a cleared search) at once. */

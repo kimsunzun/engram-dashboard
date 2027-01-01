@@ -45,17 +45,17 @@ One entry per terminal, from its open to its end:
 | `Running { epoch }` | the program runs | the terminal |
 | `Ended { epoch, code? }` | it ended with a code other than 0, or with none | the screen as it was, "[process exited with code 1 (0x00000001)]" and "Press Enter to restart." (Windows Terminal's words, conv 3) |
 | `Failed { reason }` | it could not start: folder gone, no such program | the reason and "Press Enter to restart." |
-| `Stored` | the daemon was restarted, not started yet | the waiting veil, for a moment |
+| `Stored` | not started yet: just opened by a person, or the daemon was restarted | nothing; the waiting veil if it lasts over 300 ms |
 
 An entry goes when the program ends with 0, or when the terminal is closed (3.3). **Ends while the daemon stops change neither the entries on disk nor the list that is sent**, as the reaper does for agents.
 
 The list has **every** entry in every state, from the greeting on, so that an id that is not in it is an entry that is gone, never one that is "not there yet". It has a revision that grows with every change; list and revision are built and queued under one lock (an exception to I3, named there and at the code). A client ignores a list older than the newest it has seen on this connection, and the answer to an open carries the revision too.
 
 ### 3.2 Opening and starting
-- `OpenTerminal { id, shell, cwd? }`: the id is made by the shell. New id = a new entry, started. The same open sent twice answers its row. Only from the app of this PC.
+- `OpenTerminal { id, shell, cwd?, start }`: the id is made by the shell. New id = a new entry, started if `start`, else `Stored`. No such shell, the limit and a stopping daemon are refused at once; what else keeps the shell from starting shows at the start. The same open sent twice answers its row. Only from the app of this PC.
 - `ShowTerminal { id }`: the app shows a terminal (again): a pick, a restored screen, every new connection for what its views show. It sets "the app shows it" (3.3), refuses an unknown id and starts nothing. Only from the app.
 - `StartTerminal { id, after_epoch? }`: `Stored` or `Failed` = start; `Ended` = start only if `after_epoch` is that end, so that Enter on two devices restarts once; `Running` = its row. Shell and folder are the entry's, never the sender's. From the app and from a phone.
-- After a daemon restart each client sends `StartTerminal` for the `Stored` ids in its layout. The slot sends it when it is mounted (hidden tabs too), so a start into the tray starts nothing. A start under the same id gets a new epoch and the last known size; after a daemon restart that is the default size until a PC sends its own.
+- After a daemon restart each client sends `StartTerminal` for the `Stored` ids in its layout. The slot sends it when it is mounted (hidden tabs too), for a fresh entry and a kept one, so a start into the tray starts nothing: first its size, then the start, on the same connection; without a size after 1 s (unverified; a hidden tab, a phone) it starts without one. Enter on a PC does the same. A shell that is started at 80x24 and made narrower at once can lose its first lines (Command Prompt with the console host of WezTerm, measured 2027-01-01). A start under the same id gets a new epoch and the last known size; after a daemon restart that is the default size until a PC sends its own.
 
 ### 3.3 Closing: only by word, never by absence
 No set of "what I show" is compared, and nothing ends because a client is silent, starts with an empty screen or cannot read its state file. The safe error is a program that runs on and can be found again, not one that dies.
@@ -95,7 +95,7 @@ The tab's automatic name is "PowerShell" / "Command Prompt" (Korean 명령 프�
 
 ### 4.4 Opening
 - `terminal.open` is the shell's command on the bus (model: `agent.spawnInto`): shell, cwd?, and the place arguments of that model; checks the place, opens without a lock, places under one lock, answers the id and the layout rows. If placing fails it is closed again. A refused open leaves the slot as it was and is told as a refused command is.
-- The menu entry calls the same path for the slot it was opened on.
+- The menu entry calls the same path for the slot it was opened on, but leaves the start to the slot (`start: false`); a failed start shows there. `terminal.open` starts at once, since its slot may be in no window.
 
 ### 4.5 Closing
 - The question: `closeAsking` gets a second asker beside the preset drafts. One call to the shell with the scope (slot, tab, window) answers which terminals would leave the layout and, from the daemon, which of those would end and are busy. One dialog for all of them, by the shared confirm dialog. Used by slot close, tab close, a pop-out's ✕ and, new, by Empty and by whatever fills a slot over a terminal. Texts from the approved page: "Close the terminal?" / "The program running in it will be ended." [Cancel] [Close]; 터미널을 닫을까요? / 실행 중인 프로그램이 종료됩니다. 취소 · 닫기. No "do not ask again" (not asked for).

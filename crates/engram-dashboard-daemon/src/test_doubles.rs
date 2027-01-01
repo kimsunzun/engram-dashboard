@@ -230,6 +230,7 @@ type Gate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
 #[derive(Default)]
 pub(crate) struct FakeShells {
     started: Mutex<Vec<Arc<FakeShell>>>,
+    sizes: Mutex<Vec<(u16, u16)>>,
     gate: Mutex<Option<Gate>>,
     pub(crate) busy: AtomicBool,
     kept: Mutex<Vec<StoredTerminal>>,
@@ -243,6 +244,11 @@ impl FakeShells {
 
     pub(crate) fn count(&self) -> usize {
         self.started.lock().unwrap().len()
+    }
+
+    /// Columns and rows each was started with.
+    pub(crate) fn start_sizes(&self) -> Vec<(u16, u16)> {
+        self.sizes.lock().unwrap().clone()
     }
 
     pub(crate) fn kept(&self) -> Vec<StoredTerminal> {
@@ -264,13 +270,18 @@ impl FakeShells {
 struct OverFakeShells(Arc<FakeShells>);
 
 impl TerminalLauncher for OverFakeShells {
+    fn has(&self, _shell: ShellKind) -> bool {
+        true
+    }
+
     fn launch(
         &self,
         _shell: ShellKind,
         _cwd: &Path,
-        _cols: u16,
-        _rows: u16,
+        cols: u16,
+        rows: u16,
     ) -> Result<Launched, LaunchRefused> {
+        self.0.sizes.lock().unwrap().push((cols, rows));
         let gate = self.0.gate.lock().unwrap().take();
         if let Some((begin, held)) = gate {
             let _ = begin.send(());

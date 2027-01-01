@@ -511,8 +511,12 @@ impl ConnectionCore {
                 id,
                 shell,
                 cwd,
+                start,
                 request_id,
-            } => self.handle_open_terminal(TerminalId(id), shell, cwd, request_id, session, sink),
+            } => {
+                let id = TerminalId(id);
+                self.handle_open_terminal(id, shell, cwd, start, request_id, session, sink)
+            }
             AgentCommand::ShowTerminal { id, request_id } => {
                 self.handle_show_terminal(TerminalId(id), request_id, session, sink)
             }

@@ -1,7 +1,7 @@
 //! The shell of a plain terminal: which program, started how, and whether something runs in it.
 // ADR-0603
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use engram_dashboard_platform::process::{process_creation_time, programs_run_by, ProcessIdentity};
 use engram_dashboard_platform::shell::{interactive_shell, InteractiveShell};
@@ -13,6 +13,8 @@ use crate::types::{CommandSpec, PtyError};
 
 /// Starts the program of a terminal — a fake in tests.
 pub trait TerminalLauncher: Send + Sync + 'static {
+    /// Whether this system has `shell`; starts nothing.
+    fn has(&self, shell: ShellKind) -> bool;
     /// `cwd` is not checked by the caller: a folder that is gone is a [`LaunchRefused::Failed`]. Blocks for as long as a start takes.
     fn launch(
         &self,
@@ -40,7 +42,18 @@ pub enum LaunchRefused {
 /// The real shells.
 pub struct ShellPrograms;
 
+fn program_of(shell: ShellKind) -> Option<PathBuf> {
+    interactive_shell(match shell {
+        ShellKind::PowerShell => InteractiveShell::PowerShell,
+        ShellKind::Cmd => InteractiveShell::CommandPrompt,
+    })
+}
+
 impl TerminalLauncher for ShellPrograms {
+    fn has(&self, shell: ShellKind) -> bool {
+        program_of(shell).is_some()
+    }
+
     /// Without arguments and with the environment a native program gets (`transport/pty.rs` `build_pty_command`).
     fn launch(
         &self,
@@ -49,11 +62,7 @@ impl TerminalLauncher for ShellPrograms {
         cols: u16,
         rows: u16,
     ) -> Result<Launched, LaunchRefused> {
-        let program = interactive_shell(match shell {
-            ShellKind::PowerShell => InteractiveShell::PowerShell,
-            ShellKind::Cmd => InteractiveShell::CommandPrompt,
-        })
-        .ok_or(LaunchRefused::NotAvailable)?;
+        let program = program_of(shell).ok_or(LaunchRefused::NotAvailable)?;
         let Some(program) = program.to_str() else {
             return Err(LaunchRefused::Failed(format!(
                 "the path of {shell} is not Unicode: {}",

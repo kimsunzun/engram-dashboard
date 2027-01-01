@@ -160,8 +160,8 @@ interface ViewState {
   // ADR-0603
   assignAgent: (viewId: string, slotId: string, agentId: string, letGo: string | null) => Promise<void>
   /**
-   * Opens a plain terminal in an empty slot: a new one of `shell` in the user's home, or one of the list again → its row, also when its shell did not start
-   * (`state` says why, and so does the slot). A refusal leaves the slot as it was.
+   * Opens a plain terminal in an empty slot: a new one of `shell` in the user's home, or one of the list again → its row. A new one is not started yet: its slot does
+   * that (`ShellTerminalSlot.tsx`) and says why when its shell does not start. A refusal leaves the slot as it was.
    */
   // ADR-0603
   openTerminal: (viewId: string, slotId: string, what: { shell: ShellKind } | { terminalId: string }) => Promise<TerminalInfo>

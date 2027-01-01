@@ -98,8 +98,8 @@ struct State {
     rev: u64,
     /// In the order they were opened.
     entries: Vec<Entry>,
-    /// Ids whose program starts for the first time — not listed yet, but counted against [`MAX_TERMINALS`] — and the size that was sent for
-    ///   them meanwhile.
+    /// Ids whose open is under way, which a start of the program makes long — not listed yet, but counted against [`MAX_TERMINALS`] — and the
+    ///   size that was sent for them meanwhile.
     opening: HashMap<TerminalId, Option<Size>>,
 }
 
@@ -403,10 +403,38 @@ impl Place {
         known.ok_or(TerminalRefused::NotFound(id))
     }
 
-    /// Opens a new terminal. The same open sent twice opens one: an id that is there is answered with its row. Either way the app shows it
-    ///   from now on. For a terminal the caller did not make itself: [`Self::show`].
+    /// Opens a new terminal and starts its shell. The same open sent twice opens one: an id that is there is answered with its row. Either way
+    ///   the app shows it from now on. For a terminal the caller did not make itself: [`Self::show`].
     /// A program that does not start is no refusal: the entry says so ([`TerminalState::Failed`]). `cwd` = `None`: the user's home.
     pub fn open(self, shell: ShellKind, cwd: Option<&str>) -> Result<Answer, TerminalRefused> {
+        self.open_in(shell, cwd, |inner, entry| match inner.launch(entry) {
+            Ok(run) => Ok(Phase::Running(run)),
+            Err(LaunchRefused::NotAvailable) => Err(TerminalRefused::NotAvailable(shell)),
+            Err(LaunchRefused::Failed(reason)) => Ok(Phase::Failed(reason)),
+        })
+    }
+
+    /// [`Self::open`] without the start: the terminal is [`TerminalState::Stored`] until [`Self::start`]. For a slot that first has to say its
+    ///   size ([`TerminalManager::resize`]): a console that is told another size while its shell starts can lose the prompt. Only a shell this
+    ///   system does not have is refused now, whatever else is wrong shows at the start.
+    // ADR-0603
+    pub fn open_unstarted(
+        self,
+        shell: ShellKind,
+        cwd: Option<&str>,
+    ) -> Result<Answer, TerminalRefused> {
+        self.open_in(shell, cwd, |inner, _| match inner.launcher.has(shell) {
+            true => Ok(Phase::Stored),
+            false => Err(TerminalRefused::NotAvailable(shell)),
+        })
+    }
+
+    fn open_in(
+        self,
+        shell: ShellKind,
+        cwd: Option<&str>,
+        first: impl FnOnce(&Inner, &Entry) -> Result<Phase, TerminalRefused>,
+    ) -> Result<Answer, TerminalRefused> {
         self.wait();
         let (id, inner) = (self.line.id(), &self.inner);
         if let Some(known) = inner.shown_by_the_app(id)? {
@@ -430,11 +458,7 @@ impl Place {
             last_epoch: 0,
             phase: Phase::Stored,
         };
-        let phase = match inner.launch(&entry) {
-            Ok(run) => Phase::Running(run),
-            Err(LaunchRefused::NotAvailable) => return Err(TerminalRefused::NotAvailable(shell)),
-            Err(LaunchRefused::Failed(reason)) => Phase::Failed(reason),
-        };
+        let phase = first(inner, &entry)?;
         inner.publish(id, phase, |entries, phase, size| {
             let mut entry = entry;
             entry.size = size.unwrap_or(entry.size);
@@ -445,7 +469,7 @@ impl Place {
         })
     }
 
-    /// Starts the shell of a terminal that does not run: one from the file or one that failed, and one that ended only if `after_epoch` names
+    /// Starts the shell of a terminal that does not run: one that is `Stored` or failed, and one that ended only if `after_epoch` names
     ///   that end, so that Enter on two devices starts it once. Answers the row of any other as it is.
     pub fn start(self, after_epoch: Option<u32>) -> Result<Answer, TerminalRefused> {
         self.wait();
@@ -668,9 +692,9 @@ impl Inner {
         }))
     }
 
-    /// Puts a started run (or a failed start) into the entries and only then starts its pump, so that its end always finds the entry. A size
-    ///   that was sent while the program started is given to it first; `put` gets the one it then has. Once the daemon stops nothing is put
-    ///   in and the program is ended.
+    /// Puts a started run (or a failed start, or an open without one) into the entries and only then starts its pump, so that its end always finds
+    ///   the entry. A size that was sent while the program started is given to it first; `put` gets the one it then has. Once the daemon stops
+    ///   nothing is put in and the program is ended.
     // ADR-0019
     fn publish(
         &self,

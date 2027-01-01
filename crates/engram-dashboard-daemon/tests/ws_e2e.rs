@@ -2848,6 +2848,7 @@ impl Client {
             id,
             shell: ShellKind::Cmd,
             cwd: Some(std::env::temp_dir().to_string_lossy().into_owned()),
+            start: true,
             request_id,
         })
         .await;

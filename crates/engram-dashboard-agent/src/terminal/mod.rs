@@ -66,7 +66,7 @@ pub enum TerminalState {
     Failed {
         reason: String,
     },
-    /// Known from the file, not started since the daemon was.
+    /// Not started yet: opened without a start ([`Place::open_unstarted`]), or known from the file since before the daemon was started.
     Stored,
 }
 

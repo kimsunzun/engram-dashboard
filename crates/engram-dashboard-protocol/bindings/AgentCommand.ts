@@ -24,4 +24,9 @@ delivery?: SpawnDelivery, } } | { "ListProfiles": { request_id: RequestId, } } |
 /**
  * The folder to start in. Absent = the user's home.
  */
-cwd?: string, request_id: RequestId, } } | { "ShowTerminal": { id: string, request_id: RequestId, } } | { "StartTerminal": { id: string, after_epoch?: number, request_id: RequestId, } } | { "CloseTerminal": { id: string, request_id: RequestId, } } | { "TerminalsBusy": { ids: Array<string>, request_id: RequestId, } } | { "ListTerminals": Record<string, never> };
+cwd?: string, 
+/**
+ * `true` = its shell is started now, at a default size. `false` = it is `Stored`, and who shows it sends [`Self::StartTerminal`], after its
+ * size ([`Self::Resize`], which a terminal that does not run keeps for its start).
+ */
+start: boolean, request_id: RequestId, } } | { "ShowTerminal": { id: string, request_id: RequestId, } } | { "StartTerminal": { id: string, after_epoch?: number, request_id: RequestId, } } | { "CloseTerminal": { id: string, request_id: RequestId, } } | { "TerminalsBusy": { ids: Array<string>, request_id: RequestId, } } | { "ListTerminals": Record<string, never> };

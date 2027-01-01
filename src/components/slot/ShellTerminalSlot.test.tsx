@@ -12,6 +12,8 @@ import type { InboundMessage, Transport } from '../../api/transport'
 import type { TerminalInfo } from '../../api/types'
 
 const holder = vi.hoisted(() => ({ client: null as unknown as Record<string, unknown>, terminal: null as unknown }))
+/** The slot the terminal stands in: whether it is laid out, and how many columns and rows go into it. */
+const slot = vi.hoisted(() => ({ shown: true, cols: 80, rows: 24 }))
 vi.mock('../../api/clientFactory', () => ({
   agentClient: new Proxy(
     {},
@@ -47,15 +49,19 @@ vi.mock('@xterm/addon-fit', () => ({
   FitAddon: class {
     activate() {}
     dispose() {}
-    fit() {}
+    proposeDimensions = () => ({ cols: slot.cols, rows: slot.rows })
+    fit() {
+      ;(holder.terminal as XTerm).resize(slot.cols, slot.rows)
+    }
   },
 }))
-vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class {} }))
+vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class { activate() {} dispose() {} onContextLoss() {} } }))
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 
 import { setLanguage } from '../../i18n'
 import { useTerminalStore } from '../../store/terminalStore'
 import ShellTerminalSlot from './ShellTerminalSlot'
+import { SLOT_SIZE_WAIT_MS } from './TerminalView'
 
 const ID = 'aaaaaaaa-0000-0000-0000-000000000001'
 const ENDED = '[process exited with code 1 (0x00000001)]'
@@ -68,7 +74,13 @@ class FakeTransport implements Transport {
   private gen = 0n
   private rev = 0
   private socket = 1
+  /** Every command but the sizes, which have a list of their own. */
   sent: Record<string, Record<string, unknown>>[] = []
+  sizes: unknown[] = []
+  /** The next size does not get out. */
+  losesSize = false
+  /** The names of both, in the order they went out. */
+  order: string[] = []
   readonly connectionBand = null
 
   get connectionState(): ConnectionState {
@@ -84,7 +96,14 @@ class FakeTransport implements Transport {
     return () => {}
   }
   send(payload: unknown): void {
-    this.sent.push(payload as Record<string, Record<string, unknown>>)
+    const command = payload as Record<string, Record<string, unknown>>
+    if (command.Resize !== undefined && this.losesSize) {
+      this.losesSize = false
+      throw new Error('not sent')
+    }
+    this.order.push(...Object.keys(command))
+    if (command.Resize !== undefined) this.sizes.push([command.Resize.cols, command.Resize.rows])
+    else this.sent.push(command)
   }
   ensureReady(): Promise<void> {
     return this._state === 'connected' ? Promise.resolve() : Promise.reject(new Error('daemon down'))
@@ -137,14 +156,35 @@ class FakeTransport implements Transport {
   started = (): Record<string, unknown>[] => this.sent.filter(command => 'StartTerminal' in command).map(command => command.StartTerminal)
 }
 
+type Observed = (entries: unknown[]) => void
+let seen: Observed[] = []
+let resized: Observed[] = []
 let t: FakeTransport
 let client: ProtocolClient
 const drawn = () => act(async () => void (await vi.advanceTimersByTimeAsync(50)))
 const text = () => document.querySelector('[data-screen]')!.textContent
 const veil = () => document.querySelector('[data-slot-dead="1"]')
-const press = (data: string) => act(async () => (holder.terminal as XTerm).input(data))
+/** What was typed and what follows from it at once. */
+const press = (data: string) =>
+  act(async () => {
+    ;(holder.terminal as XTerm).input(data)
+    await vi.advanceTimersByTimeAsync(0)
+  })
+const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+/** The browser lays the slot out, or its tab is hidden. */
+const show = (shown: boolean) => {
+  slot.shown = shown
+  act(() => seen.forEach(cb => cb([{ isIntersecting: shown, intersectionRatio: shown ? 1 : 0 }])))
+}
+/** The slot has another size, which then rests. */
+const resizeSlot = async (cols: number, rows: number) => {
+  Object.assign(slot, { cols, rows })
+  act(() => resized.forEach(cb => cb([{ contentRect: { width: cols, height: rows } }])))
+  await wait(100)
+}
 const mount = async () => {
   const view = render(<ShellTerminalSlot viewId="s1" terminalId={ID} shell="PowerShell" />)
+  if (slot.shown) show(true)
   await drawn()
   return view
 }
@@ -160,8 +200,13 @@ async function endedWith(code: number | null, output = 'PS> exit 1'): Promise<vo
 
 beforeEach(() => {
   vi.useFakeTimers()
-  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-  vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
+  Object.assign(slot, { shown: true, cols: 80, rows: 24 })
+  seen = []
+  resized = []
+  vi.stubGlobal('ResizeObserver', class { constructor(cb: Observed) { resized.push(cb) } observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal('IntersectionObserver', class { constructor(cb: Observed) { seen.push(cb) } observe() {} disconnect() {} })
+  vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockImplementation(() => (slot.shown ? document.body : null))
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, slot.cols, slot.rows))
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   t = new FakeTransport()
   client = new ProtocolClient(t)
@@ -220,6 +265,21 @@ describe('one that ended with an error', () => {
     await press('\r')
     expect(t.sent).toMatchObject([{ StartTerminal: { id: ID, after_epoch: 7 } }])
     expect(t.started()).toHaveLength(1)
+  })
+
+  it('a slot that got another size since starts it at that one', async () => {
+    await endedWith(1)
+    t.order = []
+    t.sizes = []
+    await resizeSlot(40, 25)
+    expect(t.order).toEqual([])
+    await press('\r')
+    expect([t.order, t.sizes]).toEqual([['Resize', 'StartTerminal'], [[40, 25]]])
+    t.list({ type: 'Running', epoch: 8 }, slot)
+    await act(async () => {})
+    t.replay(8, 'PS C:> ')
+    await drawn()
+    expect(t.sizes).toHaveLength(1)
   })
 
   it('started again the old text goes when the new shell has printed', async () => {
@@ -341,17 +401,106 @@ describe('one that could not start', () => {
   })
 })
 
-describe('one that the daemon knows from before it was started again', () => {
-  it('is started when its slot is mounted, covered until it runs', async () => {
+// Just opened, or known from before the daemon was started again: the same to its slot.
+// A console that is told a size while its shell starts can lose the prompt (ADR-0603).
+describe('one that waits for its first start', () => {
+  it('is started when its slot is mounted; it is covered only if that lasts', async () => {
     t.list({ type: 'Stored' })
     await mount()
     expect(t.started()).toMatchObject([{ id: ID }])
     expect(t.started()[0]).not.toHaveProperty('after_epoch')
-    expect(veil()).not.toBeNull()
+    expect([text(), veil()]).toEqual(['', null])
     await press('\r')
     expect(t.sent).toHaveLength(1)
+    await wait(300)
+    expect(veil()).not.toBeNull()
     t.list({ type: 'Running', epoch: 8 })
     expect(veil()).toBeNull()
+  })
+
+  it('is told the size of the slot first, then started, and is not told that size again', async () => {
+    Object.assign(slot, { cols: 40, rows: 25 })
+    t.list({ type: 'Stored' })
+    await mount()
+    expect([t.order, t.sizes]).toEqual([['Resize', 'StartTerminal'], [[40, 25]]])
+
+    t.list({ type: 'Running', epoch: 8 }, slot)
+    await act(async () => {})
+    t.replay(8, 'PS C:> ')
+    await drawn()
+    // The browser tells every observed box once on its own.
+    await resizeSlot(40, 25)
+    expect(t.sizes).toEqual([[40, 25]])
+
+    await resizeSlot(60, 25)
+    await resizeSlot(40, 25)
+    expect(t.sizes).toEqual([[40, 25], [60, 25], [40, 25]])
+  })
+
+  it('a slot that is shown again tells its size again: another one may have given the program its own', async () => {
+    t.list({ type: 'Stored' })
+    await mount()
+    t.list({ type: 'Running', epoch: 8 })
+    await act(async () => {})
+    t.replay(8, 'PS C:> ')
+    await drawn()
+    expect(t.sizes).toHaveLength(1)
+    show(false)
+    show(true)
+    await drawn()
+    expect(t.sizes).toEqual([[80, 24], [80, 24]])
+  })
+
+  it('in a hidden tab it is started without a size once the wait is over, and told the size when the slot is shown', async () => {
+    slot.shown = false
+    t.list({ type: 'Stored' })
+    await mount()
+    await wait(SLOT_SIZE_WAIT_MS - 51)
+    expect(t.order).toEqual([])
+    await wait(1)
+    expect(t.order).toEqual(['StartTerminal'])
+    t.list({ type: 'Running', epoch: 8 })
+    await act(async () => {})
+    t.replay(8, 'PS C:> ')
+    await drawn()
+    expect(t.sizes).toEqual([])
+    show(true)
+    await drawn()
+    expect(t.sizes).toEqual([[80, 24]])
+  })
+
+  it('a size that did not get out keeps nothing from starting, and is sent once it runs', async () => {
+    t.losesSize = true
+    t.list({ type: 'Stored' })
+    await mount()
+    expect(t.order).toEqual(['StartTerminal'])
+    t.list({ type: 'Running', epoch: 8 })
+    await act(async () => {})
+    t.replay(8, 'PS C:> ')
+    await drawn()
+    expect(t.sizes).toEqual([[80, 24]])
+  })
+
+  it('a slot that is laid out within the wait starts it at its size, once', async () => {
+    slot.shown = false
+    t.list({ type: 'Stored' })
+    await mount()
+    show(true)
+    await wait(SLOT_SIZE_WAIT_MS)
+    expect(t.order).toEqual(['Resize', 'StartTerminal'])
+  })
+
+  it('a start that waits is called off when somebody else started it, and when the slot goes', async () => {
+    slot.shown = false
+    t.list({ type: 'Stored' })
+    const { unmount } = await mount()
+    t.list({ type: 'Running', epoch: 8 })
+    await wait(SLOT_SIZE_WAIT_MS)
+    t.list({ type: 'Stored' })
+    await drawn()
+    unmount()
+    await wait(SLOT_SIZE_WAIT_MS)
+    expect(t.order).toEqual([])
   })
 
   it('so is the one in a slot that saw the daemon go', async () => {
@@ -386,6 +535,15 @@ describe('one that the daemon knows from before it was started again', () => {
 })
 
 describe('on a phone', () => {
+  it('one that waits for its first start gets it without a size, once the wait for a slot of the PC is over', async () => {
+    t.list({ type: 'Stored' })
+    await mount()
+    await wait(SLOT_SIZE_WAIT_MS - 51)
+    expect(t.order).toEqual([])
+    await wait(1)
+    expect(t.order).toEqual(['StartTerminal'])
+  })
+
   const sized = (cols: number, rows: number, state: TerminalInfo['state'] = { type: 'Running', epoch: 7 }) => t.list(state, { cols, rows })
   const size = () => {
     const { cols, rows } = holder.terminal as XTerm

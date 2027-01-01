@@ -135,6 +135,10 @@ mod tests {
     struct StartsNothing;
 
     impl TerminalLauncher for StartsNothing {
+        fn has(&self, _shell: ShellKind) -> bool {
+            true
+        }
+
         fn launch(
             &self,
             _shell: ShellKind,

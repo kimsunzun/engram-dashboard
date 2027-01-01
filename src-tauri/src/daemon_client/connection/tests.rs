@@ -7072,9 +7072,10 @@ async fn the_terminal_port_tells_a_refusal_from_an_answer_that_never_came() {
     assert_eq!(host.link(), h.client.opened_generation());
     assert!(host.link().is_some());
     let id = uuid::Uuid::new_v4();
-    let open = || {
+    let open = |start| {
         let host = host.clone();
-        tokio::spawn(async move { host.open(id, ShellKind::Cmd, Some("C:/".into())).await })
+        let cwd = Some("C:/".into());
+        tokio::spawn(async move { host.open(id, ShellKind::Cmd, cwd, start).await })
     };
     let close = || {
         let host = host.clone();
@@ -7082,17 +7083,18 @@ async fn the_terminal_port_tells_a_refusal_from_an_answer_that_never_came() {
     };
 
     for refused in [false, true] {
-        let task = open();
+        let task = open(refused);
         let AgentCommand::OpenTerminal {
             id: asked,
             cwd,
+            start,
             request_id,
             ..
         } = h.command(&endpoint).await
         else {
             panic!("not an open");
         };
-        assert_eq!((asked, cwd.as_deref()), (id, Some("C:/")));
+        assert_eq!((asked, cwd.as_deref(), start), (id, Some("C:/"), refused));
         let row = TerminalInfo {
             id,
             shell: ShellKind::Cmd,
@@ -7172,13 +7174,13 @@ async fn the_terminal_port_tells_a_refusal_from_an_answer_that_never_came() {
         assert_eq!(joined("close", task).await.is_ok(), accepted);
     }
 
-    let task = open();
+    let task = open(false);
     let _ = h.command(&endpoint).await;
     endpoint.close();
     let lost = joined("the dropped open", task).await;
     assert!(matches!(lost, Err(NotOpened::NoAnswer(_))), "{lost:?}");
     wait_for("the loss", || host.link().is_none()).await;
-    let unsent = host.open(id, ShellKind::Cmd, None).await;
+    let unsent = host.open(id, ShellKind::Cmd, None, false).await;
     assert!(matches!(unsent, Err(NotOpened::Refused(_))), "{unsent:?}");
 }
 

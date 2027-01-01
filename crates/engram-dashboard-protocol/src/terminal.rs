@@ -42,6 +42,6 @@ pub enum TerminalState {
     Ended { epoch: u32, code: Option<i32> },
     /// It could not be started; `reason` is for the person who reads the slot.
     Failed { reason: String },
-    /// Known from before the daemon was restarted, and not started since.
+    /// Not started yet: opened without a start, or known from before the daemon was restarted.
     Stored,
 }

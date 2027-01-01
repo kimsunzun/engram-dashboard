@@ -9022,9 +9022,19 @@ impl TerminalHost for Daemon {
         &self.terminals
     }
 
-    fn open(&self, id: TerminalId, shell: ShellKind, cwd: Option<String>) -> TerminalAnswer<'_> {
+    fn open(
+        &self,
+        id: TerminalId,
+        shell: ShellKind,
+        cwd: Option<String>,
+        start: bool,
+    ) -> TerminalAnswer<'_> {
         Box::pin(async move {
-            let asked = format!("open {shell:?} {}", cwd.as_deref().unwrap_or("home"));
+            let started = if start { " started" } else { "" };
+            let asked = format!(
+                "open {shell:?} {}{started}",
+                cwd.as_deref().unwrap_or("home")
+            );
             self.answer(asked, terminal_row(id, shell), true)
         })
     }
@@ -9127,6 +9137,7 @@ fn new_terminal() -> TerminalAsk {
     TerminalAsk::New {
         shell: ShellKind::Cmd,
         cwd: None,
+        start: false,
     }
 }
 
@@ -9571,12 +9582,13 @@ async fn an_opened_terminal_is_placed_and_told_in_one_write() {
             TerminalAsk::New {
                 shell: ShellKind::PowerShell,
                 cwd: Some("C:/repo".into()),
+                start: true,
             },
         )
         .await
         .unwrap();
 
-    assert_eq!(daemon.take_asked(), ["open PowerShell C:/repo"]);
+    assert_eq!(daemon.take_asked(), ["open PowerShell C:/repo started"]);
     let tabs = apply::list_tabs(&w.state, MAIN_WINDOW_LABEL).unwrap();
     assert_eq!(tabs.tabs.len(), before + 1);
     assert_eq!(tabs.active, opened.at.view);

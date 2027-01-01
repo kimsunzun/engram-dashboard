@@ -32,6 +32,7 @@ fn open(id: TerminalId, request_id: RequestId) -> AgentCommand {
         id,
         shell: ShellKind::Cmd,
         cwd: Some("C:/work".into()),
+        start: true,
         request_id,
     }
 }
@@ -177,6 +178,31 @@ async fn an_open_is_answered_with_the_row_and_the_revision_of_the_list_that_went
             other => panic!("one list: {other:?}"),
         }
     }
+}
+
+/// What a slot sends, back to back on one connection: an open without a start, its size, the start. The shell gets that size from the first moment.
+#[tokio::test]
+async fn a_terminal_opened_unstarted_starts_at_the_size_that_was_sent_before_the_start() {
+    let rig = rig();
+    let mut pc = rig.pc().await;
+    let (id, opening, starting) = (new_id(), rid(), rid());
+    let mut unstarted = open(id, opening);
+    if let AgentCommand::OpenTerminal { start, .. } = &mut unstarted {
+        *start = false;
+    }
+
+    pc.send(&unstarted).await;
+    let (_, row) = pc.next_opened(opening).await;
+    assert_eq!(row.state, TerminalState::Stored);
+    assert!(rig.is_listed(id));
+    assert_eq!(rig.shells.count(), 0);
+
+    pc.send(&resize(id, 40, 25, None)).await;
+    pc.send(&start(id, None, starting)).await;
+    let (_, row) = pc.next_opened(starting).await;
+    assert!(matches!(row.state, TerminalState::Running { .. }));
+    assert_eq!((row.cols, row.rows), (40, 25));
+    assert_eq!(rig.shells.start_sizes(), [(40, 25)]);
 }
 
 #[tokio::test]

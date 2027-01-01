@@ -278,6 +278,7 @@ fn only_the_activations_and_the_usage_refresh_leave_the_arrival_queue() {
             id: agent_id,
             shell: engram_dashboard_protocol::ShellKind::Cmd,
             cwd: None,
+            start: false,
             request_id: rid(),
         },
         AgentCommand::ShowTerminal {

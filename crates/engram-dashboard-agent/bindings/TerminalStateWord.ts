@@ -2,6 +2,6 @@
 
 /**
  * Where a terminal stands — `Running` | `Ended` (its program ended with an error; the last screen is kept) | `Failed` (it could not be
- * started) | `Stored` (known from before the daemon was restarted, started again when a slot shows it).
+ * started) | `Stored` (not started yet: just opened, or known from before the daemon was restarted; its shell starts when a slot shows it).
  */
 export type TerminalStateWord = "Running" | "Ended" | "Failed" | "Stored";

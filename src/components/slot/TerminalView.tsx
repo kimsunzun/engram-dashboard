@@ -2,7 +2,7 @@
 //   and a plain one (`ShellTerminalSlot.tsx`), which are the two shells round it. It is given an id and knows neither the agents nor the terminals: whether the program
 //   is gone, whether typing is off and what covers the screen is the shell's to say.
 
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useImperativeHandle, useRef, type ReactNode, type Ref } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebglAddon } from '@xterm/addon-webgl'
@@ -28,7 +28,28 @@ const ROWS_UNDER_CURSOR = 3
 // ADR-0564 · ADR-0562
 const RESIZE_REST_MS = 50
 
+/**
+ * A start waits this long for the slot to have a size, then it goes out without one: a slot in a hidden tab may not be shown for hours, and a phone sends none. A visible slot has
+ * its size with the first frame it is drawn in (measured 0.02 to 0.08 s after the open).
+ */
+// ADR-0603 · unverified: the value is ours.
+export const SLOT_SIZE_WAIT_MS = 1000
+
+interface Size {
+  cols: number
+  rows: number
+}
+
+export interface TerminalViewHandle {
+  /**
+   * Runs `start`, which starts the program, once the daemon was told the size of this slot: it keeps the size for the start (`SLOT_SIZE_WAIT_MS` = without one). Returns what calls it
+   * off while it still waits; a newer start and the unmount do that too. Only for a program that does not run.
+   */
+  startAtSlotSize(start: () => void): () => void
+}
+
 interface TerminalViewProps {
+  ref?: Ref<TerminalViewHandle>
   /** Subscription key (ADR-0046) = slot id; two slots with the same id get independent subscriptions and progress. */
   viewId: string
   /** The agent or the plain terminal whose screen this is. */
@@ -56,6 +77,7 @@ interface TerminalViewProps {
 }
 
 export default function TerminalView({
+  ref,
   viewId,
   id,
   owner,
@@ -93,6 +115,10 @@ export default function TerminalView({
   const rendererSettledRef = useRef(false)
   /** `gone`, for `changeSize` too. */
   const goneRef = useRef(false)
+  /** The start that waits for the slot's size (`startAtSlotSize`). */
+  const waitingStartRef = useRef<{ start: () => void; bound: ReturnType<typeof setTimeout> } | null>(null)
+  /** The size the program was started at from here, until this slot sends another one or is hidden (`changeSize`). */
+  const startSizeRef = useRef<Size | null>(null)
 
   useEffect(() => {
     idRef.current = id
@@ -121,7 +147,10 @@ export default function TerminalView({
   // ADR-0564 ── The one step that gives the terminal the slot's size ─────────────────────────────
   // ★Promise: the slot's size reaches xterm and the PTY here, together, and nowhere else★ (T-149) — a Windows console redraws its whole screen after a size change, and a `fit()` or a `resizePty` beside this step puts that redraw over old lines.
   //   When one side cannot change, neither does; the next event that lifts the obstacle runs the step again. Only a terminal whose program is gone is fitted alone: no console is left to redraw.
-  // ★The one exception is the `fit()` at mount★: nothing is drawn yet, so no line can be lost, and without facts from an older daemon it is what sizes the terminal.
+  // ★Two exceptions★. The `fit()` at mount: nothing is drawn yet, so no line can be lost, and without facts from an older daemon it is what sizes the terminal. And the size that goes
+  //   out before a start (`startAtSlotSize`): there is no console yet, and xterm takes the size with the replay of the new one. The step after that replay then has nothing to say: ★the
+  //   size the program was started at is not sent again★, because a console that is told a size while its shell starts can lose the prompt (ADR-0603). Once the slot was hidden
+  //   it is sent: another slot may have given the program its own meanwhile.
   // Every guard is read when the bytes of before are parsed, not when the step is asked for: until then the slot can be hidden, cut off, or show another program.
   // Only the newest step runs, so a size goes out once, and a step of before a replay never runs in the middle of it: the end of every replay asks for a new one.
   // While the 50 ms timer runs the size has not rested; the timer asks for the step.
@@ -129,6 +158,7 @@ export default function TerminalView({
   // A size sent while a replay is awaited would change the PTY under bytes made for the old size, so the step after that replay does it. A replay that failed for good ('error') is not awaited: the living program still has to learn the size.
   // If two visible slots view the same program, the last sender wins.
   const changeSize = () => {
+    startIfSized()
     const terminal = terminalRef.current
     const fitAddon = fitAddonRef.current
     if (!terminal || !fitAddon) return
@@ -143,10 +173,53 @@ export default function TerminalView({
       if (now === null || now === 'buffering' || (now === 'detached' && !programGone)) return
       fitAddon.fit()
       if (programGone) return
+      const started = startSizeRef.current
+      if (started !== null && started.cols === terminal.cols && started.rows === terminal.rows) return
+      startSizeRef.current = null
       // Rejection sink — resize is fire-and-forget (Resize has no request_id): a program that ended just before refuses it, and its slot stays mounted (ADR-0148).
       void agentClient.resizePty(of, terminal.cols, terminal.rows).catch(() => {})
     })
   }
+
+  // ADR-0603 ── A start at the slot's size ─────────────────────────────
+  // Does not wait for the size to rest, as the step does: nothing can be drawn over, and the person waits for the prompt.
+  const startIfSized = () => {
+    if (waitingStartRef.current === null || !rendererSettledRef.current || !measurable()) return
+    const size = fitAddonRef.current?.proposeDimensions()
+    if (size !== undefined) startNow({ cols: size.cols, rows: size.rows })
+  }
+
+  const startNow = (size: Size | null) => {
+    const waiting = waitingStartRef.current
+    dropWaitingStart()
+    const of = idRef.current
+    if (waiting === null || of === null) return
+    startSizeRef.current = size
+    if (size === null) {
+      waiting.start()
+      return
+    }
+    // ★The start goes out only after the size did★: two calls into the shell at once can overtake each other. A size that was not sent is no reason not to start.
+    const notSent = () => { startSizeRef.current = null }
+    void agentClient.resizePty(of, size.cols, size.rows).catch(notSent).then(waiting.start)
+  }
+
+  const dropWaitingStart = () => {
+    if (waitingStartRef.current !== null) clearTimeout(waitingStartRef.current.bound)
+    waitingStartRef.current = null
+  }
+
+  useImperativeHandle(ref, () => ({
+    startAtSlotSize: start => {
+      dropWaitingStart()
+      const waiting = { start, bound: setTimeout(() => startNow(null), SLOT_SIZE_WAIT_MS) }
+      waitingStartRef.current = waiting
+      startIfSized()
+      return () => {
+        if (waitingStartRef.current === waiting) dropWaitingStart()
+      }
+    },
+  }), [])
 
   const rowHeight = () => (containerRef.current?.offsetHeight ?? 0) / (terminalRef.current?.rows || 1)
   /** A phone's slot is often lower than the terminal, by the keyboard above all: as far up as the cursor stays in view. */
@@ -227,6 +300,7 @@ export default function TerminalView({
       endPan?.()
       ro.disconnect()
       if (resizeTimerRef.current) clearTimeout(resizeTimerRef.current)
+      dropWaitingStart()
       resizeTimerRef.current = null // The refs outlive a StrictMode remount, and `changeSize` waits for a timer that is set.
       // ADR-0056: Terminal dispose alone does not free the GPU seat until GC (see the releaseWebgl comment below).
       releaseWebgl()
@@ -244,6 +318,7 @@ export default function TerminalView({
   //   grabbed into glRef and loseContext is called with it — it survives ref-null and DOM removal. (A detached canvas's context stays valid until lose/dispose; optional chaining throughout + try-catch — never throws if the context cannot be obtained.)
   const releaseWebgl = () => {
     rendererSettledRef.current = false
+    startSizeRef.current = null
     const addon = webglAddonRef.current
     if (!addon) return
     try {
