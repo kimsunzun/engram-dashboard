@@ -1,7 +1,7 @@
 # ADR-0544: The Rust tests run in one full CI run right before a master merge, split over four jobs; an ordinary push runs only the gates and the frontend
 
-- Status: Accepted (2026-12-24, basis: user decision in conversation + local measurement; CI times to be confirmed by the first runs)
-- Related: Amends ADR-0131 (decision 2, every push runs the Rust tests) · Amends ADR-0340 (the full regression runs locally before a commit) · ADR-0232 (docs-only pushes start no CI) · ADR-0174 (the shell package's test targets) · ADR-0012 (a crate stands with its own features) · ADR-0439 (the plugin host) · `docs/process/S71-ci-speed/` · `docs/research/ci-speed-conventions-2026-12-24.md` · `.github/workflows/ci.yml` · `docs/handbook/branch-commit.md` (integration)
+- Status: Accepted (2026-12-24, basis: user decision in conversation + local measurement; CI times to be confirmed by the first runs) · partly replaced by ADR-0605 (decision 5, the Rust tests of the changed crates run locally before a push)
+- Related: Amends ADR-0131 (decision 2, every push runs the Rust tests) · Amends ADR-0340 (the full regression runs locally before a commit) · ADR-0232 (docs-only pushes start no CI) · ADR-0174 (the shell package's test targets) · ADR-0012 (a crate stands with its own features) · ADR-0439 (the plugin host) · `docs/process/S71-ci-speed/` · `docs/research/ci-speed-conventions-2026-12-24.md` · `.github/workflows/ci.yml` · `docs/handbook/branch-commit.md` (integration) · Amended by ADR-0605 (decision 5, the Rust tests of the changed crates run locally before a push)
 
 ## Context
 Every push to any branch ran all CI jobs. When the agent harness plugins landed (2026-12-22) the one Rust job grew from 20–35 to 58–86 minutes, for a one-line change too, and two runs were cut at the 60 minute limit with no test failed. The qa binding also ran the same regression locally before a commit. The user: 「내말은 뭐 할때마다 매번 저렇게 30분을 걸려야된다는거야? 작은 코드 하나하나 올릴때마다?」.

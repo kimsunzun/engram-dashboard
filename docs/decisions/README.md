@@ -590,7 +590,7 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0541](0541-what-a-tray-icon-click-does-is-one-value-per-os-in-the.md) | What a tray icon click does is one value per OS in the platform crate, with no fallback | Accepted |
 | [0542](0542-every-notice-band-is-one-component-severity-tint-a-line.md) | Every notice band is one component: severity tint, a line above and below, an icon, the action after the text | Accepted |
 | [0543](0543-scripted-cargo-builds-record-the-output-they-use-and-once-a.md) | Scripted cargo builds record the output they use, and once a day the rest of target/debug goes | Accepted |
-| [0544](0544-the-rust-tests-run-in-one-full-ci-run-right-before-a-master.md) | The Rust tests run in one full CI run right before a master merge, split over four jobs; an ordinary push runs only the gates and the frontend | Accepted |
+| [0544](0544-the-rust-tests-run-in-one-full-ci-run-right-before-a-master.md) | The Rust tests run in one full CI run right before a master merge, split over four jobs; an ordinary push runs only the gates and the frontend | Accepted (partly replaced by ADR-0605: decision 5, the Rust tests of the changed crates run locally before a push) |
 | [0545](0545-people-read-docs-human-and-everything-else-under-docs-stays.md) | People read docs/human and everything else under docs stays agent-facing | Accepted |
 | [0546](0546-one-chrome-style-look-for-the-whole-app-on-one-set-of-shared.md) | One Chrome-style look for the whole app on one set of shared parts, dark background #1f1f1f, dialogs dimmed 50% | Accepted |
 | [0547](0547-a-button-works-on-the-first-press-the-only-hold-is-one.md) | A button works on the first press; the only hold is one second in Modal when a question first shows | Accepted |
@@ -639,3 +639,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0590](0590-mail-waits-until-claudes-terminal-says-that-it-takes-input.md) | Mail waits until claude's terminal says that it takes input | Accepted |
 | [0592](0592-on-a-settings-page-a-text-that-changes-never-moves-the-page.md) | A text that changes by itself never moves the page it is on, an entry that comes or goes may | Accepted |
 | [0593](0593-a-listed-pc-can-be-edited-while-the-pc-link-is-off.md) | A listed PC can be edited while the PC link is off | Accepted |
+| [0605](0605-the-coder-runs-only-the-tests-of-what-it-changed-ci-runs-all.md) | The coder runs only the tests of what it changed, CI runs all of them before a master merge, and qa repeats neither | Accepted |
