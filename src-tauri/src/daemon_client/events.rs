@@ -8,9 +8,10 @@ use engram_dashboard_protocol::{
     AgentId, AgentInfo, AgentProfile, AgentStatus, PeerAgents, PeerState, RestoreReport,
     RuntimeSnapshot, UsageLimitSnapshot,
 };
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 use super::ConnectionStatus;
+use crate::layout::LayoutState;
 
 /// Notification port from the daemon connection to the frontend. Called only while no lock is held (ADR-0006). The implementation swallows failures: a window that does not exist yet or a closed channel is no reason to roll back the connection; the frontend recovers on the next broadcast or re-query (same contract as `crate::layout::LayoutEvents`).
 /// These are all the emits the connection task makes — do not widen it with anything else: the port would stop being "what the connection task tells the frontend" and become an "AppHandle stand-in", dragging in things that cannot be set up without a window. A new method is admitted only for what the driver itself does to the link ([`Self::connection_status`], [`Self::daemon_replaced`]) or as a 1:1 relay of one daemon broadcast ([`Self::library_changed`] and [`Self::harnesses_changed`] are; so are [`Self::peer_state_updated`], ADR-0394, and [`Self::peer_agents_updated`], ADR-0550). [`Self::usage_limits_updated`] is the same kind, and its added `labels` · `socket_epoch` are only what the call site hands over — a pure module's result and its own socket marker; matching and re-sending live outside the port (the call site and `super::usage_interest`), the port receives only computed values (TRD S21 usage-limit-slot §6 #23).
@@ -95,6 +96,13 @@ impl DaemonEvents for TauriEmitter {
     }
 
     fn daemon_replaced(&self) {
+        // Before the page hears it: the viewers it mounts then must find nothing of the old daemon's graph.
+        if let Some(layout) = self.0.try_state::<LayoutState>() {
+            match layout.0.lock() {
+                Ok(mut mgr) => mgr.forget_graph_viewers(),
+                Err(e) => tracing::warn!("daemon_replaced: graph viewers not forgotten: {e}"),
+            }
+        }
         let _ = self.0.emit("daemon-replaced", ());
     }
 

@@ -59,7 +59,7 @@ export interface Popup {
   onKeyDown(e: ReactKeyboardEvent<HTMLElement>): void
 }
 
-/** No keymap runs: the window installs none (the launch-block window, `pages/LaunchBlockedPage.tsx`), or a dialog pauses it (`Modal`). */
+/** No keymap runs: the window installs none (a light window, `pages/LightWindowPage.tsx`), or a dialog pauses it (`Modal`). */
 export const escIsOwn = () => !isKeymapInstalled() || modalOpen()
 
 /**

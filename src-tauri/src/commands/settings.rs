@@ -168,7 +168,7 @@ impl SettingsEvents for TauriSettingsEvents {
         self.themes.push();
     }
 
-    // Runs on the blocking pool (the callers' contract). The tray relabel inside is posted to the main thread, not waited for.
+    // Runs on the blocking pool (the callers' contract). The surface's relabels inside are posted to the main thread, not waited for.
     fn ui_language_changed(&self) {
         let (Some(hook), Some(settings), Some(layout)) = (
             self.app.try_state::<Arc<LanguageHook>>(),

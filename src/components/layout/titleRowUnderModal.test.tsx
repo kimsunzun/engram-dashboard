@@ -154,6 +154,26 @@ describe('a window under an open modal (ADR-0540)', () => {
     expect(document.querySelectorAll('[inert]')).toHaveLength(0)
   })
 
+  // ADR-0594 · ui-rules R15
+  it('a pop-out with the compact row: only the drag spot stays usable; the title and ✕ are blocked', async () => {
+    const plain = invokeMock.getMockImplementation()!
+    invokeMock.mockImplementation(async (cmd, args) => {
+      if (cmd === 'list_tabs') {
+        return { ...((await plain(cmd, args)) as object), tabs: [{ id: 'v1', name: 'Reference graph', named: false, expanded: false }] }
+      }
+      if (cmd === 'get_view') {
+        const layout = { type: 'slot', id: 's1', content: { type: 'reference_graph' } }
+        return { view_id: 'v1', layout, focused_slot_id: 's1', expanded: false, foreign_slots: [], slot_spatial: [], slot_rects: [], split_rects: [], ratio_min: 0.1, ratio_max: 0.9, slot_generations: [], version: 1 }
+      }
+      return plain(cmd, args)
+    })
+    await openWindow('popout', 'tab-bar')
+    await waitFor(() => expect(screen.queryByTestId('tab-add')).toBeNull())
+    openModal()
+    const blocked = (id: string) => screen.getByTestId(id).closest('[inert]') !== null
+    expect(['title-row', 'title-grab-gap', 'tab-bar', 'caption-close'].map(blocked)).toEqual([false, false, true, true])
+  })
+
   it('tabs that arrive while the modal is open are blocked, the row stays usable', async () => {
     let answer: (payload: unknown) => void = () => {}
     const plain = invokeMock.getMockImplementation()!

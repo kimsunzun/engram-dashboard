@@ -1,4 +1,4 @@
-//! Hide a window until its first paint: main and pop-outs are built hidden ([`hold_window`]) and shown when the page reports it drew the real first screen
+//! Hide a window until its first paint: main, pop-outs and light windows are built hidden ([`hold_window`] · [`hold_built`]) and shown when the page reports it drew the real first screen
 //! (`webview_painted` · `src/theme/firstPaint.ts`), so the window appears together with its content.
 //!
 //! - The webview itself is not hidden (`Webview::hide`): WebView2 once showed a not-yet-drawn surface after a hidden webview was shown again.
@@ -438,7 +438,7 @@ pub(crate) fn cancel_hold(app: &AppHandle, label: &str) {
 }
 
 /// A person asked for a window an LLM's request built without focus and that still waits for its first paint: its reveal
-/// activates it (`Reveal::Raised` → `RaisedActivated`). Any other hold, or none, is left as is. The launch-block window's raise calls it.
+/// activates it (`Reveal::Raised` → `RaisedActivated`). Any other hold, or none, is left as is. The light windows' raise calls it (`pc::windows::light_window`).
 pub(crate) fn activate_on_reveal(app: &AppHandle, label: &str) {
     if gate(app).is_some_and(|gate| gate.activate_on_reveal(label)) {
         tracing::debug!(

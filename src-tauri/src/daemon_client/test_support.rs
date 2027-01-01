@@ -453,6 +453,9 @@ pub(crate) fn bus_table(state: &LayoutState, client: &Arc<DaemonClient>) -> Comm
         Arc::new(EffectiveThemes::new(Arc::clone(&settings), state.clone())),
         Arc::new(NoThemeWindows),
     );
+    let light_windows = Arc::new(crate::light_window::LightWindows::new(Arc::new(
+        NoBlockPorts,
+    )));
     make_table(ShellPorts {
         state: state.clone(),
         subs: Arc::new(OwnedSubs {
@@ -478,8 +481,10 @@ pub(crate) fn bus_table(state: &LayoutState, client: &Arc<DaemonClient>) -> Comm
         launch_blocks: Arc::new(crate::launch_block::LaunchBlocks::new(
             Arc::default(),
             Arc::new(NoBlockPorts),
+            Arc::clone(&light_windows),
             Arc::new(NoBlockPorts),
         )),
+        light_windows,
     })
 }
 
@@ -490,7 +495,7 @@ impl crate::launch_block::BlockedSource for NoBlockPorts {
     fn launch_blocks<'a>(
         &'a self,
         _agent: &'a str,
-    ) -> crate::launch_block::PortFuture<
+    ) -> crate::light_window::PortFuture<
         'a,
         Result<crate::launch_block::DryRun, crate::launch_block::SourceRefusal>,
     > {
@@ -504,7 +509,7 @@ impl crate::launch_block::BlockedSource for NoBlockPorts {
     fn attachments<'a>(
         &'a self,
         _agent: &'a str,
-    ) -> crate::launch_block::PortFuture<
+    ) -> crate::light_window::PortFuture<
         'a,
         Result<crate::launch_block::Attachments, crate::launch_block::SourceRefusal>,
     > {
@@ -516,22 +521,40 @@ impl crate::launch_block::BlockedSource for NoBlockPorts {
     }
 }
 
-impl crate::launch_block::BlockWindowHost for NoBlockPorts {
+impl crate::launch_block::BlockViewPush for NoBlockPorts {
+    fn refresh(&self, _label: &str, _view: &crate::launch_block::BlockView) {}
+}
+
+impl crate::light_window::LightWindowHost for NoBlockPorts {
     fn require_ui(&self) -> Result<(), String> {
         Err("no UI in this harness".into())
     }
-    fn open(&self, _request: &crate::launch_block::OpenBlockWindow) -> Result<(), String> {
+    fn zoom_level(&self, _window: &str) -> i8 {
+        0
+    }
+    fn agent_name(&self, _agent: &str) -> Option<String> {
+        None
+    }
+    fn owner_state(&self, _owner: &str) -> Option<crate::layout::window_ctl::OsWindowState> {
+        None
+    }
+    fn raise_owner(&self, _owner: &str) -> Result<(), String> {
+        Err("no windows in this harness".into())
+    }
+    fn open(&self, _request: &crate::light_window::OpenLightWindow) -> Result<(), String> {
         Err("no windows in this harness".into())
     }
     fn raise<'a>(
         &'a self,
         _label: &'a str,
         _focus: bool,
-    ) -> crate::launch_block::PortFuture<'a, bool> {
+        _held: crate::light_window::LedgerStep,
+    ) -> crate::light_window::PortFuture<'a, bool> {
         Box::pin(async { false })
     }
-    fn close(&self, _label: &str) {}
-    fn refresh(&self, _label: &str, _view: &crate::launch_block::BlockView) {}
+    fn retitle(&self, _label: &str, _named: crate::light_window::TitleStep) {}
+    fn ask_close(&self, _label: &str, _ask: crate::light_window::CloseAsk) {}
+    fn destroy(&self, _label: &str, _leaves: crate::light_window::LedgerStep) {}
 }
 
 // One shell command the daemon delivers (the shape in which an LLM's `engram layout.setSlotContent …` reaches the shell).

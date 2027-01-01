@@ -1,7 +1,10 @@
 //! What the phone's invokes answer, apart from Tauri (`invokes.rs`).
 
+use engram_dashboard_command::{CommandError, ErrorCode};
+
 use crate::commands::daemon_link::DaemonStatusDto;
 use crate::daemon_client::{ConnectionState, DaemonClient};
+use crate::layout::apply::ShowSlotError;
 use crate::tab_drop::plan::{InputNow, TopAt};
 use crate::window_facts::{CaptionChrome, WindowFrame, WindowRole, WindowRoleReply, NO_INSETS};
 
@@ -22,6 +25,17 @@ pub(super) fn status_of(state: ConnectionState) -> DaemonStatusDto {
 pub(super) async fn ask_the_pc(link: &PhoneLink, client: &DaemonClient) -> Result<(), String> {
     link.retry_failed_endpoint();
     client.connect().await.map_err(|e| e.to_string())
+}
+
+/// `show_agent_presets`: no place for the slot is `CONFLICT` and a shown slot not brought forward `INTERNAL`, as on the bus (`crate::bus`), with the
+/// service's own words.
+pub(super) fn presets_refused(error: ShowSlotError) -> CommandError {
+    match error {
+        ShowSlotError::NotRaised(text) => CommandError::internal(text),
+        refused @ (ShowSlotError::Target(_) | ShowSlotError::View(_)) => {
+            CommandError::of(ErrorCode::Conflict, refused.to_string())
+        }
+    }
 }
 
 pub(super) const ROLE: WindowRoleReply = WindowRoleReply {
@@ -65,8 +79,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::layout::apply::TargetError;
     use crate::tab_drop::plan::{decide, Decision};
     use crate::tab_drop::wire::{EndEffect, NewWindowBy};
+
+    #[test]
+    fn a_refused_preset_slot_keeps_the_services_words() {
+        // As `apply::open_agent_presets` refuses with no empty slot in the visible tab.
+        let full = TargetError::Apply("no empty slot in this tab".into());
+        let refused = presets_refused(full.into());
+        assert_eq!(refused.code(), ErrorCode::Conflict);
+        assert_eq!(refused.message(), "no empty slot in this tab");
+
+        let refused = presets_refused(ShowSlotError::NotRaised("no window".into()));
+        assert_eq!(refused.code(), ErrorCode::Internal);
+        assert_eq!(refused.message(), "no window");
+    }
 
     // The words the page reads (`src/api/daemonControl.ts`, `spareMode.ts`, the title row).
     #[test]

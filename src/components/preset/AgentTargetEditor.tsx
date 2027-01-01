@@ -149,7 +149,7 @@ export default function AgentTargetEditor({
   const view = presetEdits.view
   const collapse = useAgentPresetsCollapse()
 
-  // Every mount re-reads: the fold notice reaches only windows showing an agent preset slot and the open block windows, so this one
+  // Every mount re-reads: the fold notice reaches only windows showing an agent preset slot and the open light windows, so this one
   //   may be behind.
   useEffect(() => {
     installAgentPresetsCollapse()

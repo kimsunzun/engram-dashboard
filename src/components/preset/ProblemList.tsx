@@ -17,6 +17,9 @@ import { severityOf } from './presetProblems'
 export const PROBLEM_LINES_SHOWN = 5
 /** The most of the editor's height the list takes once opened in full — past it the list scrolls, so the rows keep their room. */
 export const PROBLEM_LIST_MAX_HEIGHT = '40%'
+// The list cuts a line at the editor's width, and in a small window or a dialog that hides the reason, which stands last.
+/** Lets the lines of a `ProblemList` below it wrap (its `p` / `button` under `data-problem-list`). */
+export const WHOLE_REASONS = '[&_[data-problem-list]_:is(p,button)]:whitespace-normal [&_[data-problem-list]_:is(p,button)]:wrap-anywhere'
 
 export function problemLine(row: ProblemRow): string {
   const reason = blockReasonText(row)

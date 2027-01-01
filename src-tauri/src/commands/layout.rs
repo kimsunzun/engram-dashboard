@@ -249,6 +249,7 @@ pub fn command_ports(
     themes: ThemeControl,
     restore: Arc<RestoreCoordinator>,
     launch_blocks: Arc<crate::launch_block::LaunchBlocks>,
+    light_windows: Arc<crate::light_window::LightWindows>,
     windows: Arc<dyn WindowHost>,
     control: Arc<dyn WindowControl>,
 ) -> crate::bus::ShellPorts {
@@ -269,6 +270,7 @@ pub fn command_ports(
         restore,
         view_events: Arc::new(crate::commands::library_view::TauriViewEvents::new(app)),
         launch_blocks,
+        light_windows,
     }
 }
 

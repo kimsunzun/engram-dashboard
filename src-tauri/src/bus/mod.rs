@@ -1,6 +1,6 @@
 //! The shell's command table: the declarations of every command the shell owns, in one block, and the thin bodies behind them (ADR-0155 decision 1).
 //!
-//! It stands above the modules whose services it calls (`crate::layout` · `crate::theme` · `crate::settings` · `crate::state` · `crate::launch_block`); none of them names it, held by `tests/pc_boundary.rs`.
+//! It stands above the modules whose services it calls (`crate::layout` · `crate::theme` · `crate::settings` · `crate::state` · `crate::launch_block` · `crate::agent_presets_window` · `crate::light_window`); none of them names it, held by `tests/pc_boundary.rs`.
 //!
 //! Human clicks (`#[tauri::command]` in `commands/layout.rs`) and relayed LLM calls (the inbound receiver) land on **the same apply service** (`crate::layout::apply`); this module is the second thin wrapper onto it, not a second control surface (ADR-0081 decision 3).
 //!
@@ -32,6 +32,7 @@ use crate::layout::window_ctl::WindowControl;
 use crate::layout::{
     AgentSpawner, LabelSource, LayoutEvents, LayoutState, SubscriptionSync, WindowHost,
 };
+use crate::light_window::LightWindows;
 use crate::settings::{SettingsEvents, SettingsService};
 use crate::state::restore::RestoreCoordinator;
 use crate::theme::ThemeControl;
@@ -101,13 +102,19 @@ pub(crate) use window_verbs::show_all_reply;
 // Generation 46: `window.enterFullScreen` · `window.exitFullScreen` join; the `window.list` row gains `fullscreen` (ADR-0580).
 // Generation 47: the `window.getZoom` · `window.setZoom` answers gain `default_level`; their summaries and the `settings.set` one name the
 //   default zoom, `zoom.default` (ADR-0589).
+// Generation 48: `agentPresets.open` without an area shows the agent's preset window — its answer gains `shown` and the area's fields are
+//   optional; `window.list` gains `light_windows`; `window.close` takes one of those labels and gains the outcome `Closing`; the
+//   `agentPresets.showBlocked` summary says where its window opens (ADR-0591).
+// Generation 49: the light window kind `ReferenceGraph` joins; the `window.close` and `agentPresets.open` summaries say what a second close does
+//   and what `window` names (ADR-0591).
+// Generation 50: the light window kind `ReferenceGraph` is gone: the reference graph opens in an ordinary window (ADR-0594).
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 47;
+    catalog_version: 50;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content) · `expanded` = one area fills the tab (slot.expand).
     struct TabRow {
@@ -201,11 +208,35 @@ declare_commands! {
     }
 
     /// The outcome of window.close — Closed = closed the popout · HiddenAll = it is main, so instead of closing, all windows were hidden · Kept =
-    /// if_empty but the window has tabs or was already closed, so it was left as is.
+    /// if_empty but the window has tabs or was already closed, so it was left as is · Closing = a light window (light_windows of window.list) was asked
+    /// and is still open: its page finishes the edits already sent and then closes it, or keeps it open to show an edit that failed.
     enum WindowCloseOutcome {
         Closed,
         HiddenAll,
         Kept,
+        Closing,
+    }
+
+    /// What a light window shows — LaunchBlocked = why an agent's launch was refused · AgentPresets = an agent's preset editor.
+    enum LightWindowKind {
+        LaunchBlocked,
+        AgentPresets,
+    }
+
+    /// One light window: a small window with one content and no tabs. window = label (only within that run; window.close takes it, the other
+    /// window commands do not) · agent = the id of the agent it is about · owner = the label of the tab window it belongs to and closes with.
+    // ADR-0591
+    struct LightWindowRow {
+        window: String,
+        kind: LightWindowKind,
+        agent: Option<String>,
+        owner: String,
+    }
+
+    /// How agentPresets.open ended — Opened = a new window or area · Reused = the agent's open window came forward where it stands.
+    enum PresetsShown {
+        Opened,
+        Reused,
     }
 
     /// The kind of what an area holds — Unknown = content this version does not know (an area saved by a newer version). The twin inside the shell is `rows::SlotKind`.
@@ -424,6 +455,8 @@ declare_commands! {
     /// window.hideAll · window.showAll or the tray 「Show」 bring them back). With if_empty = true, window must be that window's window_id, and
     /// if tabs have come into that window or it is already closed, it is not closed (Kept — not an error). window is the same as tab.create (window_id
     /// or a label within the same run · numbers are not accepted — INVALID_ARGUMENT even with if_empty).
+    /// A label of light_windows (window.list) closes that light window: Closed, or Closing when an edit in it is still on its way — it then closes by
+    /// itself, or stays open to show that the edit failed; closing it once more does not wait: an edit already sent may still apply, and its answer is lost. if_empty is not for it (INVALID_ARGUMENT).
     #[effect(Write)]
     #[since(1)]
     "window.close" => args WindowCloseArgs {
@@ -435,11 +468,12 @@ declare_commands! {
 
     /// The windows open now. windows = all labels · details = per window window_id · label · number · whether main · OS state (in number order ·
     /// field meanings in the row shape). Window numbers reuse the smallest free number — while a closing window has not gone yet, its number does not
-    /// become free (that window is not in the list). To point at a window, pass the window_id, not the number.
+    /// become free (that window is not in the list). To point at a window, pass the window_id, not the number. light_windows = the small windows
+    /// without tabs, in the order they were opened (not in windows and details).
     #[effect(Read)]
     #[since(1)]
     "window.list" => args WindowListArgs {}
-                  -> ok   WindowListOk { windows: Vec<String>, details: Vec<WindowRow> }
+                  -> ok   WindowListOk { windows: Vec<String>, details: Vec<WindowRow>, light_windows: Vec<LightWindowRow> }
                   errors [CONFLICT];
 
     /// Minimizes the window (no-op if already minimized). A window that is not visible is CONFLICT — for a hidden window first window.raise or
@@ -1414,12 +1448,13 @@ declare_commands! {
         closed_ids: Vec<String>,
     } errors [CONFLICT];
 
-    // ADR-0428
-    /// Opens one more preset area for agent (name or id) — one more even if one is open — in the area picked (slot_id (+ view_id) | slot_of | at
-    /// (+ window)) or the first empty area of main's visible tab, and shows it. To show one already open, slot.focusLast kind=AgentPresets agent=….
-    /// Answer = window · window_id · view_id · slot_id · pending · layout. Errors: NOT_FOUND / CONFLICT for an unknown or ambiguous agent name ·
-    /// CONFLICT if no empty area is left (give an area) or no UI is open (nothing changed — window.showAll opens it) · INTERNAL if shown but its window
-    /// could not be brought forward.
+    // ADR-0428 · ADR-0591
+    /// Shows the preset window of agent (name or id), over the middle of main and without taking the foreground; one window per agent — an open
+    /// one comes forward where it stands. With an area (slot_id (+ view_id) | slot_of | at (+ window)) it opens one more preset area there instead,
+    /// even if one is open; to show an open area, slot.focusLast kind=AgentPresets agent=….
+    /// Answer = shown (Opened · Reused) · window (without an area the preset window's label, which window.close closes; with an area the label of the
+    /// tab window that holds the area); with an area also window_id · view_id · slot_id · pending · layout. Errors: NOT_FOUND / CONFLICT for an unknown or ambiguous agent name · CONFLICT if the area cannot be used or no UI is open (nothing
+    /// changed — window.showAll opens it) · INTERNAL if the window did not open, or the area is shown but its window could not be brought forward.
     #[effect(Write)]
     #[since(32)]
     "agentPresets.open" => args AgentPresetsOpenArgs {
@@ -1432,12 +1467,13 @@ declare_commands! {
         at: Option<String>,
         window: Option<String>,
     } -> ok AgentPresetsOpenOk {
+        shown: PresetsShown,
         window: String,
-        window_id: String,
-        view_id: String,
-        slot_id: String,
-        pending: bool,
-        layout: Vec<LayoutRow>,
+        window_id: Option<String>,
+        view_id: Option<String>,
+        slot_id: Option<String>,
+        pending: Option<bool>,
+        layout: Option<Vec<LayoutRow>>,
     } errors [NOT_FOUND, CONFLICT];
 
     // ADR-0428
@@ -1453,7 +1489,7 @@ declare_commands! {
         presets: bool,
     } errors [CONFLICT];
 
-    /// Shows the launch-block window of agent (name or id) if a launch of it is blocked — beside main's agent tree, without taking the
+    /// Shows the launch-block window of agent (name or id) if a launch of it is blocked — over the middle of main, without taking the
     /// foreground; one window per agent (an open one is reused). The reasons: with its window open, what launching it now would meet
     /// (agent.launchBlocks — the list is refreshed); else those of the agent's last launch from the screen that was refused, else
     /// agent.launchBlocks. Answer = shown (Opened · Reused · NotBlocked · NoWindow) · reasons
@@ -1497,9 +1533,10 @@ pub struct ShellPorts {
     /// The library view-state notices (`library-view:updated` · `library-views:selection` · `library-views:collapse` · `agent-presets:collapse`)
     /// — same events as the Tauri focus report path.
     pub view_events: Arc<dyn ViewStateEvents>,
-    /// The launch-block window's show decision and window ledger — **the same instance** as the human path (`show_launch_blocked`)
-    /// and the `Destroyed` arm.
+    /// The launch-block window's show decision — **the same instance** as the human path (`show_launch_blocked`).
     pub launch_blocks: Arc<LaunchBlocks>,
+    /// Every open light window — **the same instance** as `launch_blocks` and the pages' invokes use.
+    pub light_windows: Arc<LightWindows>,
 }
 
 // Most assertions are in `tests/layout_commands.rs` (through the envelope path); these cover only outcomes that path cannot make. (`--test lib_unit`, ADR-0174)

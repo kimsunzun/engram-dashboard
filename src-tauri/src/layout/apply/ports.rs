@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::layout::manager::{ViewManager, WindowBounds, WindowLabel, WindowTabsSnapshot};
 use crate::layout::tab_name::window_title;
 use crate::layout::types::{ViewMeta, ViewSnapshot};
+use crate::window_size::WindowSize;
 
 /// Per-window tab bar notice payload (ADR-0057). The frontend reacts only when `label` matches its own window (§7-1) and discards stale notices by `version`. Field names are the wire contract; the frontend reads by these names.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -125,6 +126,17 @@ pub trait WindowHost: Send + Sync {
         _over: Option<&str>,
         _normal: Option<WindowBounds>,
         _size: (f64, f64),
+    ) -> Option<WindowPlace> {
+        None
+    }
+    /// Where a new window of first size `size` opens for the window `asking`, to be given to [`Self::open_at`]: beside it, or with `beside = false` over its middle; the size grows with `zoom_level` (`crate::light_window::place_light_window`). Moves nothing. `None` = this host places none (the default) or no monitor is known.
+    // ADR-0594
+    fn place_beside(
+        &self,
+        _asking: &str,
+        _beside: bool,
+        _size: WindowSize,
+        _zoom_level: i8,
     ) -> Option<WindowPlace> {
         None
     }

@@ -15,6 +15,7 @@ import { useAgentStore } from './store/agentStore'
 import './commands/contributions'
 import { installKeybindings } from './commands/keybindings'
 // ADR-0155: tells the shell about this window's commands and passes the envelopes the shell sends down into the same registry (TRD §6 Step 4).
+import { installAgentRowAnswers } from './commands/agentLinks'
 import { installViewCommandBridge } from './commands/viewCommandBridge'
 // ADR-0053: applies the same scrollbar visibility rule as the seam to native scrollers outside the seam (ScrollArea) (= the xterm viewport).
 //   It is style wiring, so it is installed once at the app root, not in the slot components (this wiring comes up in every tab window).
@@ -54,6 +55,8 @@ function App() {
   // ★The `contributions` import above has already run and the registry is filled★ (module side effects are evaluated before
   //   this component) — so the list reported here is not empty. The same disposer discipline.
   useEffect(() => installViewCommandBridge(), [])
+
+  useEffect(() => (isPhone() ? undefined : installAgentRowAnswers()), [])
 
   // ADR-0053: see the import comment above. The same disposer discipline (prevents HMR duplicates).
   useEffect(() => installNativeScrollActivity(), [])

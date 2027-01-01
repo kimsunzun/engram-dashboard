@@ -8,7 +8,7 @@
 //!   step. Events go out after the lock is released, as every layout notice (ADR-0006).
 //! - **Who hears what:** a number's state goes to the windows showing that number (`library-view:updated`), the shared toggles to
 //!   the windows showing any library slot (`library-views:collapse`), the agent preset headers to the windows showing an agent
-//!   preset slot and to every launch-block window — its agent editor has the same heads (`agent-presets:collapse`), and the selection summary to every window (`library-views:selection`) whenever it
+//!   preset slot and to every light window — one can show an agent's editor, which has the same heads (`agent-presets:collapse`), and the selection summary to every window (`library-views:selection`) whenever it
 //!   differs from the one told last — after a view-state write, a shell show, and every model change (the layout notice adapter
 //!   calls [`publish_selection`], since opening, closing or moving a library slot changes the rows). Focus does not change it.
 //! - **One shell-wide selection sequence** orders the summary (ADR-0524 d4): a write that changes a number's selection paths
@@ -145,8 +145,8 @@ pub struct LibraryCollapseNotice {
     pub collapse: BTreeMap<String, bool>,
 }
 
-/// `agent-presets:collapse` — the agent preset headers, sent to the windows showing an agent preset slot and to every launch-block
-/// window (its agent's editor holds the same heads — `commands::library_view`).
+/// `agent-presets:collapse` — the agent preset headers, sent to the windows showing an agent preset slot and to every light window
+/// (one can show an agent's editor, which has the same heads — `commands::library_view`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, TS)]
 #[ts(export)]
 pub struct AgentPresetsNotice {
@@ -172,15 +172,15 @@ pub const FILTER_KINDS: [&str; 5] = ["instruction", "skill", "hook", "settings",
 pub const SORT_COLUMNS: [&str; 3] = ["kind", "name", "location"];
 /// The shell table commands the library screens send through their one invoke (`commands::library_view::library_screen_command`):
 /// the view-state writes (`agentPresets.setCollapse` — the agent preset slot's area fold — included), `libraryView.open` (the
-/// empty-slot menu's "Library n"), `libraryView.reveal` (a link to an item's place), `slot.focusLast` (a link to an agent's preset
-/// slot, the reference graph's link to the exact viewer it opened, by `slot_id` — ADR-0503 d8 — and the "N unsaved" list's row,
-/// preferring an unlocked library slot — ADR-0524), `libraryView.setLock` (the editor's lock and its guarded unlock — ADR-0524) and
-/// `agentPresets.open` (the agent tree's "Presets…"). The invoke runs the table's own handler, so a click and a relayed
-/// LLM call land on the same function (ADR-0081 decision 3 · ADR-0499); a name outside this list is refused there.
+/// empty-slot menu's "Library n"), `libraryView.reveal` (a link to an item's place), `slot.focusLast` (on a phone a link to an agent's preset
+/// slot and to the exact graph viewer a request went to, by `slot_id` — ADR-0503 d8; the "N unsaved" list's row,
+/// preferring an unlocked library slot — ADR-0524) and `libraryView.setLock` (the editor's lock and its guarded unlock — ADR-0524).
+/// The agent tree's "Presets…" is not among them: it has a place and a calling window to tell (`show_agent_presets`, ADR-0591).
+/// The invoke runs the table's own handler, so a click and a relayed LLM call land on the same function (ADR-0081 decision 3 · ADR-0499); a name outside this list is refused there.
 /// ★`#[agent_ref]` fields must already be UUIDs here★ — the daemon's pre-relay steps (`resolve_agent_args`, ADR-0308) do not run on
-/// this path, so the invoke refuses `libraryView.open`'s and `agentPresets.open`'s `slot_of` (and every field the screen never
-/// sends) and checks an `agent` field (`slot.focusLast` · `agentPresets.open`) is a UUID at its boundary.
-pub const SCREEN_COMMANDS: [&str; 12] = [
+/// this path, so the invoke refuses `libraryView.open`'s `slot_of` (and every field the screen never
+/// sends) and checks an `agent` field (`slot.focusLast`) is a UUID at its boundary.
+pub const SCREEN_COMMANDS: [&str; 11] = [
     "libraryView.navigate",
     "libraryView.back",
     "libraryView.forward",
@@ -191,7 +191,6 @@ pub const SCREEN_COMMANDS: [&str; 12] = [
     "libraryView.open",
     "libraryView.reveal",
     "slot.focusLast",
-    "agentPresets.open",
     "agentPresets.setCollapse",
 ];
 

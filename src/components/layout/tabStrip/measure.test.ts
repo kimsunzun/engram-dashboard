@@ -83,4 +83,18 @@ describe('stripBounds', () => {
       idealBounds(tabStripLayout(300, 5, 1, 250), 4),
     )
   })
+
+  // ADR-0594
+  it('a title takes its own width, whole px, up to a tab\'s and the row\'s; with no room it is not drawn', () => {
+    const at = (titleWidth: number | null, available: number | null) => {
+      const b = stripBounds({ available, count: 1, active: 0, titleWidth })
+      return [b.tabs[0].x1, b.lastVisible]
+    }
+    expect(at(24.2, 700)).toEqual([25, 0])
+    expect(at(24.2, null)).toEqual([25, 0])
+    expect(at(400, 700)).toEqual([160, 0])
+    expect(at(120, 90.5)).toEqual([90, 0])
+    expect(at(120, 0)).toEqual([0, -1])
+    expect(at(null, 700)).toEqual([160, 0])
+  })
 })

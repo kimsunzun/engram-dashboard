@@ -7,6 +7,7 @@ const wiring = vi.hoisted(() => ({
   installUiSettings: vi.fn(() => () => {}),
   installKeybindings: vi.fn(() => () => {}),
   installViewCommandBridge: vi.fn(() => () => {}),
+  installAgentRowAnswers: vi.fn(() => () => {}),
   installNativeScrollActivity: vi.fn(() => () => {}),
   attachDaemonAtBoot: vi.fn(async () => {}),
   waitForTransportInit: vi.fn(async () => {}),
@@ -20,6 +21,7 @@ const wiring = vi.hoisted(() => ({
 vi.mock('./theme/uiSettings', () => ({ installUiSettings: wiring.installUiSettings }))
 vi.mock('./commands/keybindings', () => ({ installKeybindings: wiring.installKeybindings }))
 vi.mock('./commands/viewCommandBridge', () => ({ installViewCommandBridge: wiring.installViewCommandBridge }))
+vi.mock('./commands/agentLinks', () => ({ installAgentRowAnswers: wiring.installAgentRowAnswers }))
 vi.mock('./components/ui/nativeScrollActivity', () => ({
   installNativeScrollActivity: wiring.installNativeScrollActivity,
 }))

@@ -66,7 +66,7 @@ pub fn slot_label<'n>(
 }
 
 /// "Presets - <agent>" — the agent word when the name is missing or blank, as an agent slot's own label (PRD SD42).
-fn presets_label(lang: Lang, agent: Option<&str>) -> String {
+pub(crate) fn presets_label(lang: Lang, agent: Option<&str>) -> String {
     let name = agent
         .filter(|name| !name.trim().is_empty())
         .unwrap_or(tab_word(lang, TabWord::AgentUnknown));

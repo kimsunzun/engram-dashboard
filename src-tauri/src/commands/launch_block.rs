@@ -1,13 +1,31 @@
-//! The daemon reads the show decision of the launch-block window needs (`crate::launch_block`).
+//! The daemon reads the show decision of the launch-block window needs (`crate::launch_block`), and the push of what it shows.
 // ADR-0283 · ADR-0460
 
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter};
 
 use crate::daemon_client::protocol_state::{self, CommandFailure};
 use crate::daemon_client::DaemonClient;
-use crate::launch_block::{Attachments, BlockedSource, DryRun, PortFuture, SourceRefusal};
+use crate::launch_block::{
+    Attachments, BlockView, BlockViewPush, BlockedSource, DryRun, SourceRefusal, EVT_BLOCK_VIEW,
+};
+use crate::light_window::PortFuture;
+
+// ── The push of a new view ─────────────────────────────────────────────────────────────────
+
+pub(crate) struct TauriBlockViewPush {
+    pub(crate) app: AppHandle,
+}
+
+impl BlockViewPush for TauriBlockViewPush {
+    fn refresh(&self, label: &str, view: &BlockView) {
+        if let Err(e) = self.app.emit_to(label, EVT_BLOCK_VIEW, view) {
+            tracing::warn!(label, error = %e, "block window: {EVT_BLOCK_VIEW} emit failed");
+        }
+    }
+}
 
 // ── Daemon reads ───────────────────────────────────────────────────────────────────────────
 
