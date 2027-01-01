@@ -33,6 +33,12 @@ function base(oldG: GraphIndex, newG: GraphIndex, over: Partial<PlanInput> = {})
   }
 }
 
+/** The viewport `planViewport` leads to. */
+function planned(input: PlanInput) {
+  const move = planViewport(input)
+  return move?.kind === 'fit' ? fitViewport(move.ids, input.newPositions, input.size) : (move?.viewport ?? null)
+}
+
 function screen(p: XY, vp: { x: number; y: number; zoom: number }): XY {
   return { x: p.x * vp.zoom + vp.x, y: p.y * vp.zoom + vp.y }
 }
@@ -47,14 +53,14 @@ const grown = indexGraph({
 describe('planViewport', () => {
   it('fitted state → fits the whole new graph', () => {
     const input = base(oldG, grown, { fitted: true })
-    expect(planViewport(input)).toEqual(fitViewport(input.newVisible, input.newPositions, SIZE))
+    expect(planned(input)).toEqual(fitViewport(input.newVisible, input.newPositions, SIZE))
   })
 
   it('clicked node keeps its screen position and the zoom stays', () => {
     const input = base(oldG, grown, { selected: 'lib/hooks/h1' })
     // The re-layout moved it, so keeping its screen position takes a viewport change.
     expect(input.newPositions.get('lib/hooks/h1')).not.toEqual(input.oldPositions.get('lib/hooks/h1'))
-    const vp = planViewport(input)!
+    const vp = planned(input)!
     expect(vp.zoom).toBe(2)
     expect(screen(input.newPositions.get('lib/hooks/h1')!, vp)).toEqual(
       screen(input.oldPositions.get('lib/hooks/h1')!, input.viewport),
@@ -65,7 +71,7 @@ describe('planViewport', () => {
     const input = base(oldG, grown)
     const anchor = nearestToCentre(input.oldVisible, input.oldPositions, input.viewport, SIZE)!
     expect(input.newPositions.get(anchor)).not.toEqual(input.oldPositions.get(anchor))
-    const vp = planViewport(input)!
+    const vp = planned(input)!
     expect(screen(input.newPositions.get(anchor)!, vp)).toEqual(screen(input.oldPositions.get(anchor)!, input.viewport))
   })
 
@@ -73,17 +79,17 @@ describe('planViewport', () => {
     const input = base(oldG, grown, { focus: 'lib/p2.preset.yaml', fitted: true })
     const ids = chain(grown, 'lib/p2.preset.yaml')
     expect(ids.has('lib/new.md')).toBe(true)
-    expect(planViewport(input)).toEqual(fitViewport(ids, input.newPositions, SIZE))
+    expect(planned(input)).toEqual(fitViewport(ids, input.newPositions, SIZE))
   })
 
   it('searching → fits the new matches', () => {
     const input = base(oldG, grown, { query: 'NEW', fitted: true })
-    expect(planViewport(input)).toEqual(fitViewport(matchingIds(grown, 'new'), input.newPositions, SIZE))
+    expect(planned(input)).toEqual(fitViewport(matchingIds(grown, 'new'), input.newPositions, SIZE))
   })
 
   it('a search with no match falls back to the next rule', () => {
     const input = base(oldG, grown, { query: 'zzz', fitted: true })
-    expect(planViewport(input)).toEqual(fitViewport(input.newVisible, input.newPositions, SIZE))
+    expect(planned(input)).toEqual(fitViewport(input.newVisible, input.newPositions, SIZE))
   })
 
   it('anchor gone → its surviving neighbour keeps its screen position', () => {
@@ -94,7 +100,7 @@ describe('planViewport', () => {
     const input = base(oldG, shrunk, { selected: 'lib/nested.preset.yaml' })
     const kept = survivor('lib/nested.preset.yaml', oldG, shrunk, input.oldPositions)!
     expect(['lib/p1.preset.yaml', 'lib/skills/s1']).toContain(kept)
-    const vp = planViewport(input)!
+    const vp = planned(input)!
     expect(screen(input.newPositions.get(kept)!, vp)).toEqual(screen(input.oldPositions.get(kept)!, input.viewport))
   })
 })

@@ -93,10 +93,10 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
-  /* ADR-0609: the width is the layout's (layout.ts), which React Flow sets on the node's wrapper. It counts the padding, the widest border, the gap of the
-     head and the fonts below: change them in nodeWidth.ts too. */
+  /* ADR-0609: the width is the layout's (layout.ts), which React Flow sets on the node's wrapper. */
   width: 100%;
   height: 46px;
+  /* PADDING in nodeWidth.ts: change both. */
   padding: 0 10px 0 12px;
   /* The kind's colour is the bar and the type tag. */
   border: 1px solid var(--graph-node-border);
@@ -118,10 +118,12 @@
 .rg-node:hover { border-color: var(--text-muted); }
 .rg-node[data-dimmed='true'] { opacity: var(--rg-dim-opacity); }
 .rg-node[data-selected='true'] { outline: var(--graph-ring-width) solid var(--graph-selection); outline-offset: 2px; }
+/* No border of a node is wider than BORDER in nodeWidth.ts. */
 .rg-node[data-matched='true'] { border: var(--graph-ring-width) solid var(--graph-selection); }
 .rg-node[data-kind='Missing'] { border: 1.5px dashed var(--graph-problem); }
 .rg-node[data-kind='Missing']::before { display: none; }
 .rg-node[data-mount-down='true'] { border-style: dashed; }
+/* From here to .rg-name: nodeWidth.ts measures the texts with these sizes, weights, letter-spacing, gap and case, in the font family of .rg-root: change both. */
 .rg-head {
   display: flex;
   align-items: baseline;
