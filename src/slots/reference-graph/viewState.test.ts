@@ -12,6 +12,7 @@ import {
   pruneHidden,
   searchClearPlan,
   viewReducer,
+  type PreSearchView,
   type ViewState,
 } from './viewState'
 
@@ -19,6 +20,9 @@ const g = indexGraph(sampleReply())
 const P1 = 'lib/p1.preset.yaml'
 const P2 = 'lib/p2.preset.yaml'
 const edgeId = (from: string, to: string) => g.edges.find(e => e.row.from === from && e.row.to === to)!.id
+
+/** A view from before a search: the whole graph fitted. */
+const at = (x: number, y: number, zoom: number): PreSearchView => ({ viewport: { x, y, zoom }, fitted: true })
 
 function lit(state: ViewState): string[] {
   return [...deriveVisuals(g, state).nodes].filter(([, v]) => !v.dimmed && !v.hidden).map(([id]) => id).sort()
@@ -69,10 +73,10 @@ describe('viewReducer + deriveVisuals', () => {
   })
 
   it('search highlights the case-insensitive matches and their neighbours and marks matches', () => {
-    const s = viewReducer(INITIAL_VIEW, { type: 'search', query: 'HOOK', viewport: { x: 0, y: 0, zoom: 1 } })
+    const s = viewReducer(INITIAL_VIEW, { type: 'search', query: 'HOOK', now: at(0, 0, 1) })
     // "h1" does not contain "hook"; the folder name is the node name.
     expect(lit(s)).toEqual([])
-    const s2 = viewReducer(INITIAL_VIEW, { type: 'search', query: 'H1', viewport: { x: 0, y: 0, zoom: 1 } })
+    const s2 = viewReducer(INITIAL_VIEW, { type: 'search', query: 'H1', now: at(0, 0, 1) })
     expect(lit(s2)).toEqual(['lib/hooks/h1', P2].sort())
     expect(deriveVisuals(g, s2).nodes.get('lib/hooks/h1')!.matched).toBe(true)
     expect(deriveVisuals(g, s2).nodes.get(P2)!.matched).toBe(false)
@@ -80,35 +84,46 @@ describe('viewReducer + deriveVisuals', () => {
 
   it('search keeps the viewport from before the search and gives it back when cleared', () => {
     const before = { x: 5, y: 6, zoom: 0.7 }
-    const s1 = viewReducer(INITIAL_VIEW, { type: 'search', query: 'p', viewport: before })
-    const s2 = viewReducer(s1, { type: 'search', query: 'p1', viewport: { x: 99, y: 99, zoom: 2 } })
-    expect(s2.preSearchViewport).toEqual(before)
+    const s1 = viewReducer(INITIAL_VIEW, { type: 'search', query: 'p', now: { viewport: before, fitted: true } })
+    const s2 = viewReducer(s1, { type: 'search', query: 'p1', now: at(99, 99, 2) })
+    expect(s2.preSearch).toEqual({ viewport: before, fitted: true })
     expect(searchClearPlan(s1, s2)).toBeNull()
-    const cleared = viewReducer(s2, { type: 'search', query: '', viewport: { x: 1, y: 1, zoom: 1 } })
+    const cleared = viewReducer(s2, { type: 'search', query: '', now: at(1, 1, 1) })
     expect(searchClearPlan(s2, cleared)).toEqual(before)
-    expect(cleared.preSearchViewport).toBeNull()
+    expect(cleared.preSearch).toBeNull()
+  })
+
+  // T-406
+  it.each([
+    ['a panned view', false],
+    ['the fitted graph', true],
+  ])('clearing a search says of %s shown again what was true of it, whatever was fitted or panned meanwhile', (_, fitted) => {
+    const searching = viewReducer({ ...INITIAL_VIEW, fitted }, { type: 'search', query: 'p', now: { ...at(5, 6, 0.7), fitted } })
+    const meanwhile = viewReducer(searching, { type: 'fitted', value: !fitted })
+    const resized = viewReducer(meanwhile, { type: 'columnsResized', preSearch: { ...at(7, 6, 0.7), fitted } })
+    for (const s of [meanwhile, resized]) expect(viewReducer(s, { type: 'search', query: ' ', now: at(1, 1, 1) }).fitted).toBe(fitted)
   })
 
   it('a query typed before the first graph is laid out keeps no viewport; clearing it fits the whole graph', () => {
-    const s1 = viewReducer(INITIAL_VIEW, { type: 'search', query: 'p', viewport: null })
+    const s1 = viewReducer(INITIAL_VIEW, { type: 'search', query: 'p', now: null })
     // A later keystroke, once the graph is there, does not take one either — the search began before it.
-    const s2 = viewReducer(s1, { type: 'search', query: 'p1', viewport: { x: 3, y: 3, zoom: 1 } })
-    expect(s2.preSearchViewport).toBeNull()
-    const cleared = viewReducer(s2, { type: 'search', query: '', viewport: { x: 0, y: 0, zoom: 1 } })
+    const s2 = viewReducer(s1, { type: 'search', query: 'p1', now: at(3, 3, 1) })
+    expect(s2.preSearch).toBeNull()
+    const cleared = viewReducer(s2, { type: 'search', query: '', now: at(0, 0, 1) })
     expect(searchClearPlan(s2, cleared)).toBe('fit')
   })
 
   it('a structural re-layout during a search drops the pre-search viewport; clearing then fits the whole graph', () => {
-    const s1 = viewReducer(INITIAL_VIEW, { type: 'search', query: 'p', viewport: { x: 5, y: 6, zoom: 0.7 } })
+    const s1 = viewReducer(INITIAL_VIEW, { type: 'search', query: 'p', now: at(5, 6, 0.7) })
     const relaid = viewReducer(s1, { type: 'graphChanged', selected: null, focus: null })
-    expect(relaid.preSearchViewport).toBeNull()
-    const cleared = viewReducer(relaid, { type: 'search', query: '', viewport: { x: 0, y: 0, zoom: 1 } })
+    expect(relaid.preSearch).toBeNull()
+    const cleared = viewReducer(relaid, { type: 'search', query: '', now: at(0, 0, 1) })
     expect(searchClearPlan(relaid, cleared)).toBe('fit')
   })
 
   it('a search clears the click selection so its highlight shows', () => {
     const clicked = viewReducer(INITIAL_VIEW, { type: 'click', id: P1 })
-    const s = viewReducer(clicked, { type: 'search', query: 'h1', viewport: { x: 0, y: 0, zoom: 1 } })
+    const s = viewReducer(clicked, { type: 'search', query: 'h1', now: at(0, 0, 1) })
     expect(s.selected).toBeNull()
   })
 
@@ -174,9 +189,9 @@ describe('the kept view', () => {
       dimmedKinds: new Set(['Hook', 'Skill']),
       showUnused: false,
       fitted: false,
-      preSearchViewport: { x: 1, y: 2, zoom: 3 },
+      preSearch: at(1, 2, 3),
     }
-    expect(fromKept(keptText(shown))).toEqual({ ...shown, fitted: true, preSearchViewport: null })
+    expect(fromKept(keptText(shown))).toEqual({ ...shown, fitted: true, preSearch: null })
     expect(fromKept(keptText(INITIAL_VIEW))).toEqual(INITIAL_VIEW)
   })
 })

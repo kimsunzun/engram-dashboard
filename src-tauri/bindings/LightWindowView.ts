@@ -15,7 +15,8 @@ name: string,
  */
 closing: CloseAsk | null, 
 /**
- * Whether the window comes up with the focus: a person asked for it ([`Asker::focus`]). One that comes up without it is sent no focus event, so its page
- * has to read that here.
+ * Whether the window has the focus, or takes it when it comes up: a person asked for it ([`Asker::focus`]), until its first focus event says so
+ * ([`LightWindows::focus_changed`]). A page is sent no event for what was so before it listened (its window came up without the focus, the page was loaded
+ * again), so it has to read that here.
  */
 activated: boolean, };

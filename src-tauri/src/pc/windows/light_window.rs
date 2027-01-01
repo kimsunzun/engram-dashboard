@@ -35,9 +35,11 @@ impl TauriLightWindows {
 
 fn os_title(lang: Lang, key: &LightWindowKey, name: &str) -> String {
     match key {
-        LightWindowKey::LaunchBlocked(_) => crate::pc::ui_text::launch_blocked_title(lang, name),
-        // The words of its slot's tab, and the app name last as in the other titles (PRD SD42).
-        LightWindowKey::AgentPresets(_) => format!("{} - Engram", presets_label(lang, Some(name))),
+        // The words of the preset slot's tab, and the app name last as in the other titles (PRD SD42). Both hold the agent's preset editor, and the block window says why the start
+        // was refused in its content only (user 2027-01-02): what tells them apart is the key.
+        LightWindowKey::LaunchBlocked(_) | LightWindowKey::AgentPresets(_) => {
+            format!("{} - Engram", presets_label(lang, Some(name)))
+        }
     }
 }
 
@@ -260,6 +262,27 @@ pub(crate) fn request_close(app: &AppHandle, label: &str) {
     }
 }
 
+/// The `Focused` arm's part (`pc::run`): what the title row of a page loaded from now on starts from. Main thread, no lock held.
+// ADR-0599
+pub(crate) fn on_focus_changed(window: &tauri::Window, focused: bool) {
+    let (app, label) = (window.app_handle(), window.label());
+    if !is_light_label(label) {
+        return;
+    }
+    let shown = window.is_visible().unwrap_or(false);
+    if !focus_counts(focused, first_paint::is_held(app, label), shown) {
+        return;
+    }
+    if let Some(windows) = app.try_state::<Arc<LightWindows>>() {
+        windows.focus_changed(label, focused);
+    }
+}
+
+/// Until its first paint shows the window, who asked for it says whether it comes up with the focus. After that it can lose the focus hidden (with its owner), but not get it.
+fn focus_counts(focused: bool, held: bool, shown: bool) -> bool {
+    !held && (shown || !focused)
+}
+
 /// The `Destroyed` arm's part (`pc::run`): a gone light window leaves the ledger, so the next show of its key opens anew, and its output Channel is withdrawn (its page's daemon link registers one — `subscribe_output`; only the pop-outs'
 /// cleanup withdraws theirs).
 pub(crate) fn on_window_destroyed(app: &AppHandle, label: &str) {
@@ -317,6 +340,24 @@ mod tests {
     }
 
     #[test]
+    fn a_focus_event_counts_once_the_first_paint_has_shown_the_window() {
+        for (focused, held, shown, counts) in [
+            (true, false, true, true),
+            (false, false, true, true),
+            (false, false, false, true),
+            (true, false, false, false),
+            (true, true, false, false),
+            (false, true, false, false),
+        ] {
+            assert_eq!(
+                focus_counts(focused, held, shown),
+                counts,
+                "focused {focused}, held {held}, shown {shown}"
+            );
+        }
+    }
+
+    #[test]
     fn a_destroyed_light_window_withdraws_its_output_channel_and_only_its_own() {
         let registry = registry_with(&["light-1", "light-2", "main"]);
         forget_light_window("light-1", None, Some(&registry));
@@ -334,22 +375,19 @@ mod tests {
 
     // PRD SD42 and `LightWindowFrame.tsx`: the OS title is the title row's words and the app's name.
     #[test]
-    fn the_os_title_names_the_kind_and_the_agent() {
-        assert_eq!(
-            os_title(
-                Lang::En,
-                &LightWindowKey::LaunchBlocked("id".into()),
-                "reviewer"
-            ),
-            "Launch blocked - reviewer - Engram"
-        );
-        let presets = |lang, name| os_title(lang, &LightWindowKey::AgentPresets("id".into()), name);
-        assert_eq!(presets(Lang::En, "reviewer"), "Presets - reviewer - Engram");
-        assert_eq!(
-            presets(Lang::En, ""),
-            "Presets - Agent - Engram",
-            "a name the shell does not know"
-        );
-        assert_ne!(presets(Lang::Ko, "reviewer"), presets(Lang::En, "reviewer"));
+    fn the_os_title_names_the_presets_and_the_agent_for_both_kinds() {
+        for key in [LightWindowKey::LaunchBlocked, LightWindowKey::AgentPresets] {
+            let title = |lang, name| os_title(lang, &key("id".into()), name);
+            assert_eq!(title(Lang::En, "reviewer"), "Presets - reviewer - Engram");
+            assert_eq!(
+                title(Lang::Ko, "reviewer"),
+                "프리셋 - reviewer - Engram" // hangul-ok: the Korean UI table
+            );
+            assert_eq!(
+                title(Lang::En, ""),
+                "Presets - Agent - Engram",
+                "a name the shell does not know"
+            );
+        }
     }
 }

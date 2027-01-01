@@ -6,7 +6,7 @@
 import { t } from '../i18n'
 import { RENDER_MODES, type RenderMode } from '../components/slot/renderMode'
 import { useViewStore } from '../store/viewStore'
-import { quoteArg, requireText } from './args'
+import { badArgument, quoteArg, requireText } from './args'
 import { matchDeclaredSpelling } from './enumArg'
 import { register, type CommandArgs } from './registry'
 
@@ -26,7 +26,7 @@ function requireSlotId(args: CommandArgs | undefined, cmd: string): string {
 function requireMode(args: CommandArgs | undefined, cmd: string): RenderMode {
   const mode = matchDeclaredSpelling(args?.mode, RENDER_MODES)
   if (!mode) {
-    throw new Error(
+    throw badArgument(
       `[${cmd}] mode must be one of ${RENDER_MODES.join('|')} — got: ${quoteArg(args?.mode)}`,
     )
   }

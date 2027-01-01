@@ -30,17 +30,20 @@ export const LIGHT_WINDOW_ROUTE = '#/light-window'
 
 const EVT_CLOSE = 'light-window:close'
 
-/** What a kind gets: `attached` = the daemon link was tried; a read sent before it would fail. */
 export interface LightWindowKindProps {
+  /** The daemon link was tried; a read sent before it would fail. */
   attached: boolean
+  /** The agent's name as the shell knew it when the window opened, for the title until the kind's own read answers; empty = not known. */
+  name: string
 }
 
-function kindOf({ key, name }: LightWindowView, props: LightWindowKindProps) {
+function kindOf({ key, name }: LightWindowView, attached: boolean) {
+  const props = { attached, name }
   switch (key.kind) {
     case 'launch-blocked':
       return <LaunchBlockedPage {...props} />
     case 'agent-presets':
-      return <AgentPresetsPage {...props} agentId={key.agent} name={name} />
+      return <AgentPresetsPage {...props} agentId={key.agent} />
   }
 }
 
@@ -99,7 +102,7 @@ export default function LightWindowPage() {
   return (
     <LightWindowContext value={light}>
       <WindowFocusedContext value={focused}>
-        <LibraryQueryProvider>{view !== null ? kindOf(view, { attached }) : <NoKind failed={failed} />}</LibraryQueryProvider>
+        <LibraryQueryProvider>{view !== null ? kindOf(view, attached) : <NoKind failed={failed} />}</LibraryQueryProvider>
       </WindowFocusedContext>
     </LightWindowContext>
   )

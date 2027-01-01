@@ -9,6 +9,7 @@ import '../../commands/referenceGraphCommands'
 // ADR-0530: registers `popup.close` and its Esc rows, which close the node menu where a keymap is installed.
 import '../../keymap/coreBindings'
 import { setLanguage, t } from '../../i18n'
+import { giveLabelsABox } from './testing/edgeLabelBox'
 import { node, sampleReply } from './testing/graphFixtures'
 
 // ── Fake agentClient: the slot's only way to the daemon ──
@@ -150,6 +151,7 @@ beforeEach(() => {
       constructor(_t?: string) {}
     },
   )
+  giveLabelsABox()
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => fakeCanvas()) as never)
   fake.busCommand.mockReset()
   fake.library.clear()
@@ -1006,6 +1008,27 @@ describe('ReferenceGraphSlot — the widths of the columns', () => {
     await waitFor(() => expect(view()).toBe(before))
   })
 
+  // T-407. The fake ResizeObserver never reports, so React Flow has measured no node here.
+  it('the lines wait for no measuring of the nodes: they stand between the borders the layout gives, also after an update that widens a column', async () => {
+    await show(sampleReply())
+    /** How far each line starts right of its source and ends left of its target, and how far off the middle of their heights. */
+    const ends = () =>
+      [...document.querySelectorAll<SVGElement>('.react-flow__edge')].map(line => {
+        const box = (id: string) => {
+          const style = nodeEl(id)!.closest<HTMLElement>('.react-flow__node')!.style
+          const [, x, y] = /translate\(([-\d.]+)px, ?([-\d.]+)px/.exec(style.transform)!.map(Number)
+          return { x, y, width: parseFloat(style.width) }
+        }
+        const [from, to] = (JSON.parse(line.dataset.id!) as string[]).slice(0, 2).map(box)
+        const at = line.querySelector('path')!.getAttribute('d')!.match(/-?[\d.]+/g)!.map(Number)
+        return [at[0] - from.x - from.width, at[1] - from.y - 23, to.x - at[at.length - 2], at[at.length - 1] - to.y - 23].map(n => Number(n.toFixed(3)))
+      })
+    expect(ends()).toEqual(sampleReply().edges.map(() => [1.7, 0, 1.7, 0]))
+    await update(renamed('lib/p2.preset.yaml', 'x'.repeat(20)))
+    await waitFor(() => expect(widthOf('lib/p2.preset.yaml')).toBe(179))
+    expect(ends()).toEqual(sampleReply().edges.map(() => [1.7, 0, 1.7, 0]))
+  })
+
   it('without a canvas the graph is drawn all the same, its columns at the upper limit', async () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
     vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -1128,6 +1151,11 @@ describe('ReferenceGraphSlot — the view when only the widths of the columns ch
     const x = placeOf('lib/nested.preset.yaml').x
     await update({ ...sampleReply(), nodes: sampleReply().nodes.map(n => (n.id === 'lib/p2.preset.yaml' ? { ...n, name: 'x'.repeat(20) } : n)) })
     await waitFor(() => expect(placeOf('lib/nested.preset.yaml').x).toBeCloseTo(x + 83))
+    await settled()
+  }
+  const addNode = async () => {
+    await update({ ...sampleReply(), nodes: [...sampleReply().nodes, node('agent:new', 'Agent')] })
+    await waitFor(() => expect(nodeEl('agent:new')).not.toBeNull())
     await settled()
   }
   const ask = async (request: unknown) => {
@@ -1264,6 +1292,46 @@ describe('ReferenceGraphSlot — the view when only the widths of the columns ch
       if (when === 'after') await widen()
       expectAt(onScreen(before.id), before.at)
     })
+
+    // T-406
+    it('is gone when the search is cleared: an update with another node keeps the view shown again', async () => {
+      await open()
+      zoomByWheel(790, 300)
+      zoomByWheel(790, 300)
+      const before = nearMiddle()
+      await FITS[by]()
+      search('')
+      await settled()
+      await addNode()
+      expectAt(onScreen(before.id), before.at)
+    })
+  })
+
+  // T-406
+  it('the whole graph fitted, and a zoom during a search: cleared, it is the fitted graph again, which an update with another node fits anew', async () => {
+    await open()
+    search('nested')
+    await settled()
+    zoomByWheel()
+    search('')
+    await settled()
+    await addNode()
+    const was = view()
+    await pressFit()
+    expectAt(view(), was)
+  })
+
+  it('a search that begins before the end of a zoom is told goes back to the user\'s view, not to a fitted graph', async () => {
+    await open()
+    // d3 tells the end of a turn of the wheel 150 ms later.
+    fireEvent.wheel(document.querySelector('.react-flow__pane')!, { deltaY: -200, clientX: 790, clientY: 300 })
+    const before = nearMiddle()
+    search('nested')
+    await settled()
+    search('')
+    await settled()
+    await addNode()
+    expectAt(onScreen(before.id), before.at)
   })
 
   it('other widths that cut a fit short are no pan: an update with another node fits the whole graph again', async () => {
@@ -1271,9 +1339,7 @@ describe('ReferenceGraphSlot — the view when only the widths of the columns ch
     zoomByWheel()
     await pressFitAndLook()
     await widen()
-    await update({ ...sampleReply(), nodes: [...sampleReply().nodes, node('agent:new', 'Agent')] })
-    await waitFor(() => expect(nodeEl('agent:new')).not.toBeNull())
-    await settled()
+    await addNode()
     const was = view()
     await pressFit()
     expectAt(view(), was)

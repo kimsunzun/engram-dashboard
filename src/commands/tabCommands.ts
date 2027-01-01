@@ -20,7 +20,7 @@ import { t } from '../i18n'
 import { AREA } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
 import { receiveLaunchNotices, receiveLaunchRefusal } from '../lib/launchFeedback'
-import { isUuid, quoteArg, requireText } from './args'
+import { badArgument, isUuid, quoteArg, requireText } from './args'
 import { closedIfNotFound, isAlreadyClosed, tabCloseRefusal } from './closeRefusal'
 import { matchDeclaredSpelling, optionalModeArg } from './enumArg'
 import { CommandFailure, register, type CommandArgs, type CommandArgSchema, type RunContext } from './registry'
@@ -33,7 +33,7 @@ function resolveWindow(cmd: string, args?: Record<string, unknown>): string {
   const w = args?.window
   if (w === undefined || w === null) return readWindowLabelFromHash()
   if (typeof w !== 'string' || w.trim().length === 0) {
-    throw new Error(
+    throw badArgument(
       `[${cmd}] window must be a non-empty string — an empty argument is usually an unfilled shell variable (got: ${quoteArg(w)})`,
     )
   }
@@ -66,7 +66,7 @@ register({
     let name: string | undefined
     if (typeof args?.name === 'string') {
       name = args.name.trim()
-      if (name.length === 0) throw new Error('[tab.create] name cannot be blank')
+      if (name.length === 0) throw badArgument('[tab.create] name cannot be blank')
     }
     return useViewStore.getState().createTab(resolveWindow('tab.create', args), name)
   },
@@ -79,7 +79,7 @@ register({
   requires: ['view'],
   run: args => {
     const view = args?.view
-    if (typeof view !== 'string') throw new Error('[tab.switch] view (tab id) required')
+    if (typeof view !== 'string') throw badArgument('[tab.switch] view (tab id) required')
     return useViewStore.getState().switchTab(resolveWindow('tab.switch', args), view)
   },
 })
@@ -176,7 +176,7 @@ registerTabStep(
 
 /** The place a call of `tab.switchByIndex` names: its `index` (from 1), or `'last'`. */
 function readTabPlace(args: CommandArgs | undefined): number | 'last' {
-  const invalid = (message: string) => new CommandFailure('INVALID_ARGUMENT', `[tab.switchByIndex] ${message}`)
+  const invalid = (message: string) => badArgument(`[tab.switchByIndex] ${message}`)
   const index = args?.index ?? undefined
   const last = args?.last ?? undefined
   if (last !== undefined && typeof last !== 'boolean') throw invalid(`last must be true or false (got: ${quoteArg(last)})`)
@@ -240,11 +240,11 @@ register({
   // ★rename (ADR-0057)★: one surface with human double-click inline edit (§5). An empty/blank name throws before invoke (same normalization as the TabBar boundary); view comes from the backend view_owner, so no window is needed.
   run: args => {
     const view = args?.view
-    if (typeof view !== 'string' || view.length === 0) throw new Error('[tab.rename] view (tab id) required')
+    if (typeof view !== 'string' || view.length === 0) throw badArgument('[tab.rename] view (tab id) required')
     const name = args?.name
-    if (typeof name !== 'string') throw new Error('[tab.rename] name (string) required')
+    if (typeof name !== 'string') throw badArgument('[tab.rename] name (string) required')
     const trimmed = name.trim()
-    if (trimmed.length === 0) throw new Error('[tab.rename] name cannot be blank')
+    if (trimmed.length === 0) throw badArgument('[tab.rename] name cannot be blank')
     return useViewStore.getState().renameTab(view, trimmed)
   },
 })
@@ -344,11 +344,11 @@ register({
   run: (args, context) => {
     const raw = args?.if_empty
     if (raw !== undefined && raw !== null && typeof raw !== 'boolean') {
-      throw new Error(`[window.close] if_empty must be a boolean (got: ${quoteArg(raw)})`)
+      throw badArgument(`[window.close] if_empty must be a boolean (got: ${quoteArg(raw)})`)
     }
     const ifEmpty = raw === true
     if (ifEmpty && (args?.window === undefined || args.window === null)) {
-      throw new Error('[window.close] if_empty requires window (the window_id of that window)')
+      throw badArgument('[window.close] if_empty requires window (the window_id of that window)')
     }
     const target = resolveWindow('window.close', args)
     const close = () =>
@@ -371,7 +371,7 @@ register({
 function optionalUuidArg(v: unknown, name: string): string | null {
   if (v === undefined || v === null) return null
   if (!isUuid(v)) {
-    throw new Error(`[agent.spawnInto] ${name} must be a UUID string (got: ${quoteArg(v)})`)
+    throw badArgument(`[agent.spawnInto] ${name} must be a UUID string (got: ${quoteArg(v)})`)
   }
   return v
 }
@@ -417,12 +417,12 @@ register({
     const viewId = args?.viewId
     const slotId = args?.slotId
     const raw = args?.content
-    if (typeof viewId !== 'string') throw new Error('[layout.setSlotContent] viewId required')
-    if (typeof slotId !== 'string') throw new Error('[layout.setSlotContent] slotId required')
+    if (typeof viewId !== 'string') throw badArgument('[layout.setSlotContent] viewId required')
+    if (typeof slotId !== 'string') throw badArgument('[layout.setSlotContent] slotId required')
     // The tag folds to the spelling declared in `SLOT_CONTENT_TYPES`, whatever letter case the caller used (ADR-0060/0063) — the CLI and this surface must agree.
     const type = matchDeclaredSpelling((raw as { type?: unknown } | undefined)?.type, SLOT_CONTENT_TYPES)
     if (!type) {
-      throw new Error(
+      throw badArgument(
         `[layout.setSlotContent] content.type must be a SlotContent variant (got: ${quoteArg(raw)})`,
       )
     }
@@ -430,7 +430,7 @@ register({
     const content = { ...(raw as Record<string, unknown>), type }
     // Checked before the invoke: `{type:'agent'}` without its agent_id would fail late, in the shell's deserialization.
     const fieldError = SLOT_CONTENT_KINDS[type].fieldError?.(content) ?? null
-    if (fieldError !== null) throw new Error(`[layout.setSlotContent] ${fieldError} (got: ${quoteArg(content)})`)
+    if (fieldError !== null) throw badArgument(`[layout.setSlotContent] ${fieldError} (got: ${quoteArg(content)})`)
     const sent = type === 'usage' ? mergeUsageShows(viewId, slotId, content) : content
     return useViewStore.getState().setSlotContent(viewId, slotId, sent as SlotContent)
   },
@@ -481,7 +481,7 @@ register({
     //   creation door picks one, and the daemon refuses an id it does not accept; the mode folds to its declared spelling here (the shell
     //   reads it as an enum).
     const harness = args?.harness
-    if (typeof harness !== 'string' || !harness.trim()) throw new Error(`[agent.spawnInto] harness is required: ${quoteArg(harness)}`)
+    if (typeof harness !== 'string' || !harness.trim()) throw badArgument(`[agent.spawnInto] harness is required: ${quoteArg(harness)}`)
     const mode = optionalModeArg('[agent.spawnInto]', 'mode', args?.mode) ?? null
     return invoke<SpawnIntoAnswer>('spawn_into', {
       window: resolveWindow('agent.spawnInto', args),

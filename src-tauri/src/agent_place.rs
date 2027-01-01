@@ -2,6 +2,7 @@
 //! preset slot, its row in an agent tree: that of the calling window, of main, of the other tab windows by number.
 //! - The row is asked of the page (`src/commands/agentLinks.ts`): [`EVT_SHOW_ROW`] with a number, answered through [`RowAsks::answer`] by the same window. No answer in
 //!   [`ROW_WAIT`] counts as "not here".
+//! - ★A page selects the row only when the answer to its answer says it was chosen★: one that answers after the wait leaves its tree alone, for another window was asked.
 // ADR-0591 decision 9 · ADR-0594
 
 use std::collections::HashMap;
@@ -16,7 +17,7 @@ use crate::layout::target::windows_in_order;
 use crate::layout::LayoutState;
 use crate::light_window::{LightWindowKey, LightWindows, PortFuture};
 
-/// Shell → one tab window: select this agent's row, as a person's own press would.
+/// Shell → one tab window: say whether your tree has this agent's row, and select it as a person's own press would when you are told that you were chosen.
 pub const EVT_SHOW_ROW: &str = "agent-tree:show-row";
 
 /// The page only looks in its tree. Our own value, unverified.
@@ -62,28 +63,32 @@ pub struct RowAsks(Mutex<Waiting>);
 struct Waiting {
     last: u64,
     /// Number → the window asked.
-    asked: HashMap<u64, (String, tokio::sync::oneshot::Sender<bool>)>,
+    asked: HashMap<u64, (String, tokio::sync::oneshot::Sender<()>)>,
 }
 
 impl RowAsks {
-    /// `window`'s answer to question `ask`; one that came too late, or from a window not asked, does nothing.
-    pub fn answer(&self, window: &str, ask: u64, shown: bool) {
+    /// `window`'s answer to question `ask`: whether its tree has the row. `true` = it was chosen and selects the row now; `false` for one without the row, one that
+    /// came too late, and one from a window not asked.
+    pub fn answer(&self, window: &str, ask: u64, found: bool) -> bool {
         let mut waiting = sync::lock(&self.0);
-        if waiting.asked.get(&ask).is_some_and(|(to, _)| to == window) {
-            if let Some((_, answer)) = waiting.asked.remove(&ask) {
-                // The wait can have ended just now.
-                let _ = answer.send(shown);
-            }
+        if waiting.asked.get(&ask).is_none_or(|(to, _)| to != window) {
+            return false;
         }
+        let Some((_, chosen)) = waiting.asked.remove(&ask) else {
+            return false;
+        };
+        // Dropped without a word = not here.
+        found && chosen.send(()).is_ok()
     }
 
+    /// Whether `window` was chosen: it has the row and said so in time.
     async fn ask(&self, port: &dyn AgentPlacePort, window: &str, agent: Uuid) -> bool {
-        let (answer, shown) = tokio::sync::oneshot::channel();
+        let (chosen, mut answered) = tokio::sync::oneshot::channel();
         let ask = {
             let mut waiting = sync::lock(&self.0);
             waiting.last += 1;
             let ask = waiting.last;
-            waiting.asked.insert(ask, (window.to_owned(), answer));
+            waiting.asked.insert(ask, (window.to_owned(), chosen));
             ask
         };
         port.ask_row(
@@ -93,9 +98,13 @@ impl RowAsks {
                 ask,
             },
         );
-        let shown = tokio::time::timeout(ROW_WAIT, shown).await;
+        let in_time = tokio::time::timeout(ROW_WAIT, &mut answered).await;
+        // Taken back under the lock the answer goes through: an answer that came as the wait ended was told that it was chosen, and counts.
         sync::lock(&self.0).asked.remove(&ask);
-        matches!(shown, Ok(Ok(true)))
+        match in_time {
+            Ok(answer) => answer.is_ok(),
+            Err(_) => answered.try_recv().is_ok(),
+        }
     }
 }
 
@@ -174,9 +183,9 @@ mod tests {
             sync::lock(&self.steps).push(format!("ask {window}"));
             if !self.silent.contains(&window) {
                 // Another window cannot answer for this one.
-                self.asks.answer("light-9", ask.ask, true);
-                self.asks
-                    .answer(window, ask.ask, self.rows_in.contains(&window));
+                assert!(!self.asks.answer("light-9", ask.ask, true));
+                let has_row = self.rows_in.contains(&window);
+                assert_eq!(self.asks.answer(window, ask.ask, has_row), has_row);
             }
         }
         fn bring_forward(&self, window: &str) -> Result<(), String> {
@@ -313,7 +322,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_window_that_does_not_answer_is_passed_over_and_its_late_answer_does_nothing() {
+    async fn a_window_that_does_not_answer_is_passed_over_and_its_late_answer_does_not_choose_it() {
         let w = world().await;
         let pages = Pages {
             rows_in: vec!["main"],
@@ -324,6 +333,9 @@ mod tests {
         let (place, _) = w.go(&pages, "slot-popup-1", Uuid::new_v4()).await;
         assert_eq!(place, AgentPlace::Row);
         assert_eq!(before.elapsed(), ROW_WAIT);
-        pages.asks.answer("slot-popup-1", 1, true);
+        assert!(
+            !pages.asks.answer("slot-popup-1", 1, true),
+            "another window was asked after it, so it leaves its tree alone"
+        );
     }
 }

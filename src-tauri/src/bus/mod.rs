@@ -108,13 +108,14 @@ pub(crate) use window_verbs::show_all_reply;
 // Generation 49: the light window kind `ReferenceGraph` joins; the `window.close` and `agentPresets.open` summaries say what a second close does
 //   and what `window` names (ADR-0591).
 // Generation 50: the light window kind `ReferenceGraph` is gone: the reference graph opens in an ordinary window (ADR-0594).
+// Generation 51: the `agentPresets.showBlocked` summary says that its reasons are always what launching the agent now would meet.
 // ADR-0291
 // ADR-0227
 // ADR-0225
 // ADR-0276
 // ADR-0219 (TRD §6; TRD S21-storage §10 F7; TRD S28 §4 · §7; TRD S26-window-chrome §6-1 · §6-6; TRD S21-storage §6-5; TRD S21-storage §6-5 · §6-7; TRD S21-storage §6-7; TRD S21-storage §5-4; TRD S21 usage-limit-slot §1-7; TRD S26-window-chrome §3-2 · §4-5 · §5-3; TRD S21-storage §5-6 · §5-7)
 declare_commands! {
-    catalog_version: 50;
+    catalog_version: 51;
 
     /// One tab bar entry — `name` = the visible name · `named` = whether the name was set (if false, `name` changes following the focused area's content) · `expanded` = one area fills the tab (slot.expand).
     struct TabRow {
@@ -1490,9 +1491,8 @@ declare_commands! {
     } errors [CONFLICT];
 
     /// Shows the launch-block window of agent (name or id) if a launch of it is blocked — over the middle of main, without taking the
-    /// foreground; one window per agent (an open one is reused). The reasons: with its window open, what launching it now would meet
-    /// (agent.launchBlocks — the list is refreshed); else those of the agent's last launch from the screen that was refused, else
-    /// agent.launchBlocks. Answer = shown (Opened · Reused · NotBlocked · NoWindow) · reasons
+    /// foreground; one window per agent (an open one is reused, its list refreshed). The reasons = what launching it now would meet
+    /// (agent.launchBlocks). Answer = shown (Opened · Reused · NotBlocked · NoWindow) · reasons
     /// (the block rows, as agent.spawn's args.reasons; [] for NotBlocked). Errors: NOT_FOUND / CONFLICT for an unknown or ambiguous agent ·
     /// CONFLICT if no UI is open (nothing changed — window.showAll opens it) or the daemon refused the read (args as the daemon sent them) ·
     /// INTERNAL if the daemon could not be asked or the window did not open.

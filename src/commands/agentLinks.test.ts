@@ -98,30 +98,52 @@ describe('showAgentLink on a phone: its open preset slot, then the row, all from
 })
 
 describe('installAgentRowAnswers — the shell asks this window for the row (ADR-0591)', () => {
-  const answers = () => shell.invoke.mock.calls.filter(([cmd]) => cmd === 'agent_row_shown').map(([, args]) => args)
+  const answers = () => shell.invoke.mock.calls.filter(([cmd]) => cmd === 'agent_row_found').map(([, args]) => args)
   const ask = (ask: number) => shell.listeners[0].handler({ payload: { agent: 'id-7', ask } })
+  const select = vi.fn()
+  const findRow = vi.fn<(agentId: string) => typeof select | null>()
+  let stop: () => void
 
-  it("answers whether it selected the row, as a person's press, and hears only what is sent to this window", async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const stop = installAgentRowAnswers()
+  beforeEach(async () => {
+    select.mockReset()
+    findRow.mockReset()
+    stop = installAgentRowAnswers(findRow)
     await vi.waitFor(() => expect(shell.listeners).toHaveLength(1))
+  })
+  afterEach(() => {
+    stop()
+    shell.invoke.mockReset()
+  })
+
+  it('hears only what is sent to this window, until it is disposed', () => {
     expect(shell.listeners[0]).toMatchObject({ event: 'agent-tree:show-row', target: 'slot-popup-1' })
-    ask(1)
-    await vi.waitFor(() => expect(answers()).toHaveLength(1))
-    const select = tree({ selected: true })
-    ask(2)
-    await vi.waitFor(() => expect(answers()).toHaveLength(2))
-    expect(select).toHaveBeenCalledWith({ agent: 'id-7' }, { human: true })
-    select.mockRejectedValue(new Error('tree refused'))
-    ask(3)
-    await vi.waitFor(() => expect(answers()).toHaveLength(3))
-    expect(answers()).toEqual([
-      { ask: 1, shown: false },
-      { ask: 2, shown: true },
-      { ask: 3, shown: false },
-    ])
     stop()
     expect(shell.listeners).toEqual([])
-    vi.restoreAllMocks()
+  })
+
+  // T-394
+  it("says whether it has the row, and selects it as a person's press only when the shell answers that it was chosen", async () => {
+    let chosen: (value: boolean) => void = () => {}
+    shell.invoke.mockImplementation(() => new Promise(resolve => (chosen = resolve)))
+    findRow.mockReturnValue(null)
+    ask(1)
+    chosen(false)
+    findRow.mockReturnValue(select)
+    ask(2)
+    expect(findRow).toHaveBeenLastCalledWith('id-7')
+    expect(answers()).toEqual([
+      { ask: 1, found: false },
+      { ask: 2, found: true },
+    ])
+    // Another window was asked meanwhile.
+    chosen(false)
+    await shell.invoke.mock.results[1].value
+    expect(select).not.toHaveBeenCalled()
+
+    ask(3)
+    await Promise.resolve()
+    expect(select).not.toHaveBeenCalled()
+    chosen(true)
+    await vi.waitFor(() => expect(select.mock.calls).toEqual([[true]]))
   })
 })

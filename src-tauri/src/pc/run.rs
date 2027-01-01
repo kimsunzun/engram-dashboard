@@ -404,6 +404,8 @@ pub(crate) fn run() {
                 // The foreground field of the window facts (title bar dimming): pushed with the event's value. When another of our windows comes to the front, both its `Focused(true)` and the old one's `Focused(false)` arrive and each pushes. Windows outside the model (prewarm) are skipped by the pushing side. (TRD S26-window-chrome §6-5)
                 tauri::WindowEvent::Focused(focused) => {
                     crate::pc::commands::tab_drop::push_window_focus(window, *focused);
+                    // A light window's page hears the event itself; the shell keeps it for a page that loads later.
+                    crate::pc::windows::light_window::on_focus_changed(window, *focused);
                 }
                 _ => {}
             }
@@ -448,7 +450,7 @@ pub(crate) fn run() {
             crate::pc::commands::reference_graph::reference_graph_show,
             // An agent's "Go to location", and a tab window's answer about its tree.
             crate::pc::commands::agent_place::show_agent_place,
-            crate::pc::commands::agent_place::agent_row_shown,
+            crate::pc::commands::agent_place::agent_row_found,
             // Every light window's page: what it is, and its close (ADR-0591).
             crate::pc::commands::light_window::light_window_view,
             crate::pc::commands::light_window::close_light_window,

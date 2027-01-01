@@ -5,7 +5,12 @@
 //   (none), `port` and `lan_name` of `peers.setNetwork` (the default) — or taken as what it says (`name` of `agent.rename`, `address` of
 //   `peers.setAddress`). `entry` of `peers.remove` is refused too: without it the call removes more.
 
-import type { CommandArgs } from './registry'
+import { CommandFailure, type CommandArgs } from './registry'
+
+/** The failure of a command called with an argument it does not take. ★Never a plain `Error`★: on the bus that reads `INTERNAL`, a fault of ours. */
+export function badArgument(message: string): CommandFailure {
+  return new CommandFailure('INVALID_ARGUMENT', message)
+}
 
 /** Names of the coordinates [`requireCoords`] throws without — declared as `requires` by its window-only users. */
 export const SLOT_COORDS = ['viewId', 'slotId'] as const
@@ -13,7 +18,7 @@ export const SLOT_COORDS = ['viewId', 'slotId'] as const
 /** A string that is not empty. */
 export function requireText(args: CommandArgs | undefined, key: string, cmd: string): string {
   const v = args?.[key]
-  if (typeof v !== 'string' || v.length === 0) throw new Error(`[${cmd}] ${key} required`)
+  if (typeof v !== 'string' || v.length === 0) throw badArgument(`[${cmd}] ${key} required`)
   return v
 }
 
@@ -24,19 +29,19 @@ export function requireCoords(args: CommandArgs | undefined, cmd: string): { vie
 
 export function optionalText(args: CommandArgs | undefined, key: string, cmd: string): string | undefined {
   const v = args?.[key] ?? undefined
-  if (v !== undefined && typeof v !== 'string') throw new Error(`[${cmd}] ${key} must be a string`)
+  if (v !== undefined && typeof v !== 'string') throw badArgument(`[${cmd}] ${key} must be a string`)
   return v
 }
 
 export function optionalFlag(args: CommandArgs | undefined, key: string, cmd: string): boolean | undefined {
   const v = args?.[key] ?? undefined
-  if (v !== undefined && typeof v !== 'boolean') throw new Error(`[${cmd}] ${key} must be a boolean`)
+  if (v !== undefined && typeof v !== 'boolean') throw badArgument(`[${cmd}] ${key} must be a boolean`)
   return v
 }
 
 /** For an argument whose `null` says something in an answer (file head); `instead` = what it says there and what to give. */
 export function refuseNull(args: CommandArgs | undefined, key: string, cmd: string, instead: string): void {
-  if (args?.[key] === null) throw new Error(`[${cmd}] ${key} cannot be null: ${instead}`)
+  if (args?.[key] === null) throw badArgument(`[${cmd}] ${key} cannot be null: ${instead}`)
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

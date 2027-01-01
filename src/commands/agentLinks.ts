@@ -33,8 +33,11 @@ export async function showAgentLink(agentId: string): Promise<AgentPlace> {
   return (await selectRow(agentId)) ? 'row' : 'none'
 }
 
-/** A tab window's answers to the shell's question for an agent's row. Returns the disposer. */
-export function installAgentRowAnswers(): () => void {
+/**
+ * A tab window's answers to the shell's question for an agent's row. `findRow` = `findAgentRow` of `agentTreeCommands.ts`, which imports this file. Returns the disposer.
+ * ★The row is selected only when the shell says that this window was chosen★: it can have asked another one meanwhile (`RowAsks` in `src-tauri/src/agent_place.rs`).
+ */
+export function installAgentRowAnswers(findRow: (agentId: string) => ((focus: boolean) => void) | null): () => void {
   return listenThen(
     {
       tag: 'agentLinks',
@@ -42,13 +45,14 @@ export function installAgentRowAnswers(): () => void {
       listen: windowIpc.listen,
       onEvent: payload => {
         const { agent, ask } = payload as RowAsk
-        void selectRow(agent)
-          .catch((e: unknown) => {
-            console.warn('[agentLinks] selecting the row failed:', e)
-            return false
+        const select = findRow(agent)
+        windowIpc
+          .invoke<boolean>('agent_row_found', { ask, found: select !== null })
+          .then(chosen => {
+            // As a person's press.
+            if (chosen) select?.(true)
           })
-          .then(shown => windowIpc.invoke<void>('agent_row_shown', { ask, shown }))
-          .catch((e: unknown) => console.warn('[agentLinks] agent_row_shown failed:', e))
+          .catch((e: unknown) => console.warn('[agentLinks] answering for the row failed:', e))
       },
       deaf: "an agent link does not find this window's agent tree",
     },

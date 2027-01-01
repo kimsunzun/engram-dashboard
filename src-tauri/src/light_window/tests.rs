@@ -119,6 +119,24 @@ fn the_view_says_whether_the_window_comes_up_with_the_focus() {
     assert!(activated(&asked_by_llm));
 }
 
+// T-401: what the page reads when it is loaded again.
+#[test]
+fn the_view_follows_the_focus_of_the_window() {
+    let w = world();
+    let activated = |label: &str| w.windows.view_of(label).unwrap().activated;
+    w.show("a", &Asker::default()).unwrap();
+    let asked_by_llm = w.last_label();
+    w.show("b", &person_in("main")).unwrap();
+    let asked_by_person = w.last_label();
+    w.windows.focus_changed(&asked_by_person, false);
+    w.windows.focus_changed(&asked_by_llm, true);
+    w.windows.focus_changed("light-gone-1", true);
+    assert!(activated(&asked_by_llm));
+    assert!(!activated(&asked_by_person));
+    w.windows.focus_changed(&asked_by_llm, false);
+    assert!(!activated(&asked_by_llm));
+}
+
 // ADR-0591 decision 6
 #[test]
 fn a_window_is_owned_by_the_tab_window_it_was_asked_in_and_a_light_window_passes_its_owner_and_zoom_on(

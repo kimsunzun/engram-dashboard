@@ -20,13 +20,13 @@ import { t } from '../i18n'
 import { AREA } from '../keymap/areas'
 import { registerDefaultKeybindings } from '../keymap/rows'
 import { registerWidgetCommand } from '../keymap/widgetHandlers'
-import { quoteArg } from './args'
+import { badArgument, quoteArg } from './args'
 import { CommandFailure, register, runAsHuman, type CommandArgs, type RunContext } from './registry'
 
 const ID = 'referenceGraph.show'
 
-/** The daemon codes passed on to the caller as they are (the bridge advertises both — `WEBVIEW_ERROR_CODES`). */
-const PASSED_CODES = new Set(['CONFLICT', 'NOT_FOUND'])
+/** The daemon codes passed on to the caller as they are (the bridge advertises them — `WEBVIEW_ERROR_CODES`). */
+const PASSED_CODES = new Set(['CONFLICT', 'NOT_FOUND', 'INVALID_ARGUMENT'])
 
 export type ShowTargetWord = { agent: string } | { item: string }
 
@@ -41,40 +41,40 @@ export interface ShowArgs {
 function word(args: CommandArgs | undefined, name: string): string | null {
   const v = args?.[name]
   if (v === undefined || v === null) return null
-  if (typeof v !== 'string' || v.trim() === '') throw new Error(`[${ID}] ${name} must be a non-empty string (got: ${quoteArg(v)})`)
+  if (typeof v !== 'string' || v.trim() === '') throw badArgument(`[${ID}] ${name} must be a non-empty string (got: ${quoteArg(v)})`)
   return v.trim()
 }
 
-/** The arguments checked — throws on a wrong shape before anything is asked or opened. */
+/** The arguments checked — a wrong shape is an `INVALID_ARGUMENT` before anything is asked or opened. */
 export function parseShowArgs(args?: CommandArgs): ShowArgs {
   const agent = word(args, 'agent')
   const item = word(args, 'item')
-  if (agent !== null && item !== null) throw new Error(`[${ID}] give agent or item, not both`)
+  if (agent !== null && item !== null) throw badArgument(`[${ID}] give agent or item, not both`)
   const target: ShowTargetWord | null = agent !== null ? { agent } : item !== null ? { item } : null
 
   const rawMode = args?.mode
   let mode: ShowArgs['mode'] = 'select'
   if (rawMode !== undefined && rawMode !== null) {
     if (typeof rawMode !== 'string' || !['select', 'focus'].includes(rawMode.toLowerCase())) {
-      throw new Error(`[${ID}] mode must be select or focus (got: ${quoteArg(rawMode)})`)
+      throw badArgument(`[${ID}] mode must be select or focus (got: ${quoteArg(rawMode)})`)
     }
-    if (target === null) throw new Error(`[${ID}] mode needs agent or item`)
+    if (target === null) throw badArgument(`[${ID}] mode needs agent or item`)
     mode = rawMode.toLowerCase() as ShowArgs['mode']
   }
 
   const rawSearch = args?.search
   if (rawSearch !== undefined && rawSearch !== null && typeof rawSearch !== 'string') {
-    throw new Error(`[${ID}] search must be a string (got: ${quoteArg(rawSearch)})`)
+    throw badArgument(`[${ID}] search must be a string (got: ${quoteArg(rawSearch)})`)
   }
   const search = typeof rawSearch === 'string' ? rawSearch : null
 
   const rawFit = args?.fit
   if (rawFit !== undefined && rawFit !== null && typeof rawFit !== 'boolean') {
-    throw new Error(`[${ID}] fit must be true or false (got: ${quoteArg(rawFit)})`)
+    throw badArgument(`[${ID}] fit must be true or false (got: ${quoteArg(rawFit)})`)
   }
   const fit = rawFit === true
 
-  if (target === null && search === null && !fit) throw new Error(`[${ID}] give agent, item, search or fit`)
+  if (target === null && search === null && !fit) throw badArgument(`[${ID}] give agent, item, search or fit`)
   return { target, mode, search, fit }
 }
 
@@ -105,7 +105,7 @@ async function shell<T>(cmd: string, args?: Record<string, unknown>): Promise<T>
   }
 }
 
-/** Step 1 — the node id the daemon resolved; its `CONFLICT` (with candidates) and `NOT_FOUND` reach the caller typed. */
+/** Step 1 — the node id the daemon resolved; its `CONFLICT` (with candidates), `NOT_FOUND` and `INVALID_ARGUMENT` (an item that is no library path) reach the caller typed. */
 async function resolveNode(target: ShowTargetWord): Promise<string> {
   let reply
   try {

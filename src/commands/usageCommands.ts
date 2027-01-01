@@ -9,7 +9,7 @@ import type { AgentBackendKind } from '../api/types'
 import { t } from '../i18n'
 import { blocksRefresh, refreshableVendors, useUsageStore } from '../store/usageStore'
 import { useViewStore } from '../store/viewStore'
-import { quoteArg, requireCoords } from './args'
+import { badArgument, quoteArg, requireCoords } from './args'
 import { register, type CommandArgs } from './registry'
 
 type UsageContent = Extract<SlotContent, { type: 'usage' }>
@@ -30,10 +30,10 @@ function isVendor(value: unknown): value is AgentBackendKind {
 function requireUsageContent(args: CommandArgs | undefined, cmd: string): UsageContent {
   const content = args?.content as Partial<Record<string, unknown>> | undefined
   if (content?.type !== 'usage') {
-    throw new Error(`[${cmd}] usage slot content required (got: ${quoteArg(args?.content)})`)
+    throw badArgument(`[${cmd}] usage slot content required (got: ${quoteArg(args?.content)})`)
   }
   if (typeof content.show_claude !== 'boolean' || typeof content.show_codex !== 'boolean') {
-    throw new Error(`[${cmd}] content's show_claude·show_codex must both be booleans (got: ${quoteArg(content)})`)
+    throw badArgument(`[${cmd}] content's show_claude·show_codex must both be booleans (got: ${quoteArg(content)})`)
   }
   return content as UsageContent
 }
@@ -51,7 +51,7 @@ register({
     const vendor = args?.vendor ?? undefined
     if (vendor !== undefined) {
       if (!isVendor(vendor)) {
-        throw new Error(`[${cmd}] vendor must be one of ${Object.keys(SHOW_FIELD).join('·')} (got: ${quoteArg(vendor)})`)
+        throw badArgument(`[${cmd}] vendor must be one of ${Object.keys(SHOW_FIELD).join('·')} (got: ${quoteArg(vendor)})`)
       }
       if (!content[SHOW_FIELD[vendor]]) throw new Error(`[${cmd}] ${vendor} is turned off in this slot`)
       if (blocksRefresh(usage.vendors[vendor]?.snapshot.state)) {

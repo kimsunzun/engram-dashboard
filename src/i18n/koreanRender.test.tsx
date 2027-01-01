@@ -119,6 +119,7 @@ import { CONNECT_WAIT_MS } from '../slots/settings/pcLink/AddPcDialog'
 import { PcDialogHost } from '../slots/settings/pcLink/PcDialogs'
 import { HOLD_MS } from '../slots/settings/pcLink/peerUi'
 import SettingsSlot from '../slots/settings/SettingsSlot'
+import { giveLabelsABox } from '../slots/reference-graph/testing/edgeLabelBox'
 import { node, sampleReply } from '../slots/reference-graph/testing/graphFixtures'
 import { view } from '../api/testing/fakeRestoreIpc'
 import type { StateFileStatus } from '../api/restoreClient'
@@ -422,6 +423,7 @@ describe('Korean render shows no English table text', () => {
 
   it('ReferenceGraphSlot — the toolbar, nodes with a problem or in an unusable mount, and an open node tooltip', async () => {
     vi.stubGlobal('IntersectionObserver', NoopResizeObserver)
+    giveLabelsABox()
     // React Flow reads the viewport transform through DOMMatrixReadOnly, which jsdom lacks.
     vi.stubGlobal(
       'DOMMatrixReadOnly',

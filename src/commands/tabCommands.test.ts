@@ -500,7 +500,7 @@ describe('layout.setSlotContent variant shape validation', () => {
     [{ type: 'usage', show_codex: 1 }, 'show_codex of the usage variant must be a boolean'],
   ])('a refused shape names the command, the field and what was sent: %j', (content, reason) => {
     expect(() => run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content })).toThrow(
-      new Error(`[layout.setSlotContent] ${reason} (got: ${JSON.stringify(content)})`),
+      new CommandFailure('INVALID_ARGUMENT', `[layout.setSlotContent] ${reason} (got: ${JSON.stringify(content)})`),
     )
     expect(setSlotContentSpy).not.toHaveBeenCalled()
   })

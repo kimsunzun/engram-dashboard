@@ -48,6 +48,7 @@ import type { AgentPresetsOk, PresetGetOk } from '../api/busTypes'
 import { __resetRegistryForTest } from '../commands/registry'
 import { PROBLEM_LIST_MAX_HEIGHT } from '../components/preset/ProblemList'
 import { SEARCH_DELAY_MS } from '../components/preset/SearchList'
+import { setLanguage } from '../i18n'
 import { resetAgentPresetsCollapseForTest } from '../slots/agent-presets/agentPresetsCollapse'
 import { clearLibraryQueriesForTest, invalidateLibrary } from '../slots/library/libraryQueries'
 import LightWindowPage from './LightWindowPage'
@@ -211,7 +212,7 @@ describe('LaunchBlockedPage — boot', () => {
     expect(screen.getByRole('region', { name: 'Presets of reviewer' })).toBeTruthy()
     expect(calls('agent.presets')).toEqual([['agent.presets', { target: AGENT }]])
     expect(calls('agent.launchBlocks')).toEqual([['agent.launchBlocks', { target: AGENT }]])
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Launch blocked - reviewer')
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Presets - reviewer')
     // ADR-0610
     expect(screen.queryByTestId('compact-title-icon')).toBeNull()
   })
@@ -394,11 +395,38 @@ describe('LaunchBlockedPage — the title', () => {
   it("follows the agent's new name with the editor's next read, without a new view of the shell", async () => {
     await mount()
     const title = () => screen.getByRole('heading', { level: 1 }).textContent
-    expect(title()).toBe('Launch blocked - reviewer')
+    expect(title()).toBe('Presets - reviewer')
     daemon.answers.set(`agent.presets ${AGENT}`, agentView(AGENT, 'renamed'))
     await act(() => invalidateLibrary())
     await advance()
-    expect(title()).toBe('Launch blocked - renamed')
+    expect(title()).toBe('Presets - renamed')
+  })
+
+  // T-374 (3)
+  it("is the presets window's from the first paint, in both languages, and the same when the last reason is gone", async () => {
+    const reason = { kind: 'broken', item: 'working-folder:D:/gone', via: [], code: 'working-folder-not-found', args: { cwd: 'D:/gone', why: 'missing' } }
+    daemon.answers.set('agent.launchBlocks', { agent_id: AGENT, name: 'reviewer', reasons: [reason] })
+    const title = () => screen.getByRole('heading', { level: 1 }).textContent
+    const listed = () => document.querySelectorAll('[data-problem-list] li').length
+    const atFirstPaint: unknown[] = []
+    firstPaint.mockImplementation(() => atFirstPaint.push(title()))
+    await mount()
+    await advance()
+    expect(atFirstPaint[0]).toBe('Presets - reviewer')
+    expect(listed()).toBe(1)
+    expect(title()).toBe('Presets - reviewer')
+
+    daemon.answers.set('agent.launchBlocks', { agent_id: AGENT, name: 'reviewer', reasons: [] })
+    await act(() => invalidateLibrary())
+    await advance()
+    expect(listed()).toBe(0)
+    expect(title()).toBe('Presets - reviewer')
+    try {
+      act(() => setLanguage('ko'))
+      expect(title()).toBe('프리셋 - reviewer') // hangul-ok
+    } finally {
+      act(() => setLanguage('en'))
+    }
   })
 })
 

@@ -58,7 +58,7 @@ import { escapeControls } from '../../lib/launchText'
 import { failureWhy } from '../library/detail/detailWords'
 import { fitTargetIds, fitViewport, keepViewport, MAX_ZOOM, MIN_ZOOM, MINIMAP_SIZE, planViewport, sameViewport, survivor, type Size } from './anchor'
 import { diffGraph } from './diff'
-import GraphNodeView, { kindColour, type GraphFlowNode } from './GraphNode'
+import GraphNodeView, { kindColour, nodeHandles, type GraphFlowNode } from './GraphNode'
 import {
   holdsProblem,
   inUnusableMount,
@@ -88,6 +88,7 @@ import {
   pruneHidden,
   searchClearPlan,
   viewReducer,
+  type PreSearchView,
   type ViewState,
 } from './viewState'
 
@@ -237,11 +238,11 @@ function GraphView({ slotId }: { slotId: string }) {
     moveTo(vp, true)
   }
 
-  /** The nodes the view is a fit of; null when it is none, or the user has panned or zoomed since (looked up, not awaited from `onMoveEnd`, which comes late). */
-  const fittedIds = (): ReadonlySet<string> | null => {
-    const untouched = pendingFitRef.current || flightRef.current !== null || sameViewport(rf.getViewport(), expectedViewportRef.current)
-    return untouched ? fitRef.current : null
-  }
+  /** The user has not panned or zoomed since the last move of ours (looked up, not awaited from `onMoveEnd`, which comes late). */
+  const untouched = () => pendingFitRef.current || flightRef.current !== null || sameViewport(rf.getViewport(), expectedViewportRef.current)
+
+  /** The nodes the view is a fit of; null when it is none, or the user has panned or zoomed since. */
+  const fittedIds = (): ReadonlySet<string> | null => (untouched() ? fitRef.current : null)
 
   const fitVisible = (state: ViewState, animate: boolean) => {
     const g = graphRef.current
@@ -365,9 +366,10 @@ function GraphView({ slotId }: { slotId: string }) {
     const fit = fittedIds()
     const { viewport, oldPositions } = currentView()
     const same = { oldGraph: g, newGraph: g, newPositions: newLayout.positions, oldVisible: visibleIds(g, state), size: drawnSize() }
-    if (state.preSearchViewport !== null) {
-      const preSearchViewport = keepViewport({ ...same, selected: null, viewport: state.preSearchViewport, oldPositions: target })
-      dispatch({ type: 'columnsResized', preSearchViewport })
+    if (state.preSearch !== null) {
+      const { viewport, fitted } = state.preSearch
+      const kept = keepViewport({ ...same, selected: null, viewport, oldPositions: target })
+      dispatch({ type: 'columnsResized', preSearch: kept === null ? null : { viewport: kept, fitted } })
     }
     placeNodes(newLayout)
     if (fit !== null) fitIds(fit, true)
@@ -519,6 +521,8 @@ function GraphView({ slotId }: { slotId: string }) {
         position: { x: box.x, y: box.y },
         width: box.width,
         height: NODE_HEIGHT,
+        // React Flow drops the places of a node that leaves the page, and warns for each of its lines when the node still says it has handles.
+        handles: v.hidden ? undefined : nodeHandles(box.width),
         hidden: v.hidden,
         ariaRole: 'button',
         ariaLabel: t(badge ? 'referenceGraph.nodeLabelProblem' : 'referenceGraph.nodeLabel', {
@@ -575,17 +579,19 @@ function GraphView({ slotId }: { slotId: string }) {
     })
   }, [graph, visuals, layout.routes])
 
-  /** The viewport a search goes back to. Before the first graph is laid out, or while a fit is still due, the canvas stands nowhere: none is kept. */
-  const viewportToKeep = () => (graphRef.current === null || pendingFitRef.current ? null : currentView().viewport)
+  /** The view a search goes back to. Before the first graph is laid out, or while a fit is still due, the canvas stands nowhere: none is kept. */
+  const viewToKeep = (): PreSearchView | null =>
+    graphRef.current === null || pendingFitRef.current
+      ? null
+      : { viewport: currentView().viewport, fitted: viewRef.current.fitted && untouched() }
 
   const onSearch = (query: string) => {
     const prev = viewRef.current
-    const action = { type: 'search' as const, query, viewport: viewportToKeep() }
+    const action = { type: 'search' as const, query, now: viewToKeep() }
     const next = viewReducer(prev, action)
     dispatch(action)
     const cleared = searchClearPlan(prev, next)
     if (cleared === 'fit') {
-      dispatch({ type: 'fitted', value: true })
       fitVisible(next, true)
       return
     }
@@ -628,7 +634,7 @@ function GraphView({ slotId }: { slotId: string }) {
       heldShowRef.current = { show, retried: false }
       return
     }
-    const plan = planShow(g, viewRef.current, showSteps(show.request), viewportToKeep())
+    const plan = planShow(g, viewRef.current, showSteps(show.request), viewToKeep())
     if (plan === null) {
       if (retried) {
         heldShowRef.current = null

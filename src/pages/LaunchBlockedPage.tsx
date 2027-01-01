@@ -5,6 +5,7 @@
 // The agent = the shell's view of this window (`launch_blocked_view`, answered for the calling window only), replaced when the shell
 //   reuses the window for a newer request (`launch-blocked:updated`) — the editor then reads again. The content is
 //   `components/launch/BlockedAgent.tsx`.
+// Its title is the presets window's and says nothing of the refusal: the reasons in the content do, and go as they are solved (user 2027-01-02).
 
 import { useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
@@ -20,11 +21,12 @@ import { useLanguage } from '../i18n/react'
 import { invalidateLibrary, useAgentPresetsView } from '../slots/library/libraryQueries'
 import { reportFirstPaint } from '../theme/firstPaint'
 import type { LightWindowKindProps } from './LightWindowPage'
+import { presetsTitle } from './presetsTitle'
 
 const EVT_BLOCK_VIEW = 'launch-blocked:updated'
 const CMD_VIEW = 'launch_blocked_view'
 
-export default function LaunchBlockedPage({ attached }: LightWindowKindProps) {
+export default function LaunchBlockedPage({ attached, name }: LightWindowKindProps) {
   useLanguage()
   const rootRef = useRef<HTMLDivElement>(null)
   const [view, setView] = useState<BlockView | null>(null)
@@ -85,7 +87,7 @@ export default function LaunchBlockedPage({ attached }: LightWindowKindProps) {
 
   return (
     <LightWindowFrame
-      title={view === null ? t('launchBlocked.title') : t('launchBlocked.windowTitle', { agent: read?.name ?? view.agent_name })}
+      title={presetsTitle(read?.name ?? view?.agent_name ?? name)}
       contentRef={rootRef}
       className={`launch-blocked p-[12px] gap-[8px] ${WHOLE_REASONS}`}
     >

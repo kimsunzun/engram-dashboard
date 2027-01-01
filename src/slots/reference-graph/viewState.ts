@@ -26,11 +26,17 @@ export interface ViewState {
   /** The whole graph was fitted to the view and the user has not panned or zoomed since — an update with other nodes or edges fits again. */
   fitted: boolean
   /**
-   * The viewport when the search began, taken only once a graph was laid out; clearing the search goes back to it. It follows its nodes
-   * when only the widths of the columns change. Null while searching = none was taken, or an update with other nodes or edges came since —
-   * clearing then fits the whole graph.
+   * The view when the search began, taken only once a graph was laid out; clearing the search goes back to it, `fitted` included: what was fitted or panned
+   * meanwhile is not the view shown again. Its viewport follows its nodes when only the widths of the columns change. Null while searching = none was
+   * taken, or an update with other nodes or edges came since — clearing then fits the whole graph.
    */
-  preSearchViewport: Viewport | null
+  preSearch: PreSearchView | null
+}
+
+/** Where the canvas stood when a search began, and whether that was the whole graph fitted (`ViewState.fitted`). */
+export interface PreSearchView {
+  viewport: Viewport
+  fitted: boolean
 }
 
 export const INITIAL_VIEW: ViewState = {
@@ -40,7 +46,7 @@ export const INITIAL_VIEW: ViewState = {
   dimmedKinds: new Set(),
   showUnused: true,
   fitted: true,
-  preSearchViewport: null,
+  preSearch: null,
 }
 
 /** The part of the view that goes on to the next viewer of the same slot: not where the canvas stands, which that viewer fits anew. */
@@ -62,18 +68,18 @@ export type ViewAction =
   | { type: 'paneClick' }
   | { type: 'focus'; id: string }
   | { type: 'exitFocus' }
-  /** `viewport` = the viewport now (null before the first graph is laid out, and while a fit is still due); it is kept when the query stops being empty. */
-  | { type: 'search'; query: string; viewport: Viewport | null }
+  /** `now` = the view now (null before the first graph is laid out, and while a fit is still due); it is kept when the query stops being empty. */
+  | { type: 'search'; query: string; now: PreSearchView | null }
   | { type: 'toggleKind'; kind: ToggleKind }
   | { type: 'toggleUnused' }
   | { type: 'fitted'; value: boolean }
   /**
-   * An update with other nodes or edges: the selection and focus that survive it (see `survivor` in anchor.ts). What the pre-search
-   * viewport showed may be gone, so it is dropped.
+   * An update with other nodes or edges: the selection and focus that survive it (see `survivor` in anchor.ts). What the view before the
+   * search showed may be gone, so it is dropped.
    */
   | { type: 'graphChanged'; selected: string | null; focus: string | null }
-  /** The same nodes and edges in columns of other widths: the pre-search viewport over the new layout. */
-  | { type: 'columnsResized'; preSearchViewport: Viewport | null }
+  /** The same nodes and edges in columns of other widths: the view before the search over the new layout. */
+  | { type: 'columnsResized'; preSearch: PreSearchView | null }
   /** The selection or focus went hidden (see `pruneHidden`). */
   | { type: 'prune'; selected: string | null; focus: string | null }
   | { type: 'restore'; view: ViewState }
@@ -91,8 +97,9 @@ export function viewReducer(state: ViewState, action: ViewAction): ViewState {
     case 'search': {
       const was = state.query.trim() !== ''
       const is = action.query.trim() !== ''
-      const preSearchViewport = !is ? null : was ? state.preSearchViewport : action.viewport
-      return { ...state, query: action.query, selected: null, preSearchViewport }
+      const preSearch = !is ? null : was ? state.preSearch : action.now
+      const fitted = was && !is ? (state.preSearch?.fitted ?? true) : state.fitted
+      return { ...state, query: action.query, selected: null, fitted, preSearch }
     }
     case 'toggleKind': {
       const dimmedKinds = new Set(state.dimmedKinds)
@@ -105,9 +112,9 @@ export function viewReducer(state: ViewState, action: ViewAction): ViewState {
     case 'fitted':
       return state.fitted === action.value ? state : { ...state, fitted: action.value }
     case 'graphChanged':
-      return { ...state, selected: action.selected, focus: action.focus, preSearchViewport: null }
+      return { ...state, selected: action.selected, focus: action.focus, preSearch: null }
     case 'columnsResized':
-      return { ...state, preSearchViewport: action.preSearchViewport }
+      return { ...state, preSearch: action.preSearch }
     case 'prune':
       return { ...state, selected: action.selected, focus: action.focus }
     case 'restore':
@@ -135,12 +142,12 @@ export function pruneHidden(g: GraphIndex, state: ViewState): ViewState {
 }
 
 /**
- * What clearing a search does (`prev` searching, `next` not): go back to the pre-search viewport, or `'fit'` the whole graph when
- * none is held (see `preSearchViewport`); null when the search was not cleared.
+ * Where clearing a search goes (`prev` searching, `next` not): back to the viewport before it, or `'fit'` the whole graph when
+ * none is held (see `ViewState.preSearch`); null when the search was not cleared.
  */
 export function searchClearPlan(prev: ViewState, next: ViewState): Viewport | 'fit' | null {
   if (prev.query.trim() === '' || next.query.trim() !== '') return null
-  return prev.preSearchViewport ?? 'fit'
+  return prev.preSearch?.viewport ?? 'fit'
 }
 
 /** One step of a show request (`showSteps` in showChannel.ts gives them in order: search, then the node, then the fit). */
@@ -165,9 +172,9 @@ export interface ShowPlan {
  * What a `referenceGraph.show` request does to the view: `null` when its node is not in `g` (the caller holds it for the next
  * graph). A selection or focus that is gone or hidden in `g` is cleared first: a restored view may name one. The target is revealed first — out of a focus chain it is not in (for `select`; `focus` replaces the chain), and the
  * Unused toggle on when it is an unused item hidden by it; dimming (type filters, search) is not hiding and is left alone.
- * `viewport` = the viewport now, null as for the `search` action (kept as the pre-search viewport, as a typed search does).
+ * `now` = the view now, null as for the `search` action (kept as the view before the search, as a typed search does).
  */
-export function planShow(g: GraphIndex, state: ViewState, steps: readonly ShowStep[], viewport: Viewport | null): ShowPlan | null {
+export function planShow(g: GraphIndex, state: ViewState, steps: readonly ShowStep[], now: PreSearchView | null): ShowPlan | null {
   for (const step of steps) if ((step.kind === 'select' || step.kind === 'focus') && !g.nodes.has(step.node)) return null
   const actions: ViewAction[] = []
   let next = state
@@ -186,10 +193,9 @@ export function planShow(g: GraphIndex, state: ViewState, steps: readonly ShowSt
   for (const step of steps) {
     if (step.kind === 'search') {
       const before = next
-      act({ type: 'search', query: step.query, viewport })
+      act({ type: 'search', query: step.query, now })
       const cleared = searchClearPlan(before, next)
       if (cleared === 'fit') {
-        act({ type: 'fitted', value: true })
         move = { kind: 'fit', ids: visible(next) }
       } else if (cleared !== null) {
         move = { kind: 'viewport', viewport: cleared }
