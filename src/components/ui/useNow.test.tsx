@@ -1,4 +1,4 @@
-// useNow — the clock behind "… ago" (ui-conventions C83): how often it draws a word anew, by the unit that word shows; one timer for all of them; none for a
+// useNow — the clock behind "… ago" (ui-conventions C87): how often it draws a word anew, by the unit that word shows; one timer for all of them; none for a
 // tab that is not shown and none once the words have gone.
 
 import { act, cleanup, render } from '@testing-library/react'

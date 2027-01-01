@@ -1,7 +1,7 @@
 # ADR-0608: Every time on the screen is worded by one shared function, after the types of Chrome's TimeFormat
 
 - Status: Accepted (2027-01-01, basis: user 2027-01-01 「함수화 시키고 타입에 따라 온오프 공용화 하고」, 「구글애들거로 벤치마킹으로 하면될듯. 방금은 하지말고 말한대로 시간 명확하게 표시하는게 좋고.」, 「타이머를 가진 UUserWidget 이 적절해.」)
-- Related: ADR-0373 (words in the UI language) · ADR-0258, ADR-0259 (the reset time of the usage slot) · `docs/conventions/ui-rules.md` R62 · `docs/conventions/ui-conventions.md` C83
+- Related: ADR-0373 (words in the UI language) · ADR-0258, ADR-0259 (the reset time of the usage slot) · `docs/conventions/ui-rules.md` R64 · `docs/conventions/ui-conventions.md` C87
 
 ## Context
 "3 minutes ago" was made in two places with different words: the PC connection page counted seconds, the usage slot said "just now" for a minute. Four files worded times, and three timers redrew them.

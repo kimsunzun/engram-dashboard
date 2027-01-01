@@ -1,4 +1,4 @@
-// The time now, for words that say how long ago something was. It moves on as often as the unit they show does (ui-conventions C83): every second under a
+// The time now, for words that say how long ago something was. It moves on as often as the unit they show does (ui-conventions C87): every second under a
 //   minute, every minute under an hour, else every hour. One timer serves all of them, armed for the next words due, and none runs for a tab that is not
 //   shown. Only what calls the hook is drawn anew: call it in the part that holds the words alone.
 
