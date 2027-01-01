@@ -4,7 +4,7 @@
 // ★Only enabled companies are drawn★ — a disabled company, even with store values, is absent from the small display · badge · popup detail; its name remains only in the popup's display toggle row (the place to turn it back on).
 //   Query demand (interest) is computed by the shell from the layout, so this component does not report interest.
 // ★The width stage is chosen by the drawn width (R3)★ — each stage's hidden render natural width is measured against the real width; no px threshold, since font · text · values changing would move it.
-// Time passes locally with no request (R32): the age, the reset time and the time until it draw themselves (`TimeText`); expiry, staleness and the status line are judged anew by the minute, for the whole slot.
+// Time passes locally with no request (R32): the age, the reset time and the time until it draw themselves (`TimeText`); expiry and staleness are judged anew by the minute, for the whole slot, and sooner when the words of time in a status line change (`untilStatusWords`).
 // Values are kept as DOM text + `data-usage-vendor`/`data-usage-window` (R27 — LLM and cdp read them).
 
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
@@ -42,6 +42,7 @@ import {
   stateHead,
   statusLine,
   statusSentence,
+  untilStatusWords,
   type WindowReading,
 } from './usageFormat'
 
@@ -64,7 +65,7 @@ export const USAGE_PAGE_URL: Record<AgentBackendKind, string> = {
   codex: 'https://chatgpt.com/codex/settings/usage',
 }
 
-const everyMinute = () => 60_000
+const MINUTE = 60_000
 
 // Inner padding of the summary button. The horizontal value enters the stage decision — the hidden copy is measured without padding, and the width the content will use is obtained by subtracting it from the slot width.
 const SUMMARY_PAD_Y_PX = 4
@@ -114,14 +115,14 @@ function buildVendorView(
   // `Unavailable` carries no value — even if something is carried it is not drawn (gray "—").
   const valueless = snapshot === undefined || snapshot.state.kind === 'Unavailable'
   const windowOf = (key: 'five_hour' | 'weekly') => (valueless ? null : snapshot[key])
-  const sentence = snapshot ? statusSentence(snapshot.state, elapsed, nowWall) : null
+  const sentence = snapshot ? statusSentence(snapshot.state, entry.receivedAt, nowPerf, nowWall) : null
   return {
     vendor,
     name,
     entry,
     elapsed,
     line: sentence === null ? null : statusLine(name, sentence),
-    head: snapshot ? stateHead(snapshot.state, elapsed) : null,
+    head: snapshot ? stateHead(snapshot.state, entry.receivedAt, nowPerf) : null,
     refreshing: pending || (snapshot?.in_flight ?? false),
     rejected: blocksRefresh(snapshot?.state),
     windows: [
@@ -180,8 +181,12 @@ export default function UsageSlot({
   const claudePending = useUsagePending('claude')
   const codexPending = useUsagePending('codex')
 
-  const nowPerf = performance.now()
-  const nowWall = useNow(everyMinute) / 1000
+  const drawn = [content.show_claude ? claude : undefined, content.show_codex ? codex : undefined].filter(entry => entry !== undefined)
+  const nowPerf = useNow(
+    now => Math.min(MINUTE, ...drawn.map(({ snapshot, receivedAt }) => untilStatusWords(snapshot.state, receivedAt, now))),
+    true,
+  )
+  const nowWall = Date.now() / 1000
   const views: VendorView[] = []
   if (content.show_claude) views.push(buildVendorView('claude', claude, claudePending, nowPerf, nowWall))
   if (content.show_codex) views.push(buildVendorView('codex', codex, codexPending, nowPerf, nowWall))

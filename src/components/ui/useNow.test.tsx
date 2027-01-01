@@ -72,6 +72,24 @@ describe('useNow', () => {
     expect(age('a')).toBe('120')
   })
 
+  it('each is drawn within its own wait, however far the PC clock is set back meanwhile', () => {
+    render(
+      <>
+        <Words id="seconds" since={NOW} />
+        <Words id="minutes" since={NOW - 60_000} />
+        <Words id="hours" since={NOW - 3_600_000} />
+      </>,
+    )
+    draws()
+    vi.setSystemTime(NOW - 3 * 3_600_000)
+    pass(1000)
+    expect(draws()).toEqual({ seconds: 1 })
+    pass(59_000)
+    expect(draws()).toMatchObject({ minutes: 1 })
+    pass(3_600_000 - 60_000)
+    expect(draws()).toMatchObject({ hours: 1 })
+  })
+
   it('a time ahead of this clock is no reason to stop', () => {
     render(<Words id="a" since={NOW + 40 * 86_400_000} />)
     draws()

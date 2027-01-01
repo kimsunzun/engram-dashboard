@@ -508,7 +508,7 @@ describe('status badge and sentence', () => {
     it(`${name} — at every width stage a 「!」 badge next to the name · aria-label = title = the popup's top line`, () => {
       seed(snap('claude', { state }))
       mount(true, false)
-      const expected = statusLine('Claude', statusSentence(state, 0, NOW)!)
+      const expected = statusLine('Claude', statusSentence(state, perfNow, perfNow, NOW)!)
       for (const n of [1, 2, 3] as const) {
         toStage(n)
         const badge = q('[data-usage-badge="claude"]')
@@ -994,6 +994,52 @@ describe('popup company head', () => {
     expect(valueOf('claude', 'five_hour')!.textContent).toBe('Reset — waiting for update')
     view.unmount()
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('the status line changes at its own minute border, in the badge, the popup and the name of the summary', () => {
+    seed(snap('claude', { state: { kind: 'Rejected', retry_in_secs: 720, detail: null } }))
+    advance(10_000)
+    seed(snap('codex', { state: { kind: 'Rejected', retry_in_secs: 7_200, detail: null } }))
+    advance(10_000)
+    // 20 and 10 seconds after they came: the words change 40 and 50 seconds from now, the slot's own minute is over in 60.
+    mount()
+    const popup = openPopup()
+    const waits = () => {
+      const badge = (vendor: string) => q(`[data-usage-badge="${vendor}"]`)!
+      const texts = [
+        badge('claude').title + badge('codex').title,
+        badge('claude').getAttribute('aria-label')! + badge('codex').getAttribute('aria-label')!,
+        q('[data-usage-status-lines]', popup)!.textContent!,
+        summary().getAttribute('aria-label')!,
+      ].map(text => text.match(/retry in (\d+h )?\d+[hm]/g)!.join(' · '))
+      expect(new Set(texts).size).toBe(1)
+      return texts[0]
+    }
+    expect(waits()).toBe('retry in 12m · retry in 2h')
+    advance(39_999)
+    expect(waits()).toBe('retry in 12m · retry in 2h')
+    advance(1)
+    expect(waits()).toBe('retry in 11m · retry in 2h')
+    advance(10_000)
+    expect(waits()).toBe('retry in 11m · retry in 1h 59m')
+  })
+
+  it('a PC clock set back by hours does not hold back the minute of the slot nor the time until the reset', () => {
+    seed(
+      snap('claude', {
+        five_hour: { used_pct: 38, resets_at: NOW + 7_980, age_secs: STALE_AFTER_SECS - 30, expired: false },
+        weekly: null,
+      }),
+    )
+    mount(true, false)
+    const popup = openPopup()
+    const after = () => popupReset(q('[data-usage-window="five_hour"]', popup)!).after
+    expect(after()).toBe('(in 2h 13m)')
+    expect(valueOf('claude', 'five_hour')!.hasAttribute('data-usage-stale')).toBe(false)
+    vi.setSystemTime((NOW - 3 * 3_600) * 1000)
+    advance(60_000)
+    expect(after()).toBe('(in 5h 12m)')
+    expect(valueOf('claude', 'five_hour')!.hasAttribute('data-usage-stale')).toBe(true)
   })
 
   it('after crossing 30 minutes by a minute tick it becomes amber without a request', () => {

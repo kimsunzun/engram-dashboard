@@ -14,6 +14,7 @@ import {
   stateHead,
   statusLine,
   statusSentence,
+  untilStatusWords,
   usageLevel,
   visibleLeft,
 } from './usageFormat'
@@ -127,18 +128,18 @@ describe('status sentence', () => {
   const at = (secs: number) => timeWords({ type: 'clock', at: (NOW + secs) * 1000, date: 'none' }, NOW * 1000)
 
   it('five state phrases — Ready has no sentence', () => {
-    expect(statusSentence({ kind: 'Ready' }, 0, NOW)).toBeNull()
-    expect(statusSentence({ kind: 'NotInstalled', detail: null }, 0, NOW)).toBe('Not installed')
-    expect(statusSentence({ kind: 'NeedsLogin', detail: null }, 0, NOW)).toBe('Sign-in required')
-    expect(statusSentence({ kind: 'Unavailable', detail: null }, 0, NOW)).toBe('Limit information is unavailable for this account')
-    expect(statusSentence({ kind: 'Failed', next_attempt_in_secs: 300, detail: null }, 0, NOW)).toBe(
+    expect(statusSentence({ kind: 'Ready' }, 0, 0, NOW)).toBeNull()
+    expect(statusSentence({ kind: 'NotInstalled', detail: null }, 0, 0, NOW)).toBe('Not installed')
+    expect(statusSentence({ kind: 'NeedsLogin', detail: null }, 0, 0, NOW)).toBe('Sign-in required')
+    expect(statusSentence({ kind: 'Unavailable', detail: null }, 0, 0, NOW)).toBe('Limit information is unavailable for this account')
+    expect(statusSentence({ kind: 'Failed', next_attempt_in_secs: 300, detail: null }, 0, 0, NOW)).toBe(
       `Could not fetch · next try at ${at(300)}`,
     )
-    expect(statusSentence({ kind: 'Rejected', retry_in_secs: 720, detail: null }, 0, NOW)).toBe('Rejected — retry in 12m')
+    expect(statusSentence({ kind: 'Rejected', retry_in_secs: 720, detail: null }, 0, 0, NOW)).toBe('Rejected — retry in 12m')
   })
 
   it('the Unavailable phrase does not assert a cause (§6 #20)', () => {
-    const s = statusSentence({ kind: 'Unavailable', detail: null }, 0, NOW)!
+    const s = statusSentence({ kind: 'Unavailable', detail: null }, 0, 0, NOW)!
     expect(s).not.toMatch(/log(ged)?[ -]?out|sign(ed)?[ -]?out|API key|no limit/i)
   })
 
@@ -148,6 +149,7 @@ describe('status sentence', () => {
       statusSentence(
         { kind: 'Failed', next_attempt_in_secs: 60, detail: { kind: 'rate_limits_null', code: null, upstream } },
         0,
+        0,
         NOW,
       ),
     ).toBe(`Could not fetch — Response: ${upstream} · next try at ${at(60)}`)
@@ -155,12 +157,13 @@ describe('status sentence', () => {
       statusSentence(
         { kind: 'NeedsLogin', detail: { kind: 'rpc_error', code: -32600, upstream: 'Unauthorized' } },
         0,
+        0,
         NOW,
       ),
     ).toBe('Sign-in required — Response (-32600): Unauthorized')
     // The raw text of not-installed may be an execution error, not the company's response.
     expect(
-      statusSentence({ kind: 'NotInstalled', detail: { kind: 'spawn', code: null, upstream: 'program not found' } }, 0, NOW),
+      statusSentence({ kind: 'NotInstalled', detail: { kind: 'spawn', code: null, upstream: 'program not found' } }, 0, 0, NOW),
     ).toBe('Not installed — Error: program not found')
   })
 
@@ -169,11 +172,12 @@ describe('status sentence', () => {
       statusSentence(
         { kind: 'Failed', next_attempt_in_secs: 60, detail: { kind: 'timeout', code: null, upstream: null } },
         0,
+        0,
         NOW,
       ),
     ).toBe(`Could not fetch (timeout) · next try at ${at(60)}`)
     expect(
-      statusSentence({ kind: 'NeedsLogin', detail: { kind: 'rpc_error', code: -32001, upstream: null } }, 0, NOW),
+      statusSentence({ kind: 'NeedsLogin', detail: { kind: 'rpc_error', code: -32001, upstream: null } }, 0, 0, NOW),
     ).toBe('Sign-in required (rpc_error · -32001)')
   })
 
@@ -182,12 +186,14 @@ describe('status sentence', () => {
       statusSentence(
         { kind: 'Rejected', retry_in_secs: 120, detail: { kind: 'rate_limited', code: null, upstream: null } },
         0,
+        0,
         NOW,
       ),
     ).toBe('Rejected — retry in 2m (rate_limited)')
     expect(
       statusSentence(
         { kind: 'Rejected', retry_in_secs: 120, detail: { kind: 'rate_limited', code: 429, upstream: 'Too Many' } },
+        0,
         0,
         NOW,
       ),
@@ -196,6 +202,7 @@ describe('status sentence', () => {
       statusSentence(
         { kind: 'Rejected', retry_in_secs: 120, detail: { kind: 'rate_limited', code: null, upstream: 'slow down' } },
         0,
+        0,
         NOW,
       ),
     ).toBe('Rejected — retry in 2m · Response: slow down')
@@ -203,7 +210,7 @@ describe('status sentence', () => {
 
   it('refusal wait is human-language time — there is no 「in 1440 min」·「in 0 min」', () => {
     const rejected = (secs: number, elapsed = 0) =>
-      statusSentence({ kind: 'Rejected', retry_in_secs: secs, detail: null }, elapsed, NOW)
+      statusSentence({ kind: 'Rejected', retry_in_secs: secs, detail: null }, 0, elapsed * 1000, NOW)
     expect(rejected(4_800)).toBe('Rejected — retry in 1h 20m')
     expect(rejected(86_400)).toBe('Rejected — retry in 1d')
     expect(rejected(720, 300)).toBe('Rejected — retry in 7m')
@@ -211,22 +218,33 @@ describe('status sentence', () => {
   })
 
   it('the next attempt points to the same moment reduced by the time elapsed since receipt', () => {
-    expect(statusSentence({ kind: 'Failed', next_attempt_in_secs: 600, detail: null }, 240, NOW)).toBe(
+    expect(statusSentence({ kind: 'Failed', next_attempt_in_secs: 600, detail: null }, 0, 240_000, NOW)).toBe(
       `Could not fetch · next try at ${at(360)}`,
     )
   })
 
+  it('its words of time hold until the minute border of the refusal wait; the other states hold none that change', () => {
+    const state = { kind: 'Rejected' as const, retry_in_secs: 720, detail: null }
+    const receivedAt = 1_000.25
+    const border = receivedAt + 60_000
+    const now = receivedAt + 20_000
+    expect(untilStatusWords(state, receivedAt, now)).toBe(border - now)
+    expect([border - 1, border].map(at => stateHead(state, receivedAt, at))).toEqual(['Rejected — retry in 12m', 'Rejected — retry in 11m'])
+    expect(untilStatusWords({ kind: 'Ready' }, receivedAt, now)).toBe(Infinity)
+    expect(untilStatusWords({ kind: 'Failed', next_attempt_in_secs: 300, detail: null }, receivedAt, now)).toBe(Infinity)
+  })
+
   it('the next attempt is a time without a date, also past midnight', () => {
     const lateEvening = new Date(2026, 8, 30, 23, 58).getTime() / 1000
-    expect(statusSentence({ kind: 'Failed', next_attempt_in_secs: 300, detail: null }, 0, lateEvening)).toBe('Could not fetch · next try at 00:03')
+    expect(statusSentence({ kind: 'Failed', next_attempt_in_secs: 300, detail: null }, 0, 0, lateEvening)).toBe('Could not fetch · next try at 00:03')
   })
 
   it('one line = company name + sentence · short name = without detail·number', () => {
     expect(statusLine('Claude', 'Sign-in required')).toBe('Claude: Sign-in required')
-    expect(stateHead({ kind: 'Ready' }, 0)).toBeNull()
-    expect(stateHead({ kind: 'Failed', next_attempt_in_secs: 60, detail: { kind: 'x', code: 1, upstream: 'y' } }, 0)).toBe(
+    expect(stateHead({ kind: 'Ready' }, 0, 0)).toBeNull()
+    expect(stateHead({ kind: 'Failed', next_attempt_in_secs: 60, detail: { kind: 'x', code: 1, upstream: 'y' } }, 0, 0)).toBe(
       'Could not fetch',
     )
-    expect(stateHead({ kind: 'Rejected', retry_in_secs: 600, detail: null }, 0)).toBe('Rejected — retry in 10m')
+    expect(stateHead({ kind: 'Rejected', retry_in_secs: 600, detail: null }, 0, 0)).toBe('Rejected — retry in 10m')
   })
 })

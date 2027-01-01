@@ -6,7 +6,7 @@ import type { UsageStateDetail } from '../../../crates/engram-dashboard-protocol
 import type { UsageVendorState } from '../../../crates/engram-dashboard-protocol/bindings/UsageVendorState'
 import type { UsageWindow } from '../../../crates/engram-dashboard-protocol/bindings/UsageWindow'
 import { t } from '../../i18n'
-import { timeWords } from '../../lib/timeWords'
+import { timeWords, untilNextWords, type Time } from '../../lib/timeWords'
 
 /** If a value's age **exceeds** this many seconds it is shown as an old value (R32) — exactly 1800 seconds is still a new value. */
 export const STALE_AFTER_SECS = 1800
@@ -116,14 +116,23 @@ function withDetail(status: string, detail: UsageStateDetail | null, source: str
     : t('usage.withKind', { status, kind: detail.kind })
 }
 
-/** Refusal wait — human-language time reduced by what elapsed since receipt. */
-function rejectedHead(retryInSecs: number, elapsed: number): string {
-  const remaining = timeWords({ type: 'remaining', at: retryInSecs * 1000, length: 'short', units: 2 }, elapsed * 1000)
-  return t('usage.stateRejected', { remaining })
+/** When a refusal ends, on `performance.now()` like `receivedAt`. */
+function retryTime(retryInSecs: number, receivedAt: number): Time {
+  return { type: 'remaining', at: receivedAt + retryInSecs * 1000, length: 'short', units: 2 }
+}
+
+/** Refusal wait — human-language time. */
+function rejectedHead(retryInSecs: number, receivedAt: number, nowPerf: number): string {
+  return t('usage.stateRejected', { remaining: timeWords(retryTime(retryInSecs, receivedAt), nowPerf) })
+}
+
+/** How long after `nowPerf` (milliseconds) the words of time in `stateHead` and `statusSentence` change; `Infinity` = they hold none that does (the next attempt is a fixed time of day). */
+export function untilStatusWords(state: UsageVendorState, receivedAt: number, nowPerf: number): number {
+  return state.kind === 'Rejected' ? untilNextWords(retryTime(state.retry_in_secs, receivedAt), nowPerf) : Infinity
 }
 
 /** Short name of an abnormal state (no detail · next attempt) for places that must speak briefly, like the summary button's accessibility name. null for `Ready`. */
-export function stateHead(state: UsageVendorState, elapsed: number): string | null {
+export function stateHead(state: UsageVendorState, receivedAt: number, nowPerf: number): string | null {
   switch (state.kind) {
     case 'Ready':
       return null
@@ -136,15 +145,15 @@ export function stateHead(state: UsageVendorState, elapsed: number): string | nu
     case 'Failed':
       return t('usage.stateFailed')
     case 'Rejected':
-      return rejectedHead(state.retry_in_secs, elapsed)
+      return rejectedHead(state.retry_in_secs, receivedAt, nowPerf)
   }
 }
 
 /**
  * Sentence of an abnormal state (R31), without the company name: status phrase + detail (upstream raw text "response[ (code)]: <raw text>", else "(kind[ · code])") + number. The upstream raw text is inserted as is, untranslated. null for `Ready`.
- * ★Source word★: `NotInstalled`'s raw text may be the OS's execution error, not the company's response, so it is called "error". `elapsed` = seconds since the snapshot was received.
+ * ★Source word★: `NotInstalled`'s raw text may be the OS's execution error, not the company's response, so it is called "error". `receivedAt` = when the snapshot was received, on `performance.now()` like `nowPerf`.
  */
-export function statusSentence(state: UsageVendorState, elapsed: number, nowWallSecs: number): string | null {
+export function statusSentence(state: UsageVendorState, receivedAt: number, nowPerf: number, nowWallSecs: number): string | null {
   const response = t('usage.sourceResponse')
   switch (state.kind) {
     case 'Ready':
@@ -157,12 +166,12 @@ export function statusSentence(state: UsageVendorState, elapsed: number, nowWall
       return withDetail(t('usage.stateUnavailable'), state.detail, response, false)
     case 'Failed': {
       const now = nowWallSecs * 1000
-      const at = now + remainingSecs(state.next_attempt_in_secs, elapsed) * 1000
+      const at = now + remainingSecs(state.next_attempt_in_secs, elapsedSecs(receivedAt, nowPerf)) * 1000
       const sentence = withDetail(t('usage.stateFailed'), state.detail, response, false)
       return t('usage.withNextAttempt', { sentence, time: timeWords({ type: 'clock', at, date: 'none' }, now) })
     }
     case 'Rejected':
-      return withDetail(rejectedHead(state.retry_in_secs, elapsed), state.detail, response, true)
+      return withDetail(rejectedHead(state.retry_in_secs, receivedAt, nowPerf), state.detail, response, true)
   }
 }
 

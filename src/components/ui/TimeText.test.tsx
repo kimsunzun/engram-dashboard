@@ -73,6 +73,22 @@ describe('TimeText', () => {
     expect(text()).toBe('5s')
   })
 
+  it('a PC clock set back does not hold the next draw back, whatever the words wait for', () => {
+    render(
+      <>
+        <p><TimeText type="elapsed" at={NOW - 4 * HOUR} length="long" /></p>
+        <p><TimeText type="remaining" at={NOW + 10 * MINUTE} length="short" units={2} /></p>
+      </>,
+    )
+    const texts = () => [...document.querySelectorAll('p')].map(p => p.textContent)
+    expect(texts()).toEqual(['4 hours ago', 'in 10m'])
+    vi.setSystemTime(NOW - 3 * HOUR)
+    pass(MINUTE)
+    expect(texts()).toEqual(['4 hours ago', 'in 3h 9m'])
+    pass(59 * MINUTE)
+    expect(texts()).toEqual(['2 hours ago', 'in 2h 10m'])
+  })
+
   it('hands its words to `children`, anew each time', () => {
     render(
       <TimeText type="elapsed" at={NOW} length="short">
