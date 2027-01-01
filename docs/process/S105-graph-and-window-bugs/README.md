@@ -1,13 +1,11 @@
 # S105 — Small bugs of the reference graph and the small windows
 
-Five bugs found while S102 and S104 were built, ordered together by the user on 2027-01-02 (「4번펼치고 나머지 구현하고」). No PRD or TRD: each has one right behaviour.
+Bugs found while S102 and S104 were built, ordered together by the user on 2027-01-02 (「4번펼치고 나머지 구현하고」, 「버그 시작하는건 맞는데」). No PRD or TRD: each has one right behaviour; the one decision is ADR-0611.
 
-- T-407: all lines of the reference graph vanish after quick successive updates. How to reproduce it: the numbers in the item; user 「수정 해야됨」.
-- T-406: a view left by a search counts as fitted, so the next update with other nodes or edges loses the place.
-- T-401: (1) a small window opened by an agent stays dimmed after a page reload; (2) a hovered + or tab × in an unfocused window is hard to see.
-- T-394: "Go to location" can move the selection in a window that was not the chosen one.
-- T-395: `referenceGraph.show` with a wrong `mode` answers INTERNAL instead of INVALID_ARGUMENT.
-
-Not in it: T-374 (the launch-blocked window after a repair; waits for the user), T-391 (the shared tooltip; handed to another session, user 2027-01-02).
-
+- Implemented 2027-01-02: T-407, T-406 (reference graph), T-401, T-394 (small windows, "Go to location"), T-395 (wrong arguments of page commands; the rest stays in the item), T-374 (the launch-blocked window after a repair).
+- The launch-blocked window is titled like the presets window: ADR-0611, picture `blocked-window-after-repair.html`, research `docs/research/window-after-the-problem-is-solved-2027-01-02.md`.
+- Waits for the user: what a preset that cannot be read shows in its row (T-367), picture `broken-preset-row.html`.
+- Not in it: T-391 (the shared tooltip; handed to another session, user 2027-01-02).
+- What QA saw: `S105-graph-and-window-bugs/test-result.html` in the repository `engram-dashboard-qa`. The Windows session was locked all the time; what that left open is in `docs/unverified-tests.md`.
+- Small difference kept: with a search that matches nothing, an update that adds a node keeps the view instead of fitting the whole graph; clearing the search fits it.
 - Branch: `v0.5.0/fix/graph-and-window-bugs`, cut from master 802a60e06 on 2027-01-02.
