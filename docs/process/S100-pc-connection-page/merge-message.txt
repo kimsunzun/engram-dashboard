@@ -1,0 +1,11 @@
+Merge v0.5.0/fix/pc-connection-feedback (S100): the PC connection page as on other products' pages, one popup for failures, one way to show a time
+
+- No PC reads "Connected" while the daemon is gone; the last time is the link's end; the small finds of the two-PC run (T-397, T-398, ADR-0600)
+- Settings rows have a least height and grow with their text; all text stands above a row's field (ADR-0606)
+- A lost daemon greys nothing; a command that fails is said in one shared popup with one of two sentences; a kept value goes again on Enter or on leaving the field (ADR-0607)
+- One function words every time and one component shows it: seconds under a minute, no "just now" (ADR-0608)
+- ui-rules R47, R54, R56, R57, R63, R64; conventions C87 to C91; the index of docs/conventions names the shared parts
+
+Full CI run 53171737752 on 2496f2c83 passed; only documents after it. QA PARTIAL: "another window gets the focus" was simulated, the desktop was locked. Reviews by one family, no cross-family check (user setting). Left: T-403, T-408.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
