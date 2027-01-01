@@ -50,12 +50,15 @@ import { areaChain } from '../keymap/areas'
 import { getCommand, list, register, runAsHuman, type CommandArgs } from './registry'
 import { registerFollow } from '../components/slot/scrollFollow/followRegistry'
 import { useToolGroupStore } from '../store/toolGroupStore'
+import { uuidOf } from './testing/uuidOf'
 
 /**
  * Stand-ins a run accepts for a declared name; any other name gets `'stand-in'` — a value that does not contain the name, so an error
  * echoing it ("no view of slot 'stand-in'") is not read as being about that name.
  */
 const STAND_INS: Record<string, unknown> = {
+  viewId: uuidOf('stand-in-view'),
+  slotId: uuidOf('stand-in-slot'),
   content: { type: 'usage', show_claude: true, show_codex: true },
   expanded: true,
   groupKey: 'tool:stand-in',
@@ -159,8 +162,9 @@ let windowOnly: string[] = []
 beforeAll(async () => {
   await import('./contributions')
   // The slot views `slot.scrollToBottom` and `chat.toolGroup.setExpanded` act on, as a mounted slot registers them.
-  registerFollow('stand-in', { pin: () => {} } as unknown as Parameters<typeof registerFollow>[1])
-  useToolGroupStore.getState().bind('stand-in', 'stand-in')
+  const slot = standIn('slotId') as string
+  registerFollow(slot, { pin: () => {} } as unknown as Parameters<typeof registerFollow>[1])
+  useToolGroupStore.getState().bind(slot, 'stand-in')
   windowOnly = list()
     .filter(c => c.help === undefined)
     .map(c => c.id)

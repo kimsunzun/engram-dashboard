@@ -22,9 +22,18 @@ export function requireText(args: CommandArgs | undefined, key: string, cmd: str
   return v
 }
 
-/** The slot a command acts on, in the shell's coordinates. */
+/**
+ * The slot a command acts on, in the shell's coordinates. ★The ids come back as the layout spells them★: the shell takes other spellings of a UUID too,
+ * but the page compares ids as text. One that is no UUID is refused here: the shell refuses it with a text that carries no code.
+ */
 export function requireCoords(args: CommandArgs | undefined, cmd: string): { viewId: string; slotId: string } {
-  return { viewId: requireText(args, 'viewId', cmd), slotId: requireText(args, 'slotId', cmd) }
+  const given = { viewId: requireText(args, 'viewId', cmd), slotId: requireText(args, 'slotId', cmd) }
+  const id = (key: keyof typeof given) => {
+    const uuid = canonicalUuid(given[key])
+    if (uuid === null) throw badArgument(`[${cmd}] ${key} must be a UUID (got: ${quoteArg(given[key])})`)
+    return uuid
+  }
+  return { viewId: id('viewId'), slotId: id('slotId') }
 }
 
 export function optionalText(args: CommandArgs | undefined, key: string, cmd: string): string | undefined {
@@ -49,6 +58,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** Agent, tab and slot ids are UUIDs. */
 export function isUuid(v: unknown): v is string {
   return typeof v === 'string' && UUID.test(v)
+}
+
+/** The UUID `text` spells in any form the bus's commands take (`uuid_arg` in `src-tauri/src/bus/args.rs`), in lower case with hyphens; `null` = none. */
+export function canonicalUuid(text: string): string | null {
+  const bare = text.trim().replace(/^\{(.{36})\}$|^urn:uuid:(?=.{36}$)/, '$1')
+  const uuid = bare.replace(/^([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/i, '$1-$2-$3-$4-$5')
+  return isUuid(uuid) ? uuid.toLowerCase() : null
 }
 
 /** A value as a message quotes it. */

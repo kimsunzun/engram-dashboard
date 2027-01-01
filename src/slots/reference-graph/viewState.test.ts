@@ -172,6 +172,29 @@ describe('viewReducer + deriveVisuals', () => {
     expect(viewReducer(s, { type: 'prune', selected: null, focus: 'lib/nested.preset.yaml' }).selected).toBeNull()
   })
 
+  // T-406
+  it('the whole graph is never said to be fitted in focus mode, nor after it ended without a fit', () => {
+    const focused = viewReducer(INITIAL_VIEW, { type: 'focus', id: 'lib/old.md' })
+    const fit = viewReducer(focused, { type: 'fitted', value: true })
+    const typed = viewReducer(fit, { type: 'search', query: 'p', now: { ...at(5, 6, 0.7), fitted: fit.fitted } })
+    const cleared = viewReducer(typed, { type: 'search', query: '', now: null })
+    // An update during the search: clearing it fits the chain.
+    const relaid = viewReducer(typed, { type: 'graphChanged', selected: null, focus: 'lib/old.md' })
+    const clearedToFit = viewReducer(relaid, { type: 'search', query: '', now: null })
+    // The focus began during a search that started on the fitted graph.
+    const searching = viewReducer(INITIAL_VIEW, { type: 'search', query: 'p', now: at(5, 6, 0.7) })
+    const clearedInFocus = viewReducer(viewReducer(searching, { type: 'focus', id: 'lib/old.md' }), { type: 'search', query: '', now: null })
+    for (const s of [fit, cleared, clearedToFit, clearedInFocus]) {
+      expect(s).toMatchObject({ focus: 'lib/old.md', fitted: false })
+      const pruned = pruneHidden(g, viewReducer(s, { type: 'toggleUnused' }))
+      expect(viewReducer(s, { type: 'prune', selected: pruned.selected, focus: pruned.focus })).toMatchObject({ focus: null, fitted: false })
+      const outside = planShow(g, s, [{ kind: 'select', node: P1 }], null)!
+      expect(outside.next).toMatchObject({ focus: null, fitted: false })
+      const left = viewReducer(s, { type: 'exitFocus' })
+      expect([left.fitted, viewReducer(left, { type: 'fitted', value: true }).fitted]).toEqual([false, true])
+    }
+  })
+
   it('graphChanged replaces selection and focus; fitted only changes on a different value', () => {
     const s = viewReducer({ ...INITIAL_VIEW, selected: 'x', focus: 'y' }, { type: 'graphChanged', selected: null, focus: 'z' })
     expect(s).toMatchObject({ selected: null, focus: 'z' })
@@ -191,7 +214,9 @@ describe('the kept view', () => {
       fitted: false,
       preSearch: at(1, 2, 3),
     }
-    expect(fromKept(keptText(shown))).toEqual({ ...shown, fitted: true, preSearch: null })
+    expect(fromKept(keptText({ ...shown, focus: null }))).toEqual({ ...shown, focus: null, fitted: true, preSearch: null })
+    // T-406: in focus mode that viewer fits the chain.
+    expect(fromKept(keptText(shown))).toEqual({ ...shown, fitted: false, preSearch: null })
     expect(fromKept(keptText(INITIAL_VIEW))).toEqual(INITIAL_VIEW)
   })
 })
@@ -244,7 +269,7 @@ describe('planShow (referenceGraph.show)', () => {
     const ids = plan.move?.kind === 'fit' ? plan.move.ids : new Set<string>()
     expect([...ids].sort()).toEqual([...chain(g, 'lib/skills/s1')].sort())
     expect(ids.size).toBeLessThan(g.nodes.size)
-    expect(plan.next.fitted).toBe(true)
+    expect(plan.next.fitted).toBe(false)
   })
 
   it('search clears the selection before the node is selected, and frames the matches when nothing follows', () => {

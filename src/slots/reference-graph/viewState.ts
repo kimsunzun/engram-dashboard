@@ -23,7 +23,10 @@ export interface ViewState {
   /** Kinds toggled off in the toolbar — drawn dimmed, not hidden. */
   dimmedKinds: ReadonlySet<ToggleKind>
   showUnused: boolean
-  /** The whole graph was fitted to the view and the user has not panned or zoomed since — an update with other nodes or edges fits again. */
+  /**
+   * The whole graph was fitted to the view and the user has not panned or zoomed since — an update with other nodes or edges fits again. ★Never true in
+   * focus mode★: a fit there is the chain's (an update fits that by the focus alone), and the focus can end with the canvas still on it.
+   */
   fitted: boolean
   /**
    * The view when the search began, taken only once a graph was laid out; clearing the search goes back to it, `fitted` included: what was fitted or panned
@@ -57,10 +60,10 @@ export function keptText({ selected, focus, query, showUnused, dimmedKinds }: Vi
   return JSON.stringify({ selected, focus, query, showUnused, dimmedKinds: [...dimmedKinds] } satisfies KeptView)
 }
 
-/** The view a new viewer starts from. Nodes the graph no longer has are for `pruneHidden`. */
+/** The view a new viewer starts from, before its first fit. Nodes the graph no longer has are for `pruneHidden`. */
 export function fromKept(text: string): ViewState {
   const { dimmedKinds, ...kept } = JSON.parse(text) as KeptView
-  return { ...INITIAL_VIEW, ...kept, dimmedKinds: new Set(dimmedKinds) }
+  return { ...INITIAL_VIEW, ...kept, dimmedKinds: new Set(dimmedKinds), fitted: kept.focus === null }
 }
 
 export type ViewAction =
@@ -72,6 +75,7 @@ export type ViewAction =
   | { type: 'search'; query: string; now: PreSearchView | null }
   | { type: 'toggleKind'; kind: ToggleKind }
   | { type: 'toggleUnused' }
+  /** `true` = what is drawn was fitted: the whole graph, or in focus mode the chain (see `ViewState.fitted`). */
   | { type: 'fitted'; value: boolean }
   /**
    * An update with other nodes or edges: the selection and focus that survive it (see `survivor` in anchor.ts). What the view before the
@@ -98,7 +102,7 @@ export function viewReducer(state: ViewState, action: ViewAction): ViewState {
       const was = state.query.trim() !== ''
       const is = action.query.trim() !== ''
       const preSearch = !is ? null : was ? state.preSearch : action.now
-      const fitted = was && !is ? (state.preSearch?.fitted ?? true) : state.fitted
+      const fitted = was && !is ? state.focus === null && (state.preSearch?.fitted ?? true) : state.fitted
       return { ...state, query: action.query, selected: null, fitted, preSearch }
     }
     case 'toggleKind': {
@@ -109,8 +113,10 @@ export function viewReducer(state: ViewState, action: ViewAction): ViewState {
     }
     case 'toggleUnused':
       return { ...state, showUnused: !state.showUnused }
-    case 'fitted':
-      return state.fitted === action.value ? state : { ...state, fitted: action.value }
+    case 'fitted': {
+      const fitted = action.value && state.focus === null
+      return state.fitted === fitted ? state : { ...state, fitted }
+    }
     case 'graphChanged':
       return { ...state, selected: action.selected, focus: action.focus, preSearch: null }
     case 'columnsResized':

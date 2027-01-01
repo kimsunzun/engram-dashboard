@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State, Window};
 use uuid::Uuid;
 
+use engram_dashboard_command::CommandError;
 use engram_dashboard_protocol::{
     AgentCommand, AgentEvent, AgentOutputFormat, AgentSpawnCommand, AgentStatus, RequestId,
     SpawnDelivery,
@@ -742,8 +743,20 @@ pub fn get_view(state: State<'_, LayoutState>, view_id: Uuid) -> Result<ViewSnap
 pub fn list_tabs(
     state: State<'_, LayoutState>,
     window: String,
-) -> Result<WindowTabsPayload, String> {
-    apply::list_tabs(&state, &resolve_window(&state, &window)?)
+) -> Result<WindowTabsPayload, CommandError> {
+    tabs_of(&state, &window)
+}
+
+// The one invoke here whose refusal carries a code, the bus verbs' own: the page's `tab.next` · `tab.previous` · `tab.switchByIndex` are on the bus and hand the window argument to it (`listTabsOf` in `src/commands/tabCommands.ts`).
+fn tabs_of(state: &LayoutState, window: &str) -> Result<WindowTabsPayload, CommandError> {
+    let label = {
+        let mgr = state
+            .0
+            .lock()
+            .map_err(|e| CommandError::internal(e.to_string()))?;
+        window_arg::resolve(&mgr, window).map_err(crate::bus::window_arg_error)?
+    };
+    apply::list_tabs(state, &label).map_err(crate::bus::not_applied)
 }
 
 #[tauri::command]
@@ -809,6 +822,43 @@ mod tests {
         let item = &production[start..];
         let end = item.find("\n}").expect("the item ends at column 0");
         item[..end].split_whitespace().collect()
+    }
+
+    /// The webview reads `{code, message}`; the message keeps the start that `isNotFound` (`src/commands/closeRefusal.ts`) looks for.
+    #[test]
+    fn a_list_tabs_refusal_carries_the_code_the_bus_verbs_give_it() {
+        let state = crate::layout::LayoutState::new();
+        let closed = "slot-popup-0a1b2c3d-1";
+        {
+            let mut mgr = state.0.lock().unwrap();
+            mgr.create_window(closed).unwrap();
+            mgr.close_window(closed).unwrap();
+        }
+        let refusal = |window: &str| {
+            let error = super::tabs_of(&state, window).expect_err(window);
+            let wire = serde_json::to_value(&error).unwrap();
+            let text = |field: &str| wire[field].as_str().expect(field).to_string();
+            (text("code"), text("message"))
+        };
+        let (code, message) = refusal("2");
+        assert_eq!(code, "INVALID_ARGUMENT");
+        assert!(
+            message.starts_with("a window number is not accepted"),
+            "{message}"
+        );
+        for gone in [
+            closed,
+            "slot-popup-ffffffff-1",
+            &uuid::Uuid::new_v4().to_string(),
+        ] {
+            let (code, message) = refusal(gone);
+            assert_eq!(code, "CONFLICT", "{gone}");
+            assert!(
+                message.starts_with(&format!("window not found: {gone}")),
+                "{message}"
+            );
+        }
+        assert_eq!(super::tabs_of(&state, "main").unwrap().label, "main");
     }
 
     /// The invoke refusal carries every structured field of the apply service's refusal, as the webview reads them —

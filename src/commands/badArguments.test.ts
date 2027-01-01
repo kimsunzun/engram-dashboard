@@ -16,7 +16,7 @@ import { registerPhoneLinkCommands } from './phoneLinkCommands'
 import { CommandFailure, getCommand, run, runAsHuman, type CommandArgs } from './registry'
 
 const UUID = '0f8fad5b-d9cb-469f-a165-70867728950e'
-const AT = { viewId: 'v', slotId: 's' }
+const AT = { viewId: UUID, slotId: UUID }
 
 const BAD: [string, CommandArgs][] = [
   // On the bus.
@@ -28,9 +28,15 @@ const BAD: [string, CommandArgs][] = [
   ['referenceGraph.show', { search: 1 }],
   ['referenceGraph.show', { fit: 'yes' }],
   ['referenceGraph.show', {}],
-  ['slot.closeOrTab', { viewId: 'v' }],
-  ['slot.empty', { viewId: 'v' }],
+  ['slot.closeOrTab', { viewId: UUID }],
+  ['slot.closeOrTab', { ...AT, viewId: 'main' }],
+  ['slot.closeOrTab', { ...AT, slotId: '2' }],
+  ['slot.empty', { viewId: UUID }],
+  ['slot.empty', { ...AT, viewId: '1' }],
+  ['slot.empty', { ...AT, slotId: 'left' }],
   ['slot.toggleExpand', {}],
+  ['slot.toggleExpand', { ...AT, viewId: '1' }],
+  ['slot.toggleExpand', { ...AT, slotId: 'left' }],
   ['tab.next', { window: ' ' }],
   ['tab.previous', { window: 2 }],
   ['tab.switchByIndex', { index: 0 }],
@@ -55,6 +61,9 @@ const BAD: [string, CommandArgs][] = [
   ['layout.setSlotContent', { ...AT, content: { type: 'no-such' } }],
   ['layout.setSlotContent', { ...AT, content: { type: 'agent' } }],
   ['settings.open', { tab: 3 }],
+  ['slot.focus', { ...AT, slotId: 'left' }],
+  ['slot.fill.agentList', { ...AT, viewId: '1' }],
+  ['usageSlot.toggleClaude', { ...AT, slotId: '2', content: { type: 'usage', show_claude: true, show_codex: true } }],
   ['slot.renderMode.set', { slotId: 's', mode: 'loud' }],
   ['slot.scrollToBottom', {}],
   ['tab.create', { name: '  ' }],

@@ -1550,7 +1550,7 @@ describe('WindowLayout — TabBar action → store action (this label)', () => {
         throw refusal
       }
       if (closing && cmd === 'list_tabs') {
-        if (tabs === null) throw 'window not found: slot-popup-1'
+        if (tabs === null) throw { code: 'CONFLICT', message: 'window not found: slot-popup-1', retry: 'never' }
         return { ...((await base(cmd, args)) as object), tabs: tabs.map(id => ({ id, name: id, named: true, expanded: false })), active: tabs[0], version: 2 }
       }
       if (closing && cmd === 'get_view' && view !== null) throw view

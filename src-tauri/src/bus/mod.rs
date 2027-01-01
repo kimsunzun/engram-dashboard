@@ -53,6 +53,8 @@ mod tab_verbs;
 mod table;
 mod window_verbs;
 
+pub(crate) use args::window_arg_error;
+pub(crate) use refusals::not_applied;
 pub use table::make_table;
 pub(crate) use window_verbs::show_all_reply;
 

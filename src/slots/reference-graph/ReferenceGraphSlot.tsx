@@ -255,6 +255,17 @@ function GraphView({ slotId }: { slotId: string }) {
     if (g !== null) fitIds(fitTargetIds(g, state.query, visibleIds(g, state)), animate)
   }
 
+  /** The first fit of a view this viewer did not make itself. Its focus may name a node that has gone since: then the whole graph is fitted. */
+  const fitFirst = (state: ViewState) => {
+    const g = graphRef.current
+    if (g === null) return
+    fitDefault(state, false)
+    const pruned = pruneHidden(g, state)
+    if (state.focus === null || pruned.focus !== null) return
+    dispatch({ type: 'prune', selected: pruned.selected, focus: null })
+    dispatch({ type: 'fitted', value: true })
+  }
+
   /** Routes move with the nodes, so every edge stays on its handles and lands on its new route with them. */
   const animate = (from: Layout, to: Layout) => {
     if (animRef.current !== null) cancelAnimationFrame(animRef.current)
@@ -309,8 +320,9 @@ function GraphView({ slotId }: { slotId: string }) {
       const first = layOut(next)
       targetLayoutRef.current = first
       showLayout(first)
-      // A query typed while loading frames its matches, as an update during a search does.
-      if (viewRef.current.fitted || viewRef.current.query.trim() !== '') fitDefault(viewRef.current, false)
+      // A query typed while loading frames its matches, and a kept focus its chain, as an update does.
+      const state = viewRef.current
+      if (state.fitted || state.focus !== null || state.query.trim() !== '') fitFirst(state)
       return
     }
     if (!diff.structural) {
@@ -333,8 +345,8 @@ function GraphView({ slotId }: { slotId: string }) {
     const move = planViewport({
       focus,
       query: state.query,
-      // A view nobody has seen yet is none to keep.
-      fitted: state.fitted || pendingFitRef.current,
+      // A view nobody has seen yet is none to keep, nor is one of a focus that went: then no node of the graph before is left (`survivor`).
+      fitted: state.fitted || pendingFitRef.current || (state.focus !== null && focus === null),
       selected: state.selected,
       oldGraph: prev,
       newGraph: next,
@@ -346,6 +358,8 @@ function GraphView({ slotId }: { slotId: string }) {
       size: drawnSize(),
     })
     dispatch({ type: 'graphChanged', selected, focus })
+    // `graphChanged` leaves `fitted` as it was, which is false for the two other reasons of the plan above.
+    if (move?.kind === 'fit' && focus === null && state.query.trim() === '') dispatch({ type: 'fitted', value: true })
     graphRef.current = next
     setGraph(next)
     placeNodes(newLayout)
@@ -424,12 +438,13 @@ function GraphView({ slotId }: { slotId: string }) {
       return
     }
     if (kept === null) return
-    const next = { ...fromKept(kept), fitted: was.fitted }
+    const restored = fromKept(kept)
+    const next = { ...restored, fitted: restored.fitted && was.fitted }
     keptRef.current = kept
     // Now, not at the next render: the first graph may come before that, and fits this view.
     viewRef.current = next
     dispatch({ type: 'restore', view: next })
-    if (next.fitted) fitDefault(next, false)
+    if (was.fitted) fitFirst(next)
   }
   const startFromRef = useRef(startFrom)
   startFromRef.current = startFrom

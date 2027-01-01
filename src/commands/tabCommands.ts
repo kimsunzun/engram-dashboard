@@ -40,17 +40,28 @@ function resolveWindow(cmd: string, args?: Record<string, unknown>): string {
   return w
 }
 
-// Turns a shell refusal (invoke refuses with a string) into an Error carrying the command name, so a bus answer's error text shows which command it belongs to.
+/**
+ * Turns a shell refusal into an Error carrying the command name, so a bus answer's error text shows which command it belongs to. A refusal is a text, or
+ * `{code, message}` (`list_tabs`), whose code the error keeps.
+ */
 export async function tagShellRejection<T>(cmd: string, call: Promise<T>): Promise<T> {
   try {
     return await call
   } catch (e) {
-    throw new Error(`[${cmd}] ${e instanceof Error ? e.message : String(e)}`)
+    if (isCodedRefusal(e)) throw new CommandFailure(e.code, `[${cmd}] ${e.message}`)
+    throw new Error(`[${cmd}] ${e instanceof Error ? e.message : typeof e === 'string' ? e : quoteArg(e)}`)
   }
 }
 
+function isCodedRefusal(e: unknown): e is { code: string; message: string } {
+  if (typeof e !== 'object' || e === null || e instanceof Error) return false
+  const { code, message } = e as { code?: unknown; message?: unknown }
+  return typeof code === 'string' && typeof message === 'string'
+}
+
 /**
- * Tab list of the `window` argument from the shell, which resolves it with the bus's resolver (takes window_id and a label in the same run, refuses numbers — TRD S26-window-chrome §4-5); the answer's `label` is the resolved window. ★Do not look it up in the web store (`windows`)★ — its key is the label only, so a window_id silently finds nothing. A shell refusal is thrown as an Error carrying the command name.
+ * Tab list of the `window` argument from the shell, which resolves it with the bus's resolver (takes window_id and a label in the same run, refuses numbers — TRD S26-window-chrome §4-5); the answer's `label` is the resolved window. ★Do not look it up in the web store (`windows`)★ — its key is the label only, so a window_id silently finds nothing. A shell refusal is thrown as a `CommandFailure` with the code the bus gives it:
+ * `INVALID_ARGUMENT` for a number, `CONFLICT` for a window that is not there.
  */
 export function listTabsOf(cmd: string, window: string): Promise<WindowTabsPayload> {
   return tagShellRejection(cmd, invoke<WindowTabsPayload>('list_tabs', { window }))

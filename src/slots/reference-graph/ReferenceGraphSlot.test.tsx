@@ -1106,11 +1106,12 @@ describe('ReferenceGraphSlot — the view when only the widths of the columns ch
     const at = placeOf(id)
     return { x: at.x * v.zoom + v.x, y: at.y * v.zoom + v.y, zoom: v.zoom }
   }
-  /** The node nearest the middle of the canvas, and where it stands. Every node is 96 px wide then. */
+  /** The drawn node nearest the middle of the canvas, and where it stands. Every node is 96 px wide then. */
   const nearMiddle = () => {
     const off = ({ x, y, zoom }: View) => Math.hypot(x + 48 * zoom - size.width / 2, y + 23 * zoom - size.height / 2)
     return sampleReply()
-      .nodes.map(({ id }) => ({ id, at: onScreen(id) }))
+      .nodes.filter(({ id }) => nodeEl(id) !== null)
+      .map(({ id }) => ({ id, at: onScreen(id) }))
       .reduce((best, n) => (off(n.at) < off(best.at) ? n : best))
   }
   const expectAt = (is: View, was: View) => {
@@ -1156,6 +1157,13 @@ describe('ReferenceGraphSlot — the view when only the widths of the columns ch
   const addNode = async () => {
     await update({ ...sampleReply(), nodes: [...sampleReply().nodes, node('agent:new', 'Agent')] })
     await waitFor(() => expect(nodeEl('agent:new')).not.toBeNull())
+    await settled()
+  }
+  /** Enough new nodes that the whole graph needs another fit. */
+  const addColumnOfNodes = async () => {
+    const more = Array.from({ length: 12 }, (_, i) => node(`agent:more${i}`, 'Agent'))
+    await update({ ...sampleReply(), nodes: [...sampleReply().nodes, ...more] })
+    await waitFor(() => expect(nodeEl('agent:more0')).not.toBeNull())
     await settled()
   }
   const ask = async (request: unknown) => {
@@ -1308,6 +1316,115 @@ describe('ReferenceGraphSlot — the view when only the widths of the columns ch
   })
 
   // T-406
+  it('a focus chain fitted, then left with ×: the whole graph is fitted, and an update with other nodes fits it anew', async () => {
+    await open()
+    fireEvent.doubleClick(nodeEl('lib/old.md')!)
+    await settled()
+    await pressFit()
+    fireEvent.click(document.querySelector('[data-focus-chip]')!)
+    await settled()
+    await addColumnOfNodes()
+    const was = view()
+    await pressFit()
+    expectAt(view(), was)
+  })
+
+  /** Focus mode on an unused node, its chain on the canvas. */
+  const FOCUS_FITS: Record<string, () => Promise<void>> = {
+    Fit: async () => {
+      await open()
+      fireEvent.doubleClick(nodeEl('lib/old.md')!)
+      await settled()
+      await pressFit()
+    },
+    'a viewer mounted anew': async () => {
+      channel.state.kept.set('slot-1', JSON.stringify({ selected: null, focus: 'lib/old.md', query: '', showUnused: true, dimmedKinds: [] }))
+      graphOnce(sampleReply())
+      render(<ReferenceGraphSlot slotId="slot-1" />)
+      await waitFor(() => expect(document.querySelector('[data-focus-chip]')).not.toBeNull())
+      await waitFor(() => expect(nodeEl('lib/old.md')).not.toBeNull())
+      await unhide()
+      await settled()
+    },
+    'a show request': async () => {
+      await open()
+      await ask({ target: { node: 'lib/old.md', mode: 'focus' }, search: null, fit: true })
+    },
+  }
+  it.each(['on the first graph', 'after it'])('a kept focus fits its chain: %s', async when => {
+    let register: () => void = () => {}
+    if (when === 'after it') {
+      channel.register.mockImplementationOnce(async (slot: string, instance: string) => {
+        await new Promise<void>(resolve => (register = resolve))
+        channel.state.registered.add(`${slot}:${instance}`)
+        return channel.state.kept.get(slot) ?? null
+      })
+    }
+    const mounted = FOCUS_FITS['a viewer mounted anew']()
+    if (when === 'after it') {
+      await waitFor(() => expect(nodeEl('lib/skills/s1')).not.toBeNull())
+      await act(async () => register())
+    }
+    await mounted
+    const was = view()
+    await pressFit()
+    expectAt(view(), was)
+  })
+
+  /** Ends focus mode with the canvas still on the chain. */
+  const FOCUS_ENDS: Record<string, () => Promise<void>> = {
+    'a search begun in it is cleared after ×': async () => {
+      search('old')
+      await settled()
+      fireEvent.click(document.querySelector('[data-focus-chip]')!)
+      await settled()
+      search('')
+    },
+    'Unused is switched off': async () => void fireEvent.click(document.querySelector('[data-unused-toggle]')!),
+    'a request selects a node outside the chain': () => ask({ target: { node: 'lib/hooks/h1', mode: 'select' }, search: null, fit: false }),
+  }
+  // T-406
+  describe.each(Object.keys(FOCUS_FITS))('a focus chain fitted by %s is not the whole graph fitted', by => {
+    it.each(Object.keys(FOCUS_ENDS))('%s: an update with another node keeps the view', async end => {
+      await FOCUS_FITS[by]()
+      expect(document.querySelector('[data-focus-chip]')).not.toBeNull()
+      await FOCUS_ENDS[end]()
+      await waitFor(() => expect(document.querySelector('[data-focus-chip]')).toBeNull())
+      await settled()
+      const selected = nodeEl('lib/hooks/h1')!.dataset.selected === 'true'
+      const before = selected ? { id: 'lib/hooks/h1', at: onScreen('lib/hooks/h1') } : nearMiddle()
+      await addNode()
+      expectAt(onScreen(before.id), before.at)
+    })
+  })
+
+  it('the node in focus of a kept view is gone: the whole graph is fitted, and an update with other nodes fits it anew', async () => {
+    channel.state.kept.set('slot-1', JSON.stringify({ selected: null, focus: 'lib/gone.md', query: '', showUnused: true, dimmedKinds: [] }))
+    await open()
+    await addColumnOfNodes()
+    const was = view()
+    await pressFit()
+    expectAt(view(), was)
+  })
+
+  it.each(['that graph', 'the one of the next update'])('an update that leaves no node, in focus mode: %s is fitted', async which => {
+    await open()
+    fireEvent.doubleClick(nodeEl('lib/old.md')!)
+    await settled()
+    await pressFit()
+    await update({ ...sampleReply(), nodes: ['a', 'b', 'c'].map(n => node(`lib/${n}.md`, 'Instruction')), edges: [] })
+    await waitFor(() => expect(nodeEl('lib/a.md')).not.toBeNull())
+    await settled()
+    if (which !== 'that graph') {
+      await update({ ...sampleReply(), nodes: ['a', 'b', 'c', 'd'].map(n => node(`lib/${n}.md`, 'Instruction')), edges: [] })
+      await waitFor(() => expect(nodeEl('lib/d.md')).not.toBeNull())
+      await settled()
+    }
+    const was = view()
+    await pressFit()
+    expectAt(view(), was)
+  })
+
   it('the whole graph fitted, and a zoom during a search: cleared, it is the fitted graph again, which an update with another node fits anew', async () => {
     await open()
     search('nested')
