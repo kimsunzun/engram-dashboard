@@ -1,5 +1,5 @@
 // Compares a new graph with the one on screen: a different node or edge id set is a structural change (re-layout and animate);
-//   the same sets keep every position and only flash the nodes whose data changed.
+//   the same sets flash the nodes whose data changed, and keep every position unless a text needs another column width.
 
 import type { GraphIndex } from './graphModel'
 

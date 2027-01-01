@@ -1,0 +1,19 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>참조 그래프 노드 너비</title><style>
+body{margin:0;background:#17181b;color:#eceef1;font:15px/1.6 "Segoe UI","Malgun Gothic",sans-serif;word-break:keep-all}main{max-width:900px;margin:0 auto;padding:28px 20px}
+h1{font-size:23px;margin:0 0 4px}h2{font-size:17px;margin:26px 0 2px}p{margin:0 0 8px;color:#b0b5be}
+.c{position:relative;background:#1e1e1e;border:1px solid #363a42;border-radius:10px;overflow:hidden}svg{position:absolute;inset:0}
+.n{position:absolute;box-sizing:border-box;height:46px;padding:0 10px 0 12px;background:#303030;border:1px solid #525252;border-radius:6px;box-shadow:0 2px 5px #0006;display:flex;flex-direction:column;justify-content:center;line-height:1.35;overflow:hidden}
+.n:before{content:"";position:absolute;left:0;top:5px;bottom:5px;width:3px;background:var(--k)}.n b{font-size:10px;color:var(--k);white-space:nowrap}.n span{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+</style></head><body><main><h1>참조 그래프 노드 너비</h1><p>그림입니다. 앱에는 아직 적용하지 않았습니다. 차이가 보이도록 긴 이름을 세 개 넣었습니다.</p><div id="o"></div></main><script>
+const K={a:['에이전트','#f0c674'],p:['프리셋','#7aa2f7'],i:['지시서','#98c379'],s:['스킬','#b39ddb']};
+const C=[[['a','archive'],['a','billing'],['a','docsite'],['a','webshop'],['a','release-notes-writer']],[['p','safe.yaml'],['p','docs.yaml'],['p','web.yaml'],['p','evening-batch-review.yaml']],[['i','security.md'],['i','style.md'],['i','tests.md'],['i','pull-request-checklist.md'],['s','review']]];
+const E=[['archive','safe.yaml'],['billing','safe.yaml'],['docsite','docs.yaml'],['webshop','safe.yaml'],['webshop','docs.yaml'],['webshop','web.yaml'],['webshop','evening-batch-review.yaml'],['release-notes-writer','evening-batch-review.yaml'],['safe.yaml','security.md'],['docs.yaml','style.md'],['web.yaml','style.md'],['web.yaml','tests.md'],['web.yaml','review'],['evening-batch-review.yaml','tests.md'],['evening-batch-review.yaml','pull-request-checklist.md']];
+const x=document.createElement('canvas').getContext('2d'),m=(t,f)=>{x.font=f+' "Segoe UI","Malgun Gothic",sans-serif';return x.measureText(t).width};
+const fit=([k,t])=>Math.min(240,Math.max(96,Math.ceil(Math.max(m(t,'12.5px'),m(K[k][0],'bold 10px'))+25)));
+const V=[['지금: 모두 190','이름이 짧아도 같은 크기입니다.',()=>190],['이름마다 맞춤 (최소 96, 최대 240)','왼쪽 끝은 나란하고 오른쪽 끝이 서로 다릅니다.',(n)=>fit(n)],['열마다 맞춤 (그 열에서 가장 긴 이름)','오른쪽 끝도 나란합니다. 긴 이름이 하나 있으면 그 열이 모두 넓어집니다.',(n,c)=>Math.max(...c.map(fit))]];
+for(const[h,d,w]of V){const H=5*60+26,box=document.createElement('div');box.className='c';box.style.height=H+'px';let X=20,P={},html='';
+for(const c of C){const ws=c.map(n=>w(n,c)),top=(H-(c.length*60-14))/2;c.forEach((n,i)=>{const y=top+i*60;P[n[1]]=[X,y+23,ws[i]];html+='<div class="n" style="--k:'+K[n[0]][1]+';left:'+X+'px;top:'+y+'px;width:'+ws[i]+'px"><b>'+K[n[0]][0]+'</b><span>'+n[1]+'</span></div>'});X+=Math.max(...ws)+80}
+const e=E.map(([a,b])=>{const[p,q,r]=P[a],[s,t]=P[b],x0=p+r,g=(s-x0)/2;return'<path d="M'+x0+' '+q+'C'+(x0+g)+' '+q+' '+(s-g)+' '+t+' '+(s-5)+' '+t+'" fill="none" stroke="#8a8a8a" marker-end="url(#m)"/>'}).join('');
+box.innerHTML='<svg width="100%" height="'+H+'"><defs><marker id="m" viewBox="0 0 8 8" refX="4" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#8a8a8a"/></marker></defs>'+e+'</svg>'+html;
+const H2=document.createElement('h2'),p=document.createElement('p');H2.textContent=h;p.textContent=d+' 그래프 전체 너비 '+Math.round(X-100)+'px';document.getElementById('o').append(H2,p,box)}
+</script></body></html>

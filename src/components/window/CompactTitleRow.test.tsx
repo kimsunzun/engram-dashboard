@@ -1,5 +1,5 @@
 // The two users of the small windows' title row side by side: a light window's (`CompactTitleRow`) and a pop-out's while it is compact (`TitleRow` with `TabBar` in it).
-// ADR-0599
+// ADR-0599, ADR-0610
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { Network } from 'lucide-react'
@@ -37,22 +37,20 @@ const px = (value: string) => parseFloat(value) || 0
 
 interface Drawn {
   row: HTMLElement
-  icon: Element
   title: HTMLElement
   close: HTMLElement
-  /** From the window's edge to the icon, and from its top to the box the title is centred in. */
+  /** From the window's edge to what stands first in the title's box, and from its top to that box, in which the title is centred. */
   left: number
   top: number
 }
 
 const USERS: Record<string, (focused?: boolean) => Promise<Drawn>> = {
   'a light window': async (focused = true) => {
-    render(<CompactTitleRow icon={Network} title={TITLE} focused={focused} onClose={noop} />)
+    render(<CompactTitleRow title={TITLE} focused={focused} onClose={noop} />)
     const title = screen.getByRole('heading', { level: 1 })
     const box = title.parentElement!
     return {
       row: screen.getByTestId('light-title-row'),
-      icon: screen.getByTestId('compact-title-icon'),
       title,
       close: screen.getByTestId('light-window-close'),
       left: px(box.style.marginLeft) + px(box.style.paddingLeft),
@@ -82,7 +80,6 @@ const USERS: Record<string, (focused?: boolean) => Promise<Drawn>> = {
     const bar = screen.getByTestId('tab-bar')
     return {
       row,
-      icon: screen.getByTestId('compact-title-icon'),
       title,
       close: screen.getByTestId('caption-close'),
       left: px(bar.style.paddingLeft) + px(title.parentElement!.style.paddingLeft),
@@ -107,12 +104,9 @@ describe.each(Object.keys(USERS))('the small windows\' title row: %s', name => {
     expect([...row.querySelectorAll<HTMLElement>('*')].filter(el => el.style.borderBottom.includes('--tab-bar-edge') && el.style.visibility !== 'hidden')).toEqual([])
   })
 
-  it('has the icon 12 px from the edge, then the title, cut with an ellipsis', async () => {
-    const { icon, title, left, top } = await draw()
+  it('starts 12 px from the edge and has its title cut with an ellipsis', async () => {
+    const { title, left, top } = await draw()
     expect([left, top]).toEqual([12, 4])
-    expect([icon.getAttribute('width'), icon.getAttribute('stroke-width'), (icon as SVGElement).style.color]).toEqual(['15', '1.75', 'var(--tab-text-inactive)'])
-    expect((icon as SVGElement).style.flexShrink).toBe('0')
-    expect(icon.nextElementSibling).toBe(title)
     expect([title.style.fontSize, title.style.fontWeight]).toEqual(['13px', '500'])
     const box = title.parentElement!
     expect([box.style.height, box.style.columnGap || box.style.gap, box.style.whiteSpace]).toEqual(['24px', '7px', 'nowrap'])
@@ -158,6 +152,14 @@ describe.each(Object.keys(USERS))('the small windows\' title row: %s', name => {
 })
 
 describe("a pop-out's compact row", () => {
+  it('has the icon first, then the title', async () => {
+    const { title } = await USERS["a pop-out's compact row"]()
+    const icon = screen.getByTestId('compact-title-icon')
+    expect(title.parentElement!.firstElementChild).toBe(icon)
+    expect(icon.nextElementSibling).toBe(title)
+    expect([icon.getAttribute('width'), icon.getAttribute('stroke-width'), icon.style.color, icon.style.flexShrink]).toEqual(['15', '1.75', 'var(--tab-text-inactive)', '0'])
+  })
+
   it('closes the window by the mouse, in its corner too, and moves it by the bare row below ×', async () => {
     const { close } = await USERS["a pop-out's compact row"]()
     fireEvent.click(screen.getByTestId('close-press-area'))
@@ -169,9 +171,10 @@ describe("a pop-out's compact row", () => {
 })
 
 describe('a light window', () => {
-  it('without an icon the title stands where the icon would', () => {
-    render(<CompactTitleRow icon={null} title="Engram" focused onClose={noop} />)
-    expect(screen.queryByTestId('compact-title-icon')).toBeNull()
-    expect(screen.getByRole('heading', { level: 1 }).previousElementSibling).toBeNull()
+  it('has no icon: the title itself starts 12 px from the edge', async () => {
+    const { row, title, left } = await USERS['a light window']()
+    expect(title.parentElement!.firstElementChild).toBe(title)
+    expect(left).toBe(12)
+    expect([...row.querySelectorAll('svg')].filter(svg => svg.closest('button') === null)).toEqual([])
   })
 })
