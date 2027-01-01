@@ -18,8 +18,8 @@ const EVT_BLUR = 'tauri://blur'
 export const WindowFocusedContext = createContext(true)
 
 /**
- * `activated` = what the shell knows of the focus when the page loads (`LightWindowView.activated`), `undefined` = not read yet. It counts until the first event: a window that
- * comes up without the focus gets none, and a page loaded again none for the focus its window has already. The OS cannot be asked instead: on the first load the window is still hidden.
+ * `activated` = the focus as the shell says it when the page loads (`LightWindowView.activated`), `undefined` = not read yet. It counts until the first event: a window that
+ * comes up without the focus gets none, and a page loaded again none for the focus its window has already. The page cannot ask by itself: on the first load the window is still hidden.
  */
 export function useWindowFocused(activated: boolean | undefined): boolean {
   const [told, setTold] = useState<boolean | null>(null)

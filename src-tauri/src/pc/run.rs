@@ -404,8 +404,6 @@ pub(crate) fn run() {
                 // The foreground field of the window facts (title bar dimming): pushed with the event's value. When another of our windows comes to the front, both its `Focused(true)` and the old one's `Focused(false)` arrive and each pushes. Windows outside the model (prewarm) are skipped by the pushing side. (TRD S26-window-chrome §6-5)
                 tauri::WindowEvent::Focused(focused) => {
                     crate::pc::commands::tab_drop::push_window_focus(window, *focused);
-                    // A light window's page hears the event itself; the shell keeps it for a page that loads later.
-                    crate::pc::windows::light_window::on_focus_changed(window, *focused);
                 }
                 _ => {}
             }

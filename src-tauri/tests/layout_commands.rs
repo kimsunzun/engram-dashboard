@@ -486,7 +486,7 @@ impl LightWindowHost for BlockPorts {
     fn agent_name(&self, _agent: &str) -> Option<String> {
         None
     }
-    fn owner_state(&self, _owner: &str) -> Option<OsWindowState> {
+    fn os_state(&self, _window: &str) -> Option<OsWindowState> {
         None
     }
     fn raise_owner(&self, _owner: &str) -> Result<(), String> {

@@ -82,8 +82,8 @@ impl LightWindowHost for TauriLightWindows {
         crate::agent_presets_window::name_of(&layout, agent)
     }
 
-    fn owner_state(&self, owner: &str) -> Option<OsWindowState> {
-        self.control.state(owner)
+    fn os_state(&self, window: &str) -> Option<OsWindowState> {
+        self.control.state(window)
     }
 
     fn raise_owner(&self, owner: &str) -> Result<(), String> {
@@ -262,27 +262,6 @@ pub(crate) fn request_close(app: &AppHandle, label: &str) {
     }
 }
 
-/// The `Focused` arm's part (`pc::run`): what the title row of a page loaded from now on starts from. Main thread, no lock held.
-// ADR-0599
-pub(crate) fn on_focus_changed(window: &tauri::Window, focused: bool) {
-    let (app, label) = (window.app_handle(), window.label());
-    if !is_light_label(label) {
-        return;
-    }
-    let shown = window.is_visible().unwrap_or(false);
-    if !focus_counts(focused, first_paint::is_held(app, label), shown) {
-        return;
-    }
-    if let Some(windows) = app.try_state::<Arc<LightWindows>>() {
-        windows.focus_changed(label, focused);
-    }
-}
-
-/// Until its first paint shows the window, who asked for it says whether it comes up with the focus. After that it can lose the focus hidden (with its owner), but not get it.
-fn focus_counts(focused: bool, held: bool, shown: bool) -> bool {
-    !held && (shown || !focused)
-}
-
 /// The `Destroyed` arm's part (`pc::run`): a gone light window leaves the ledger, so the next show of its key opens anew, and its output Channel is withdrawn (its page's daemon link registers one — `subscribe_output`; only the pop-outs'
 /// cleanup withdraws theirs).
 pub(crate) fn on_window_destroyed(app: &AppHandle, label: &str) {
@@ -337,24 +316,6 @@ mod tests {
         let mut labels: Vec<String> = registry.lock().unwrap().keys().cloned().collect();
         labels.sort_unstable();
         labels
-    }
-
-    #[test]
-    fn a_focus_event_counts_once_the_first_paint_has_shown_the_window() {
-        for (focused, held, shown, counts) in [
-            (true, false, true, true),
-            (false, false, true, true),
-            (false, false, false, true),
-            (true, false, false, false),
-            (true, true, false, false),
-            (false, true, false, false),
-        ] {
-            assert_eq!(
-                focus_counts(focused, held, shown),
-                counts,
-                "focused {focused}, held {held}, shown {shown}"
-            );
-        }
     }
 
     #[test]
