@@ -12,7 +12,7 @@ The way the 2026-12-27 session settled R24 – R41 (user: 「이걸 공용룰에
 4. **Ask one thing at a time,** in words about what is seen on the screen. No list of open items above the question.
 5. **Apply the answer everywhere at once:** redraw the page that holds every screen (`docs/process/S37-multi-daemon/ui-all-chrome-style.html`), so parts that no longer match show.
 6. **Write it down first once the user orders the start, before coding** (with no work to follow, when the talk is over)**:** the rule here with the user's words, its source in `ui-conventions.md`. The survey is saved in `docs/research/` when it is made (with its line in that folder's `README.md`). Say when it changes an earlier decision.
-7. **With a basis, do not ask which way to go; without one, change nothing and list it.** Ask where products split or an earlier user decision would change.
+7. **Whether to change it, ask or leave it** = `CLAUDE.md` 「Conventions first」.
 8. **Code only after that,** from the shared parts, and check the built screen against the page.
 
 ## Rules

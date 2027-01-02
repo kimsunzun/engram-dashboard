@@ -10,6 +10,10 @@
   - 대신: a loss (an overwrite or disappearance by rare timing) that happens only when the user works on the same thing from two views (windows · slots) in turn, and that the user can notice as their own overlap, is not a must — write the scenario and raise it as `권장`; a design document records it as a known limit. A loss on the ordinary path, or one the user does not know about (written to another file · silently dropped), stays a must.
   - 이유: user decision 2026-12-20 「유저가 인지하는 버그는 왠만하면 그냥 넘어가면될것같아. 지가 2개 들고 왔다갔다 저장하는데 날라갈 수 있다는건 당연 인지하겠지」 (bugs the user is aware of can mostly be passed over).
 
+## Every stage
+
+- **Flag a constant, default, policy value or screen change (look · behavior · text; bug fixes too) with no basis, or whose cited basis does not support it** — open the cited section. What counts as a basis = `CLAUDE.md` 「Conventions first」; give it to the reviewers.
+
 ## Code invariants for the code stage
 
 Give every reviewer the same bundle.
@@ -28,7 +32,6 @@ Give every reviewer the same bundle.
 
 - **If the TRD designs a path that reports failure (dialog · banner · error response · log), give `docs/conventions/failure-reporting-conventions.md`** — the canonical source for the reporting path by who asked for the work.
 - **If the TRD designs a screen, give the files `docs/conventions/README.md` names for it.**
-- **Flag a constant, default or user-facing policy value with no basis, or whose cited basis does not support the value** — open the cited section.
 
 ## Screen-check conditions
 

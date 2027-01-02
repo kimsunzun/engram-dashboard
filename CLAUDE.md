@@ -13,21 +13,16 @@ Guide to the project docs (status · decisions · timeline · to-dos · user che
 
 ## Conventions first
 
-- The user should never have to ask for a convention or doubt one: anything user-facing you present already carries its convention and source.
-- Base every PRD · TRD decision — frontend and backend — and every user-facing choice made while implementing (screens and how they look — grouping, size, colour, spacing · behavior · text) on researched industry and open-source conventions, not on your own guess.
-  - Check order = `docs/conventions/` rules → this app's existing screens → `docs/research/` reports (index = its `README.md`) → open-source primary sources. Follow what `docs/conventions/` rules or the app's existing screens settle without asking; when they disagree, the `docs/conventions/` rule wins.
-  - Research once per PRD · TRD, before showing it to the user: give one research worker every decision and user-facing element in it, and have it research them thoroughly.
-  - Collect questions that come up later into one more batch — not one research per question.
-  - One research worker is the default; run `/engram-research` only when conventions diverge or the decision is significant.
-  - Every convention carries a source — a link or repo path to source code or an official doc. A convention without one is unverified: research it again before using it.
-  - Keep the UI knowledge (when = `docs/conventions/ui-rules.md` 「How a screen change is worked」 step 6): add each researched UI convention to `docs/conventions/ui-conventions.md`, and each settled UI rule to `docs/conventions/ui-rules.md` — a rule that departs from a convention says why.
-  - Change how a screen looks or behaves only on an outside basis (a named product with its source). With one, do not ask which way to go; without one, leave it as it is and list it for the user; where products split or an earlier user decision would change, ask, with mocks.
-  - Before coding a new or reworked screen, show the user rendered mocks of it, several alternatives beside the screens of well-known apps — procedure = `docs/conventions/ui-rules.md` 「How a screen change is worked」.
-  - Save the result as a `docs/research/` report, add its line to `docs/research/README.md`, and cite it per decision in the PRD · TRD.
+- **Settle and change what a person sees (look · behavior · text · policy values), and every PRD · TRD decision, on a researched convention: a named product with its source (a link or repo path to source code or an official doc), not your own guess.** Present it with that source, so the user never has to ask for one. Without one, leave it as it is and list it for the user.
+  - Follow what `docs/conventions/` or an existing screen settles without asking, for the same case only — to stretch it to another case, the line above applies. When the two disagree, `docs/conventions/` wins.
+  - Check order = `docs/conventions/` → this app's existing screens → `docs/research/` reports (index = its `README.md`) → open-source primary sources.
+  - With a basis, do not ask which way to go. Where products split or an earlier user decision would change, ask, with mocks.
+  - Before coding a new or reworked screen, show the user rendered mocks — procedure = `docs/conventions/ui-rules.md` 「How a screen change is worked」.
+  - Research once per PRD · TRD, before showing it to the user: one research worker gets every decision and user-facing element in it. Collect questions that come up later into one more batch. Run `/engram-research` only when conventions diverge or the decision is significant.
+  - Save the result as a `docs/research/` report with its line in `docs/research/README.md`, and cite it per decision in the PRD · TRD. Each researched UI convention goes into `ui-conventions.md`, each settled UI rule into `ui-rules.md` (both in `docs/conventions/`; when = step 6 of that procedure) — a rule that departs from a convention says why.
 - Before asking the user anything (options · review holds · defaults), give every option its basis and offer the convention as the default proposal.
-  - Basis = apps of the same kind first (agent-management desktop apps), then mainstream apps the user knows, with a source. Other kinds of apps and small open-source clones are supporting evidence only, labeled as such. For an option specific to this project, the repo path or ADR it rests on.
-  - Leave out an option with no basis, unless no option has one — then the next line applies.
-  - Write "convention unverified" only after looking and finding none, with where you looked; then offer the options under that label. Re-check a worker's "convention unverified" the same way.
+  - Basis = apps of the same kind first (agent-management desktop apps), then mainstream apps the user knows. Other kinds of apps and small open-source clones are supporting evidence only, labeled as such. For an option specific to this project, the repo path or ADR it rests on.
+  - Leave out an option with no basis. If no option has one, offer them labeled "convention unverified", with where you looked. Re-check a worker's "convention unverified" the same way.
   - When the same kind of UI question comes up a second time, write a `docs/conventions/<area>-ui-conventions.md` rule; from then on follow it without asking.
 - Do not offer a policy that works around a bug as an option. Raise the root-cause fix as a separate item.
 
