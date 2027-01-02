@@ -54,6 +54,12 @@ describe('render mode command routing', () => {
     expect(override()['s1']).toBe('dom')
   })
 
+  it('a slot id in capitals is the same slot', () => {
+    const id = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    run('slot.renderMode.set', { slotId: id.toUpperCase(), mode: 'rich' })
+    expect(override()).toEqual({ [id]: 'rich' })
+  })
+
   it('slot.renderMode.clear → removes only that slot entry (other slots unchanged)', () => {
     run('slot.renderMode.set', { slotId: 's1', mode: 'dom' })
     run('slot.renderMode.set', { slotId: 's2', mode: 'rich' })

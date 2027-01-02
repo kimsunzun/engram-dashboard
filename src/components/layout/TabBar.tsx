@@ -621,8 +621,9 @@ const CLOSE_ICON = 13
 const CLOSE_ICON_STROKE = 3
 const ADD_ICON = 16
 // ★Keep class names as whole strings★ — Tailwind scans source text, so joined fragments produce no classes. Do not put the hover color in inline `background` — inline beats the class and the hover circle disappears.
-const BUTTON_HOVER = 'bg-transparent hover:bg-[var(--tab-button-hover-bg)]'
-const ADD_HOVER = 'group-hover/add:bg-[var(--tab-button-hover-bg)]'
+//   On its fill a glyph has the colour of a window in front, for the dimmed one is under 3:1 there. `!` = over the inline color the button shares with its head.
+const BUTTON_HOVER = 'bg-transparent hover:bg-[var(--tab-button-hover-bg)] hover:text-[color:var(--text)]!'
+const ADD_HOVER = 'group-hover/add:bg-[var(--tab-button-hover-bg)] group-hover/add:text-[color:var(--grey-bar-text)]'
 
 const CLOSE_STYLE: CSSProperties = {
   flexShrink: 0,

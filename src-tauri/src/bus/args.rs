@@ -90,7 +90,7 @@ pub(super) fn optional_window_label(
         .transpose()
 }
 
-pub(super) fn window_arg_error(error: WindowArgError) -> CommandError {
+pub(crate) fn window_arg_error(error: WindowArgError) -> CommandError {
     let message = error.to_string();
     match error {
         WindowArgError::NumberGiven => CommandError::invalid_argument(message),

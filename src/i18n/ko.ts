@@ -719,7 +719,6 @@ export const ko = {
   },
   launchBlocked: {
     title: '실행 막힘',
-    windowTitle: '실행 막힘 - {agent}',
     close: '닫기',
     readFailed: '실행이 막힌 이유를 읽지 못했습니다.',
   },

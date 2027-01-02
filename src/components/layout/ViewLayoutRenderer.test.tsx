@@ -168,6 +168,7 @@ import { __resetUiMetricsReportForTest } from './uiMetricsReport'
 import { usePhoneLinkStore } from '../../store/phoneLinkStore'
 import { phoneState } from '../../slots/settings/phoneLink/testing/phoneLinkState'
 import { letGoOfHandle, longPress, mainPointer, rightClick } from '../../device/testing/finger'
+import { uuidOf } from '../../commands/testing/uuidOf'
 
 // When a leaf mounts it sends the area frame metrics once per webview (module state) — cleared every time so test order does not decide whether it was reported.
 beforeEach(() => {
@@ -1080,7 +1081,7 @@ describe('ViewLayoutRenderer — click-to-focus gate (control-slot focus exclude
 // (a command calls them via useViewStore.getState().split(...) → physically identical to LLM/__engramCmd).
 // 'kill agent' (agent.kill) continues to agentClient.killAgent.
 describe('ViewLayoutRenderer — right-click context menu (§5 single control surface)', () => {
-  const ACTIVE_VIEW = 'active-view-9'
+  const ACTIVE_VIEW = uuidOf('active-view-9')
   const splitSpy = vi.fn(async () => 'new-slot')
   const closeSlotSpy = vi.fn(async () => undefined)
   const assignAgentSpy = vi.fn(async () => undefined)
@@ -1141,7 +1142,7 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     return wrapper
   }
 
-  const POPUP_VIEW = 'popup-view-77'
+  const POPUP_VIEW = uuidOf('popup-view-77')
 
   /** ADR-0065: empty-slot fill-ops folded into a "new content" container — the flyout must be opened by hover for the children to show. */
   function openNewContentFlyout(): void {
@@ -1215,8 +1216,8 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
   //   ★Limit★: React delegates handlers to the root, so whether an onClick was re-attached to the icon cannot be seen in the DOM
   //   (with both using the same coordinates they cannot be told apart by behavior either). That clause is left to review.
   it('an empty slot has no interactive element (no role · Tab stop · button), and its root takes no pointer', () => {
-    render(<ViewLayoutRenderer node={slotNode('slot-inert', null)} focusedSlotId={null} />)
-    const wrapper = document.querySelector('[data-slot-id="slot-inert"]') as HTMLElement
+    render(<ViewLayoutRenderer node={slotNode(uuidOf('slot-inert'), null)} focusedSlotId={null} />)
+    const wrapper = document.querySelector(`[data-slot-id="${uuidOf('slot-inert')}"]`) as HTMLElement
     expect(wrapper.querySelector('button, [role]')).toBeNull()
     const focusable = [...wrapper.querySelectorAll<HTMLElement>('[tabindex]')]
     expect(focusable.map(el => [el.dataset.slotRoot, el.tabIndex, getComputedStyle(el).pointerEvents])).toEqual([['empty', -1, 'none']])
@@ -1230,14 +1231,14 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
 
   // The value per theme = `styles/theme.test.ts`.
   it('the `+` icon is as faint as the theme says', () => {
-    render(<ViewLayoutRenderer node={slotNode('slot-faint', null)} focusedSlotId={null} />)
+    render(<ViewLayoutRenderer node={slotNode(uuidOf('slot-faint'), null)} focusedSlotId={null} />)
     expect(emptyIcons()[0].style.opacity).toBe('var(--empty-slot-icon-opacity)')
   })
 
   // ★Icon size = over 32px (ADR-0143 decision 3)★: Tailwind `size-N` = N×0.25rem = N×4px (default scale), so
   //   px is recovered from the class. jsdom does not apply Tailwind so it cannot be seen by computed value (measured in the GUI).
   it('the `+` icon is larger than 32px', () => {
-    render(<ViewLayoutRenderer node={slotNode('slot-size', null)} focusedSlotId={null} />)
+    render(<ViewLayoutRenderer node={slotNode(uuidOf('slot-size'), null)} focusedSlotId={null} />)
     const sizeClass = [...emptyIcons()[0].classList].map(c => /^size-(\d+)$/.exec(c)).find(m => m != null)
     expect(sizeClass, 'no size-N utility').not.toBeUndefined()
     expect(Number(sizeClass![1]) * 4).toBeGreaterThan(32)
@@ -1248,8 +1249,8 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
   //   the menu and the following click would run the item under the cursor. Even after a left-click stopped opening the menu (ADR-0144)
   //   this invariant must still hold for clicks inside a menu opened by right-click.
   it('a click on the "new content" row of an open menu does not re-anchor the menu', () => {
-    render(<ViewLayoutRenderer node={slotNode('slot-reanchor', null)} focusedSlotId={null} />)
-    rightClickSlot('slot-reanchor', 42, 77)
+    render(<ViewLayoutRenderer node={slotNode(uuidOf('slot-reanchor'), null)} focusedSlotId={null} />)
+    rightClickSlot(uuidOf('slot-reanchor'), 42, 77)
     fireEvent.click(screen.getByText('New content'), { clientX: 300, clientY: 400 })
     expect(openedMenu().style.left).toBe(`${42 + ANCHOR_GAP}px`)
     expect(openedMenu().style.top).toBe(`${77 + ANCHOR_GAP}px`)
@@ -1260,20 +1261,20 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
   //   after — a left-click no longer opens the menu (the "menu is right-click only" section above), so after an outside click the menu is not
   //   moved open at new coordinates and stays closed.
   it('a left-click outside the open menu (slot margin) closes the menu and does not reopen it at new coordinates', () => {
-    render(<ViewLayoutRenderer node={slotNode('slot-move', null)} focusedSlotId={null} />)
-    rightClickSlot('slot-move', 42, 77)
+    render(<ViewLayoutRenderer node={slotNode(uuidOf('slot-move'), null)} focusedSlotId={null} />)
+    rightClickSlot(uuidOf('slot-move'), 42, 77)
     expect(openedMenu().style.left).toBe(`${42 + ANCHOR_GAP}px`)
-    const wrapper = document.querySelector('[data-slot-id="slot-move"]') as HTMLElement
+    const wrapper = document.querySelector(`[data-slot-id="${uuidOf('slot-move')}"]`) as HTMLElement
     fireEvent.mouseDown(wrapper, { clientX: 300, clientY: 400 })
-    leftClickSlot('slot-move', 300, 400)
+    leftClickSlot(uuidOf('slot-move'), 300, 400)
     expect(screen.queryByText('Split horizontally')).toBeNull()
   })
 
   it('"split horizontally" of a menu opened by right-click also calls split(…, "top_bottom") through the same command path', () => {
-    render(<ViewLayoutRenderer node={slotNode('slot-lc2', null)} focusedSlotId={null} />)
-    rightClickSlot('slot-lc2', 8, 9)
+    render(<ViewLayoutRenderer node={slotNode(uuidOf('slot-lc2'), null)} focusedSlotId={null} />)
+    rightClickSlot(uuidOf('slot-lc2'), 8, 9)
     fireEvent.click(screen.getByText('Split horizontally'))
-    expect(splitSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-lc2', 'top_bottom')
+    expect(splitSpy).toHaveBeenCalledWith(ACTIVE_VIEW, uuidOf('slot-lc2'), 'top_bottom')
   })
 
   // ★A left-click opens no menu for any slot type (ADR-0144)★: a menu over terminal input or tree node selection
@@ -1282,52 +1283,52 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
   //   slots' share ('split horizontally' is a common item independent of content kind, so it serves as the discriminator of "did a menu appear").
   it('a left-click on an agent (terminal) slot does not open a menu', () => {
     seedAgents(agentInfo('a-lc', false))
-    render(<ViewLayoutRenderer node={slotNode('slot-agent-lc', 'a-lc')} focusedSlotId={null} />)
-    leftClickSlot('slot-agent-lc', 20, 30)
+    render(<ViewLayoutRenderer node={slotNode(uuidOf('slot-agent-lc'), 'a-lc')} focusedSlotId={null} />)
+    leftClickSlot(uuidOf('slot-agent-lc'), 20, 30)
     expect(screen.queryByText('Split horizontally')).toBeNull()
   })
 
   it('a left-click on an agent_list (tree) slot does not open a menu', () => {
-    render(<ViewLayoutRenderer node={contentSlotNode('slot-tree-lc', { type: 'agent_list' })} focusedSlotId={null} />)
-    leftClickSlot('slot-tree-lc', 20, 30)
+    render(<ViewLayoutRenderer node={contentSlotNode(uuidOf('slot-tree-lc'), { type: 'agent_list' })} focusedSlotId={null} />)
+    leftClickSlot(uuidOf('slot-tree-lc'), 20, 30)
     expect(screen.queryByText('Split horizontally')).toBeNull()
   })
 
   // ★Label ↔ direction wiring (ADR-0140 = vim convention)★: a horizontal line appears and splits up/down → top_bottom. If reversed
   //   the convention the user chose breaks (regresses to the tmux axis convention).
   it('"split horizontally" → calls split(viewId, slotId, "top_bottom") (§5 command path)', () => {
-    openMenu('slot-A', null)
+    openMenu(uuidOf('slot-A'), null)
     fireEvent.click(screen.getByText('Split horizontally'))
-    expect(splitSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-A', 'top_bottom')
+    expect(splitSpy).toHaveBeenCalledWith(ACTIVE_VIEW, uuidOf('slot-A'), 'top_bottom')
   })
 
   it('"split vertically" → calls split(viewId, slotId, "left_right")', () => {
-    openMenu('slot-B', null)
+    openMenu(uuidOf('slot-B'), null)
     fireEvent.click(screen.getByText('Split vertically'))
-    expect(splitSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-B', 'left_right')
+    expect(splitSpy).toHaveBeenCalledWith(ACTIVE_VIEW, uuidOf('slot-B'), 'left_right')
   })
 
   it('"close" → calls closeSlot(viewId, slotId)', async () => {
-    openMenu('slot-C', null)
+    openMenu(uuidOf('slot-C'), null)
     fireEvent.click(screen.getByText('Close'))
     // ADR-0512: `slot.close` / `slot.empty` / `slot.popout` / `slot.fill.*` go through the leave seam first (async).
-    await waitFor(() => expect(closeSlotSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-C'))
+    await waitFor(() => expect(closeSlotSpy).toHaveBeenCalledWith(ACTIVE_VIEW, uuidOf('slot-C')))
   })
 
   // ── ★empty fill-ops (ADR-0063/0064/0065)★: inside the "new content" flyout → setSlotContent(view, slot, {type}) ──
   it('"open agent tree" (flyout) → setSlotContent(viewId, slotId, {type:agent_list})', async () => {
-    openMenu('slot-T', null)
+    openMenu(uuidOf('slot-T'), null)
     openNewContentFlyout()
     fireEvent.click(screen.getByText('Open agent tree'))
-    await waitFor(() => expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-T', { type: 'agent_list' }))
+    await waitFor(() => expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, uuidOf('slot-T'), { type: 'agent_list' }))
   })
 
   it('"open usage limits" (flyout) → setSlotContent(viewId, slotId, {type:usage, both companies on})', async () => {
-    openMenu('slot-W', null)
+    openMenu(uuidOf('slot-W'), null)
     openNewContentFlyout()
     fireEvent.click(screen.getByText('Open usage limits'))
     await waitFor(() =>
-      expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-W', {
+      expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, uuidOf('slot-W'), {
         type: 'usage',
         show_claude: true,
         show_codex: true,
@@ -1336,21 +1337,21 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
   })
 
   it('"reference graph" (flyout) → setSlotContent(viewId, slotId, {type:reference_graph})', async () => {
-    openMenu('slot-R', null)
+    openMenu(uuidOf('slot-R'), null)
     openNewContentFlyout()
     fireEvent.click(screen.getByText('Open reference graph'))
-    await waitFor(() => expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-R', { type: 'reference_graph' }))
+    await waitFor(() => expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, uuidOf('slot-R'), { type: 'reference_graph' }))
   })
 
   // ── Usage slot — the right-click menu has no usage items (user decision 2026-09-29 — ⟳ is a small indicator, display toggles are in the popup) ──
   it('right-click on a usage slot → only common slot ops without usage items (⟳ · company display) · UsageSlot receives this slot coordinates', () => {
     render(
       <ViewLayoutRenderer
-        node={contentSlotNode('slot-U1', { type: 'usage', show_claude: true, show_codex: false })}
+        node={contentSlotNode(uuidOf('slot-U1'), { type: 'usage', show_claude: true, show_codex: false })}
         focusedSlotId={null}
       />,
     )
-    fireEvent.contextMenu(document.querySelector('[data-slot-id="slot-U1"]') as HTMLElement)
+    fireEvent.contextMenu(document.querySelector(`[data-slot-id="${uuidOf('slot-U1')}"]`) as HTMLElement)
     expect(screen.queryByText('Refresh usage')).toBeNull()
     expect(screen.queryByText('Show Claude')).toBeNull()
     expect(screen.queryByText('Show Codex')).toBeNull()
@@ -1358,40 +1359,40 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
     expect(document.querySelector('[data-slot-menu-item="slot.close"]')).not.toBeNull()
     const usage = screen.getByTestId('usage-slot')
     expect(usage.getAttribute('data-view-id')).toBe(ACTIVE_VIEW)
-    expect(usage.getAttribute('data-slot-id')).toBe('slot-U1')
+    expect(usage.getAttribute('data-slot-id')).toBe(uuidOf('slot-U1'))
   })
 
   it('an empty slot has no "clear" (ADR-0065 hideOn:["empty"] trim — re-clearing an already empty slot is a no-op)', () => {
-    openMenu('slot-V', null)
+    openMenu(uuidOf('slot-V'), null)
     expect(screen.queryByText('Clear')).toBeNull()
   })
 
   it('with viewIdOverride, "open agent tree" (flyout) calls setSlotContent with the override view', async () => {
-    openMenu('slot-to', null, POPUP_VIEW)
+    openMenu(uuidOf('slot-to'), null, POPUP_VIEW)
     openNewContentFlyout()
     fireEvent.click(screen.getByText('Open agent tree'))
-    await waitFor(() => expect(setSlotContentSpy).toHaveBeenCalledWith(POPUP_VIEW, 'slot-to', { type: 'agent_list' }))
+    await waitFor(() => expect(setSlotContentSpy).toHaveBeenCalledWith(POPUP_VIEW, uuidOf('slot-to'), { type: 'agent_list' }))
   })
 
   // ADR-0067: the slot content-fill menu has no spawn path; direct command routing is covered by slotCommands.test.ts.
 
   // ── ★agent slot: content-specific "kill agent" + common ops coexist (ADR-0064)★ ──────────────────────
   it('right-click on an agent-assigned slot → clicking "kill agent" (content) calls killAgent(that agentId)', () => {
-    openMenu('slot-E', 'assigned-agent')
+    openMenu(uuidOf('slot-E'), 'assigned-agent')
     fireEvent.click(screen.getByText('Stop agent'))
     // ADR-0576: a person's stop — left alone while it works, and then asked about.
     expect(clientMock.killAgent).toHaveBeenCalledWith('assigned-agent', { unlessWorking: true })
   })
 
   it('an agent slot also shows the common slot ops (close · split · popup) (prevents the common-loss bug)', () => {
-    openMenu('slot-E2', 'some-agent')
+    openMenu(uuidOf('slot-E2'), 'some-agent')
     expect(screen.getByText('Stop agent')).toBeTruthy()
     expect(screen.getByText('Close')).toBeTruthy()
     expect(screen.getByText('Pop out')).toBeTruthy()
   })
 
   it('an empty-slot menu has no "kill agent" (agent-only content item)', () => {
-    openMenu('slot-empty-x', null)
+    openMenu(uuidOf('slot-empty-x'), null)
     expect(screen.queryByText('Stop agent')).toBeNull()
   })
 
@@ -1399,21 +1400,21 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
   it('right-click on a 「no target」 slot → the agent slot menu as is — "clear" empties that slot', async () => {
     agentStoreState.agentsLoaded = true
     agentStoreState.profilesLoaded = true
-    openMenu('slot-NT', 'deleted-agent')
+    openMenu(uuidOf('slot-NT'), 'deleted-agent')
     expect(screen.getByText('No target')).toBeTruthy()
     expect(screen.getByText('Monitor agent')).toBeTruthy()
     expect(screen.getByText('Stop agent')).toBeTruthy()
     expect(screen.queryByText('New content')).toBeNull()
     fireEvent.click(screen.getByText('Clear'))
-    await waitFor(() => expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-NT', { type: 'empty' }))
+    await waitFor(() => expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, uuidOf('slot-NT'), { type: 'empty' }))
   })
 
   it('the menu of an absence-veil slot (profile present · not running) is also the agent slot menu as is ("clear" present)', () => {
     agentStoreState.agentsLoaded = true
     agentStoreState.profilesLoaded = true
     agentStoreState.profiles = [{ id: 'stopped-x', name: 'stopped-x', cwd: '/tmp', display_name: null, parent_id: null, created_at: 0, epoch: 1 }]
-    openMenu('slot-ST', 'stopped-x')
-    expect(leafVeil('slot-ST')).not.toBeNull()
+    openMenu(uuidOf('slot-ST'), 'stopped-x')
+    expect(leafVeil(uuidOf('slot-ST'))).not.toBeNull()
     expect(screen.getByText('Stop agent')).toBeTruthy()
     expect(screen.getByText('Clear')).toBeTruthy()
     expect(screen.queryByText('New content')).toBeNull()
@@ -1421,52 +1422,52 @@ describe('ViewLayoutRenderer — right-click context menu (§5 single control su
 
   // TRD S21-storage §6-2: an unknown content slot can also have other content placed **explicitly** via the empty-slot menu (discarding the original is the shell's job).
   it('right-click on an unknown content slot → empty-slot menu → the fill is placed on that slot', async () => {
-    render(<ViewLayoutRenderer node={slotNode('slot-F', null)} focusedSlotId={null} foreignSlots={['slot-F']} />)
-    fireEvent.contextMenu(frameOf('slot-F'))
+    render(<ViewLayoutRenderer node={slotNode(uuidOf('slot-F'), null)} focusedSlotId={null} foreignSlots={[uuidOf('slot-F')]} />)
+    fireEvent.contextMenu(frameOf(uuidOf('slot-F')))
     expect(screen.getByText('Monitor agent')).toBeTruthy()
     openNewContentFlyout()
     fireEvent.click(screen.getByText('Open agent tree'))
-    await waitFor(() => expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-F', { type: 'agent_list' }))
+    await waitFor(() => expect(setSlotContentSpy).toHaveBeenCalledWith(ACTIVE_VIEW, uuidOf('slot-F'), { type: 'agent_list' }))
   })
 
   // ── ★"detach to popup" = common (ADR-0064)★: shown regardless of content kind including empty (ADR-0228) and moves (viewId, slotId). ──
   it('"detach to popup" (common, non-empty) → calls moveSlotToWindow(viewId, slotId)', async () => {
-    openMenu('slot-P', 'agent-p')
+    openMenu(uuidOf('slot-P'), 'agent-p')
     fireEvent.click(screen.getByText('Pop out'))
-    await waitFor(() => expect(moveSlotToWindowSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-P'))
+    await waitFor(() => expect(moveSlotToWindowSpy).toHaveBeenCalledWith(ACTIVE_VIEW, uuidOf('slot-P')))
   })
 
   it('"detach to popup" of an empty slot → calls moveSlotToWindow(viewId, slotId) (ADR-0228)', async () => {
-    openMenu('slot-PE', null)
+    openMenu(uuidOf('slot-PE'), null)
     fireEvent.click(screen.getByText('Pop out'))
-    await waitFor(() => expect(moveSlotToWindowSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-PE'))
+    await waitFor(() => expect(moveSlotToWindowSpy).toHaveBeenCalledWith(ACTIVE_VIEW, uuidOf('slot-PE')))
   })
 
   // ── ★viewIdOverride threading★ — the popup window path acts on the view passed in instead of activeViewId(=main) ──
   // ViewLayoutRenderer assembles ctx.viewId = viewIdOverride ?? currentViewId and passes it to command.run.
   it('with viewIdOverride, "split horizontally" calls split with the override view', () => {
-    openMenu('slot-po', null, POPUP_VIEW)
+    openMenu(uuidOf('slot-po'), null, POPUP_VIEW)
     fireEvent.click(screen.getByText('Split horizontally'))
-    expect(splitSpy).toHaveBeenCalledWith(POPUP_VIEW, 'slot-po', 'top_bottom')
-    expect(splitSpy).not.toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-po', 'top_bottom')
+    expect(splitSpy).toHaveBeenCalledWith(POPUP_VIEW, uuidOf('slot-po'), 'top_bottom')
+    expect(splitSpy).not.toHaveBeenCalledWith(ACTIVE_VIEW, uuidOf('slot-po'), 'top_bottom')
   })
 
   it('with viewIdOverride, "close" calls closeSlot with the override view', async () => {
-    openMenu('slot-pc', null, POPUP_VIEW)
+    openMenu(uuidOf('slot-pc'), null, POPUP_VIEW)
     fireEvent.click(screen.getByText('Close'))
-    await waitFor(() => expect(closeSlotSpy).toHaveBeenCalledWith(POPUP_VIEW, 'slot-pc'))
+    await waitFor(() => expect(closeSlotSpy).toHaveBeenCalledWith(POPUP_VIEW, uuidOf('slot-pc')))
   })
 
   it('with viewIdOverride, "detach to popup" moves with the override view through moveSlotToWindow', async () => {
-    openMenu('slot-pp', 'po-agent', POPUP_VIEW)
+    openMenu(uuidOf('slot-pp'), 'po-agent', POPUP_VIEW)
     fireEvent.click(screen.getByText('Pop out'))
-    await waitFor(() => expect(moveSlotToWindowSpy).toHaveBeenCalledWith(POPUP_VIEW, 'slot-pp'))
+    await waitFor(() => expect(moveSlotToWindowSpy).toHaveBeenCalledWith(POPUP_VIEW, uuidOf('slot-pp')))
   })
 
   it('without viewIdOverride (main window path) it falls back to activeViewId as before (backward compatible)', () => {
-    openMenu('slot-main', null)
+    openMenu(uuidOf('slot-main'), null)
     fireEvent.click(screen.getByText('Split horizontally'))
-    expect(splitSpy).toHaveBeenCalledWith(ACTIVE_VIEW, 'slot-main', 'top_bottom')
+    expect(splitSpy).toHaveBeenCalledWith(ACTIVE_VIEW, uuidOf('slot-main'), 'top_bottom')
   })
 })
 

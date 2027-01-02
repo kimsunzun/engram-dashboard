@@ -148,7 +148,7 @@ impl LightWindowHost for NoLightWindows {
         None
     }
 
-    fn owner_state(&self, _owner: &str) -> Option<OsWindowState> {
+    fn os_state(&self, _window: &str) -> Option<OsWindowState> {
         None
     }
 

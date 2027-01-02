@@ -35,7 +35,7 @@ import { showAgentPresets } from '../../api/agentPresetsWindow'
 import { agentClient } from '../../api/clientFactory'
 import { showLaunchBlocked } from '../../api/launchBlocked'
 import type { BlockAnchor } from '../../api/windowAnchor'
-import { AGENT_TREE_COMMANDS, attachAgentTreeKeys, offerAgentRowSelect, type AgentTreeKeyHandlers } from '../../commands/agentTreeCommands'
+import { AGENT_TREE_COMMANDS, attachAgentTreeKeys, offerAgentRows, type AgentTreeKeyHandlers } from '../../commands/agentTreeCommands'
 import { graphFailureText, showInReferenceGraph } from '../../commands/referenceGraphCommands'
 import MoveUnderPicker from '../../device/MoveUnderPicker'
 import { useCoarsePointer, useRowHeight } from '../../device/pointer'
@@ -859,32 +859,33 @@ export default function AgentList() {
   const remoteAgents: RemoteAgentRow[] = grouped
     ? rows.flatMap((pc): TreeRow[] => pc.children).filter(row => row.kind === 'remote')
     : []
-  // The row select offered to `agentTree.select` reads the rows of the latest render.
+  // The rows offered to `agentTree.select` and the agent links are those of the latest render.
   const flatRowsRef = useRef(flatRows)
   flatRowsRef.current = flatRows
 
   useEffect(
     () =>
-      offerAgentRowSelect((agentId, focus) => {
+      offerAgentRows(agentId => {
         // A tree in a hidden tab stays mounted with `display: none` (ADR-0056 keep-alive) — it renders no box, and the person cannot see it.
         const host = treeHostRef.current
-        if (!host || host.getClientRects().length === 0) return false
+        if (!host || host.getClientRects().length === 0) return null
         const tree = treeRef.current
-        if (!tree || !flatRowsRef.current.some(row => row.id === agentId)) return false
-        setSelectedAgent(agentId)
-        // A row under a collapsed parent: open its parents first. react-arborist's `select` checks the row among the rows shown
-        //   before its redraw and selects nothing for a hidden one, so the selection is set directly.
-        tree.openParents(agentId)
-        tree.setSelection({ ids: [agentId], anchor: agentId, mostRecent: agentId })
-        if (focus) {
-          // The focus first: entering the tree puts its keyboard position on the row it had, and `focus` then moves it to this row
-          //   (scrolling to it), so the arrow keys go on from here.
-          host.querySelector<HTMLElement>('[role="tree"]')?.focus()
-          tree.focus(agentId)
-        } else {
-          void tree.scrollTo(agentId)
+        if (!tree || !flatRowsRef.current.some(row => row.id === agentId)) return null
+        return focus => {
+          setSelectedAgent(agentId)
+          // A row under a collapsed parent: open its parents first. react-arborist's `select` checks the row among the rows shown
+          //   before its redraw and selects nothing for a hidden one, so the selection is set directly.
+          tree.openParents(agentId)
+          tree.setSelection({ ids: [agentId], anchor: agentId, mostRecent: agentId })
+          if (focus) {
+            // The focus first: entering the tree puts its keyboard position on the row it had, and `focus` then moves it to this row
+            //   (scrolling to it), so the arrow keys go on from here.
+            host.querySelector<HTMLElement>('[role="tree"]')?.focus()
+            tree.focus(agentId)
+          } else {
+            void tree.scrollTo(agentId)
+          }
         }
-        return true
       }),
     [setSelectedAgent],
   )

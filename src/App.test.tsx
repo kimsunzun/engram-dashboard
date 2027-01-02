@@ -21,7 +21,7 @@ const wiring = vi.hoisted(() => ({
 vi.mock('./theme/uiSettings', () => ({ installUiSettings: wiring.installUiSettings }))
 vi.mock('./commands/keybindings', () => ({ installKeybindings: wiring.installKeybindings }))
 vi.mock('./commands/viewCommandBridge', () => ({ installViewCommandBridge: wiring.installViewCommandBridge }))
-vi.mock('./commands/agentLinks', () => ({ installAgentRowAnswers: wiring.installAgentRowAnswers }))
+vi.mock('./commands/agentLinks', () => ({ installAgentRowAnswers: wiring.installAgentRowAnswers, AGENT_ROW_COMMAND: 'agentTree.select' }))
 vi.mock('./components/ui/nativeScrollActivity', () => ({
   installNativeScrollActivity: wiring.installNativeScrollActivity,
 }))

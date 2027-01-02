@@ -21,8 +21,10 @@ pub(crate) struct FakeHost {
     /// Keeps a destroy back until [`FakeHost::run_destroys`], as one posted to a busy main thread waits.
     pub(crate) hold_destroys: AtomicBool,
     held_destroys: Mutex<Vec<(String, LedgerStep)>>,
-    /// A tab window not in here is on screen.
-    pub(crate) owners: Mutex<HashMap<String, OsWindowState>>,
+    /// A window not in here is on screen without the focus. `open` puts its window in, waiting for its first paint.
+    pub(crate) states: Mutex<HashMap<String, OsWindowState>>,
+    /// Runs once inside `open`, before the window waits for its first paint, with its label.
+    pub(crate) while_building: Mutex<Option<Box<dyn FnOnce(&str) + Send>>>,
     pub(crate) zooms: Mutex<HashMap<String, i8>>,
     /// Its agent names are the ones the windows are titled after.
     pub(crate) layout: LayoutState,
@@ -71,14 +73,14 @@ impl LightWindowHost for FakeHost {
         crate::agent_presets_window::name_of(&self.layout, agent)
     }
 
-    fn owner_state(&self, owner: &str) -> Option<OsWindowState> {
+    fn os_state(&self, window: &str) -> Option<OsWindowState> {
         let on_screen = OsWindowState {
             visible: true,
             ..OsWindowState::default()
         };
         Some(
-            sync::lock(&self.owners)
-                .get(owner)
+            sync::lock(&self.states)
+                .get(window)
                 .copied()
                 .unwrap_or(on_screen),
         )
@@ -95,6 +97,17 @@ impl LightWindowHost for FakeHost {
         }
         sync::lock(&self.shows).push("open".into());
         sync::lock(&self.opened).push(request.clone());
+        let page = sync::lock(&self.while_building).take();
+        if let Some(page) = page {
+            page(&request.label);
+        }
+        sync::lock(&self.states).insert(
+            request.label.clone(),
+            OsWindowState {
+                awaiting_first_paint: true,
+                ..OsWindowState::default()
+            },
+        );
         Ok(())
     }
 

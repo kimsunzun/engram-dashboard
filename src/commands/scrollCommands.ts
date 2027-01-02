@@ -8,7 +8,7 @@
 
 import { t } from '../i18n'
 import { getFollow } from '../components/slot/scrollFollow/followRegistry'
-import { requireText } from './args'
+import { pageId, requireText } from './args'
 import { register } from './registry'
 
 register({
@@ -19,7 +19,7 @@ register({
   // Return value = `{ pinned: true }`. For a hidden tab, only set the pinned state and do the scroll write when that tab is shown.
   run: args => {
     const cmd = 'slot.scrollToBottom'
-    const slotId = requireText(args, 'slotId', cmd)
+    const slotId = pageId(requireText(args, 'slotId', cmd))
     const handle = getFollow(slotId)
     if (!handle) throw new Error(`[${cmd}] this window has no conversation or text view of slot '${slotId}'`)
     handle.pin()

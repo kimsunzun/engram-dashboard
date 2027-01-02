@@ -535,7 +535,7 @@ impl crate::light_window::LightWindowHost for NoBlockPorts {
     fn agent_name(&self, _agent: &str) -> Option<String> {
         None
     }
-    fn owner_state(&self, _owner: &str) -> Option<crate::layout::window_ctl::OsWindowState> {
+    fn os_state(&self, _window: &str) -> Option<crate::layout::window_ctl::OsWindowState> {
         None
     }
     fn raise_owner(&self, _owner: &str) -> Result<(), String> {

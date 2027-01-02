@@ -62,8 +62,13 @@ pub async fn show_agent_place(
     agent_place::show(&windows, &layout, &asks, &places, window.label(), agent).await
 }
 
-/// The calling tab window's answer to question `ask` of [`EVT_SHOW_ROW`]: whether it showed the row.
+/// The calling tab window's answer to question `ask` of [`EVT_SHOW_ROW`]: whether its tree has the row. `true` = it was chosen and selects the row ([`RowAsks::answer`]).
 #[tauri::command]
-pub fn agent_row_shown(window: WebviewWindow, asks: State<'_, RowAsks>, ask: u64, shown: bool) {
-    asks.answer(window.label(), ask, shown);
+pub fn agent_row_found(
+    window: WebviewWindow,
+    asks: State<'_, RowAsks>,
+    ask: u64,
+    found: bool,
+) -> bool {
+    asks.answer(window.label(), ask, found)
 }

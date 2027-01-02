@@ -448,7 +448,7 @@ pub(crate) fn run() {
             crate::pc::commands::reference_graph::reference_graph_show,
             // An agent's "Go to location", and a tab window's answer about its tree.
             crate::pc::commands::agent_place::show_agent_place,
-            crate::pc::commands::agent_place::agent_row_shown,
+            crate::pc::commands::agent_place::agent_row_found,
             // Every light window's page: what it is, and its close (ADR-0591).
             crate::pc::commands::light_window::light_window_view,
             crate::pc::commands::light_window::close_light_window,

@@ -26,7 +26,7 @@ vi.mock('./api/clientFactory', () => ({
 vi.mock('./theme/uiSettings', () => ({ installUiSettings: () => () => {} }))
 vi.mock('./commands/keybindings', () => ({ installKeybindings: () => () => {} }))
 vi.mock('./commands/viewCommandBridge', () => ({ installViewCommandBridge: () => () => {} }))
-vi.mock('./commands/agentLinks', () => ({ installAgentRowAnswers: () => () => {} }))
+vi.mock('./commands/agentLinks', () => ({ installAgentRowAnswers: () => () => {}, AGENT_ROW_COMMAND: 'agentTree.select' }))
 vi.mock('./commands/contributions', () => ({}))
 vi.mock('./components/layout/AppLayout', () => ({ default: () => null }))
 vi.mock('./pages/PopoutPage', () => ({ default: () => null }))

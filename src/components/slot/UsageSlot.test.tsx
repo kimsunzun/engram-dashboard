@@ -43,6 +43,9 @@ import type { KeybindingsClient, KeybindingsSnapshot } from '../../api/keybindin
 import { register } from '../../commands/registry'
 import { formatAge, formatClock, formatResetAt, STALE_AFTER_SECS, statusLine, statusSentence } from './usageFormat'
 import { answerBack } from '../../device/backLayers'
+import { uuidOf } from '../../commands/testing/uuidOf'
+
+const [S1, V1] = ['s1', 'v1'].map(uuidOf)
 
 // Reads the theme.css source with Node fs — the reason and declaration shape are the same as `store/chatStyleStore.test.ts`.
 declare function require(id: string): { readFileSync(p: string, enc: string): string }
@@ -144,7 +147,7 @@ function usage(showClaude: boolean, showCodex: boolean) {
 }
 
 function mount(showClaude = true, showCodex = true) {
-  return render(<UsageSlot content={usage(showClaude, showCodex)} viewId="v1" slotId="s1" />)
+  return render(<UsageSlot content={usage(showClaude, showCodex)} viewId={V1} slotId={S1} />)
 }
 
 function q(selector: string, root: ParentNode = document): HTMLElement | null {
@@ -1305,7 +1308,7 @@ describe('display toggle row of the popup', () => {
   it('pressing runs that company\'s toggle command with the slot coordinates — writes only the one value with that cell flipped', () => {
     mount(true, false)
     fireEvent.click(within(openPopup()).getByRole('checkbox', { name: 'Codex' }))
-    expect(usageWrites()).toEqual([{ viewId: 'v1', slotId: 's1', showClaude: null, showCodex: true }])
+    expect(usageWrites()).toEqual([{ viewId: V1, slotId: S1, showClaude: null, showCodex: true }])
   })
 
   it('consecutive presses of different companies before the echo — Codex on → Claude off goes out as two single-cell writes and whichever echo order only Codex remains', () => {
@@ -1314,8 +1317,8 @@ describe('display toggle row of the popup', () => {
     fireEvent.click(within(popup).getByRole('checkbox', { name: 'Codex' }))
     fireEvent.click(within(popup).getByRole('checkbox', { name: 'Claude' }))
     expect(usageWrites()).toEqual([
-      { viewId: 'v1', slotId: 's1', showClaude: null, showCodex: true },
-      { viewId: 'v1', slotId: 's1', showClaude: false, showCodex: null },
+      { viewId: V1, slotId: S1, showClaude: null, showCodex: true },
+      { viewId: V1, slotId: S1, showClaude: false, showCodex: null },
     ])
   })
 
@@ -1323,11 +1326,11 @@ describe('display toggle row of the popup', () => {
     const { rerender } = mount(true, false)
     const popup = openPopup()
     fireEvent.click(within(popup).getByRole('checkbox', { name: 'Codex' }))
-    rerender(<UsageSlot content={usage(true, true)} viewId="v1" slotId="s1" />)
+    rerender(<UsageSlot content={usage(true, true)} viewId={V1} slotId={S1} />)
     fireEvent.click(within(popup).getByRole('checkbox', { name: 'Codex' }))
     expect(usageWrites()).toEqual([
-      { viewId: 'v1', slotId: 's1', showClaude: null, showCodex: true },
-      { viewId: 'v1', slotId: 's1', showClaude: null, showCodex: false },
+      { viewId: V1, slotId: S1, showClaude: null, showCodex: true },
+      { viewId: V1, slotId: S1, showClaude: null, showCodex: false },
     ])
   })
 
@@ -1351,7 +1354,7 @@ describe('display toggle row of the popup', () => {
     const codex = () => within(popup).getByRole('checkbox', { name: 'Codex' }) as HTMLInputElement
     fireEvent.click(codex())
     expect(codex().checked).toBe(false)
-    rerender(<UsageSlot content={usage(true, true)} viewId="v1" slotId="s1" />)
+    rerender(<UsageSlot content={usage(true, true)} viewId={V1} slotId={S1} />)
     expect(screen.getByRole('dialog')).toBe(popup)
     expect(codex().checked).toBe(true)
     expect(q('[data-usage-popup-vendor="codex"]', popup)).not.toBeNull()
@@ -1364,7 +1367,7 @@ describe('display toggle row of the popup', () => {
     const claude = within(popup).getByRole('checkbox', { name: 'Claude' })
     act(() => claude.focus())
     fireEvent.click(claude)
-    rerender(<UsageSlot content={usage(false, false)} viewId="v1" slotId="s1" />)
+    rerender(<UsageSlot content={usage(false, false)} viewId={V1} slotId={S1} />)
     expect(screen.getByRole('dialog')).toBe(popup)
     expect([...popupBody(popup).children].map(c => c.hasAttribute('data-usage-show-toggles'))).toEqual([true])
     expect(document.activeElement).toBe(claude)
@@ -1377,7 +1380,7 @@ describe('display toggle row of the popup', () => {
 
   it('if the coordinates are unknown (no viewId) the command refuses with a log line — the layout is not written', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    render(<UsageSlot content={usage(true, false)} viewId={null} slotId="s1" />)
+    render(<UsageSlot content={usage(true, false)} viewId={null} slotId={S1} />)
     fireEvent.click(within(openPopup()).getByRole('checkbox', { name: 'Codex' }))
     expect(usageWrites()).toEqual([])
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(/usageSlot\.toggleCodex/), expect.any(Error))
@@ -1622,7 +1625,7 @@ describe('popup position · focus · Esc', () => {
     const popup = openPopup()
     expect(popup.style.top).toBe(`${50 + ANCHOR_GAP}px`)
     summaryRect = rect(10, 10, 300, 58)
-    rerender(<UsageSlot content={usage(true, true)} viewId="v1" slotId="s1" />)
+    rerender(<UsageSlot content={usage(true, true)} viewId={V1} slotId={S1} />)
     expect(screen.getByRole('dialog')).toBe(popup)
     expect(popup.style.top).toBe(`${68 + ANCHOR_GAP}px`)
     expect(parseFloat(popup.style.top)).toBeGreaterThanOrEqual(summaryRect.bottom)
@@ -1648,7 +1651,7 @@ describe('popup position · focus · Esc', () => {
     seed(snap('claude'))
     render(
       <>
-        <UsageSlot content={usage(true, false)} viewId="v1" slotId="s1" />
+        <UsageSlot content={usage(true, false)} viewId={V1} slotId={S1} />
         <button data-testid="outside">outside</button>
       </>,
     )
@@ -1721,19 +1724,19 @@ describe('popup position · focus · Esc', () => {
       return (
         <div
           className="engram-slot-frame"
-          data-slot-id="s1"
+          data-slot-id={S1}
           onContextMenu={e => {
             e.preventDefault()
             setMenu(true)
           }}
         >
-          <UsageSlot content={usage(true, false)} viewId="v1" slotId="s1" />
+          <UsageSlot content={usage(true, false)} viewId={V1} slotId={S1} />
           {menu && (
             <SlotContextMenu
               x={0}
               y={0}
               items={[{ id: 'slot.close', title: 'Close', run: vi.fn(), group: 'slot-ops', separatorBefore: false }]}
-              ctx={{ viewId: 'v1', slotId: 's1', agentId: null }}
+              ctx={{ viewId: V1, slotId: S1, agentId: null }}
               onClose={() => setMenu(false)}
             />
           )}

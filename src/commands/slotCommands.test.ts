@@ -45,8 +45,11 @@ import { fireAndForget } from './dispatch'
 import { list, run, runAsHuman } from './registry'
 import { askedLeave, register as registerPanel } from '../slots/settings/leaveCheck'
 import { buildSlotMenu } from './slotMenu'
+import { uuidOf } from './testing/uuidOf'
 
-const CTX = { viewId: 'v1', slotId: 's1' }
+const [S1, V1] = ['s1', 'v1'].map(uuidOf)
+
+const CTX = { viewId: V1, slotId: S1 }
 
 beforeEach(() => {
   vs.split.mockClear(); vs.closeSlot.mockClear(); vs.assignAgent.mockClear()
@@ -63,27 +66,27 @@ describe('common slot ops (slotCommands) routing', () => {
   //   caught by ViewLayoutRenderer.test; here the command id → direction value is pinned.
   it('slot.split.topBottom → split(viewId, slotId, top_bottom)', () => {
     run('slot.split.topBottom', CTX)
-    expect(vs.split).toHaveBeenCalledWith('v1', 's1', 'top_bottom')
+    expect(vs.split).toHaveBeenCalledWith(V1, S1, 'top_bottom')
   })
   it('slot.split.leftRight → split(viewId, slotId, left_right)', () => {
     run('slot.split.leftRight', CTX)
-    expect(vs.split).toHaveBeenCalledWith('v1', 's1', 'left_right')
+    expect(vs.split).toHaveBeenCalledWith(V1, S1, 'left_right')
   })
   it('slot.popout → moveSlotToWindow(viewId, slotId)', () => {
     run('slot.popout', CTX)
-    expect(vs.moveSlotToWindow).toHaveBeenCalledWith('v1', 's1')
+    expect(vs.moveSlotToWindow).toHaveBeenCalledWith(V1, S1)
   })
   it('slot.empty → setSlotContent(…,{type:empty})', () => {
     run('slot.empty', CTX)
-    expect(vs.setSlotContent).toHaveBeenCalledWith('v1', 's1', { type: 'empty' })
+    expect(vs.setSlotContent).toHaveBeenCalledWith(V1, S1, { type: 'empty' })
   })
   it('slot.close → closeSlot(viewId, slotId)', () => {
     run('slot.close', CTX)
-    expect(vs.closeSlot).toHaveBeenCalledWith('v1', 's1')
+    expect(vs.closeSlot).toHaveBeenCalledWith(V1, S1)
   })
   it('viewId/slotId missing → throw (loud fail before side effects)', () => {
-    expect(() => run('slot.split.topBottom', { slotId: 's1' })).toThrow(/viewId/)
-    expect(() => run('slot.close', { viewId: 'v1' })).toThrow(/slotId/)
+    expect(() => run('slot.split.topBottom', { slotId: S1 })).toThrow(/viewId/)
+    expect(() => run('slot.close', { viewId: V1 })).toThrow(/slotId/)
     expect(vs.split).not.toHaveBeenCalled()
     expect(vs.closeSlot).not.toHaveBeenCalled()
   })
@@ -101,11 +104,11 @@ describe("'*' common contributions (every slot)", () => {
 describe('core content (slotContentCommands) routing', () => {
   it('slot.fill.agentList → setSlotContent(…,{type:agent_list})', () => {
     run('slot.fill.agentList', CTX)
-    expect(vs.setSlotContent).toHaveBeenCalledWith('v1', 's1', { type: 'agent_list' })
+    expect(vs.setSlotContent).toHaveBeenCalledWith(V1, S1, { type: 'agent_list' })
   })
   it('slot.fill.usage → setSlotContent(…,{type:usage, both vendors on})', () => {
     run('slot.fill.usage', CTX)
-    expect(vs.setSlotContent).toHaveBeenCalledWith('v1', 's1', { type: 'usage', show_claude: true, show_codex: true })
+    expect(vs.setSlotContent).toHaveBeenCalledWith(V1, S1, { type: 'usage', show_claude: true, show_codex: true })
   })
   it('the removed PC list slot has no fill command — no command, so the peers kind is never written from here', () => {
     expect(() => run('slot.fill.peers', CTX)).toThrow(/unknown command id: 'slot\.fill\.peers'/)
@@ -122,7 +125,7 @@ describe('core content (slotContentCommands) routing', () => {
     info.mockRestore()
     expect(pickMock.pickFolder).toHaveBeenCalledWith('Select agent working directory')
     expect(clientMock.spawnAgent).toHaveBeenCalledWith('C:/picked', 'claude')
-    expect(vs.assignAgent).toHaveBeenCalledWith('v1', 's1', 'brand-new')
+    expect(vs.assignAgent).toHaveBeenCalledWith(V1, S1, 'brand-new')
   })
   it('slot.createAgentHere: picker cancelled (null) → no spawn/assign (no-op)', async () => {
     pickMock.pickFolder.mockResolvedValue(null)
@@ -196,8 +199,8 @@ describe('core content (slotContentCommands) routing', () => {
   it('§5 unchanged: the folded slot.fill.* are still directly runnable through the registry', () => {
     run('slot.fill.agentList', CTX)
     run('slot.fill.usage', CTX)
-    expect(vs.setSlotContent).toHaveBeenCalledWith('v1', 's1', { type: 'agent_list' })
-    expect(vs.setSlotContent).toHaveBeenCalledWith('v1', 's1', { type: 'usage', show_claude: true, show_codex: true })
+    expect(vs.setSlotContent).toHaveBeenCalledWith(V1, S1, { type: 'agent_list' })
+    expect(vs.setSlotContent).toHaveBeenCalledWith(V1, S1, { type: 'usage', show_claude: true, show_codex: true })
   })
   it('agent content menu = Monitor agent (order 5) → Kill (order 10), in that order (ADR-0067)', () => {
     const items = buildSlotMenu('agent')
@@ -268,12 +271,12 @@ describe('language switch — slot menu and list() titles', () => {
 function cleanPanelWithFocus() {
   const frame = document.createElement('div')
   frame.className = 'engram-slot-frame'
-  frame.dataset.slotId = 's1'
+  frame.dataset.slotId = S1
   const field = document.createElement('input')
   frame.append(field)
   document.body.append(frame)
   field.focus()
-  const unregister = registerPanel('s1', {
+  const unregister = registerPanel(S1, {
     commit: () => {},
     hasPendingEdits: () => false,
     inFlight: () => [],
@@ -331,7 +334,7 @@ describe('slot commands that take a panel away, and the leave seam', () => {
   }
   let unregister: () => void = () => {}
   beforeEach(() => {
-    unregister = registerPanel('s1', dirty)
+    unregister = registerPanel(S1, dirty)
   })
   afterEach(() => {
     askedLeave()?.settle(false)
@@ -346,15 +349,15 @@ describe('slot commands that take a panel away, and the leave seam', () => {
 
   // T-283: no menu offers these on a settings slot, but a person's own key row can.
   const fills = [
-    ['slot.fill.agentList', () => vs.setSlotContent, ['v1', 's1', { type: 'agent_list' }]],
-    ['slot.fill.usage', () => vs.setSlotContent, ['v1', 's1', { type: 'usage', show_claude: true, show_codex: true }]],
-    ['slot.fill.referenceGraph', () => vs.setSlotContent, ['v1', 's1', { type: 'reference_graph' }]],
+    ['slot.fill.agentList', () => vs.setSlotContent, [V1, S1, { type: 'agent_list' }]],
+    ['slot.fill.usage', () => vs.setSlotContent, [V1, S1, { type: 'usage', show_claude: true, show_codex: true }]],
+    ['slot.fill.referenceGraph', () => vs.setSlotContent, [V1, S1, { type: 'reference_graph' }]],
     ...[1, 2, 3, 4].map(
       number =>
         [
           `slot.fill.library${number}`,
           () => libraryMock.runLibraryScreenCommand,
-          ['libraryView.open', { number, view_id: 'v1', slot_id: 's1' }],
+          ['libraryView.open', { number, view_id: V1, slot_id: S1 }],
         ] as const,
     ),
     ['slot.createAgentHere', () => pickMock.pickFolder, ['Select agent working directory']],
@@ -362,7 +365,7 @@ describe('slot commands that take a panel away, and the leave seam', () => {
 
   it.each(fills)('%s by a person asks about its slot first: Cancel does nothing, going on runs it there', async (id, spy, sent) => {
     const cancelled = runAsHuman(id, CTX) as Promise<unknown>
-    await vi.waitFor(() => expect(askedLeave()?.entries.map(entry => entry.slotId)).toEqual(['s1']))
+    await vi.waitFor(() => expect(askedLeave()?.entries.map(entry => entry.slotId)).toEqual([S1]))
     askedLeave()!.settle(false)
     await expect(cancelled).resolves.toBeUndefined()
     expect(spy()).not.toHaveBeenCalled()
@@ -383,11 +386,22 @@ describe('slot commands that take a panel away, and the leave seam', () => {
 
   it.each(cases)('%s by a person asks about its slot first; Cancel leaves the slot as it is', async (id, spy) => {
     const result = runAsHuman(id, CTX) as Promise<unknown>
-    await vi.waitFor(() => expect(askedLeave()?.entries.map(entry => entry.slotId)).toEqual(['s1']))
+    await vi.waitFor(() => expect(askedLeave()?.entries.map(entry => entry.slotId)).toEqual([S1]))
     expect(spy()).not.toHaveBeenCalled()
     askedLeave()!.settle(false)
     await expect(result).resolves.toBeUndefined()
     expect(spy()).not.toHaveBeenCalled()
+  })
+
+  it('a key row that spells the slot id in another way: the same slot is asked about, and closed', async () => {
+    unregister()
+    const id = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    unregister = registerPanel(id, dirty)
+    const result = runAsHuman('slot.close', { viewId: V1, slotId: id.toUpperCase() }) as Promise<unknown>
+    await vi.waitFor(() => expect(askedLeave()?.entries.map(entry => entry.slotId)).toEqual([id]))
+    askedLeave()!.settle(true)
+    await result
+    expect(vs.closeSlot).toHaveBeenCalledWith(V1, id)
   })
 
   it.each(cases)('%s by a person runs on the same slot once the leave goes on', async (id, spy) => {
@@ -395,7 +409,7 @@ describe('slot commands that take a panel away, and the leave seam', () => {
     await vi.waitFor(() => expect(askedLeave()).not.toBeNull())
     askedLeave()!.settle(true)
     await result
-    expect(spy()).toHaveBeenCalledWith('v1', 's1', ...(id === 'slot.empty' ? [{ type: 'empty' }] : []))
+    expect(spy()).toHaveBeenCalledWith(V1, S1, ...(id === 'slot.empty' ? [{ type: 'empty' }] : []))
   })
 
   it.each(cases)('%s by an agent or the bus (run) on a slot with pending edits runs at once, asking nothing', (id, spy) => {
