@@ -486,7 +486,7 @@ impl LightWindowHost for BlockPorts {
     fn agent_name(&self, _agent: &str) -> Option<String> {
         None
     }
-    fn owner_state(&self, _owner: &str) -> Option<OsWindowState> {
+    fn os_state(&self, _window: &str) -> Option<OsWindowState> {
         None
     }
     fn raise_owner(&self, _owner: &str) -> Result<(), String> {
@@ -1139,7 +1139,8 @@ fn the_catalog_generation_is_pinned_to_the_declaration_set() {
     //   `window.close` (ADR-0591).
     // 49: the light window kind `ReferenceGraph` (ADR-0591).
     // 50: that kind is gone (ADR-0594).
-    assert_eq!(CATALOG_VERSION, 50);
+    // 51: the `agentPresets.showBlocked` summary: its reasons are always what launching the agent now would meet.
+    assert_eq!(CATALOG_VERSION, 51);
     assert_eq!(COMMAND_SPECS.len(), 59);
     // ADR-0580
     assert_eq!(WindowEnterFullScreenArgs::SPEC.since, 46);
@@ -10711,11 +10712,10 @@ async fn agent_presets_open_with_an_area_adds_one_more_and_the_shared_headers_te
     assert_eq!(toggles["open_ids"], json!(["detail.presets"]));
 }
 
-/// `agentPresets.showBlocked` over the table: the reasons the shell kept from the agent's last refused screen launch open its block
-/// window without the foreground (an LLM's request) and are the answer; with the window open, later calls take the current verdict (the
-/// dry run): blocked reuses the window, none answers `NotBlocked` and opens nothing.
+/// `agentPresets.showBlocked` over the table: what a start would be refused with now (the dry run) is the answer, whatever the shell keeps from a refused screen
+/// launch. Blocked opens the agent's block window without the foreground (an LLM's request), and later calls reuse it; none answers `NotBlocked` and opens nothing.
 #[tokio::test]
-async fn agent_presets_show_blocked_shows_the_last_screen_launchs_reasons_then_the_dry_run() {
+async fn agent_presets_show_blocked_answers_and_opens_by_the_dry_run() {
     let (world, queue, receiver) = queued();
     world
         .blocks
@@ -10731,7 +10731,23 @@ async fn agent_presets_show_blocked_shows_the_last_screen_launchs_reasons_then_t
         },
         world.launch_reasons.mark(),
     );
+    let repaired = ok_of(
+        &receiver,
+        &queue,
+        "agentPresets.showBlocked",
+        json!({ "agent": BETA }),
+    )
+    .await;
+    assert_eq!(repaired, json!({ "shown": "NotBlocked", "reasons": [] }));
+    assert!(world.blocks.opened.lock().unwrap().is_empty());
 
+    world
+        .blocks
+        .dry
+        .lock()
+        .unwrap()
+        .insert(BETA.into(), vec![row.clone()]);
+    world.blocks.asked.lock().unwrap().clear();
     let first = ok_of(
         &receiver,
         &queue,
@@ -10749,17 +10765,12 @@ async fn agent_presets_show_blocked_shows_the_last_screen_launchs_reasons_then_t
     assert_eq!(opened[0].anchor, None);
     assert_eq!(
         world.blocks.asked.lock().unwrap().clone(),
-        vec![format!("agent.presets {BETA}")],
-        "held reasons — no dry run"
+        vec![
+            format!("agent.launchBlocks {BETA}"),
+            format!("agent.presets {BETA}")
+        ]
     );
 
-    // With its window open, the request asks the current verdict (the dry run) — not the held rows.
-    world
-        .blocks
-        .dry
-        .lock()
-        .unwrap()
-        .insert(BETA.into(), vec![row.clone()]);
     let again = ok_of(
         &receiver,
         &queue,
@@ -10779,10 +10790,6 @@ async fn agent_presets_show_blocked_shows_the_last_screen_launchs_reasons_then_t
         "one window per agent"
     );
 
-    world.launch_reasons.observe(
-        LaunchSeen::Cleared { agent: BETA.into() },
-        world.launch_reasons.mark(),
-    );
     world.blocks.dry.lock().unwrap().clear();
     let cleared = ok_of(
         &receiver,

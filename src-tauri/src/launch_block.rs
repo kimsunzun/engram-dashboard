@@ -10,6 +10,8 @@
 //! - **Who clears them**: the same carrier, when a later screen launch of that agent starts or is refused for another reason;
 //!   and the `shell` agent-list port when the daemon shows the agent running — a refusal of a launch sent before that is
 //!   dropped, not kept ([`LaunchBlockedReasons::observe`]).
+//! - **What they are for**: the person's request that follows the refusal at once shows what was just refused, without waiting for a second check
+//!   ([`LaunchBlockedReasons::take`]). They go with it, and no other request sees them: what blocked a start then says nothing about one now.
 //! - **Nothing opens by itself**: a refused launch only records; a window opens only on an explicit show request.
 //! - **Reasons are codes + args** (PRD R49): the rows go to the window and to the caller as the daemon sent them — the
 //!   shell reads none of their fields (ADR-0270 — it does not know the agent crate's row type).
@@ -105,9 +107,8 @@ pub fn running_agents(agents: &[engram_dashboard_protocol::AgentInfo]) -> Vec<St
 pub struct LaunchMark(u64);
 
 /// Per agent, the block reasons of its last launch made on the screen. Written only by
-/// `commands::agent::forward_daemon_command` (module head); cleared by it and by [`Self::forget_started`]; read by
-/// [`LaunchBlocks::show`]. Kept in memory until the shell
-/// exits — the daemon keeps its own `last_refusal` for the roster summary.
+/// `commands::agent::forward_daemon_command` (module head); cleared by it, by [`Self::forget_started`]
+/// and by the request that takes them. The daemon keeps its own `last_refusal` for the roster summary.
 #[derive(Default)]
 pub struct LaunchBlockedReasons {
     state: Mutex<ReasonsState>,
@@ -164,6 +165,12 @@ impl LaunchBlockedReasons {
         }
     }
 
+    /// The reasons of `agent`'s refused launch, for the one request of the person that follows it.
+    fn take(&self, agent: &str) -> Option<Vec<Value>> {
+        sync::lock(&self.state).held.remove(agent)
+    }
+
+    #[cfg(test)]
     pub fn held(&self, agent: &str) -> Option<Vec<Value>> {
         sync::lock(&self.state).held.get(agent).cloned()
     }
@@ -391,9 +398,9 @@ impl LaunchBlocks {
         }
     }
 
-    /// "Show the launch-block view of `agent` (an id) if it is blocked". The reasons: with its window open, the current verdict
-    /// (the daemon's dry run `agent.launchBlocks` — an open window's list is refreshed, never re-shown from what was kept); else
-    /// those of its last refused screen launch when the shell holds them; else the dry run. No reason →
+    /// "Show the launch-block view of `agent` (an id) if it is blocked". The reasons: what a start would be refused with now (the daemon's dry
+    /// run `agent.launchBlocks`). ★Only a person's request ([`Asker::focus`]) with no window open takes those of the launch refused just before it★: the
+    /// agent tree, its one caller, asks at once after a refused launch. No reason →
     /// [`BlockedShown::NotBlocked`] (an open window's list is emptied); no library preset attached → [`BlockedShown::NoWindow`]
     /// (an open window is asked to close); else its block window opens, or the open one is reused with these reasons. Takes no reasons
     /// from its caller.
@@ -408,12 +415,13 @@ impl LaunchBlocks {
             .windows
             .turn(LightWindowKey::LaunchBlocked(agent.to_owned()))
             .await;
-        let held = if turn.label().is_some() {
-            None
+        let just_refused = if asker.focus {
+            self.reasons.take(agent)
         } else {
-            self.reasons.held(agent)
+            None
         };
-        let reasons = self.or_dry_run(agent, held).await?;
+        let just_refused = just_refused.filter(|_| turn.label().is_none());
+        let reasons = self.or_dry_run(agent, just_refused).await?;
         if reasons.is_empty() {
             self.refresh_open(&turn, agent, None, &reasons);
             return Ok(Shown {
@@ -455,10 +463,10 @@ impl LaunchBlocks {
     }
 
     /// The decision of [`Self::show`] for an app with one window, whose page shows the reasons in a dialog of its own: [`BlockedShown::Opened`]
-    /// = there is something to show and the caller shows it. No window is asked for and the ledger stays as it is.
+    /// = there is something to show and the caller shows it. No window is asked for and the ledger stays as it is. Only a person's request comes here.
     // ADR-0551
     pub async fn show_in_page(&self, agent: &str) -> Result<Shown, ShowRefusal> {
-        let reasons = self.or_dry_run(agent, self.reasons.held(agent)).await?;
+        let reasons = self.or_dry_run(agent, self.reasons.take(agent)).await?;
         let shown = if reasons.is_empty() {
             BlockedShown::NotBlocked
         } else {
@@ -477,14 +485,14 @@ impl LaunchBlocks {
         Ok(Shown { shown, reasons })
     }
 
-    /// `held`, or what a start would be refused with now.
+    /// `just_refused`, or what a start would be refused with now.
     async fn or_dry_run(
         &self,
         agent: &str,
-        held: Option<Vec<Value>>,
+        just_refused: Option<Vec<Value>>,
     ) -> Result<Vec<Value>, ShowRefusal> {
-        match held {
-            Some(held) => Ok(held),
+        match just_refused {
+            Some(reasons) => Ok(reasons),
             None => Ok(self
                 .source
                 .launch_blocks(agent)
@@ -824,8 +832,47 @@ mod tests {
             .block_on(future)
     }
 
+    // T-374 (4): what was refused then may be repaired by now.
     #[test]
-    fn held_reasons_of_the_last_screen_launch_open_the_window_without_a_dry_run() {
+    fn an_agents_request_answers_what_a_start_would_meet_now_whatever_was_refused_before() {
+        let w = world();
+        w.attach("a");
+        w.hold("a", vec![row("yaml-syntax")]);
+
+        let shown = run(w.blocks.show("a", &asked(false))).unwrap();
+        assert_eq!(shown.shown, BlockedShown::NotBlocked);
+        assert!(shown.reasons.is_empty());
+        assert!(w.opened().is_empty());
+
+        sync::lock(&w.source.dry).insert("a".into(), vec![row("other")]);
+        let shown = run(w.blocks.show("a", &asked(false))).unwrap();
+        assert_eq!(shown.shown, BlockedShown::Opened);
+        assert_eq!(shown.reasons, vec![row("other")]);
+    }
+
+    #[test]
+    fn the_reasons_of_a_refused_launch_answer_one_request_of_the_person() {
+        let w = world();
+        w.attach("a");
+        w.hold("a", vec![row("yaml-syntax")]);
+        run(w.blocks.show("a", &asked(true))).unwrap();
+        w.windows.forget(&w.opened()[0].label);
+        assert_eq!(
+            run(w.blocks.show("a", &asked(true))).unwrap().shown,
+            BlockedShown::NotBlocked
+        );
+
+        // With its window open they are not shown, and are not left for a later request either.
+        sync::lock(&w.source.dry).insert("a".into(), vec![row("other")]);
+        run(w.blocks.show("a", &asked(true))).unwrap();
+        w.hold("a", vec![row("yaml-syntax")]);
+        run(w.blocks.show("a", &asked(true))).unwrap();
+        assert_eq!(w.reasons.held("a"), None);
+    }
+
+    #[test]
+    fn a_persons_request_after_a_refused_launch_opens_the_window_with_its_reasons_without_a_dry_run(
+    ) {
         let w = world();
         w.attach("a");
         w.hold("a", vec![row("yaml-syntax")]);
@@ -895,11 +942,11 @@ mod tests {
         w.hold("a", vec![row("yaml-syntax")]);
         sync::lock(&w.source.dry).insert("a".into(), vec![row("other")]);
 
-        // Twice: nothing is remembered as open, so the kept reasons are shown again.
-        for _ in 0..2 {
+        // The reasons of the refused launch, then what a start would meet now.
+        for reason in ["yaml-syntax", "other"] {
             let shown = run(w.blocks.show_in_page("a")).unwrap();
             assert_eq!(shown.shown, BlockedShown::Opened);
-            assert_eq!(shown.reasons, vec![row("yaml-syntax")]);
+            assert_eq!(shown.reasons, vec![row(reason)]);
         }
         assert!(w.opened().is_empty());
 
@@ -1066,7 +1113,7 @@ mod tests {
     fn a_destroyed_window_leaves_the_ledger_and_the_next_request_opens_a_new_one() {
         let w = world();
         w.attach("a");
-        w.hold("a", vec![row("x")]);
+        sync::lock(&w.source.dry).insert("a".into(), vec![row("x")]);
         run(w.blocks.show("a", &asked(true))).unwrap();
         let first = w.opened()[0].label.clone();
 
@@ -1086,7 +1133,7 @@ mod tests {
     fn a_failed_build_leaves_no_entry_behind() {
         let w = world();
         w.attach("a");
-        w.hold("a", vec![row("x")]);
+        sync::lock(&w.source.dry).insert("a".into(), vec![row("x")]);
         w.host.fail_open.store(true, Ordering::SeqCst);
 
         assert_eq!(

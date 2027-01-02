@@ -186,7 +186,11 @@ function drawnPairs(theme: Theme): Pair[] {
   check(4.5, root, ['--chrome-number-fg', '--caption-fg'], { 'tab bar': tabBar })
   // Whether the window is in front or not: a hovered glyph is never the dimmed one.
   check(4.5, root, ['--text'], { 'hovered window button': over(colour(root, '--caption-hover-bg'), tabBar) })
-  check(3, root, ['--tab-text-inactive'], { 'hovered tab-bar button': over(colour(root, '--tab-button-hover-bg'), tabBar) })
+  check(3, root, ['--grey-bar-text'], { 'hovered + of the tab bar': over(colour(root, '--tab-button-hover-bg'), tabBar) })
+  check(4.5, root, ['--text'], {
+    'hovered button of the shown tab': over(colour(root, '--tab-button-hover-bg'), page),
+    'hovered button of a hovered tab': over(colour(root, '--tab-button-hover-bg'), tabHover),
+  })
   check(4.5, root, ['--caption-close-hover-fg'], { 'hovered close button': colour(root, '--caption-close-hover-bg') })
 
   // Reference graph: a node, its problem badge, the problem banner.

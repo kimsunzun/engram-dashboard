@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fakeKeybindingsClient } from '../api/testing/fakeKeybindingsClient'
 import { __resetDefaultKeybindingsForTest, registerDefaultKeybindings } from '../keymap/rows'
 import { AGENT_ROW_COMMAND } from './agentLinks'
-import { AGENT_TREE_COMMANDS, agentTreeKeyRows, attachAgentTreeKeys, offerAgentRowSelect } from './agentTreeCommands'
+import { AGENT_TREE_COMMANDS, agentTreeKeyRows, attachAgentTreeKeys, findAgentRow, offerAgentRows } from './agentTreeCommands'
 import { installKeybindings } from './keybindings'
 import { CommandFailure, getCommand, run, runAsHuman } from './registry'
 
@@ -15,8 +15,9 @@ afterEach(() => {
   for (const withdraw of withdrawals.splice(0)) withdraw()
 })
 
-function offer(select: (agentId: string, focus: boolean) => boolean): void {
-  withdrawals.push(offerAgentRowSelect(select))
+/** A tree that has the rows `has` says yes to. */
+function offer(has: (agentId: string) => boolean, select: (focus: boolean) => void = () => {}): void {
+  withdrawals.push(offerAgentRows(agentId => (has(agentId) ? select : null)))
 }
 
 describe('agentTree.select (CP5)', () => {
@@ -58,17 +59,22 @@ describe('agentTree.select (CP5)', () => {
   })
 
   it('a withdrawn tree (unmounted) is not asked', () => {
-    const withdraw = offerAgentRowSelect(() => true)
+    const withdraw = offerAgentRows(() => () => {})
     withdraw()
     expect(run(AGENT_ROW_COMMAND, { agent: A1 })).toEqual({ selected: false })
   })
 
+  it('finding a row selects nothing', () => {
+    const select = vi.fn()
+    offer(agentId => agentId === A1, select)
+    expect(findAgentRow(A2)).toBeNull()
+    expect(findAgentRow(A1)).toBe(select)
+    expect(select).not.toHaveBeenCalled()
+  })
+
   it("only a person's call moves the focus (ADR-0302) — the LLM surface selects without it", () => {
     const asked: boolean[] = []
-    offer((_agentId, focus) => {
-      asked.push(focus)
-      return true
-    })
+    offer(() => true, focus => asked.push(focus))
     run(AGENT_ROW_COMMAND, { agent: A1 })
     runAsHuman(AGENT_ROW_COMMAND, { agent: A1 })
     run(AGENT_ROW_COMMAND, { agent: A1 }, { human: true })
@@ -117,6 +123,12 @@ describe('agentTree.select (CP5)', () => {
       )
     }
     expect(asked).toBe(false)
+  })
+
+  it('an id in capitals is the same agent', () => {
+    const id = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    offer(agentId => agentId === id)
+    expect(run(AGENT_ROW_COMMAND, { agent: id.toUpperCase() })).toEqual({ selected: true })
   })
 
   it('an id with surrounding spaces is trimmed', () => {
@@ -195,6 +207,13 @@ describe('the keys of the tree', () => {
     expect(second.handlers.rename.mock.calls).toEqual([[undefined, true]])
     second.withdraw()
     expect(runAsHuman(AGENT_TREE_COMMANDS.rename)).toBe(false)
+  })
+
+  it('an id in capitals is the same agent', () => {
+    const id = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    const one = tree()
+    run(AGENT_TREE_COMMANDS.rename, { agent: id.toUpperCase() })
+    expect(one.handlers.rename.mock.calls).toEqual([[id, false]])
   })
 
   it('agent null = not given: the focused row', () => {

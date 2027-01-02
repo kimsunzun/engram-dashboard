@@ -645,3 +645,4 @@ The code and gates this decision binds; what breaks if it is violated.
 | [0605](0605-the-coder-runs-only-the-tests-of-what-it-changed-ci-runs-all.md) | The coder runs only the tests of what it changed, CI runs all of them before a master merge, and qa repeats neither | Accepted |
 | [0609](0609-the-nodes-of-a-reference-graph-column-are-as-wide-as-the.md) | The nodes of a reference graph column are as wide as the widest text in it | Accepted |
 | [0610](0610-a-light-window-has-no-icon-before-its-title-the-graph-window.md) | A light window has no icon before its title, the graph window keeps its own | Accepted |
+| [0611](0611-the-launch-blocked-window-is-titled-like-the-presets-window.md) | The launch-blocked window is titled like the presets window | Accepted |

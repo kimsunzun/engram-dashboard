@@ -796,10 +796,10 @@ export const en = {
   lightWindow: {
     readFailed: 'Could not read what this window shows.',
   },
-  // The launch-block window (`src/pages/LaunchBlockedPage.tsx`) — its reasons are `launch.*` lines.
+  // The launch-block window (`src/pages/LaunchBlockedPage.tsx`, titled `slot.presetsTitle`) and a phone's dialog (`src/device/BlockedLaunchDialog.tsx`), whose heading
+  //   `title` is — the reasons are `launch.*` lines.
   launchBlocked: {
     title: 'Launch blocked',
-    windowTitle: 'Launch blocked - {agent}',
     close: 'Close',
     readFailed: 'Could not read why the launch was blocked.',
   },

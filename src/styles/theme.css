@@ -57,7 +57,7 @@
    light the surface brightness difference separates bar and content, so the edge line is transparent.
    --tab-text-inactive = inactive tab text · idle × · + — a gray that clears WCAG AA 4.5:1 for 12 px text on the bar (ADR-0298
    decisions 6 · 7). The hovered tab's head switches the name · × to --tab-text (= --text) (decision 8), so there this gray is never placed on the hover surface; the icon before a small window's title (ADR-0599) keeps it on the fill of its hovered title, over the icon's 3:1. The same gray draws the + icon
-   on that hover circle too — dark #c7c7c7 vs #515151 4.73:1 · light #636363 vs #c4c4c4 3.43:1 · the icon's WCAG non-text contrast bar is
+   on that hover circle too (as --grey-bar-text, which the dimming below leaves alone) — dark #c7c7c7 vs #515151 4.73:1 · light #636363 vs #c4c4c4 3.43:1 · the icon's WCAG non-text contrast bar is
    3:1, so both clear it.
    ★e-ink separates by shape, not color★ — the black edge line is broken only at the active tab's position. */
 :root { --tab-bar-bg: var(--grey-bar); --tab-active-bg: var(--bg); --tab-button-hover-bg: color-mix(in srgb, var(--text) 16%, transparent); --tab-text-inactive: var(--grey-bar-text); --tab-separator: var(--grey-bar-line); }
@@ -66,7 +66,7 @@
 :root[data-theme='e-ink']  { --tab-bar-edge: var(--border); --tab-hover-bg: color-mix(in srgb, var(--text) 12%, var(--tab-bar-bg)); }
 
 /* Title row (TRD S26-window-chrome §7-3 · §7-4 · §7-5) — the number marker and window buttons on the same bar as the tab bar.
-   --tab-text = name · × of the active · hovered tab (ADR-0298 decision 8's --text) — kept as a token so the dimming below can override it.
+   --tab-text = name · × of the active · hovered tab (ADR-0298 decision 8's --text) — kept as a token so the dimming below can override it. A × under the pointer is --text itself: the dimmed gray is under 3:1 on its hover circle.
    --caption-hover-bg = hover of the settings button · minimize · maximize · main's 「hide all windows」 button and of a small window's round × (ADR-0599) (not red — decision T3) = the same faint background as the tab button hover. The glyph on it is --text also in a window that is not in front, whose dimmed gray is under 3:1 there.
    --caption-close-hover-* = popout 「close window」 hover = Windows 11's close red (value unverified · S11).
    --chrome-inactive-fg = tab text · number · button glyph when the window is not the front window — clears 3:1 non-text contrast on the bar but not

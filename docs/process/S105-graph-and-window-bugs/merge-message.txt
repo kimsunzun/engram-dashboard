@@ -1,0 +1,12 @@
+Merge v0.5.0/fix/graph-and-window-bugs (S105): graph lines stay, small windows and page commands put right
+
+- Reference graph: the lines no longer vanish after quick successive updates (T-407); a place the user moved to is kept after a search is cleared (T-406)
+- The window of a refused start is titled "Presets - <agent>"; its red reasons go when solved (ADR-0611, T-374); agents that ask why a start is blocked get the present reasons
+- A small window asks Windows whether it is in front when its page reads (T-401); hovered buttons of the tab row are readable in an unfocused window
+- "Go to location" selects the row only in the window it brings forward (T-394)
+- Wrong arguments of page commands answer INVALID_ARGUMENT, a missing window CONFLICT (T-395; the rest stays in the item)
+- UI rule R60, conventions C85 and C86, one research report; T-367 waits for the user
+
+Review: code full, last verdicts PASS - single family, no cross-family check (user setting). QA 2027-01-02 in the app: no failure left; focus parts only in a locked session, see docs/unverified-tests.md. Full CI run 53194759660.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>

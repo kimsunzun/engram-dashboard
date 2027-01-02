@@ -1,6 +1,6 @@
 // `agentTree.select` (fixed contact point CP5): selects an agent's row in this window's agent tree — the fallback step of the
 //   agent-link rule (`agentLinks.ts`, PRD SD17) and the LLM's way to point the person at an agent. The trees mounted in this
-//   window offer their row select here (`offerAgentRowSelect`); the registry holds no tree state (ADR-0055).
+//   window offer their rows here (`offerAgentRows`); the registry holds no tree state (ADR-0055).
 // It carries `help`, so the bus reaches it — in the window the shell picks for the envelope (`renderModeCommands.ts` head):
 //   a window that shows no tree, or whose shown tree has no such row, answers `selected: false` and changes nothing.
 // ADR-0055
@@ -14,23 +14,32 @@ import { AREA } from '../keymap/areas'
 import { isMacPlatform } from '../keymap/platform'
 import { registerDefaultKeybindings, type DefaultRowInput } from '../keymap/rows'
 import { AGENT_ROW_COMMAND } from './agentLinks'
-import { isUuid, quoteArg } from './args'
+import { isUuid, pageId, quoteArg } from './args'
 import { CommandFailure, register, type KeyContext } from './registry'
 
-/**
- * A mounted tree's row select: when the tree is shown (not in a hidden tab) and has `agentId`'s row, selects and scrolls to it —
- * moving the keyboard focus to it when `focus` — and answers true; else changes nothing and answers false.
- */
-export type AgentRowSelect = (agentId: string, focus: boolean) => boolean
+/** Selects the row it was found for and scrolls to it, moving the keyboard focus to it when `focus`. */
+export type AgentRowSelect = (focus: boolean) => void
 
-const offered = new Set<AgentRowSelect>()
+/** Looks for `agentId`'s row in a mounted tree and changes nothing; null when the tree is not shown (in a hidden tab) or has no such row. */
+export type AgentRowFind = (agentId: string) => AgentRowSelect | null
 
-/** Offers a mounted tree's row select to `agentTree.select`; returns the withdrawal (on unmount). */
-export function offerAgentRowSelect(select: AgentRowSelect): () => void {
-  offered.add(select)
+const offered = new Set<AgentRowFind>()
+
+/** Offers a mounted tree's rows to [`findAgentRow`]; returns the withdrawal (on unmount). */
+export function offerAgentRows(find: AgentRowFind): () => void {
+  offered.add(find)
   return () => {
-    offered.delete(select)
+    offered.delete(find)
   }
+}
+
+/** `agentId`'s row in the first tree of this window that finds it — a shown one, for a hidden tree finds none. */
+export function findAgentRow(agentId: string): AgentRowSelect | null {
+  for (const find of offered) {
+    const select = find(agentId)
+    if (select !== null) return select
+  }
+  return null
 }
 
 register({
@@ -65,13 +74,10 @@ register({
         `[${AGENT_ROW_COMMAND}] agent takes the agent id (a UUID) in an in-window call — a name resolves only over the daemon bus; got ${quoteArg(args?.agent)}`,
       )
     }
+    const select = findAgentRow(pageId(agent))
     // ADR-0302: only a person's call moves the keyboard focus — an LLM's never takes it from what the person is typing in.
-    const focus = context?.human === true
-    // A hidden tree answers false, so the first tree that answers true is a shown one.
-    for (const select of offered) {
-      if (select(agent, focus)) return { selected: true }
-    }
-    return { selected: false }
+    select?.(context?.human === true)
+    return { selected: select !== null }
   },
 })
 
@@ -123,7 +129,7 @@ register({
         `[${AGENT_TREE_COMMANDS.rename}] a person is naming an agent in the tree; call again once that is done, or rename with agent.rename {target, name}`,
       )
     }
-    return [...trees].some(tree => tree.current.rename(agent, byPerson))
+    return [...trees].some(tree => tree.current.rename(agent === undefined ? undefined : pageId(agent), byPerson))
   },
 })
 

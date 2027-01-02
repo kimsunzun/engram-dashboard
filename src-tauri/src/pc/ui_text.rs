@@ -1,4 +1,4 @@
-//! The PC's shell-made UI text in both UI languages — tray menu labels and the tray's failure boxes, 「Start at sign-in」 failures, the first-hide notice, the titles of the UI restart box and of the launch-block window, and the Quit confirmation. The rules are `crate::ui_text`'s: pure, and every function takes the [`Lang`] explicitly.
+//! The PC's shell-made UI text in both UI languages — tray menu labels and the tray's failure boxes, 「Start at sign-in」 failures, the first-hide notice, the title of the UI restart box, and the Quit confirmation. The rules are `crate::ui_text`'s: pure, and every function takes the [`Lang`] explicitly.
 // ADR-0372 — the shell keeps its own small en/ko table
 // ADR-0373 — no process-global language
 
@@ -141,16 +141,6 @@ pub(crate) const fn ui_failed_title(lang: Lang) -> &'static str {
         Lang::En => "Engram — Window could not open",
         Lang::Ko => "Engram — 창을 열 수 없음", // hangul-ok: the Korean UI table
     }
-}
-
-/// The OS title of an agent's block window — "Launch blocked - <agent> - Engram" (PRD SD42: the content first, the app name
-/// last). Set at the build and again after a language change or a rename (`LightWindows::retitle_all`).
-pub(crate) fn launch_blocked_title(lang: Lang, agent: &str) -> String {
-    let content = match lang {
-        Lang::En => "Launch blocked",
-        Lang::Ko => "실행 막힘",
-    };
-    format!("{content} - {agent} - Engram")
 }
 
 /// The Quit confirmation's texts — `heading` is the dialog's large first line, `check` the opt-out check's label.
@@ -356,18 +346,6 @@ mod tests {
             ui_failed_body(Lang::En),
             "The Engram window could not be opened in this session. Restart Engram."
         );
-    }
-
-    // PRD SD42: content first, the agent next, the app name last — in both languages.
-    #[test]
-    fn the_block_window_title_reads_content_agent_then_app() {
-        assert_eq!(
-            launch_blocked_title(Lang::En, "reviewer"),
-            "Launch blocked - reviewer - Engram"
-        );
-        let ko = launch_blocked_title(Lang::Ko, "reviewer");
-        assert!(ko.ends_with(" - reviewer - Engram"), "{ko}");
-        assert_ne!(ko, launch_blocked_title(Lang::En, "reviewer"));
     }
 
     #[test]

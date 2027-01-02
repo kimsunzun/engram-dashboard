@@ -349,6 +349,16 @@ describe('TabBar', () => {
     expect([add.style.top, add.style.bottom, add.style.alignItems]).toEqual([content.style.top, content.style.bottom, 'center'])
   })
 
+  // T-401. A window that is not in front dims the two tab text tokens.
+  it('a hovered × · collapse · + has a glyph color that does not dim: --text on a tab, over the inline color, and the resting gray itself on +', () => {
+    renderBar('v1', TABS.map(tab => ({ ...tab, expanded: true })))
+    for (const id of ['tab-close', 'tab-collapse'])
+      expect(head('v1').querySelector(`[data-testid="${id}"]`)!.className.split(' '), id).toContain('hover:text-[color:var(--text)]!')
+    const circle = screen.getByTestId('tab-add-circle')
+    expect(circle.className.split(' ')).toContain('group-hover/add:text-[color:var(--grey-bar-text)]')
+    expect(circle.style.color).toBe('')
+  })
+
   // The name inherits the head's text color — if the inline colors of the head and × are equal, the name · × are one color.
   it('name · × share one foreground color — active · hover = --tab-text · at rest = --tab-text-inactive · + is also that gray at rest', () => {
     renderBar('v1')

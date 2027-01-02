@@ -35,9 +35,11 @@ impl TauriLightWindows {
 
 fn os_title(lang: Lang, key: &LightWindowKey, name: &str) -> String {
     match key {
-        LightWindowKey::LaunchBlocked(_) => crate::pc::ui_text::launch_blocked_title(lang, name),
-        // The words of its slot's tab, and the app name last as in the other titles (PRD SD42).
-        LightWindowKey::AgentPresets(_) => format!("{} - Engram", presets_label(lang, Some(name))),
+        // The words of the preset slot's tab, and the app name last as in the other titles (PRD SD42). Both hold the agent's preset editor, and the block window says why the start
+        // was refused in its content only (user 2027-01-02): what tells them apart is the key.
+        LightWindowKey::LaunchBlocked(_) | LightWindowKey::AgentPresets(_) => {
+            format!("{} - Engram", presets_label(lang, Some(name)))
+        }
     }
 }
 
@@ -80,8 +82,8 @@ impl LightWindowHost for TauriLightWindows {
         crate::agent_presets_window::name_of(&layout, agent)
     }
 
-    fn owner_state(&self, owner: &str) -> Option<OsWindowState> {
-        self.control.state(owner)
+    fn os_state(&self, window: &str) -> Option<OsWindowState> {
+        self.control.state(window)
     }
 
     fn raise_owner(&self, owner: &str) -> Result<(), String> {
@@ -334,22 +336,19 @@ mod tests {
 
     // PRD SD42 and `LightWindowFrame.tsx`: the OS title is the title row's words and the app's name.
     #[test]
-    fn the_os_title_names_the_kind_and_the_agent() {
-        assert_eq!(
-            os_title(
-                Lang::En,
-                &LightWindowKey::LaunchBlocked("id".into()),
-                "reviewer"
-            ),
-            "Launch blocked - reviewer - Engram"
-        );
-        let presets = |lang, name| os_title(lang, &LightWindowKey::AgentPresets("id".into()), name);
-        assert_eq!(presets(Lang::En, "reviewer"), "Presets - reviewer - Engram");
-        assert_eq!(
-            presets(Lang::En, ""),
-            "Presets - Agent - Engram",
-            "a name the shell does not know"
-        );
-        assert_ne!(presets(Lang::Ko, "reviewer"), presets(Lang::En, "reviewer"));
+    fn the_os_title_names_the_presets_and_the_agent_for_both_kinds() {
+        for key in [LightWindowKey::LaunchBlocked, LightWindowKey::AgentPresets] {
+            let title = |lang, name| os_title(lang, &key("id".into()), name);
+            assert_eq!(title(Lang::En, "reviewer"), "Presets - reviewer - Engram");
+            assert_eq!(
+                title(Lang::Ko, "reviewer"),
+                "프리셋 - reviewer - Engram" // hangul-ok: the Korean UI table
+            );
+            assert_eq!(
+                title(Lang::En, ""),
+                "Presets - Agent - Engram",
+                "a name the shell does not know"
+            );
+        }
     }
 }

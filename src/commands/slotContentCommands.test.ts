@@ -18,6 +18,9 @@ import { getCommand, run } from './registry'
 import { buildSlotMenu } from './slotMenu'
 import { useMonitoringPickerStore } from '../store/monitoringPickerStore'
 import { useViewStore } from '../store/viewStore'
+import { uuidOf } from './testing/uuidOf'
+
+const [SLOT_2, SLOT_9, VIEW_1] = ['slot-2', 'slot-9', 'view-1'].map(uuidOf)
 
 beforeEach(() => {
   useMonitoringPickerStore.setState({ target: null })
@@ -32,8 +35,8 @@ describe('slot.assignRunningAgent registration·routing (ADR-0067)', () => {
   })
 
   it('run(ctx) calls monitoringPickerStore.open with the right-clicked slot coordinates', () => {
-    run('slot.assignRunningAgent', { viewId: 'view-1', slotId: 'slot-9' })
-    expect(useMonitoringPickerStore.getState().target).toEqual({ viewId: 'view-1', slotId: 'slot-9' })
+    run('slot.assignRunningAgent', { viewId: VIEW_1, slotId: SLOT_9 })
+    expect(useMonitoringPickerStore.getState().target).toEqual({ viewId: VIEW_1, slotId: SLOT_9 })
   })
 
   it('without viewId/slotId → throw (requireCoords fail-loud) + store unchanged', () => {
@@ -80,8 +83,8 @@ describe('slot.fill.referenceGraph (ADR-0428)', () => {
     expect(getCommand('slot.fill.referenceGraph')!.title()).toBe('Open reference graph')
     const setSlotContent = vi.fn(async () => undefined)
     useViewStore.setState({ setSlotContent })
-    await run('slot.fill.referenceGraph', { viewId: 'view-1', slotId: 'slot-2' })
-    expect(setSlotContent).toHaveBeenCalledWith('view-1', 'slot-2', { type: 'reference_graph' })
+    await run('slot.fill.referenceGraph', { viewId: VIEW_1, slotId: SLOT_2 })
+    expect(setSlotContent).toHaveBeenCalledWith(VIEW_1, SLOT_2, { type: 'reference_graph' })
   })
 
   it('without coordinates → throw', () => {
@@ -124,8 +127,8 @@ describe('New content › Library (ADR-0514)', () => {
   })
 
   it('its rows run the same registry commands the LLM calls', async () => {
-    await libraryContainer()!.children![1].run({ viewId: 'view-1', slotId: 'slot-2' })
-    expect(screenMock.run).toHaveBeenCalledWith('libraryView.open', { number: 2, view_id: 'view-1', slot_id: 'slot-2' })
+    await libraryContainer()!.children![1].run({ viewId: VIEW_1, slotId: SLOT_2 })
+    expect(screenMock.run).toHaveBeenCalledWith('libraryView.open', { number: 2, view_id: VIEW_1, slot_id: SLOT_2 })
   })
 })
 
@@ -144,17 +147,17 @@ describe('slot.fill.library1–4 (ADR-0428)', () => {
   })
 
   it("sends the shell's libraryView.open for its number into the right-clicked area", async () => {
-    await run('slot.fill.library3', { viewId: 'view-1', slotId: 'slot-2' })
+    await run('slot.fill.library3', { viewId: VIEW_1, slotId: SLOT_2 })
     expect(screenMock.run).toHaveBeenCalledWith('libraryView.open', {
       number: 3,
-      view_id: 'view-1',
-      slot_id: 'slot-2',
+      view_id: VIEW_1,
+      slot_id: SLOT_2,
     })
   })
 
   it('a refusal reaches the caller', async () => {
     screenMock.run.mockRejectedValueOnce(new Error('CONFLICT: no UI'))
-    await expect(run('slot.fill.library1', { viewId: 'v', slotId: 's' })).rejects.toThrow('CONFLICT: no UI')
+    await expect(run('slot.fill.library1', { viewId: VIEW_1, slotId: SLOT_2 })).rejects.toThrow('CONFLICT: no UI')
   })
 
   it('without coordinates → throw, nothing sent', async () => {

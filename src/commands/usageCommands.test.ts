@@ -20,6 +20,9 @@ import { useUsageStore } from '../store/usageStore'
 import { getCommand, run } from './registry'
 import { fireAndForget } from './dispatch'
 import { buildSlotMenu } from './slotMenu'
+import { uuidOf } from './testing/uuidOf'
+
+const [S1, V1] = ['s1', 'v1'].map(uuidOf)
 
 const IDS = ['usageSlot.refresh', 'usageSlot.toggleClaude', 'usageSlot.toggleCodex'] as const
 
@@ -93,37 +96,37 @@ function usageWrites(): unknown[] {
 
 describe('display toggle = writes only its own field', () => {
   it('toggleClaude → only the Claude field with the flipped value · the Codex field is left empty (the shell keeps it at the current value)', async () => {
-    await run('usageSlot.toggleClaude', { viewId: 'v1', slotId: 's1', content: usage(true, false) })
-    expect(usageWrites()).toEqual([{ viewId: 'v1', slotId: 's1', showClaude: false, showCodex: null }])
+    await run('usageSlot.toggleClaude', { viewId: V1, slotId: S1, content: usage(true, false) })
+    expect(usageWrites()).toEqual([{ viewId: V1, slotId: S1, showClaude: false, showCodex: null }])
   })
 
   it('toggleCodex → only the Codex field', async () => {
-    await run('usageSlot.toggleCodex', { viewId: 'v1', slotId: 's1', content: usage(true, false) })
-    expect(usageWrites()).toEqual([{ viewId: 'v1', slotId: 's1', showClaude: null, showCodex: true }])
+    await run('usageSlot.toggleCodex', { viewId: V1, slotId: S1, content: usage(true, false) })
+    expect(usageWrites()).toEqual([{ viewId: V1, slotId: S1, showClaude: null, showCodex: true }])
   })
 
   it('consecutive presses of different vendors before the broadcast — even called from the same old content, each write is one field, so they do not overwrite each other', async () => {
     const stale = usage(true, false)
-    await run('usageSlot.toggleCodex', { viewId: 'v1', slotId: 's1', content: stale })
-    await run('usageSlot.toggleClaude', { viewId: 'v1', slotId: 's1', content: stale })
+    await run('usageSlot.toggleCodex', { viewId: V1, slotId: S1, content: stale })
+    await run('usageSlot.toggleClaude', { viewId: V1, slotId: S1, content: stale })
     expect(usageWrites()).toEqual([
-      { viewId: 'v1', slotId: 's1', showClaude: null, showCodex: true },
-      { viewId: 'v1', slotId: 's1', showClaude: false, showCodex: null },
+      { viewId: V1, slotId: S1, showClaude: null, showCodex: true },
+      { viewId: V1, slotId: S1, showClaude: false, showCodex: null },
     ])
   })
 
   it('does not write with a full replacement (set_slot_content)', async () => {
-    await run('usageSlot.toggleClaude', { viewId: 'v1', slotId: 's1', content: usage(true, true) })
+    await run('usageSlot.toggleClaude', { viewId: V1, slotId: S1, content: usage(true, true) })
     expect(invokeMock.mock.calls.some(([cmd]) => cmd === 'set_slot_content')).toBe(false)
   })
 
   it('throws when there is no content or it is not a usage slot · throws without coordinates too — neither writes', () => {
-    expect(() => run('usageSlot.toggleClaude', { viewId: 'v1', slotId: 's1' })).toThrow(/content required/)
-    expect(() => run('usageSlot.toggleClaude', { viewId: 'v1', slotId: 's1', content: { type: 'empty' } })).toThrow(
+    expect(() => run('usageSlot.toggleClaude', { viewId: V1, slotId: S1 })).toThrow(/content required/)
+    expect(() => run('usageSlot.toggleClaude', { viewId: V1, slotId: S1, content: { type: 'empty' } })).toThrow(
       /content required/,
     )
-    expect(() => run('usageSlot.toggleCodex', { slotId: 's1', content: usage(true, true) })).toThrow(/viewId required/)
-    expect(() => run('usageSlot.toggleCodex', { viewId: 'v1', content: usage(true, true) })).toThrow(/slotId required/)
+    expect(() => run('usageSlot.toggleCodex', { slotId: S1, content: usage(true, true) })).toThrow(/viewId required/)
+    expect(() => run('usageSlot.toggleCodex', { viewId: V1, content: usage(true, true) })).toThrow(/slotId required/)
     expect(invokeMock).not.toHaveBeenCalled()
   })
 
@@ -135,7 +138,7 @@ describe('display toggle = writes only its own field', () => {
       { type: 'usage', show_claude: true, show_codex: null },
     ]
     for (const content of bad) {
-      expect(() => run('usageSlot.toggleClaude', { viewId: 'v1', slotId: 's1', content })).toThrow(
+      expect(() => run('usageSlot.toggleClaude', { viewId: V1, slotId: S1, content })).toThrow(
         /show_claude·show_codex must both be booleans/,
       )
       expect(() => run('usageSlot.refresh', { content })).toThrow(/show_claude·show_codex must both be booleans/)
@@ -182,7 +185,7 @@ describe('⟳ = only the enabled vendors that are not a visible refusal · re-ch
     seed({ claude: 'Rejected' })
     const before = useUsageStore.getState().vendors
     expect(() =>
-      fireAndForget('usageSlot.refresh', { viewId: 'v1', slotId: 's1', content: usage(true, false) }),
+      fireAndForget('usageSlot.refresh', { viewId: V1, slotId: S1, content: usage(true, false) }),
     ).not.toThrow()
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(/usageSlot\.refresh/), expect.any(Error))
     expect(refreshSpy).not.toHaveBeenCalled()

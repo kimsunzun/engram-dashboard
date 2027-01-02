@@ -19,6 +19,9 @@ import { sendDraftMap, useUnsavedTabs } from './draftViews'
 import { entryArgs, shownLists, type DraftLists } from './presetDraft'
 import { PresetDraftBinding } from './presetDraftBinding'
 import QuitHeldQuestion, { HOLD_LIST_RETRY_MS } from './QuitHeldQuestion'
+import { uuidOf } from '../../commands/testing/uuidOf'
+
+const [OTHER, PS1, S1, S2, T1, T9, V1] = ['other', 'ps1', 's1', 's2', 't1', 't9', 'v1'].map(uuidOf)
 
 const P = 'team/p.yaml'
 const Q = 'team/q.yaml'
@@ -467,14 +470,14 @@ describe('the close gestures', () => {
     useViewStore.setState({ closeSlot })
     const a = await view(P)
     await edit(a.binding)
-    wrap(a.element, { 'data-slot-id': 's1' })
-    const human = runAsHuman('slot.close', { viewId: 'v1', slotId: 's1' })
+    wrap(a.element, { 'data-slot-id': S1 })
+    const human = runAsHuman('slot.close', { viewId: V1, slotId: S1 })
     await waitFor(() => expect(dialog()).not.toBeNull())
     fireEvent.click(screen.getByTestId('draft-close-cancel'))
     await human
     expect(closeSlot).not.toHaveBeenCalled()
-    await run('slot.close', { viewId: 'v1', slotId: 's1' })
-    expect(closeSlot).toHaveBeenCalledWith('v1', 's1')
+    await run('slot.close', { viewId: V1, slotId: S1 })
+    expect(closeSlot).toHaveBeenCalledWith(V1, S1)
     expect(dialog()).toBeNull()
   })
 
@@ -513,11 +516,11 @@ describe('the close gestures', () => {
   function settingsPanelInPopout(): () => void {
     useViewStore.setState({
       windows: {
-        'slot-popup-1': { windowId: 'w-1', number: 2, tabs: [{ id: 'v1', name: 'v1', named: true, expanded: false }], active: 'v1', version: 1 },
+        'slot-popup-1': { windowId: 'w-1', number: 2, tabs: [{ id: V1, name: V1, named: true, expanded: false }], active: V1, version: 1 },
       },
-      layouts: { v1: { layout: { type: 'slot', id: 'ps1', content: { type: 'empty' } } } as unknown as CachedView },
+      layouts: { [V1]: { layout: { type: 'slot', id: PS1, content: { type: 'empty' } } } as unknown as CachedView },
     })
-    const unregister = registerPanel('ps1', {
+    const unregister = registerPanel(PS1, {
       commit: () => {},
       hasPendingEdits: () => true,
       inFlight: () => [],
@@ -576,10 +579,10 @@ describe('the close gestures', () => {
     useViewStore.setState({ closeTab } as never)
     const a = await view(P)
     await edit(a.binding)
-    wrap(a.element, { 'data-testid': 'tab-canvas', 'data-view-id': 'v1' })
+    wrap(a.element, { 'data-testid': 'tab-canvas', 'data-view-id': V1 })
     const done = settingsPanelInPopout()
     try {
-      const human = runAsHuman('tab.close', { window: 'main', view: 'v1' }) as Promise<unknown>
+      const human = runAsHuman('tab.close', { window: 'main', view: V1 }) as Promise<unknown>
       await waitFor(() => expect(askedLeave()).not.toBeNull())
       expect(dialog()).toBeNull()
       act(() => askedLeave()!.settle(true))
@@ -587,8 +590,8 @@ describe('the close gestures', () => {
       fireEvent.click(screen.getByTestId('draft-close-cancel'))
       await human
       expect(closeTab).not.toHaveBeenCalled()
-      await run('tab.close', { window: 'main', view: 'v1' })
-      expect(closeTab).toHaveBeenCalledWith('main', 'v1')
+      await run('tab.close', { window: 'main', view: V1 })
+      expect(closeTab).toHaveBeenCalledWith('main', V1)
       expect(dialog()).toBeNull()
       expect(askedLeave()).toBeNull()
     } finally {
@@ -597,8 +600,8 @@ describe('the close gestures', () => {
   })
 
   it.each([
-    ['one of two slots', 'the slot', ['s1', 's2']],
-    ['the only slot', 'the tab', ['s1']],
+    ['one of two slots', 'the slot', [S1, S2]],
+    ['the only slot', 'the tab', [S1]],
   ])("a person's slot.closeOrTab on %s asks about the draft first, [Cancel] keeps it, going on closes %s; the LLM's asks nothing", async (_where, what, slots) => {
     render(<DraftQuestionHost />)
     const closeSlot = vi.fn(async () => {})
@@ -607,16 +610,16 @@ describe('the close gestures', () => {
     const leaf = (id: string) => ({ type: 'slot', id, content: { type: 'empty' } })
     mockIPC(cmd => {
       if (cmd === 'get_view') return { layout: slots.length === 1 ? leaf(slots[0]) : { type: 'split', a: leaf(slots[0]), b: leaf(slots[1]) } }
-      if (cmd === 'list_tabs') return { label: 'main', tabs: [{ id: 'v1' }], active: 'v1' }
+      if (cmd === 'list_tabs') return { label: 'main', tabs: [{ id: V1 }], active: V1 }
       throw new Error(`unexpected invoke ${cmd}`)
     })
     try {
       const [closed, kept] = what === 'the tab' ? [closeTab, closeSlot] : [closeSlot, closeTab]
-      const sent = what === 'the tab' ? ['main', 'v1'] : ['v1', 's1']
+      const sent = what === 'the tab' ? ['main', V1] : [V1, S1]
       const a = await view(P)
       await edit(a.binding)
-      wrap(wrap(a.element, { 'data-slot-id': 's1' }), { 'data-testid': 'tab-canvas', 'data-view-id': 'v1' })
-      const press = () => runAsHuman('slot.closeOrTab', { viewId: 'v1', slotId: 's1' }) as Promise<unknown>
+      wrap(wrap(a.element, { 'data-slot-id': S1 }), { 'data-testid': 'tab-canvas', 'data-view-id': V1 })
+      const press = () => runAsHuman('slot.closeOrTab', { viewId: V1, slotId: S1 }) as Promise<unknown>
 
       const first = press()
       await waitFor(() => expect(dialog()!.textContent).toContain('Save changes to p?'))
@@ -624,7 +627,7 @@ describe('the close gestures', () => {
       await first
       expect(closed).not.toHaveBeenCalled()
 
-      await run('slot.closeOrTab', { viewId: 'v1', slotId: 's1' })
+      await run('slot.closeOrTab', { viewId: V1, slotId: S1 })
       expect(closed).toHaveBeenCalledTimes(1)
       expect(dialog()).toBeNull()
 
@@ -647,16 +650,16 @@ describe('the close gestures', () => {
   it('a tab with no canvas here closes without asking; the dot marks the tab showing the draft', async () => {
     const a = await view(P)
     await edit(a.binding)
-    wrap(a.element, { 'data-testid': 'tab-canvas', 'data-view-id': 't1' })
+    wrap(a.element, { 'data-testid': 'tab-canvas', 'data-view-id': T1 })
     const close = vi.fn()
-    closeAsking(tabCanvas('t9'), close)
+    closeAsking(tabCanvas(T9), close)
     expect(close).toHaveBeenCalledTimes(1)
 
     function Dots() {
       return <p data-testid="dots">{[...useUnsavedTabs()].join(',')}</p>
     }
     render(<Dots />)
-    await waitFor(() => expect(screen.getByTestId('dots').textContent).toBe('t1'))
+    await waitFor(() => expect(screen.getByTestId('dots').textContent).toBe(T1))
   })
 })
 
@@ -670,7 +673,7 @@ describe('one question after another, and the wait of an answer', () => {
 
   /** A settings panel in slot `ps1` with an unsaved edit. */
   const settingsPanel = () =>
-    registerPanel('ps1', {
+    registerPanel(PS1, {
       commit: () => {},
       hasPendingEdits: () => true,
       inFlight: () => [],
@@ -683,7 +686,7 @@ describe('one question after another, and the wait of an answer', () => {
     useViewStore.setState({ closeSlot })
     const a = await view(P)
     await edit(a.binding)
-    slot(a.element, 's1')
+    slot(a.element, S1)
     let finish: (rev: string) => void = () => {}
     let fail: (e: Error) => void = () => {}
     shell.save = () =>
@@ -691,7 +694,7 @@ describe('one question after another, and the wait of an answer', () => {
         finish = resolve
         fail = reject
       })
-    const closing = runAsHuman('slot.close', { viewId: 'v1', slotId: 's1' }) as Promise<unknown>
+    const closing = runAsHuman('slot.close', { viewId: V1, slotId: S1 }) as Promise<unknown>
     await waitFor(() => expect(dialog()).not.toBeNull())
     fireEvent.click(screen.getByTestId('draft-close-confirm'))
     await waitFor(() => expect(shell.callsOf('draft_save')).toHaveLength(1))
@@ -709,10 +712,10 @@ describe('one question after another, and the wait of an answer', () => {
     useViewStore.setState({ closeSlot })
     const a = await view(P)
     await edit(a.binding)
-    slot(a.element, 'ps1')
+    slot(a.element, PS1)
     const unregister = settingsPanel()
     try {
-      const closing = runAsHuman('slot.close', { viewId: 'v1', slotId: 'ps1' }) as Promise<unknown>
+      const closing = runAsHuman('slot.close', { viewId: V1, slotId: PS1 }) as Promise<unknown>
       await waitFor(() => expect(screen.getByTestId('leave-prompt-overlay')).toBeTruthy())
       fireEvent.click(screen.getByTestId('leave-prompt-leave'))
       await waitFor(() => expect(screen.getByTestId('draft-close-overlay')).toBeTruthy())
@@ -773,7 +776,7 @@ describe('one question after another, and the wait of an answer', () => {
     useViewStore.setState({
       moveSlotToWindow,
       setSlotContent,
-      layouts: { v1: { layout: { type: 'slot', id: 'ps1', content: { type: 'settings', tab: 'pc_link' } } } as unknown as CachedView },
+      layouts: { [V1]: { layout: { type: 'slot', id: PS1, content: { type: 'settings', tab: 'pc_link' } } } as unknown as CachedView },
     } as never)
     const unregister = settingsPanel()
     vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -786,11 +789,11 @@ describe('one question after another, and the wait of an answer', () => {
       await advance(SHOW_AFTER_MS)
       expect(screen.getByTestId('draft-close-confirm').textContent).toBe('Saving…')
 
-      await runAsHuman('slot.close', { viewId: 'v1', slotId: 's1' })
-      await runAsHuman('slot.close', { viewId: 'v1', slotId: 'ps1' })
-      await runAsHuman('slot.empty', { viewId: 'v1', slotId: 'ps1' })
-      await runAsHuman('slot.popout', { viewId: 'v1', slotId: 'ps1' })
-      await runAsHuman('layout.setSlotContent', { viewId: 'v1', slotId: 'ps1', content: { type: 'empty' } })
+      await runAsHuman('slot.close', { viewId: V1, slotId: S1 })
+      await runAsHuman('slot.close', { viewId: V1, slotId: PS1 })
+      await runAsHuman('slot.empty', { viewId: V1, slotId: PS1 })
+      await runAsHuman('slot.popout', { viewId: V1, slotId: PS1 })
+      await runAsHuman('layout.setSlotContent', { viewId: V1, slotId: PS1, content: { type: 'empty' } })
       const direct = vi.fn()
       await closeAsking(null, direct)
       expect(direct).not.toHaveBeenCalled()
@@ -798,14 +801,14 @@ describe('one question after another, and the wait of an answer', () => {
       expect([closeSlot, moveSlotToWindow, setSlotContent].map(f => f.mock.calls.length)).toEqual([0, 0, 0])
       expect(shell.callsOf('draft_save')).toHaveLength(1)
 
-      await run('slot.close', { viewId: 'v1', slotId: 'other' })
-      expect(closeSlot.mock.calls).toEqual([['v1', 'other']])
+      await run('slot.close', { viewId: V1, slotId: OTHER })
+      expect(closeSlot.mock.calls).toEqual([[V1, OTHER]])
 
       finish('r2')
       await closing
       expect(closeSlot.mock.calls).toEqual([
-        ['v1', 'other'],
-        ['v1', 's1'],
+        [V1, OTHER],
+        [V1, S1],
       ])
       await waitFor(() => expect(dialog()).toBeNull())
     } finally {
@@ -853,7 +856,7 @@ describe('one question after another, and the wait of an answer', () => {
     await advance(0)
     expect(closeSlot).not.toHaveBeenCalled()
     expect(dialog()).toBeNull()
-    await runAsHuman('slot.close', { viewId: 'v1', slotId: 's1' })
+    await runAsHuman('slot.close', { viewId: V1, slotId: S1 })
     expect(closeSlot).toHaveBeenCalledTimes(1)
   })
 
@@ -888,8 +891,8 @@ describe('one question after another, and the wait of an answer', () => {
     useViewStore.setState({ closeSlot })
     const a = await view(P)
     await edit(a.binding)
-    slot(a.element, 's1')
-    const closing = runAsHuman('slot.close', { viewId: 'v1', slotId: 's1' }) as Promise<unknown>
+    slot(a.element, S1)
+    const closing = runAsHuman('slot.close', { viewId: V1, slotId: S1 }) as Promise<unknown>
     await waitFor(() => expect(dialog()).not.toBeNull())
     fireEvent.click(screen.getByTestId('draft-close-confirm'))
     await waitFor(() => expect(closeSlot).toHaveBeenCalledTimes(1))
@@ -903,7 +906,7 @@ describe('one question after another, and the wait of an answer', () => {
     expect(isOff('draft-close-confirm')).toBe(true)
     expect(screen.getByTestId('draft-close-confirm').textContent).toBe('Save')
     expect(screen.getByTestId('draft-close-cancel').textContent).toBe('Close')
-    await runAsHuman('slot.close', { viewId: 'v1', slotId: 's1' })
+    await runAsHuman('slot.close', { viewId: V1, slotId: S1 })
     await expect(confirmLeave(['nobody'])).resolves.toBe(false)
     expect(closeSlot).toHaveBeenCalledTimes(1)
     settle()
@@ -925,7 +928,7 @@ describe('one question after another, and the wait of an answer', () => {
     fireEvent.click(screen.getByTestId('draft-close-cancel'))
     await waitFor(() => expect(dialog()).toBeNull())
     await expect(confirmLeave(['nobody'])).resolves.toBe(true)
-    void runAsHuman('slot.close', { viewId: 'v1', slotId: 's1' })
+    void runAsHuman('slot.close', { viewId: V1, slotId: S1 })
     await waitFor(() => expect(closeSlot).toHaveBeenCalledTimes(2))
   })
 

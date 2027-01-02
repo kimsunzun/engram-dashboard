@@ -15,7 +15,7 @@ import { agentClient } from '../api/clientFactory'
 import type { PeerCommandName } from '../api/agentClient'
 import { t } from '../i18n'
 import { usePeerStore } from '../store/peerStore'
-import { optionalFlag, optionalText, refuseNull } from './args'
+import { badArgument, optionalFlag, optionalText, refuseNull } from './args'
 import { register, type CommandArgs } from './registry'
 
 /** The reason carried by a refusal on the LLM surface. */
@@ -24,7 +24,7 @@ export const PEER_HUMAN_ONLY =
 
 function str(args: CommandArgs | undefined, key: string, cmd: string): string {
   const v = args?.[key]
-  if (typeof v !== 'string' || v.trim().length === 0) throw new Error(`[${cmd}] ${key} required`)
+  if (typeof v !== 'string' || v.trim().length === 0) throw badArgument(`[${cmd}] ${key} required`)
   return v.trim()
 }
 
@@ -37,7 +37,7 @@ function optStr(args: CommandArgs | undefined, key: string, cmd: string): string
 function presentationOf(args: CommandArgs | undefined, cmd: string): { presentation?: number } {
   const v = args?.presentation
   if (v === undefined || v === null) return {}
-  if (typeof v !== 'number') throw new Error(`[${cmd}] presentation must be a number`)
+  if (typeof v !== 'number') throw badArgument(`[${cmd}] presentation must be a number`)
   return { presentation: v }
 }
 
@@ -146,7 +146,7 @@ registerHumanOnly('peers.regenerateKey', () => t('peers.regenerate'), 'peer.rege
 registerHumanOnly('phones.setAccess', () => t('phones.access'), 'phone.setAccess', ['enabled'], args => {
   const cmd = 'phones.setAccess'
   const enabled = optionalFlag(args, 'enabled', cmd)
-  if (enabled === undefined) throw new Error(`[${cmd}] enabled required`)
+  if (enabled === undefined) throw badArgument(`[${cmd}] enabled required`)
   return { enabled }
 })
 

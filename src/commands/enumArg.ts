@@ -1,6 +1,7 @@
 // The one place that folds an enum word from the command argument bag to its **declared spelling**. ★Only letter case is folded — the valid set is not widened★: the value going out is always the spelling in `declared`; an unknown word still falls to `undefined` and each call site does its own rejection (wording · condition) — except the render mode, whose check the create commands share (`optionalModeArg`).
 
 import type { AgentOutputFormat } from '../api/types'
+import { badArgument } from './args'
 
 /**
  * Returns the item of `declared` equal to `raw` ignoring case; `undefined` if not found or not a string.
@@ -36,5 +37,5 @@ export function optionalModeArg(prefix: string, name: string, raw: unknown): Age
   if (raw === undefined || raw === null) return undefined
   const matched = matchDeclaredSpelling(raw, MODE_WORDS)
   if (matched) return AGENT_MODE_WORDS[matched]
-  throw new Error(`${prefix} invalid ${name}: ${String(raw)} (valid: 'Terminal' | 'StreamJson' | 'Chat')`)
+  throw badArgument(`${prefix} invalid ${name}: ${String(raw)} (valid: 'Terminal' | 'StreamJson' | 'Chat')`)
 }

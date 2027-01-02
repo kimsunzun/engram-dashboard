@@ -54,9 +54,10 @@ pub const VIEW_REPLY_DEADLINE: Duration = Duration::from_secs(4);
 pub const VIEW_HOP_MARGIN: Duration = Duration::from_secs(3);
 
 /// The codes a webview failure may carry to the caller (`referenceGraph.show` passes on the daemon's `CONFLICT` /
-/// `NOT_FOUND` from resolving its target, and the shell's own `CONFLICT` with `args.reason` `no-empty-slot` when it
+/// `NOT_FOUND` / `INVALID_ARGUMENT` from resolving its target, and the shell's own `CONFLICT` with `args.reason` `no-empty-slot` when it
 /// would open a viewer and main's visible tab has no empty area — ADR-0503 d7; a webview command's own argument check
-/// answers `INVALID_ARGUMENT`). Every one is advertised for every webview command ([`ViewCommandHelp::to_catalog_item`]);
+/// answers `INVALID_ARGUMENT`, and `tab.next` · `tab.previous` · `tab.switchByIndex` pass on the `INVALID_ARGUMENT` / `CONFLICT` of the shell's
+/// `list_tabs` for their window). Every one is advertised for every webview command ([`ViewCommandHelp::to_catalog_item`]);
 /// any other code, or none, is `INTERNAL` ([`webview_failure`]).
 pub const WEBVIEW_ERROR_CODES: [ErrorCode; 3] = [
     ErrorCode::Conflict,

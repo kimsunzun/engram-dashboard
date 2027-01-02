@@ -17,7 +17,7 @@ function read(path: string): string {
 
 /** What a phone's shell does not have. */
 const PC_ONLY: Record<string, string> = {
-  agent_row_shown: 'the page looks in its own tree (`agentLinks.ts`)',
+  agent_row_found: 'the page looks in its own tree (`agentLinks.ts`)',
   close_light_window: 'no light window is ever opened',
   launch_blocked_view: 'the window of refused starts is never opened',
   light_window_view: 'no light window is ever opened',

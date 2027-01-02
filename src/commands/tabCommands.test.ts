@@ -9,7 +9,7 @@ vi.mock('../api/clientFactory', () => ({ agentClient: { busCommand } }))
 
 import { invoke } from '@tauri-apps/api/core'
 
-import './tabCommands' // side-effect register
+import { tagShellRejection } from './tabCommands' // also registers the commands
 import { CommandFailure, getCommand, run, runAsHuman } from './registry'
 import { LaunchRefusedError, OutcomeUnknownError } from '../api/agentClient'
 import { SHELL_SENT_OUTCOME_UNKNOWN } from '../api/tauriTransport'
@@ -40,15 +40,16 @@ function payload(label: string, window_id: string, number: number, ids: string[]
 }
 
 /**
- * Imitates the shell `list_tabs` — resolves the window argument like the shell resolver (digits only = number refused · persistent id · label). Refuses with a string, like the shell.
+ * Imitates the shell `list_tabs` — resolves the window argument like the shell resolver (digits only = number refused · persistent id · label). Refuses with `{code, message}`, like the shell (`list_tabs` in `src-tauri/src/commands/layout.rs`).
  */
 function shellWith(...windows: WindowTabsPayload[]): void {
   vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
     if (cmd !== 'list_tabs') return undefined
     const arg = String((args as { window: string }).window).trim()
-    if (/^\d+$/.test(arg)) throw 'a window number is not accepted as a window argument — numbers are reused. Find that number\'s window_id in the details of window.list and pass it, or pass the window (label) of a layout.get row'
+    const refusal = (code: string, message: string) => ({ code, message, retry: 'never' })
+    if (/^\d+$/.test(arg)) throw refusal('INVALID_ARGUMENT', 'a window number is not accepted as a window argument — numbers are reused. Find that number\'s window_id in the details of window.list and pass it, or pass the window (label) of a layout.get row')
     const hit = windows.find(w => w.label === arg || w.window_id === arg)
-    if (!hit) throw `window not found: ${arg}`
+    if (!hit) throw refusal('CONFLICT', `window not found: ${arg}`)
     return hit
   })
 }
@@ -453,6 +454,18 @@ describe('layout.setSlotContent variant shape validation', () => {
     expect(setSlotContentSpy).toHaveBeenCalledWith('v1', 's3', { type: 'usage' })
   })
 
+  it('usage variant — ids in capitals are the same slot: missing show fields are filled from it', () => {
+    const [view, slot] = ['0f8fad5b-d9cb-469f-a165-70867728950e', '7c9e6679-7425-40de-944b-e07fc1f90ae7']
+    const layout: LayoutNode = { type: 'slot', id: slot, content: { type: 'usage', show_claude: false, show_codex: false } }
+    useViewStore.setState({ layouts: { [view]: { layout } as never } })
+    try {
+      run('layout.setSlotContent', { viewId: view.toUpperCase(), slotId: slot.toUpperCase(), content: { type: 'usage', show_codex: true } })
+      expect(setSlotContentSpy.mock.calls).toEqual([[view, slot, { type: 'usage', show_claude: false, show_codex: true }]])
+    } finally {
+      useViewStore.setState({ layouts: {} })
+    }
+  })
+
   // Must give the same result as the bus `layout.setSlotContent` (merge inside the shell lock) — so the two LLM paths do not diverge (TRD §3 #20).
   it('usage variant — missing show fields of a slot that is already usage are filled with the current value · given fields as is', () => {
     const layout: LayoutNode = {
@@ -500,7 +513,7 @@ describe('layout.setSlotContent variant shape validation', () => {
     [{ type: 'usage', show_codex: 1 }, 'show_codex of the usage variant must be a boolean'],
   ])('a refused shape names the command, the field and what was sent: %j', (content, reason) => {
     expect(() => run('layout.setSlotContent', { viewId: 'v1', slotId: 's1', content })).toThrow(
-      new Error(`[layout.setSlotContent] ${reason} (got: ${JSON.stringify(content)})`),
+      new CommandFailure('INVALID_ARGUMENT', `[layout.setSlotContent] ${reason} (got: ${JSON.stringify(content)})`),
     )
     expect(setSlotContentSpy).not.toHaveBeenCalled()
   })
@@ -574,6 +587,40 @@ describe('tab.next (Ctrl+Tab cycling)', () => {
     shellWith(payload('main', 'main', 1, ['a', 'b'], 'a'))
     await expect(run('tab.next', { window: 'slot-popup-9' })).rejects.toThrow(/window not found: slot-popup-9/)
     expect(switchTabSpy).not.toHaveBeenCalled()
+  })
+})
+
+// T-395: what the shell refuses reaches a bus caller with the code that the shell's own commands give for it.
+describe('a window argument the shell refuses', () => {
+  const failureOf = (id: string, args: Record<string, unknown>) => Promise.resolve(run(id, args)).then(() => 'it went through', (e: unknown) => e)
+
+  it.each([
+    ['tab.next', {}],
+    ['tab.previous', {}],
+    ['tab.switchByIndex', { index: 1 }],
+    ['tab.switchByIndex', { last: true }],
+  ])('%s %j: a number is INVALID_ARGUMENT, a window that is not there CONFLICT', async (id, args) => {
+    shellWith(payload('main', 'main', 1, ['a', 'b'], 'a'), payload(POPUP, POPUP_ID, 2, ['p', 'q'], 'p'))
+    const number = await failureOf(id, { ...args, window: '2' })
+    expect(number).toBeInstanceOf(CommandFailure)
+    expect(number).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining(`[${id}] a window number is not accepted`) })
+    for (const gone of ['slot-popup-9', '0f8fad5b-d9cb-469f-a165-70867728950e']) {
+      const missing = await failureOf(id, { ...args, window: gone })
+      expect(missing).toBeInstanceOf(CommandFailure)
+      expect(missing).toMatchObject({ code: 'CONFLICT', message: `[${id}] window not found: ${gone}` })
+    }
+    expect(switchTabSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a text', 'refused (test)', 'refused (test)'],
+    ['an Error', new Error('refused (test)'), 'refused (test)'],
+    ['an object without a code', { why: 'refused (test)' }, '{"why":"refused (test)"}'],
+  ])('a refusal without a code stays a plain error that says it: %s', async (_what, refusal, said) => {
+    const failure = await tagShellRejection('x.y', Promise.reject(refusal)).catch((e: unknown) => e)
+    expect(failure).toBeInstanceOf(Error)
+    expect(failure).not.toBeInstanceOf(CommandFailure)
+    expect((failure as Error).message).toBe(`[x.y] ${said}`)
   })
 })
 
@@ -941,6 +988,27 @@ describe('the in-page leave seam (person)', () => {
       ['main', 'close', false, 'user'],
       [POPUP_ID, 'close', true, 'user'],
     ])
+  })
+
+  it.each([
+    ['tab.close', (view: string) => ({ view })],
+    ['layout.setSlotContent', (view: string, slot: string) => ({ viewId: view, slotId: slot, content: { type: 'empty' } })],
+    ['window.close', () => ({ window: POPUP_ID.toUpperCase() })],
+  ])('%s with ids in capitals asks about the same slots', async (id, args) => {
+    const [view, slot] = ['0f8fad5b-d9cb-469f-a165-70867728950e', '7c9e6679-7425-40de-944b-e07fc1f90ae7']
+    useViewStore.setState({
+      windows: { [POPUP]: { windowId: POPUP_ID, number: 2, tabs: tabsOf([view]), active: view, version: 1 } },
+      layouts: { [view]: cached(slot, { type: 'settings', tab: 'pc_connection' }) },
+    })
+    const unregisterPanel = registerPanel(slot, dirty)
+    try {
+      const result = runAsHuman(id, args(view.toUpperCase(), slot.toUpperCase())) as Promise<unknown>
+      await vi.waitFor(() => expect(askedLeave()?.entries.map(entry => entry.slotId)).toEqual([slot]))
+      askedLeave()!.settle(false)
+      await expect(result).resolves.toBeUndefined()
+    } finally {
+      unregisterPanel()
+    }
   })
 
   it('layout.setSlotContent: a settings slot switched to another panel asks; the same shown panel again does not; an agent never asks', async () => {

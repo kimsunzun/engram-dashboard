@@ -51,6 +51,13 @@ describe('slot.scrollToBottom', () => {
     expect(other.pin).not.toHaveBeenCalled()
   })
 
+  it('a slot id in capitals is the same slot', () => {
+    const id = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    const handle = mountHandle(id)
+    run(ID, { slotId: id.toUpperCase() })
+    expect(handle.pin).toHaveBeenCalledTimes(1)
+  })
+
   it('a bag mixed with extra fields (viewId etc.) passes as is', () => {
     const handle = mountHandle('s1')
     run(ID, { viewId: 'v1', slotId: 's1' })

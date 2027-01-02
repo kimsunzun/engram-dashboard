@@ -162,8 +162,8 @@ pub struct LightWindowView {
     pub name: String,
     /// A close asked before the page listened for [`EVT_LIGHT_CLOSE`].
     pub closing: Option<CloseAsk>,
-    /// Whether the window comes up with the focus: a person asked for it ([`Asker::focus`]). One that comes up without it is sent no focus event, so its page
-    /// has to read that here.
+    /// Whether the window has the focus now; before it was first shown, whether it is going to be shown with it ([`Asker::focus`]). A page is sent no
+    /// event for what was so before it listened (its window came up without the focus, the page was loaded again), so it has to read that here.
     // ADR-0599
     pub activated: bool,
 }
@@ -229,7 +229,8 @@ pub trait LightWindowHost: Send + Sync {
     fn zoom_level(&self, window: &str) -> i8;
     /// The agent's name in the shell's name ledger; `None` = not in it. It takes the layout lock.
     fn agent_name(&self, agent: &str) -> Option<String>;
-    fn owner_state(&self, owner: &str) -> Option<OsWindowState>;
+    /// A tab window or a light one as it is now; `None` = it could not be read.
+    fn os_state(&self, window: &str) -> Option<OsWindowState>;
     /// `WindowAction::Raise` on a tab window: it takes no foreground from another app.
     fn raise_owner(&self, owner: &str) -> Result<(), String>;
     /// Builds the window hidden and holds it for its first paint. `Err` = no window was left behind.
@@ -255,8 +256,10 @@ struct Entry {
     zoom_level: i8,
     /// The close the page is waiting to settle.
     closing: Option<u64>,
-    /// [`LightWindowView::activated`].
-    activated: bool,
+    /// [`LightWindowHost::open`] has returned: from now on its [`OsWindowState::awaiting_first_paint`] says whether it is still to be shown.
+    built: bool,
+    /// Whether its first show is to give it the focus.
+    shown_with_focus: bool,
 }
 
 #[derive(Default)]
@@ -326,15 +329,29 @@ impl LightWindows {
         }
     }
 
-    /// `None` = not an open light window.
+    /// `None` = not an open light window. It asks the OS window for the focus.
     pub fn view_of(&self, label: &str) -> Option<LightWindowView> {
-        let ledger = sync::lock(&self.ledger);
-        ledger.by_label(label).map(|(key, entry)| LightWindowView {
-            key: key.clone(),
-            name: entry.name.clone(),
-            closing: entry.closing.map(|ask| CloseAsk { ask }),
-            activated: entry.activated,
-        })
+        let (mut view, built) = {
+            let ledger = sync::lock(&self.ledger);
+            let (key, entry) = ledger.by_label(label)?;
+            let view = LightWindowView {
+                key: key.clone(),
+                name: entry.name.clone(),
+                closing: entry.closing.map(|ask| CloseAsk { ask }),
+                activated: entry.shown_with_focus,
+            };
+            (view, entry.built)
+        };
+        // ADR-0599: asked, not kept from the focus events — a window gets and loses the focus while it is built hidden, and its first show can come without an event.
+        // Read after `built`: the other way round a window held for its first paint in between would count as shown.
+        if built {
+            if let Some(now) = self.host.os_state(label) {
+                if !now.awaiting_first_paint {
+                    view.activated = now.focused;
+                }
+            }
+        }
+        Some(view)
     }
 
     /// The tab window that owns light window `label`; `None` = not an open light window.
@@ -374,7 +391,8 @@ impl LightWindows {
             CloseRequest::Destroyed => return CommandClose::Closed,
             CloseRequest::Asked => {}
         }
-        let gone = async { while self.view_of(label).is_some() && left.changed().await.is_ok() {} };
+        let gone =
+            async { while self.owner_of(label).is_some() && left.changed().await.is_ok() {} };
         match tokio::time::timeout(CLOSE_WAIT, gone).await {
             Ok(()) => CommandClose::Closed,
             Err(_) => CommandClose::Closing,
@@ -494,7 +512,7 @@ impl LightWindows {
     /// Brings the owner back when it is minimized or hidden: a window it owns would stay hidden with it, or stand alone. A failure is
     /// logged and the window comes up all the same.
     fn bring_owner(&self, owner: &str) {
-        if !self.host.owner_state(owner).is_some_and(out_of_sight) {
+        if !self.host.os_state(owner).is_some_and(out_of_sight) {
             return;
         }
         if let Err(e) = self.host.raise_owner(owner) {
@@ -564,13 +582,13 @@ impl LightTurn<'_> {
         };
         windows.bring_owner(&owner);
         if focus {
-            // A page that has not loaded yet reads its view after this.
+            // For a page that loads before the first show; after that the window itself is asked.
             if let Some(entry) = sync::lock(&windows.ledger)
                 .entries
                 .values_mut()
                 .find(|entry| entry.label == label)
             {
-                entry.activated = true;
+                entry.shown_with_focus = true;
             }
         }
         let ledger = Arc::clone(&windows.ledger);
@@ -600,7 +618,8 @@ impl LightTurn<'_> {
                     owner: owner.clone(),
                     zoom_level,
                     closing: None,
-                    activated: asker.focus,
+                    built: false,
+                    shown_with_focus: asker.focus,
                 },
             );
             label
@@ -618,6 +637,9 @@ impl LightTurn<'_> {
             .host
             .open(&request)
             .inspect_err(|_| windows.forget(&label))?;
+        if let Some(entry) = sync::lock(&windows.ledger).by_label_mut(&label) {
+            entry.built = true;
+        }
         // A name or language that changed since the caller read it found no window to retitle.
         windows.retitle(&label);
         Ok(label)

@@ -103,20 +103,137 @@ fn the_view_goes_to_the_page_as_a_kind_and_its_agent() {
     );
 }
 
-// ADR-0599: the page dims the title row of a window that comes up without the focus.
+// ── The focus a page reads when it loads (ADR-0599) ──
+
+const ON_SCREEN: OsWindowState = OsWindowState {
+    visible: true,
+    minimized: false,
+    maximized: false,
+    fullscreen: false,
+    focused: false,
+    awaiting_first_paint: false,
+};
+const IN_FRONT: OsWindowState = OsWindowState {
+    focused: true,
+    ..ON_SCREEN
+};
+
+fn both_kinds() -> [LightWindowKey; 2] {
+    [
+        LightWindowKey::LaunchBlocked("a".into()),
+        LightWindowKey::AgentPresets("a".into()),
+    ]
+}
+
+impl World {
+    fn show_key(&self, key: LightWindowKey, asker: &Asker) -> String {
+        run(async {
+            let turn = self.windows.turn(key).await;
+            turn.show("name", asker).await.unwrap().window
+        })
+    }
+
+    /// What a page loaded now reads while its OS window is `state`.
+    fn activated_as(&self, label: &str, state: OsWindowState) -> bool {
+        sync::lock(&self.host.states).insert(label.to_owned(), state);
+        self.activated(label)
+    }
+
+    fn activated(&self, label: &str) -> bool {
+        self.windows.view_of(label).unwrap().activated
+    }
+}
+
+// T-401: Windows gives the window the focus, takes it and gives it again while it is built, and its first show comes without an event.
 #[test]
-fn the_view_says_whether_the_window_comes_up_with_the_focus() {
-    let w = world();
-    let activated = |label: &str| w.windows.view_of(label).unwrap().activated;
-    w.show("a", &person_in("main")).unwrap();
-    assert!(activated(&w.last_label()));
-    w.show("b", &Asker::default()).unwrap();
-    let asked_by_llm = w.last_label();
-    assert!(!activated(&asked_by_llm));
-    w.show("b", &Asker::default()).unwrap();
-    assert!(!activated(&asked_by_llm));
-    w.show("b", &person_in("main")).unwrap();
-    assert!(activated(&asked_by_llm));
+fn a_page_loaded_while_its_window_is_built_reads_how_it_will_be_shown() {
+    for key in both_kinds() {
+        for person in [true, false] {
+            let host = Arc::new(FakeHost::default());
+            let windows = Arc::new(LightWindows::new(
+                Arc::clone(&host) as Arc<dyn LightWindowHost>
+            ));
+            let read = Arc::new(Mutex::new(Vec::new()));
+            *sync::lock(&host.while_building) = Some(Box::new({
+                let (host, windows, read) =
+                    (Arc::clone(&host), Arc::clone(&windows), Arc::clone(&read));
+                move |label| {
+                    for focused in [true, false, true, false] {
+                        let hidden = OsWindowState {
+                            focused,
+                            ..OsWindowState::default()
+                        };
+                        sync::lock(&host.states).insert(label.to_owned(), hidden);
+                        sync::lock(&read).push(windows.view_of(label).unwrap().activated);
+                    }
+                }
+            }));
+            let asker = Asker {
+                focus: person,
+                ..Asker::default()
+            };
+            let label = run(async {
+                let turn = windows.turn(key.clone()).await;
+                turn.show("name", &asker).await.unwrap().window
+            });
+            assert_eq!(*sync::lock(&read), [person; 4], "{key:?}");
+            assert_eq!(
+                windows.view_of(&label).unwrap().activated,
+                person,
+                "{key:?}: built, waiting for its first paint"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_page_loaded_again_after_the_first_show_reads_the_focus_its_window_has() {
+    for key in both_kinds() {
+        for asker in [person_in("main"), Asker::default()] {
+            let w = world();
+            let label = w.show_key(key.clone(), &asker);
+            for (state, activated, what) in [
+                (IN_FRONT, true, "in front"),
+                (ON_SCREEN, false, "behind"),
+                (IN_FRONT, true, "in front again"),
+                (OsWindowState::default(), false, "hidden with its owner"),
+            ] {
+                assert_eq!(
+                    w.activated_as(&label, state),
+                    activated,
+                    "{key:?} {asker:?}: {what}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_window_asked_for_again_before_its_first_show_takes_the_focus_once_a_person_asked() {
+    for key in both_kinds() {
+        let w = world();
+        let label = w.show_key(key.clone(), &Asker::default());
+        assert!(!w.activated(&label));
+        w.show_key(key.clone(), &Asker::default());
+        assert!(!w.activated(&label));
+        w.show_key(key.clone(), &person_in("main"));
+        assert!(w.activated(&label));
+        w.show_key(key, &Asker::default());
+        assert!(w.activated(&label), "the person's request stands");
+    }
+}
+
+// Windows can refuse the foreground.
+#[test]
+fn a_shown_window_asked_for_again_reads_the_focus_it_got_not_the_one_asked_for() {
+    for key in both_kinds() {
+        let w = world();
+        let label = w.show_key(key.clone(), &Asker::default());
+        sync::lock(&w.host.states).insert(label.clone(), ON_SCREEN);
+        w.show_key(key, &person_in("main"));
+        assert!(!w.activated(&label), "refused");
+        assert!(w.activated_as(&label, IN_FRONT), "granted");
+    }
 }
 
 // ADR-0591 decision 6
@@ -158,7 +275,7 @@ fn an_open_window_is_brought_forward_and_keeps_its_owner_whoever_asks() {
     let w = world();
     w.show("a", &person_in("slot-popup-3")).unwrap();
     let label = w.last_label();
-    sync::lock(&w.host.owners).insert("slot-popup-3".into(), OsWindowState::default());
+    sync::lock(&w.host.states).insert("slot-popup-3".into(), OsWindowState::default());
     assert_eq!(w.show("a", &person_in("main")), Ok(LightShown::Reused));
     assert_eq!(w.opened().len(), 1);
     assert_eq!(*sync::lock(&w.host.raised), [(label, true)]);
@@ -199,7 +316,7 @@ fn a_minimized_or_hidden_owner_is_brought_back_before_the_window() {
     ];
     for (what, state, brought) in cases {
         let w = world();
-        sync::lock(&w.host.owners).insert("main".into(), state);
+        sync::lock(&w.host.states).insert("main".into(), state);
         w.show("a", &Asker::default()).unwrap();
         w.show("a", &Asker::default()).unwrap();
         let expected: &[&str] = if brought {

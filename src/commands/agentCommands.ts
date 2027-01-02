@@ -16,6 +16,7 @@ import { useAgentStore } from '../store/agentStore'
 import { refreshProfiles } from '../store/eventBus'
 import { pendingInterrupt, useInterruptStore } from '../store/interruptStore'
 import { BUILTIN_HARNESS } from '../harness-display/harnessDisplay'
+import { badArgument } from './args'
 import { optionalModeArg } from './enumArg'
 import { register, type KeyContext } from './registry'
 import { registerSlotMenu } from './slotMenu'
@@ -90,18 +91,18 @@ register({
     const parent = args?.parent as string | undefined
 
     if (parent !== undefined && parent !== null) {
-      throw new Error('agent.spawn: parent nesting not supported')
+      throw badArgument('agent.spawn: parent nesting not supported')
     }
 
     if (!cwd || !cwd.trim()) {
-      throw new Error(`agent.spawn: cwd is empty: ${String(cwd)}`)
+      throw badArgument(`agent.spawn: cwd is empty: ${String(cwd)}`)
     }
     // ★The same vocabulary as the bus verb with the same id★ (`agent.spawn --cwd` in `engram-dashboard-agent`): a required `harness`
     //   (any id — the daemon refuses one it does not accept) and an optional `mode` (omitted = the harness's default). No default
     //   harness — ADR-0448: no creation door picks the harness.
     const harness = args?.harness
     if (typeof harness !== 'string' || !harness.trim()) {
-      throw new Error(`agent.spawn: harness is required: ${String(harness)}`)
+      throw badArgument(`agent.spawn: harness is required: ${String(harness)}`)
     }
     const mode = optionalModeArg('agent.spawn:', 'mode', args?.mode)
     // ADR-0491: the reply goes to the screen's launch consumer (popup + acknowledgement); the command answers `{agent, notices}` —
@@ -125,7 +126,7 @@ register({
   run: (args) => {
     const id = args?.id as string | undefined
     if (!id || !id.trim()) {
-      throw new Error(`[agent.rename] id is empty: ${String(id)}`)
+      throw badArgument(`[agent.rename] id is empty: ${String(id)}`)
     }
     const raw = args?.name
     const name = typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null
@@ -189,10 +190,10 @@ register({
     const agentId = args?.agentId
     const inputId = args?.inputId
     if (typeof agentId !== 'string' || !agentId.trim()) {
-      throw new Error(`[agent.cancelQueuedInput] agentId is empty: ${String(agentId)}`)
+      throw badArgument(`[agent.cancelQueuedInput] agentId is empty: ${String(agentId)}`)
     }
     if (typeof inputId !== 'string' || !inputId) {
-      throw new Error(`[agent.cancelQueuedInput] inputId is empty: ${String(inputId)}`)
+      throw badArgument(`[agent.cancelQueuedInput] inputId is empty: ${String(inputId)}`)
     }
     // The outcome word is returned as a string as is — a newer daemon's words are not dropped either.
     return { outcome: await withLeaseConflict(() => agentClient.cancelQueuedInput(agentId.trim(), inputId)) }
@@ -217,7 +218,7 @@ register({
   run: async (args) => {
     const agentId = args?.agentId
     if (typeof agentId !== 'string' || !agentId.trim()) {
-      throw new Error(`[agent.interrupt] agentId is empty: ${String(agentId)}`)
+      throw badArgument(`[agent.interrupt] agentId is empty: ${String(agentId)}`)
     }
     const id = agentId.trim()
     const inFlight = pendingInterrupt(useInterruptStore.getState(), id)

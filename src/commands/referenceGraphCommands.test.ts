@@ -72,6 +72,7 @@ describe('parseShowArgs', () => {
       { fit: 'yes' },
     ]) {
       expect(() => parseShowArgs(args), JSON.stringify(args)).toThrow(/referenceGraph\.show/)
+      expect(() => parseShowArgs(args), JSON.stringify(args)).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }))
     }
   })
 })
@@ -98,9 +99,18 @@ describe('runShowCommand', () => {
     expect(shell.invoke).not.toHaveBeenCalled()
   })
 
-  it('another daemon refusal stays a plain error (INTERNAL at the bridge)', async () => {
+  it('an item that is no library path: the INVALID_ARGUMENT of the daemon reaches the caller typed', async () => {
     shellAnswers(NEW_WINDOW)
     shell.busCommand.mockRejectedValue(new BusCommandError({ code: 'INVALID_ARGUMENT', message: 'item-path-invalid' }))
+    const err = await runShowCommand({ item: 'a//b' }, undefined).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(CommandFailure)
+    expect(err).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('item-path-invalid') })
+    expect(shell.invoke).not.toHaveBeenCalled()
+  })
+
+  it('another daemon refusal stays a plain error (INTERNAL at the bridge)', async () => {
+    shellAnswers(NEW_WINDOW)
+    shell.busCommand.mockRejectedValue(new BusCommandError({ code: 'INTERNAL', message: 'the graph could not be made' }))
     const err = await runShowCommand({ item: 'a//b' }, undefined).catch((e: unknown) => e)
     expect(err).not.toBeInstanceOf(CommandFailure)
     expect(err).toBeInstanceOf(Error)

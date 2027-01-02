@@ -119,6 +119,6 @@ fn id_miss(error: LocateError) -> CommandError {
 }
 
 /// Carries the apply service's failure text as is — the branch of verbs taking ids (see the header of `bus/mod.rs`).
-pub(super) fn not_applied(detail: String) -> CommandError {
+pub(crate) fn not_applied(detail: String) -> CommandError {
     CommandError::of(ErrorCode::Conflict, detail)
 }
