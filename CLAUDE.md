@@ -1,19 +1,19 @@
 # Engram Dashboard
 
-A **native agent-management dashboard** built on Tauri v2 + React 19 + Rust (portable-pty). It launches multiple agents (claude · codex · gemini) and manages them on one screen through terminals, trees, and diffs.
+A **native agent-management dashboard** built on Tauri v2 + React 19 + Rust (portable-pty). It launches multiple agents (claude · codex) and manages them on one screen through terminals, trees, and diffs.
 
 Guide to the project docs (status · decisions · timeline · to-dos · user checklist): `docs/README.md` — open it when needed.
 
 ## Development order
 
-- Work that needs a new decision: user decision → TRD → user decision → implementation. Before a user decision, do not finalize the design. A decision is not the order to start: implement only what the user ordered.
+- Work that needs a new decision: user decision → order to start → TRD → implementation (when to stop = implement binding). Before a user decision, do not finalize the design.
 - Make code changes with `/engram-implement`.
 - Record significant decisions as an ADR (`/engram-adr`) the moment they are made. Exceptions: decided before the user orders the start = the first step after the order (with no work to follow, when the talk is over); TRD decisions = the time the implement binding sets.
 - Save the pages you show the user (explanation, figure, mock) in the task's folder `docs/process/<task>/`, not in `.claude/explain/`, and commit them with the work. Nothing has to be written about them. The repository is public: no real names, accounts or company marks on them; pictures of other apps are fine.
 
 ## Conventions first
 
-- **Settle and change what a person sees (look · behavior · text · policy values), and every PRD · TRD decision, on a researched convention: a named product with its source (a link or repo path to source code or an official doc), not your own guess.** Present it with that source, so the user never has to ask for one. Without one, leave it as it is and list it for the user.
+- **Settle and change what a person sees (look · behavior · text · policy values), and every PRD · TRD decision, on the user's own decision or a researched convention: a named product with its source (a link or repo path to source code or an official doc), not your own guess.** Present it with that source, so the user never has to ask for one. Without one, leave it as it is and list it for the user.
   - Follow what `docs/conventions/` or an existing screen settles without asking, for the same case only — to stretch it to another case, the line above applies. When the two disagree, `docs/conventions/` wins.
   - Check order = `docs/conventions/` → this app's existing screens → `docs/research/` reports (index = its `README.md`) → open-source primary sources.
   - With a basis, do not ask which way to go. Where products split or an earlier user decision would change, ask, with mocks.
@@ -23,7 +23,6 @@ Guide to the project docs (status · decisions · timeline · to-dos · user che
 - Before asking the user anything (options · review holds · defaults), give every option its basis and offer the convention as the default proposal.
   - Basis = apps of the same kind first (agent-management desktop apps), then mainstream apps the user knows. Other kinds of apps and small open-source clones are supporting evidence only, labeled as such. For an option specific to this project, the repo path or ADR it rests on.
   - Leave out an option with no basis. If no option has one, offer them labeled "convention unverified", with where you looked. Re-check a worker's "convention unverified" the same way.
-  - When the same kind of UI question comes up a second time, write a `docs/conventions/<area>-ui-conventions.md` rule; from then on follow it without asking.
 - Do not offer a policy that works around a bug as an option. Raise the root-cause fix as a separate item.
 
 ## Branches and commits
@@ -37,24 +36,22 @@ Guide to the project docs (status · decisions · timeline · to-dos · user che
 ## Language
 
 - Write in Korean only what the user reads directly — conversation reports · HTML reports.
-  - Exception: the picture pages in `docs/human/` are in English and Korean, English by default, with a switch at the top. Agents write them only on request and never use them as a source (ADR-0545).
+  - Exception: the picture pages in `docs/human/` are in English and Korean. Never use them as a source (ADR-0545).
 - English is the original for app UI text (`src/i18n/en.ts` · shell `src-tauri/src/ui_text.rs`, for texts only the PC has `src-tauri/src/pc/ui_text.rs`). Korean is a translation under the same keys (`ko.ts`), switched by the setting `ui.language`. Add new text in both languages together (ADR-0372 · 0373).
 - Write everything else in English — instruction files (CLAUDE.md · `.claude/worker-rules.md` · skills · skill bindings) · code comments · log messages · md docs under `docs/` (including research reports · ADRs · step-log) · commit messages (title · body · merge commits). The same holds even if the request · surrounding text · old history is in Korean.
-- English UI copy follows conventions — check how named apps or style guides (Microsoft, Apple, GNOME) word the same thing and name them; no drafted or AI-sounding wording. Korean translations may lag and be redone in one batch (user 2026-12-09).
-- Keep log messages short and recognizable to anyone, not narrated — format = `docs/conventions/logging-conventions.md`.
+- For English UI copy, also check the style guides (Microsoft, Apple, GNOME); no drafted or AI-sounding wording. The Korean key is added with the English one, but its wording may be rough and redone in one batch (user 2026-12-09).
 - When you edit a comment or paragraph, rewrite the whole of it in English. Leave a paragraph in its original language if only names · paths · referenced section names changed.
 
 ## Design principles
 
 - **Abstract interfaces** — Build features on abstract interfaces and keep implementations swappable. Decide abstraction by risk × duration: lay down now the boundaries · seams · types that are expensive to change later, and leave only a stub for internals not yet measured.
 - **Core isolation** — The agent runtime (agent crate) knows neither Tauri nor the transport mechanism. Output · state flow only through contracts the core defines. (ADR-0003)
-- **Backend extension** — Knowledge specific to an agent backend (claude's `--session-id` · `--resume`, etc.) lives only in the agent crate's `backend`. The manager calls only dispatch, and transport does not know backends. (ADR-0004)
+- **Harness knowledge stays in its plugin** — Knowledge specific to one agent harness (claude's `--session-id` · `--resume`, etc.) lives only in its plugin module (`plugins/`). The agent crate names no harness, and transport does not know them. (ADR-0004 · 0436)
 - **Platform neutrality** — Keep OS branches in production code only inside the `platform` crate, and do not scatter `cfg!(windows)` across callers (ADR-0266). Do not gate a whole test file with `#![cfg(windows)]` (ADR-0230 decision 2).
 - **Block only the minimum** — Block only what breaks execution or opens a security hole.
 - **LLM-first control** — Every feature must be controllable by an LLM. (ADR-0055 · 0307)
   - Build on the existing surfaces (daemon bus · frontend `__engramCmd`) and do not create a second surface.
   - Build the LLM path together with any new UI, and follow `docs/conventions/llm-command-conventions.md` for its shape.
-  - Record each exception (a feature deliberately not opened to the LLM — daemon shutdown ADR-0451 · emptying the trash ADR-0322/0419) as an ADR and add it to that document's exception list.
 
 ## Modules
 
@@ -78,7 +75,3 @@ Three processes — app (shell + frontend) · daemon · agent. The daemon owns t
 Report to the user when adding or changing crates · packages.
 
 Map (processes · crate dependencies · main flows · which folder to open · index of the runtime invariants) = `docs/architecture.md` — open it when touching or designing the runtime.
-
-## Former section names
-
-Other files may still point here by the former Korean names: 「개발 순서」 = Development order · 「브랜치·커밋」 = Branches and commits · 「언어」 = Language · 「설계 원칙」 = Design principles · 「모듈」 = Modules · 「코어 격리」 = Core isolation · 「백엔드 확장」 = Backend extension · 「플랫폼 중립」 = Platform neutrality · 「최소한만 막기」 = Block only the minimum · 「LLM-우선 제어」 = LLM-first control.

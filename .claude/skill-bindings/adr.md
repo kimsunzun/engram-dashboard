@@ -23,7 +23,7 @@ node <skill>/scripts/adr.mjs reformat --to en --rename --format en --anchor-root
 
 ## Format
 
-- en — keys `- Status:` · `- Related:`, full supersession `Superseded by ADR-N`, partial supersession stamp ` · partly replaced by ADR-N (clause)`, ASCII slugs. `--format en` on every command (real commands above).
+- en — keys `- Status:` · `- Related:`, full supersession `Superseded by ADR-N`, partial supersession stamp ` · partly replaced by ADR-N (clause)`, ASCII slugs.
 
 ## ADR folder · file names
 
@@ -43,7 +43,7 @@ node <skill>/scripts/adr.mjs reformat --to en --rename --format en --anchor-root
 
 ## Anchor command
 
-- Code anchor roots = `crates,src,src-tauri,scripts` (the `--anchor-roots` of the real commands above). Canonical source of the anchor format = `.claude/skill-bindings/code-conventions.md` §Comments.
+- Canonical source of the anchor format = `.claude/skill-bindings/code-conventions.md` §Comments.
 
 ## Numbering push
 

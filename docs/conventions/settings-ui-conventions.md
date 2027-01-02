@@ -1,6 +1,6 @@
 # Settings UI conventions
 
-Rules every settings tab in this app follows, so the same kind of UI question is settled without asking the user again (CLAUDE.md 「Conventions first」: when the same kind of UI question comes up a second time, write a `docs/conventions/<area>-ui-conventions.md` rule and follow it from then on).
+Rules every settings tab in this app follows, so the same kind of UI question is settled without asking the user again (CLAUDE.md 「Conventions first」).
 
 - **Status:** decided (S37 follow-ups · 2026-12-13; rules 2 – 5 and 7 replaced 2026-12-27 by ADR-0548, which ended the card with [Save] and [Discard] of ADR-0512). First user: the PC connection tab (`src/slots/settings/pcLink/PcConnectionTab.tsx`). An "Open" item has a default in use but is not yet decided by the user — follow the default, do not treat it as settled.
 - **Supporting research:** `docs/research/settings-instant-switch-vs-apply-field-2026-12-09.md` · `docs/research/pc-link-followups-conventions-2026-12-10.md` · `docs/research/settings-mixed-apply-scope-2026-12-11.md`

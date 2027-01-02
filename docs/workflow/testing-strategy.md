@@ -101,7 +101,7 @@ In the past the same "module isolation verification" was split into `examples/` 
 - **① Unit**: all `#[cfg(test)]` of `src/**` (discovery DTO conversion, pure verification with `ensure_with` OS/WMI/clock trait injection, `send_stop` decision, whether the data folder root · `daemon.json` · `logs` copy yields the same path as the daemon `data_dir` canonical — relies on the shell → (dev) daemon edge, ADR-0271 decision 4 — and so on). ★**Do not write counts here**★ — the "18 cases" from the time execution was blocked, and the figure from the day it was fixed, went stale one after another. If you must count, count from the result of running `--test lib_unit`.
 - A thin command wrapper (spawn/kill/write/profile) has its logic in agent, so only the wiring is here.
 - Isolation gates: the shell's production graph (normal · build) has 0 lines of the agent crate, paired with at least 1 line in the daemon graph — ADR-0270 invariant "the shell does not depend on agent". The dev graph is left out on purpose (shell → (dev) daemon → agent, so this package's test build still compiles agent). The daemon link (`src/daemon_client/link/` — stage 3 3-2 U2 — and its PC side in `src/pc/daemon/`: `account` · `endpoint` · `link_stop`) names no `tauri` crate path and no agent crate (0 matches outside `//` comments), and the transport's `test-support` harness stays out of the shell's production graph (0 lines, paired with at least 1 line in the shell's dev graph). Commands and verdicts = the `ci.yml` steps `shell gate 1` · `shell gate 4` · `shell gate 5`; local run = qa-verify 「gates 잡」 (runs those steps as they are).
-- Run: ★**Since 2026-08-24 the unit suite of this package also runs**★ — `cargo test -p engram-dashboard --test lib_unit` (★the only child the default run launches is one short `git ls-files`, so `-- --test-threads=4` is not attached★ — canonical decision rule = qa binding 「모듈별 명령」). It is the result of making a kind=test target with `[lib] test = false` + `[[test]] name = "lib_unit" / path = "src/lib.rs"` and `build.rs` linking the Windows `RT_MANIFEST` into it as well with `cargo:rustc-link-arg-tests=`, and **why it has this shape and what was rejected is held by ADR-0174** (the cause of the old `0xc0000139 STATUS_ENTRYPOINT_NOT_FOUND` was the absence of that manifest). CI runs all targets of this package in one call that names each of them (job `rust-shell`). The ban on bare `cargo test` at the root stays (§3 cheat sheet).
+- Run: ★**Since 2026-08-24 the unit suite of this package also runs**★ — `cargo test -p engram-dashboard --test lib_unit` (★the only child the default run launches is one short `git ls-files`, so `-- --test-threads=4` is not attached★ — canonical decision rule = qa binding 「모듈별 명령」). It is the result of making a kind=test target with `[lib] test = false` + `[[test]] name = "lib_unit" / path = "src/lib.rs"` and `build.rs` linking the Windows `RT_MANIFEST` into it as well with `cargo:rustc-link-arg-tests=`, and **why it has this shape and what was rejected is held by ADR-0174** (the cause of the old `0xc0000139 STATUS_ENTRYPOINT_NOT_FOUND` was the absence of that manifest). CI runs all targets of this package in one call that names each of them (job `rust-shell`). The ban on bare `cargo test` at the root stays (`.claude/worker-rules.md`).
   - ★**The verdict is green only**★ — this suite has no known pre-existing failure, and a red line is directly a regression signal. ★**Do not recreate a "red up to this many is normal" branch**★ — the old verdict overlooked harness rot on the `daemon_client::tests::` axis (the `app: None` short-circuit in `daemon_client::start_connection`) together with a count ceiling, and now that the failure is gone, such a ceiling is **just a door that quietly lets through that many regressions**. ★**Do not copy numbers here**★ — count from the run result (once copied, it went stale in a day).
   - ★**`--lib`·`--all-targets` are still traps**★ — `[lib] test = false` is removed only from the *default selection*, so when called explicitly, the built-in target without a manifest is picked as is and dies instantly with `0xc0000139` (measured 2026-08-24 · explanation canonical = `src-tauri/Cargo.toml` comment). Call the package whole (`cargo test -p engram-dashboard` — `-p` alone and `--tests` follow the default selection, which does not pick that built-in target) or one target with `--test <이름>`.
   - **Test placement rule — now `#[cfg(test)]` is also a legitimate place.** The premise of the old rule ("a test newly written in this package goes to `tests/` — `#[cfg(test)]` never runs") is gone. The split is now **what it measures**: wiring that cannot be set up without a socket · a real `AppHandle` still goes to the integration harness of `src-tauri/tests/`, and pure unit assertions go in `#[cfg(test)]` next to the module. ★**The strength of the CI signal is now the same too**★ — `lib_unit` runs whole in the CI job `rust-shell`, so a new assertion put in `#[cfg(test)]` is watched at the same strength as the integration targets.
@@ -115,7 +115,7 @@ In the past the same "module isolation verification" was split into `examples/` 
 - Isolation gate: direct workspace dependency ceiling `cargo tree` (→ exactly 1 line = itself). This wall is not the *reason* the crate exists but an invariant that was decided to be kept (reason = it can be used independently and it prevents cycles — ADR-0151 decision 4). Real command · expected value = that gate step of `ci.yml`. ★**The gate that the header invariant 1 of that crate `src/lib.rs` notes (a manifest text regex) is weaker than this**★ — CI was built from the start on the resolved graph because of forms a regex cannot see (quote kinds · `[build-dependencies]`). **This crate's header is not the canonical source of the gate.**
 
 ### frontend (`src/`)
-- **① Logic unit**: **vitest introduced** — `*.test.ts(x)` colocation, `npm test` (= `vitest run`) is the gate. The canonical list is the file system (`src/**/*.test.ts*`), not this document. Before it was introduced, this was the **biggest gap** and ③ (CDP) took over even logic verification (§2 HIGH 1).
+- **① Logic unit**: **vitest introduced** — `*.test.ts(x)` colocation, `npm test` (= `vitest run`) is the gate. The canonical list is the file system (`src/**/*.test.ts*`), not this document. Before it was introduced, this was the **biggest gap** and ③ (CDP) took over even logic verification.
 - **Type gate**: `npx tsc --noEmit` (type errors 0).
 - **③ Visual/real app**: `scripts/cdp.mjs` (CDP, Windows WebView2) — `info`/`eval`/`shot`. The canonical run procedure = qa binding 「GUI 실측」.
 
@@ -123,61 +123,16 @@ In the past the same "module isolation verification" was split into `examples/` 
 
 > Concrete action items following the unification decision of §0-a (2026-06-15). In priority order.
 
-### HIGH
-1. **~~Introduce frontend logic unit tests (vitest)~~ → introduced** — vitest + `npm test` (= `vitest run`) stand as the gate, and the tests are `*.test.ts(x)` **colocation**. The axes that were the original goal (decodeOutputFrame · high-water dedup · reconnect resume · request_id matching · clientFactory mode · store transitions) came down here — a net that catches reconnect bug class regressions in ①, and the key to reducing the ②③ load · security software friction. **What remains is expanding coverage, not introduction.**
-2. **Redefine + minimize the CDP role** — stop the practice of verifying logic with CDP eval. CDP = only for visual (shot) · layout · the final real app smoke. Consider also adjusting the wording of qa binding 「GUI 실측」, "for verification eval text is better than screenshots", to fit this separation (eval only for real app smoke).
-
 ### MED
 3. **Frontend↔wire type drift gate** — ts-rs `bindings/*.ts` exist but the frontend hand-mirrors with `src/api/types.ts`. Detect drift between the `ts_export` output and the types the frontend consumes (a diff comparison at build time) or switch to consuming the bindings directly.
 4. **Frontend event wiring verification** — the consumption paths of DaemonClient's `StatusChanged`/`AgentListUpdated`/`RestoreResult` (currently a gap). After wiring, verify with vitest (mock event) + a daemon-mode CDP smoke (tree refresh).
 
 ### LOW
-5. **Document when to run the real process tests** — the 3 `#[ignore]` cases are manual only. Turn "when changing the daemon lifecycle · Job · discovery, `--ignored` must be run" into a PR checklist.
-6. **~~No CI~~ → introduced (ADR-0131)** — when you push any branch, `.github/workflows/ci.yml` runs the isolation gates and the frontend checks on a windows runner; the Rust tests run in a full run only — started by hand before a master merge, and on master, tags and pull requests (ADR-0544) (it does not start if the changed files are all inside the doc paths that the path filter excludes — canonical list = `on.push.paths` of that file · ADR-0232). With a `v*` tag, up to the release. **Two cases CI does not cover (the local share)** = GUI measurement · tests that depend on a real claude (the workflow skips them with `--skip`). The canonical division = qa binding 「전체 회귀 = 로컬」. (clippy is not in the canonical source, so it was not put in CI either.)
-7. **~~No symbol gate for `net → protocol`~~ → moot (2026-11-10)** — the net crate is deleted (stage 3 3-3 U6). Its network row now lives in the daemon (`src/link/`), and `daemon gate 2` keeps the two auth names out of it; a general protocol symbol allowlist for that module does not exist either (ADR-0129 slice 1 note — an intentional deferral).
-8. **~~src-tauri unit tests do not run in the local regression~~ → closed (2026-08-24).** It was closed in two steps: ① **execution was opened** — the old description (dies with `0xc0000139 STATUS_ENTRYPOINT_NOT_FOUND` so cannot run at all — measured 2026-08-05) was resolved by `[lib] test = false` + `[[test]] lib_unit` + the `cargo:rustc-link-arg-tests=` of `build.rs` (§1 src-tauri run item · **decision and rejected alternatives = ADR-0174**) ② **it was carried into the regression net** — as the remaining known failures were all fixed, CI runs this suite **whole** (no old name filter), with the package's other targets. So the CI signal of an assertion newly written in `#[cfg(test)]` is now the same as the integration targets. The history is near lines 494/532/761 of `docs/process/step-log.md`.
-   - ★The most valuable things in that suite = `output_router.rs` (ArcSwap · RMW concurrency) and `layout/labels.rs` (popup label issuance)★ — the code that the earlier 「구독 재동기는 락 안」 contract relies on is exactly the former. ★Do not copy the list here by hand. Canonical = `rg -l "#\[cfg\(test\)\]" src-tauri/src/`★
+6. What CI does not cover (the local share) = qa binding "Changed part = local, everything = CI", the line "What CI cannot run".
 
-## 3. Command cheat sheet (run at the workspace root — the path differs per worktree, so it is not pinned here)
+## 3. Commands
 
-> **This section is a copy for the per-layer map — the canonical source for what to run with the gates and when is the qa binding (`.claude/skill-bindings/qa.md` · appendix `qa-verify.md`).** For the list by strength · expected values · decision rules, see that.
-
-```bash
-# Rust 전 층
-# ★아래 cargo·npm 명령은 셸에서 직접 돌리지 않는다★ — `scripts/run-detached.ps1` 로 프로세스 트리 밖에서 돌리고 출력은 파일로만 받는다(이유 = 로그 전체가 도구 결과로 거슬러 오지 않게 하고 판정에 필요한 줄만 읽는 것. 출력이 몇 줄뿐인 `rg`·`cargo tree` 게이트는 대상 밖).
-#   완료 판정 = 로그 마지막 줄의 `__EXIT=<코드>` 마커(프로세스 부재로 판정하지 말 것). 규칙·사용법의 정본 = qa 바인딩 「분리 실행」(여기 되올리지 않는다).
-#   예: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-detached.ps1 -Command "<아래 한 줄>" -WorkDir "<루트>" -LogFile "<경로>.log"
-node scripts/affected-tests.mjs             # a wider local run only when the user asks: prints the lines below for the crates a change reaches. Normally the coder runs the tests of its own change and the full CI run covers the rest (ADR-0605). Never a bare `cargo test` at the root
-cargo test -p engram-dashboard              # the shell package: 4 integration targets + the unit suite lib_unit; one target alone = `--test <name>` (list = §1 src-tauri)
-cargo test -p engram-dashboard --test lib_unit  # 같은 패키지의 단위 스위트(판정 = 실패 0). ★--lib·--all-targets 로 부르지 말 것 — 그쪽은 아직 0xc0000139 로 즉사한다(설명 정본 = src-tauri/Cargo.toml 주석)★
-# ★`-- --test-threads=4` 는 crate 마다 갈린다★ — 실 자식 프로세스를 띄우는 crate 에만 붙는다(agent·daemon·platform·cli — base 는 그런 시험이 platform 으로 나가 이제 안 붙는다, ADR-0266).
-#   판정 규칙·근거의 정본 = qa 바인딩 「모듈별 명령」. 여기서 붙고 안 붙고를 새로 판정하지 말 것.
-cargo test -p engram-dashboard-protocol     # 단위+golden+ts_export
-cargo test -p engram-dashboard-base         # 바닥 crate 단위(file·logging·text·time·path·sync·writable·panic·testing) + 로깅 통합 2종 — 워크스페이스 crate 무의존, ADR-0175 결정 1
-cargo test -p engram-dashboard-platform -- --test-threads=4  # OS 층 crate 단위 — 워크스페이스 crate 무의존, ADR-0266 (process 의 자식 PID 테스트가 실 cmd.exe 를 띄운다)
-cargo test -p engram-dashboard-agent -- --test-threads=4   # 단위+통합(headless/transport_smoke/session_smoke, 실 PTY)
-cargo test -p engram-dashboard-command      # 명령 버스 도구 단위 — 워크스페이스 crate 무의존, ADR-0155
-cargo test -p engram-dashboard-asset-library  # preset library units — workspace deps exactly agent · platform · command · base, ADR-0311
-cargo test -p engram-dashboard-messaging    # 메시징 커널 단위 — 워크스페이스 crate 무의존, ADR-0110
-cargo test -p engram-dashboard-daemon -- --test-threads=4  # src/ 단위 + tests/(ws_e2e 등 — #[ignore] 분은 빠짐. 기본 실행 시험이 실 PTY 로 셸을 띄운다)
-cargo test -p engram-dashboard-cli -- --test-threads=4     # 제어 평면 CLI — bin 단위 + 프로세스 레벨(실 engram.exe · 데몬 대신 std 스텁 — 위 §1 cli 절)
-cargo test -p engram-dashboard-daemon --test ws_e2e -- --ignored --nocapture --test-threads=4  # 위 ws_e2e 안의 #[ignore] 실프로세스 분
-cargo clippy --workspace --all-targets -- -D warnings   # ★게이트가 아니다 — 참고용★(정본에 없어 CI 에도 없다, §2 항목 6). 초록을 게이트 통과로 보고하지 말 것
-
-# 프론트
-npx tsc --noEmit                            # 타입 게이트
-npm test                                    # 로직 단위 게이트 (vitest run)
-
-# 격리 게이트(코어·바닥 crate 가 tauri/protocol 안 물었나 · 바닥 crate 입주자끼리 안 엮였나)
-rg "^\s*use tauri" crates/engram-dashboard-agent/src/      # → 0줄 (import 라인 앵커 — 자기 인용 주석 오탐 방지)
-rg "engram_dashboard_protocol" crates/engram-dashboard-agent/src/   # → 0줄
-rg "^\s*use tauri" crates/engram-dashboard-base/src/       # → 0줄 (같은 ADR-0003 불변식의 짝 — 위 §1 base 절)
-rg "(crate|super)\s*::\s*(logging|text|time|path|sync|testing|writable|file|panic|ko)" crates/engram-dashboard-base/src/   # → 0줄 (입주 조건 ③)
-
-# ③ 실앱/시각 (CDP — 보안 소프트웨어 탐지 대상, 최소 사용)
-# 실명령 정본 = qa 바인딩 「GUI 실측」 (여기 베끼지 않는다).
-# 앱은 셸에서 직접 띄우지 않는다 — scripts/launch-detached.ps1 경유.
-```
+Per module = `.claude/skill-bindings/qa.md` "Per-module commands" · app and CDP = its "GUI measurement" · isolation gates = `.github/workflows/ci.yml`, run locally by `.claude/skill-bindings/qa-verify.md` "gates job".
 
 ## 4. Security software caution — CDP
 
@@ -189,4 +144,4 @@ rg "(crate|super)\s*::\s*(logging|text|time|path|sync|testing|writable|file|pani
 - If it is pure logic → ① a unit test **first/together** (Rust `#[test]` or frontend vitest).
 - If it is a module boundary · causality → ② an isolation harness (example/smoke bin or `tests/`).
 - Cut external dependencies with a seam (trait/sink) so it can run alone (making it impossible to isolate by direct calls violates ADR-0012).
-- Use ③ (CDP/real process) only for the parts where real app/visual confirmation is truly needed. Code passing ≠ done, but **do not grow the ③ dependence; push it down to ①② as far as possible.**
+- Use ③ (CDP/real process) only for the parts where real app/visual confirmation is truly needed. Code passing ≠ done, but **do not grow the ③ dependence; push it down to ①② as far as possible.** This is about where a new test goes; whether the live run is on is set by the run table of the qa binding (`.claude/skill-bindings/qa.md`).

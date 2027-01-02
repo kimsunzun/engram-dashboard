@@ -24,7 +24,7 @@ Sections:
 - Test plan = what is verified by what — point to the rows of the qa binding table · local lanes · GUI scenes.
 - Implementation units = units whose files overlap go sequentially. Build · tests must be green at the end of each unit.
 - For a format that has never shipped in any `v*` tag, do not design migration · old-shape readers · compatibility (ADR-0398). Main does not raise such an item as a user decision.
-- Each constant, default and user-facing policy value carries its basis: a research report section, a user decision, or `unverified`.
+- Each constant, default and user-facing policy value carries its basis: a research report section, a user decision, or `unverified` — an `unverified` value is also listed under the PRD's 「Open decisions」.
 - If you design a path that reports failure, follow `docs/conventions/failure-reporting-conventions.md` — to decide against it, write the reason in the TRD decision and raise it to the user.
 - 「Review record」 section = a single line that PRD+TRD review passed — date · intensity · verdict · commit of the reviewed version. Do not write the review course (rounds · findings · fixes).
 - Parent TRD (a TRD that bundles several stages) = one item per stage. If a stage TRD exists separately, that item is one status line + a link, and does not copy the stage TRD's content.
@@ -44,14 +44,13 @@ Sections:
 - **Write a promise that other code relies on in the comment directly above the code that would break it** — on the function · type · constant to be edited, in 1~2 lines with the rule and the opposite place (file · symbol · ADR). If both sides are places to edit, on both sides. A missing comment is the defect (2026-12-02 A/B measurement: a rule written at the place being edited was kept even without docs, while a rule found only in another file · an ADR was missed).
 - A crate's `lib.rs` head comment · promise comments are current-behavior docs — fix them in the same commit as the change that made them wrong.
 - `architecture.md` changes only when a process, a crate, a connection or a folder's job changes, or an invariant is added, dropped or moved. Every rule and detail goes in the code's comment. For 「why」, link the ADR. Do not write dates · history · line numbers.
-- Picture pages for people (`docs/human/`) are drawn or redrawn only when the user requests it, from the current code (`architecture.md` only tells where to look) — rules = `docs/README.md` 「For people」.
 
 ## User-facing HTML — only on request
 
 - Korean HTML of the PRD · TRD is made only when the user requests it — write it with `/engram-explain` and follow the explain binding for the place. The md (English) is canonical.
 - Each time, redraw it from the current md.
 - PRD HTML = what is being built and why · how it looks on screen.
-- TRD HTML (first explanation) = the upper layer is mostly figures: the overall structure + block-level code structure (module · type blocks) + main flows only; the key details are folded below it (`<details>` — the user expands them). Do not copy decisions · tables into the upper layer. Reference example = `docs/process/S37-multi-daemon/trd.html` (branch `v0.5.0/feat/multi-daemon`).
+- TRD HTML (first explanation) = the upper layer is mostly figures: the overall structure + block-level code structure (module · type blocks) + main flows only; the key details are folded below it (`<details>` — the user expands them). Do not copy decisions · tables into the upper layer. Reference example = `docs/process/S37-multi-daemon/trd.html`.
 
 ## Decision ledger
 

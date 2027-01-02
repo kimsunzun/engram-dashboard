@@ -36,7 +36,7 @@ Main finds the row for each changed file. If several rows match, use the bigger 
     - Frontend: `npx vitest run <test files or folders>` · `npx tsc --noEmit`.
     - Rust: the crate's line of "Per-module commands" narrowed to the module path, not to single test names — `--lib <module path>` · `--test <target>` for an edited test file · `--bins` (cli · tray-launch) — keeping what that line has after `--`. Shell package: `--test <target> <module path>`, never `--lib` (ADR-0174).
     - `node scripts/affected-tests.mjs` prints a wider set (whole crates and their dependents). It is for a wider local run the user asks for, not for this flow.
-  - **Full CI run** = the seven jobs of `ci.yml` with the verdict job `full suite`, started by hand (`node scripts/integrate.mjs start` — `docs/workflow/branch-commit.md` "Integration"). It tests the pushed commit, not the working tree. Start it together with the task's last qa (a master merge needs its pass), or when the user asks. If CI cannot be used, qa-verify "The CI jobs run locally" finds the same failures, but a local run never authorizes a master merge — ask the user.
+  - **Full CI run** = the seven jobs of `ci.yml` with the verdict job `full suite`, started by hand (`node scripts/integrate.mjs start` — `docs/workflow/branch-commit.md` "Integration"). It tests the pushed commit, not the working tree. Start it together with the task's last qa (a master merge needs its pass), or when the user asks. If CI cannot be used, ask the user about the merge; qa-verify "The CI jobs run locally" finds the same failures.
 - Local order = changed part (only when qa has to run it) → (if broken) triage the broken tests → local lanes → (if a lane breaks) triage that failure → mutation check → GUI measurement. Do not run local stages in parallel with each other.
 - If an unlabeled failure remains after triage, stop there — do not run the token lanes (claude · codex).
 
@@ -50,7 +50,7 @@ Main finds the row for each changed file. If several rows match, use the bigger 
   ```
 - If no `HEAD=` line is printed, the fingerprint failed — put the printed error in the report. Do not discard the error output.
 - If the tree was not committed before qa: after staging what to commit, main compares `git rev-parse HEAD` · `git write-tree` against those two values — if they differ, rerun qa or commit the measured tree as is.
-- CI runs all tests before a master merge. Its verdict does not enter the qa verdict, and qa does not wait for it.
+- CI runs all tests before a master merge.
 - What CI cannot run = GUI measurement · real claude tests (CI `--skip` list) · `#[ignore]` tests → "Local lanes" · "GUI measurement".
 - The differences between local and CI command lines are intended — do not align them: `--locked` only in CI (exception: the built-in plugin row below has it in both) · the shell's target names only in CI · `--skip` of real claude tests only in CI · `-- --test-threads=4` only local · split runs only local.
 
@@ -187,7 +187,7 @@ When triaging a broken test, if both name and message match, it is `FAIL(알려�
 
 When main records a load-timing failure in `docs/tracking.md`, it adds the entry here in the same commit — panic text · local runs only · removal condition.
 
-- `ws_e2e` `real_process::ignored_daemon_kill_cleans_pty_child` — panic `… the PTY child (cmd.exe) of the daemon (pid=…) could not be identified by OS tree enumeration` (S38 translated it to English) (the daemon's boot auto-restore is turned off, so the child does not start). Record = `docs/process/step-log.md` 「부팅 자동 resume OFF」 (Boot auto-resume OFF).
+- `ws_e2e` `real_process::ignored_daemon_kill_cleans_pty_child` — panic `… the PTY child (cmd.exe) of the daemon (pid=…) could not be identified by OS tree enumeration` (S38 translated it to English) (the daemon's boot auto-restore is turned off, so the child does not start). Record = `docs/process/step-log.md` 「Tab rendering strategy measured and decided (ADR-0056) + boot auto-resume OFF (2026-07-09, master, conversation session)」, item "Boot auto-resume OFF".
 
 ## Where tracking records go
 
@@ -205,8 +205,7 @@ awk -v n=<found line> 'NR<=n && /^##/ {h=NR": "$0} END {print h}' <that file>
 ## User checklist — checks not run
 
 - A check not run because it needs a human hand · an environment QA lacks (an unlocked desktop · tray · OS dialog · two PCs · another network · another Windows account · admin rights, etc.) is reported as unverified and a row is added to `docs/unverified-tests.md` — fill up to the `Where` column (the definition at the head of that file). Do not just write it in the report and stop.
-- If a unit's test plan has a manual · two-PC check, add the row even if it cannot yet be run when that unit lands.
-- QA does not run those rows — main runs them with the user when the user says to run them. `home …` rows only when the user says they are ready at home.
+- QA does not run those rows — main runs them with the user when the user says to run them.
 
 ## Baseline copy (costly)
 
@@ -288,7 +287,7 @@ git ls-files -o --exclude-standard -z | xargs -0 -r cp --parents -t "$QA_TMP/wt"
 - Send settings · bus commands (`settings.set` etc.) with `invoke('forward_daemon_command', …)` — uses no tokens (shape = qa-verify "Shell invoke").
 - The `engram` CLI runs only inside an agent — `ENGRAM_TOKEN` is injected only into agents, so outside it ends with `NO_TOKEN`. There is no zero-token agent for terminal scenes (backends = claude · codex) — running the CLI with `!` in a claude pane makes claude run a turn and use tokens.
 - The debug shell does not hold the screen — take it from this worktree's dev server (1420).
-- Theme — per-topic GUI measurement measures only `dark` (default). `light` · `e-ink` are measured separately, in one pass over the whole UI (review binding "Screen-check conditions").
+- Theme = `dark` only (review binding "Screen-check conditions").
 
 ### Pre-launch check
 
@@ -418,8 +417,6 @@ git worktree prune; fi
 ```
 
 - The first two lines are the folder-link rule of `~/.claude/references/worker-rules.md`. On `STOP`, delete nothing and report the links.
-
-- `rm` deletes for good. Never put a trailing `/` on a folder-link path — `rm -rf <link>/` deletes what the link points to. If a deletion is denied, do not fall back to another command; report the remaining paths.
 - The `BAT=` path is a backslash Windows path — wrap it in single quotes. If not wrapped, bash eats the `\` and it becomes a nonexistent path, and `rm -rf` says nothing about it.
 - `git worktree prune` detaches the deleted copy from git — nothing under `$QA_TMP` should remain in `git worktree list`.
 - If `git worktree remove` fails on a long path, mirror that copy with an empty folder to empty it, then delete:
@@ -430,4 +427,4 @@ git worktree prune; fi
 - robocopy exit codes 0–7 are success. At 8 or above, `$QA_TMP` remains — read `robocopy.log` and report.
 - robocopy output goes to a log — even with `/NFL` it prints one line per deleted file.
 
-Former section names (cited elsewhere): qa binding — engram-dashboard = 「qa 바인딩 — engram-dashboard」, Run table = 「돌릴 것 표」, Changed part = local, everything = CI = 「전체 회귀 = 로컬」 (Full regression = local) and "Affected set = local, everything = CI", Local commands = 「로컬 명령」, Temp folder = 「임시 폴더」, Split runs = 「분리 실행」, Rust test verdict = 「Rust 테스트 판정」, Per-module commands = 「모듈별 명령」, Local lanes — tests CI cannot run = 「로컬 레인 — CI 가 못 도는 시험」, claude · codex lanes (costly — tokens · usage limits) = 「claude · codex 레인 (비용 있음 — 토큰 · 사용 한도)」, Free `#[ignore]` lanes = 「비용 없는 `#[ignore]` 레인」, Known failures = 「알려진 실패 목록」, Where tracking records go = 「추적 기록 위치」, User checklist — checks not run = 「사용자 체크리스트 — 못 돈 확인」, Baseline copy (costly) = 「기준점 사본 (비용 있음)」, Mutation check = 「변이 확인」, Which tree breaks = 「어느 트리에서 깨나」, Isolated copy = 「격리 사본」, GUI measurement = 「GUI 실측」, Pre-launch check = 「띄우기 전 점검」, Build — include this change = 「빌드 — 이번 변경을 담는다」, Launch — daemon first, isolated data folder = 「띄우기 — 데몬 먼저, 격리 데이터 폴더」, GUI cleanup = 「GUI 뒷정리」, Costly checks (announce and proceed) = 「비용 있는 검사 (알리고 진행)」, Cleanup = 「뒷정리」.
+Former section names (cited elsewhere): Changed part = local, everything = CI = 「전체 회귀 = 로컬」, Split runs = 「분리 실행」, Rust test verdict = 「Rust 테스트 판정」, Per-module commands = 「모듈별 명령」, Local lanes — tests CI cannot run = 「로컬 레인 — CI 가 못 도는 시험」, User checklist — checks not run = 「사용자 체크리스트 — 못 돈 확인」, Mutation check = 「변이 확인」, GUI measurement = 「GUI 실측」.
