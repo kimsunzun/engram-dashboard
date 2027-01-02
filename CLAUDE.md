@@ -29,7 +29,7 @@ Guide to the project docs (status · decisions · timeline · to-dos · user che
 
 - One branch = one topic, branched from master. Fixes collected in one talk with the user go on one branch. Collect minor changes in a single `v<next release>/chore/misc` branch.
 - Branch name = `v<version>/<type>/<slug>` — the version is the next release this work ships in. Commit title = `S<n>: <type>(<scope>): <summary>` — get a fresh `S<n>` for each topic. Do not prefix merge commits.
-- Do not commit directly to master. Integration = push → full CI run started by hand, its `full suite` job green → `--no-ff` merge, and never check out master.
+- Do not commit directly to master. Integration = push → full CI run started by hand, its `full suite` job green → the user's approval → `--no-ff` merge, and never check out master.
 - Open `docs/workflow/branch-commit.md` when starting a topic (getting `S<n>`) and when integrating.
 - Tags are for versions only. Pushing a `v*` tag publishes a release — it cannot be undone.
 
