@@ -64,7 +64,6 @@ The checks implement flow §2 asks the binding to name:
 
 - The gates-job block of `qa-verify.md`, after the `$QA_TMP` and `fp.idx` lines of `qa.md` ("Temp folder" · "Changed part = local, everything = CI"). It includes `cargo fmt --check`. Unless the change touches `Cargo.lock` · `package-lock.json` or another input of `scripts/runtime-bundle-cache-key.mjs`, add `'runtime bundle: '` and `'Gate: third-party license'` to `skip` in that block — those steps do a release build and download about 120 MB. When the results are written up, move the log of your last test run out of your `$QA_TMP` to `$QA_TMP-tests.log`, return that path (qa reads it, main deletes it after qa), and delete `$QA_TMP` with `rm -rf`.
 - If a test gained, lost or moved an OS `cfg` or `std::os` use, update the file lists of platform gates 4 · 6 in `ci.yml` in the same change — a failing gate prints the difference. Production OS code goes into `platform` instead.
-- If the change alters what a screen shows or does, bug fixes included: a list in the result, one line per alteration — what is different · its basis. A basis is a user decision, an existing screen of this app, or a product with a link to its source or official doc. A rule of `docs/conventions/` or an ADR counts through the one of these it cites; "own technique" is none. An alteration without a basis is left out of the change and reported.
 - If a changed file contains `ts(export`, that crate's tests ("Per-module commands") — the `bindings/*.ts` they regenerate go into the same change.
 
 ## Without QA

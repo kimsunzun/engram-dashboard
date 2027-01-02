@@ -14,7 +14,11 @@
 ### Design
 
 - **Do not fix a non-obvious technical defect (concurrency · timing · flaky · performance · memory) by guessing or by tuning magic numbers · timing constants** — follow `docs/conventions/debugging-conventions.md` for when it applies and the procedure. (ADR-0038)
-- **Before building a UI part or a helper, look for it in the table of `docs/conventions/README.md`, then in `src/components/ui/` and `src/lib/`.** Add a new shared part to that table in the same change: what it is for · its path.
+- **Before building UI that another screen probably has too — a time, a popup, a button, a failure notice — look for it in the table of `docs/conventions/README.md`, then in `src/components/ui/` and `src/lib/`.** If you build a shared part of a kind the table lacks, add a row in the same change.
+- **A change to what a screen shows or does needs a basis, bug fixes included. Without one, leave the change out and report it.**
+  - A basis is one of: the user's words that settle this look or behaviour · a screen of this app that does it in the same situation · a product that does it, with a link to its source or official doc · the settled behaviour this fix restores, with the place that settles it. An order to fix a fault does not settle how the fix looks. "Own technique" is no basis.
+  - Coder: report one line per change — what is different · the words, screen or link itself. An ADR or rule number alone is not enough.
+  - Reviewer: find these changes in the diff yourself. One that the coder's list lacks, or whose basis does not hold, is a finding.
 - **Borrow only the pattern from external code.** If it must be copied as is, report the source and license before copying.
 - **A third-party library goes behind a purpose interface if any one of the three below is "yes"; if all three are "no", just use it** — ① does it touch the outside (disk · network · process · OS · external service)? ② is it likely to change (RC · few maintainers · unsure of the choice)? ③ does its type spread to many places · many crates? The unit to wrap is the purpose, not the library — do not make a 1:1 thin wrapper. Do not wrap language standards · foundations (serde · tokio · React · Zustand) · pure helpers used in one place only. (`docs/tracking.md` T-61)
 

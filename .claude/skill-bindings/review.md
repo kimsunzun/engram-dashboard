@@ -21,7 +21,6 @@ Give every reviewer the same bundle.
 - **If the change involves logging, give `docs/conventions/logging-conventions.md`** — the canonical source for levels · instrumentation duty · the token non-exposure ruling.
 - **If the change involves a path that reports failure (dialog · banner · error response · log), give `docs/conventions/failure-reporting-conventions.md`** — the canonical source for the reporting path by who asked for the work.
 - **If the change touches a screen (dialog · notice · button · wait · settings page · list), give the files `docs/conventions/README.md` names for it** — a rule broken without a recorded reason is a finding.
-- **If the change alters what a screen shows or does, bug fixes included, give the coder's list of alterations and the implement binding's line on it ("Coder checks before hand-over")** — compare the list with the diff and open each basis. An alteration that is not on the list, or whose basis does not hold, is a finding; before the commit main finds the basis or takes the alteration out.
 - **If this change makes a sentence of `docs/architecture.md` · `docs/conventions/` · a crate's `lib.rs` head comment · a promise comment wrong, was it fixed in the same commit?**
 - **If a new promise that other code relies on was made, was it written as a comment directly above the code that would break it?** (implement binding 「Reference」).
 
